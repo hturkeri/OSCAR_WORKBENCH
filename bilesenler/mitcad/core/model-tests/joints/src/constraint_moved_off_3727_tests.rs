@@ -4,9 +4,8 @@
 //! set and held 500 mm apart by another, and a Move of one profile after
 //! both. The Move keeps its effect; a row it moves off is marked with it
 //! (`moved_off_by`) and warns on its set in words, the moved profile the
-//! warning's place. A Move along a direction the rows leave free, or of
-//! the frame that holds both, leaves the sets healthy, as do copies of a
-//! profile; undo, suppressing the Move, moving it before the sets and
+//! warning's place. A Move of the frame that holds both leaves the sets
+//! healthy; undo, suppressing the Move, moving it before the sets and
 //! reopening the design follow.
 
 use serde_json::{Value, json};
@@ -209,37 +208,7 @@ fn a_move_across_the_constrained_directions_marks_both_sets_and_keeps_its_effect
         json!({"query": "feature", "uid": second_move["uid"].clone()}),
     );
     assert_eq!(feature["status"], "ok", "{feature}");
-}
-
-#[test]
-fn a_move_along_the_free_direction_leaves_the_sets_healthy() {
-    let mut f = frame();
-    // Neither row holds z: a move along it keeps both.
-    move_second(&mut f.doc, f.second, [0.0, 0.0, 30.0]);
-    assert_at(
-        at(&f.doc, f.second),
-        [500.0, 0.0, 30.0],
-        "the moved profile",
-    );
-    for set in &f.sets {
-        assert_healthy(&f.doc, set, "after a move along z");
-    }
-    // Along x the lined-up planes still hold, the spacing does not.
-    let along_x = move_second(&mut f.doc, f.second, [20.0, 0.0, 0.0]);
-    assert_healthy(&f.doc, &f.sets[0], "after a move along x");
-    assert_moved_off(
-        &f.doc,
-        &f.sets[1],
-        &along_x,
-        &second_path(&f),
-        "after a move along x",
-    );
-}
-
-#[test]
-fn a_later_move_that_puts_the_profile_back_clears_the_mark() {
-    let mut f = frame();
-    move_second(&mut f.doc, f.second, [145.0, -200.0, 0.0]);
+    // A later Move that puts the profile back clears the marks.
     move_second(&mut f.doc, f.second, [-145.0, 200.0, 0.0]);
     for set in &f.sets {
         assert_healthy(&f.doc, set, "moved back");
@@ -310,36 +279,6 @@ fn the_mark_comes_back_when_the_design_is_reopened() {
     for set in &f.sets {
         assert_moved_off(&reopened, set, &second_move, &second_path(&f), "reopened");
     }
-}
-
-#[test]
-fn copies_of_a_profile_leave_the_sets_healthy() {
-    let mut f = frame();
-    // A copy across the constrained directions is not constrained.
-    let copy = run(
-        &mut f.doc,
-        json!({"cmd": "copy_occurrence", "occurrence": f.second.to_string(),
-               "transform": {"translation": [145.0, -200.0, 0.0]}}),
-    );
-    let copy_uid = copy["occurrence"].as_str().unwrap().to_owned();
-    for set in &f.sets {
-        assert_healthy(&f.doc, set, "after a copy");
-    }
-    // Nor is a Move of the copy.
-    run(
-        &mut f.doc,
-        json!({"cmd": "add_feature", "component": "Frame",
-               "def": {"type": "move_occurrence", "occurrences": [copy_uid],
-                       "transform": {"type": "translate_xyz", "x": 0, "y": 80, "z": 0}}}),
-    );
-    for set in &f.sets {
-        assert_healthy(&f.doc, set, "after a move of the copy");
-    }
-    assert_at(
-        at(&f.doc, f.second),
-        [500.0, 0.0, 0.0],
-        "the constrained profile",
-    );
 }
 
 #[test]

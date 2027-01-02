@@ -7,7 +7,6 @@
 
 use mitcad_model::features::{FeatureDef, SketchPlane};
 use mitcad_model::ids::{BodyUid, FeatureUid};
-use mitcad_model::notice::NoticePlace;
 use mitcad_model::test_support::{def, num};
 use mitcad_model::testing::MockKernel;
 use mitcad_model::{Document, FeatureStatus};
@@ -106,11 +105,21 @@ fn several_edges_their_gap_and_miters_are_kept_and_reopened() {
 #[test]
 fn several_edges_are_refused_in_words_before_any_geometry() {
     let (mut doc, body, sketch) = sheet();
-    // Opposite edges meet nowhere.
+    // Opposite edges meet nowhere: each gets a wall of its own
+    // (mitcad#4051), so nothing refuses them before the geometry (which
+    // the mock kernel does not build).
     let mut apart = flange(body, sketch);
     apart["boundaries"] = json!([edge(body, sketch, "c3[c2,c4]")]);
     apart["corner_miters"] = json!([]);
-    refused(&mut doc, apart, "must be connected at their ends");
+    match doc.add_feature(&def(apart), None) {
+        Err(error) => assert!(!error.to_string().contains("connected"), "{error}"),
+        Ok(added) => {
+            if let Some(FeatureStatus::Failed(error)) = doc.status(added.uid) {
+                assert!(!error.message.contains("connected"), "{}", error.message);
+            }
+            doc.undo();
+        }
+    }
     // A corner's miter on edges the flange does not have.
     let mut beyond = flange(body, sketch);
     beyond["corner_miters"] = json!([{"edges":[0,2],"miter":"bisect"}]);
@@ -120,15 +129,11 @@ fn several_edges_are_refused_in_words_before_any_geometry() {
     twice["boundaries"] = json!([edge(body, sketch, "c1[c4,c2]")]);
     twice["corner_miters"] = json!([]);
     refused(&mut doc, twice, "the same edge twice");
-    // A hem, and At Edge.
+    // A hem of a form that takes one edge, and At Edge.
     let mut hem = flange(body, sketch);
     hem["hem"] = json!({"form":"teardrop","gap":1});
     hem["length"] = json!({"mode":"outer_tangent","value":10});
-    refused(
-        &mut doc,
-        hem,
-        "takes no profile, hem, corner joint, offsets or width",
-    );
+    refused(&mut doc, hem, "hem goes on one edge");
     let mut at_edge = flange(body, sketch);
     at_edge["position"] = json!("edge");
     refused(&mut doc, at_edge, "cannot be At Edge");
@@ -136,72 +141,6 @@ fn several_edges_are_refused_in_words_before_any_geometry() {
     let mut negative = flange(body, sketch);
     negative["corner_gap"] = json!(-1);
     refused(&mut doc, negative, "must not be negative");
-}
-
-/// The places a corner refusal paints (mitcad#1877): the two walls that
-/// meet there, as the sheet has them before the flange, and the corner.
-#[test]
-fn corner_refusals_paint_the_walls_and_the_corner() {
-    let (mut doc, body, sketch) = sheet();
-    // A wall running past the other needs a gap above 0.
-    let mut touching = flange(body, sketch);
-    touching["corner_gap"] = json!(0);
-    touching["corner_miters"] = json!([]);
-    let uid = doc.add_feature(&def(touching), None).unwrap().uid;
-    let Some(FeatureStatus::Failed(error)) = doc.status(uid) else {
-        panic!("not refused: {:?}", doc.status(uid));
-    };
-    assert!(
-        error.message.contains("needs a Corner Gap above 0"),
-        "{}",
-        error.message
-    );
-    // In words: no names in the message, the walls in its places.
-    assert!(!error.message.contains("sheet_side"), "{}", error.message);
-    let wall = |segment: &str| NoticePlace::Face {
-        body: Some(body.to_string()),
-        name: format!(
-            "{}:sheet_side0({sketch}:sheet_curve({segment}))",
-            body.feature
-        ),
-    };
-    for segment in ["c1[c4,c2]", "c2[c1,c3]"] {
-        assert!(
-            error.places.contains(&wall(segment)),
-            "{segment}: {:?}",
-            error.places
-        );
-    }
-    // The corner, where the edges y = 0 and x = 40 meet.
-    assert!(
-        error.places.iter().any(|place| matches!(
-            place,
-            NoticePlace::Point { at } if (at[0] - 40.0).abs() < 1e-6 && at[1].abs() < 1e-6
-        )),
-        "{:?}",
-        error.places
-    );
-    assert_eq!(error.places.len(), 3, "{:?}", error.places);
-    doc.undo();
-    // A corner's miter on edges that do not meet paints those two walls.
-    let mut apart = flange(body, sketch);
-    apart["boundaries"] = json!([
-        edge(body, sketch, "c2[c1,c3]"),
-        edge(body, sketch, "c3[c2,c4]")
-    ]);
-    apart["corner_miters"] = json!([{"edges":[0,2],"miter":"bisect"}]);
-    let uid = doc.add_feature(&def(apart), None).unwrap().uid;
-    let Some(FeatureStatus::Failed(error)) = doc.status(uid) else {
-        panic!("not refused: {:?}", doc.status(uid));
-    };
-    assert!(error.message.contains("do not meet"), "{}", error.message);
-    for segment in ["c1[c4,c2]", "c3[c2,c4]"] {
-        assert!(
-            error.places.contains(&wall(segment)),
-            "{segment}: {:?}",
-            error.places
-        );
-    }
 }
 
 /// The corners the Flange panel maps a picked corner to (mitcad#1877, the
@@ -230,9 +169,11 @@ fn the_corners_of_a_flange_on_several_edges_are_found() {
         (at(1)[0] - 40.0).abs() < 1e-6 && (at(1)[1] - 20.0).abs() < 1e-6,
         "{found}"
     );
-    // Edges that meet nowhere are refused in words.
+    // Edges that meet nowhere have no corner (mitcad#4051: walls of their
+    // own, not a refusal).
     let apart = [edges[0].clone(), edges[2].clone()];
-    assert!(doc.sheet_flange_corners_json(body, &apart).is_err());
+    let none = doc.sheet_flange_corners_json(body, &apart).unwrap();
+    assert_eq!(none["corners"], json!([]), "{none}");
 }
 
 /// A flange along the straight run of its boundary (mitcad#2117): `run`

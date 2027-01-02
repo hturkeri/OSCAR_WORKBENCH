@@ -33,15 +33,19 @@
 // over that count fails, a removed one leaves the count to lower.
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <regex>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -51,7 +55,9 @@ const char* const kTable = "framework/Theme.cpp";
 
 // The recorded exceptions: a file relative to the scanned folder, how many
 // literals it may hold and why (docs/ui-conventions.md "Recorded
-// exceptions").
+// exceptions"). The check tools/kudeflux-checks/colours reads this list,
+// kTable and kHexIntegerFiles from this text, and has the rule of
+// literalLines written again: change both together.
 struct Allowed {
   const char* file;
   int count;
@@ -74,12 +80,18 @@ const Allowed kAllowed[] = {
     {"view/CommentImages.cpp", 1, "the dimming around Capture and Annotate's rectangle, as a crop's"},
     {"print/MaterialsDialog.cpp", 1, "a filament without a color: its neutral swatch"},
     {"browser/BrowserMaterialMenu.cpp", 1, "a material without a color: its neutral swatch"},
-    {"thumbnails/ThumbnailHandler.hpp", 1, "the thumbnail handler's class id (a GUID's last eight bytes), not a color"},
+    {"thumbnails/ThumbnailHandler.hpp", 2, "the shell handlers' class ids (a GUID's last eight bytes each), not colors"},
     {"commands/MaterialCommands.cpp", 1, "a material without a color: its neutral swatch"},
     {"files/MainWindowPrint.cpp", 1, "Send to Slicer's material without a color: its neutral swatch"},
     {"print/SettingField.cpp", 3, "a color swatch's checkerboard under its transparency and its frame"},
     {"browser/PropertySetsDialog.cpp", 1, "a color swatch's frame"},
     {"platform/macos/NativeTestInput.mm", 1, "a color typed by a UI test"},
+    {"drawings/DrawingWorkspaceLayers.cpp", 8,
+     "the 2D drafting index colors 1 to 8 a Color choice names, as their swatches (mitcad#4743): colors of the "
+     "drawing, as the model draws them, not UI colors"},
+    {"drawings/PlotStyleTableDialog.cpp", 9,
+     "the Plot Style Table editor's Color choice, black and the index colors 1 to 8 (mitcad#5328): colors a plot "
+     "prints in, as the model writes them, not UI colors"},
     // The view's own artwork and surroundings.
     {"view/ViewCube.cpp", 20,
      "the orientation cube's glass, light and sheen, its materials' black specular and emissive channels, the "
@@ -94,20 +106,22 @@ const Allowed kAllowed[] = {
     {"drawings/DrawingSheetView.cpp", 6, "the drawing sheet's surroundings, shadows around its paper, the title block editor's grid and the placing preview's label backing on the white paper, and the backing of the pills of words over the sheet (the hint, the job's note, the hover words; mitcad#1691, mitcad#1997)"},
     {"framework/Cursors.cpp", 2, "the cursors' artwork: a dark arm with a white halo"},
     {"framework/GlassCard.cpp", 4, "the glass cards' neutral grey rim and tint, their flat buttons' hover and press"},
-    {"library/PartPicker.cpp", 1, "a neutral grey tint over a thumbnail"},
+    {"library/PartGridLook.cpp", 1, "a neutral grey placeholder of a tile's picture still loading (mitcad#5613)"},
     {"materials/TextureBrowser.cpp", 1, "a neutral grey placeholder of a texture still loading"},
     {"print/PurgeVolumesDialog.cpp", 1, "a neutral shadow line"},
     {"report/ReportDialogs.cpp", 1, "the dimming around a crop"},
     {"report/RegionPicker.cpp", 3,
      "Send Feedback on a Region's overlay over any screen content (mitcad#2616): the dimming, the region's "
      "almost clear fill (never wholly clear, so the window keeps the mouse) and the dark plate of its size"},
-    {"view/PrintOverlay.cpp", 2,
-     "the white halo under the thinnest point's marker and the white the overlay's texture is multiplied by"},
+    {"view/AirflowOverlay.cpp", 1, "the white the moving dots' own image is multiplied by"},
+    {"view/PrintOverlay.cpp", 1, "the white halo under the thinnest point's marker"},
+    {"view/ViewCard.cpp", 1, "the white the cards' texture over the view is multiplied by (mitcad#1335: moved from PrintOverlay.cpp)"},
     {"framework/Ribbon.cpp", 1, "the selected tab's light text on the dark accent pill"},
     // Recorded exceptions of the color principles.
     {"sketch/PointMarkers.cpp", 10,
      "the sketch points' 1 px marker outlines: darker variants of the sketch roles for small marks (mitcad#946)"},
-    {"framework/ManipulatorOverlay.cpp", 4, "a belt's pitch line (the command's own geometry) and a marker's label"},
+    {"framework/ManipulatorOverlay.cpp", 3, "a belt's pitch line (the command's own geometry), a value box and a marker"},
+    {"framework/PointingMarker.cpp", 1, "a marker's label box, near white over the 3D view (from ManipulatorOverlay)"},
     {"library/PartStar.cpp", 1, "the favorite star: yellow, told apart from a warning by its shape"},
     {"framework/Icons.cpp", 64,
      "the icon artwork's source colors, each the key of an icon role (the error, success and warning ones "
@@ -115,7 +129,7 @@ const Allowed kAllowed[] = {
     {"platform/macos/NativeCollection.mm", 2,
      "the favorite star in AppKit: as PartStar.cpp; the neutral grey placeholder of a thumbnail not read yet"},
     // Neutral greys and whites of style sheets, OCCT and AppKit (mitcad#1151).
-    {"framework/CommandPanel.cpp", 16,
+    {"framework/CommandPanel.cpp", 13,
      "the command panel's neutral grey button, field and result tints: translucent greys over either palette"},
     {"framework/ResultRows.cpp", 1, "the result rows' neutral grey backing, as the command panel's"},
     {"framework/CommandSession.cpp", 1, "the near-white value box over the 3D view, as ManipulatorOverlay's"},
@@ -125,6 +139,7 @@ const Allowed kAllowed[] = {
     {"mcp/ConnectAssistantDialog.cpp", 1, "a flat tile's neutral grey hover tint"},
     {"render/RenderMode.cpp", 2, "the view message's dark card and its white text over the rendered image"},
     {"print/MaterialVariantsPage.cpp", 1, "the quiet grey of the empty variant list's note"},
+    {"view/AxisLetters.cpp", 1, "white as the letters' marker color (mitcad#7300): the picture has the axis' role color"},
     {"view/CenterOfMassView.cpp", 1, "white as the marker's object color, which OCCT multiplies the marker image by"},
     {"view/ImageReferenceView.cpp", 1, "white under a reference image, which OCCT multiplies its texture by"},
     {"platform/macos/NativeDialogs.mm", 1, "the dimming outside a crop, as ReportDialogs.cpp"},
@@ -135,8 +150,14 @@ const Allowed kAllowed[] = {
      "white under the picture of a drawing the view draws itself (mitcad#2296), which OCCT multiplies its texture by"},
     {"view/CamStockOverlay.cpp", 1,
      "white as Simulate's stock material (mitcad#2569), which OCCT multiplies its vertices' role colors by"},
+    {"view/FlowSceneOverlay.cpp", 2,
+     "white as the streamlines' and their arrowheads' own color (mitcad#8145), which OCCT multiplies their vertices' "
+     "scale colors by"},
     {"view/ConstrainedCurveLook.cpp", 1,
      "the default of the color the user chooses for fully constrained sketch curves (mitcad#3201, a user preference)"},
+    {"framework/SelectChipStyle.cpp", 3,
+     "the command panel's selection chip's neutral grey border, fill and hover tints, moved from CommandPanel.cpp "
+     "(mitcad#5965): translucent greys over either palette"},
 };
 
 // The source text without its comments: strings (raw strings too) and
@@ -195,9 +216,27 @@ bool hexIntegerFile(const std::string& relative) {
                      [&relative](const char* file) { return relative == file; });
 }
 
+// The substrings one of which every color literal holds (mitcad#5994: the
+// regex below, run on every line of app/, took two minutes in the Debug
+// build; a line without any of these cannot match it). Each alternative of
+// `literal` names the one it needs: QColor and QColor::from… "QColor", a hex
+// color "#", Quantity_Color and Quantity_NOC_ "Quantity_", qRgb and qRgba
+// "qRgb", colorWith… "colorWith", rgb() and rgba() "rgb", a color name after
+// color: or background: (and background-color:) "color" or "background",
+// braced hex channels and hex integers "0x". The self-test runs every
+// planted source with and without this filter and expects the same lines.
+const char* const kLiteralNeeds[] = {"QColor", "#", "Quantity_", "qRgb", "colorWith", "rgb", "color", "background",
+                                     "0x"};
+
+bool mayHoldLiteral(const std::string& line) {
+  return std::any_of(std::begin(kLiteralNeeds), std::end(kLiteralNeeds),
+                     [&line](const char* needed) { return line.find(needed) != std::string::npos; });
+}
+
 // The color literals of a source: the line of each; with `hexIntegers`
-// every six-digit hex integer as well.
-std::vector<int> literalLines(const std::string& source, bool hexIntegers = false) {
+// every six-digit hex integer as well. `filtered` skips the lines that hold
+// none of kLiteralNeeds (the self-test compares it with the whole scan).
+std::vector<int> literalLines(const std::string& source, bool hexIntegers = false, bool filtered = true) {
   static const std::regex integer("\\b0x[0-9A-Fa-f]{6}\\b");
   static const std::regex literal(
       "QColor\\s*(\\s+[A-Za-z_][A-Za-z0-9_]*)?\\s*[({]\\s*(0x[0-9A-Fa-f]+|[0-9]+)\\s*,"
@@ -218,6 +257,9 @@ std::vector<int> literalLines(const std::string& source, bool hexIntegers = fals
   int number = 0;
   while (std::getline(in, line)) {
     ++number;
+    if (filtered && !mayHoldLiteral(line)) {
+      continue;
+    }
     for (auto it = std::sregex_iterator(line.begin(), line.end(), literal); it != std::sregex_iterator(); ++it) {
       lines.push_back(number);
     }
@@ -268,28 +310,116 @@ bool isSource(const std::filesystem::path& path) {
   return extension == ".cpp" || extension == ".hpp" || extension == ".h" || extension == ".mm";
 }
 
-int scan(const std::filesystem::path& root) {
-  int found = 0;
-  std::vector<std::filesystem::path> files;
-  const std::filesystem::recursive_directory_iterator end;
-  for (auto it = std::filesystem::recursive_directory_iterator(root); it != end; ++it) {
-    if (it->is_directory() && it->path().filename() == "tests") {
-      it.disable_recursion_pending();
-      continue;
+// How many files or folders are read at a time. On the check nodes app/ is on
+// a network file system: one after another, each file waited for the one
+// before, up to 18 s at 1 s of processor time (mitcad#7692).
+constexpr std::size_t kReaders = 12;
+
+// `work` of each item, in the items' order, on kReaders threads.
+template <typename Item, typename Work>
+auto sideBySide(const std::vector<Item>& items, const Work& work) -> std::vector<decltype(work(items.front()))> {
+  std::vector<decltype(work(items.front()))> results(items.size());
+  std::atomic<std::size_t> next{0};
+  const auto reader = [&items, &work, &results, &next] {
+    for (std::size_t at = next++; at < items.size(); at = next++) {
+      results[at] = work(items[at]);
     }
-    if (it->is_regular_file() && isSource(it->path())) {
-      files.push_back(it->path());
+  };
+  std::vector<std::future<void>> readers;
+  for (std::size_t i = 0; i < std::min(kReaders, items.size()); ++i) {
+    readers.push_back(std::async(std::launch::async, reader));
+  }
+  for (std::future<void>& running : readers) {
+    running.get(); // throws what the reader threw
+  }
+  return results;
+}
+
+// The sources under a folder, sorted, without the folders named tests. An
+// entry's kind comes with the listing, without a look at each.
+std::vector<std::filesystem::path> filesUnder(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  struct Listed {
+    std::vector<fs::path> folders;
+    std::vector<fs::path> files;
+  };
+  const auto list = [](const fs::path& folder) {
+    Listed listed;
+    for (const fs::directory_entry& entry : fs::directory_iterator(folder)) {
+      if (entry.is_directory()) {
+        // A symbolic link to a folder is not followed.
+        if (!entry.is_symlink() && entry.path().filename() != "tests") {
+          listed.folders.push_back(entry.path());
+        }
+      } else if (isSource(entry.path()) && entry.is_regular_file()) {
+        listed.files.push_back(entry.path());
+      }
     }
+    return listed;
+  };
+  std::vector<fs::path> files;
+  std::vector<fs::path> level = {root};
+  while (!level.empty()) {
+    std::vector<fs::path> below;
+    for (const Listed& listed : sideBySide(level, list)) {
+      below.insert(below.end(), listed.folders.begin(), listed.folders.end());
+      files.insert(files.end(), listed.files.begin(), listed.files.end());
+    }
+    level = std::move(below);
   }
   std::sort(files.begin(), files.end());
-  for (const std::filesystem::path& file : files) {
+  return files;
+}
+
+struct Source {
+  std::string relative; // the file's path relative to the scanned folder
+  std::string text;
+};
+
+// Every source under a folder with its text, in the paths' order.
+std::vector<Source> readSources(const std::filesystem::path& root) {
+  return sideBySide(filesUnder(root), [&root](const std::filesystem::path& file) {
     std::ifstream in(file, std::ios::binary);
     std::stringstream text;
     text << in.rdbuf();
-    const std::string relative = std::filesystem::relative(file, root).generic_string();
-    found += checkSource(relative, text.str(), file.generic_string());
+    return Source{file.lexically_relative(root).generic_string(), text.str()};
+  });
+}
+
+int scan(const std::filesystem::path& root) {
+  int found = 0;
+  for (const Source& source : readSources(root)) {
+    found += checkSource(source.relative, source.text, (root / source.relative).generic_string());
   }
   return found;
+}
+
+// A folder planted in the working folder with more files than are read at a
+// time (mitcad#7692): each source is read once, in the paths' order, and no
+// other file and none of a folder named tests. Returns whether it was.
+bool readsPlantedFolder() {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::current_path() / "mitcad-check-ui-colors-self-test";
+  fs::create_directories(root / "nested" / "deeper");
+  fs::create_directories(root / "nested" / "tests");
+  // Each holds its own path.
+  const auto plant = [&root](const std::string& path) { std::ofstream(root / path, std::ios::binary) << path; };
+  std::vector<std::string> expected;
+  for (std::size_t i = 0; i < 2 * kReaders; ++i) {
+    expected.push_back("file-" + std::to_string(10 + i) + ".cpp");
+  }
+  expected.push_back("nested/deeper/last.mm");
+  expected.push_back("nested/first.hpp");
+  for (const std::string& path : expected) {
+    plant(path);
+  }
+  plant("notes.txt");
+  plant("nested/tests/planted.cpp");
+  const std::vector<Source> sources = readSources(root);
+  fs::remove_all(root);
+  return std::equal(
+      sources.begin(), sources.end(), expected.begin(), expected.end(),
+      [](const Source& source, const std::string& path) { return source.relative == path && source.text == path; });
 }
 
 int selfTest() {
@@ -299,6 +429,14 @@ int selfTest() {
     if (got != count) {
       std::cerr << "self-test: " << what << ": " << got << " literal(s), expected " << count << "\n";
       ++failures;
+    }
+    // The line filter keeps every line the whole scan finds (kLiteralNeeds).
+    for (const bool hexIntegers : {false, true}) {
+      if (literalLines(source, hexIntegers, true) != literalLines(source, hexIntegers, false)) {
+        std::cerr << "self-test: " << what << ": the line filter drops a literal"
+                  << (hexIntegers ? " (with hex integers)" : "") << "\n";
+        ++failures;
+      }
     }
   };
   expect("hex in a style sheet", "w->setStyleSheet(QStringLiteral(\"color: #1f7aff;\"));", 1);
@@ -331,6 +469,22 @@ int selfTest() {
   expect("a raw string", "s = R\"(a // b #aabbcc)\"; // #ddeeff", 1);
   expect("a character", "c = '\"'; s = \"#aabbcc\";", 1);
   expect("hex integers in a table", "{0x2b3a4a, IconRole::Outline},", 0);
+  // One planted case per alternative the line filter names (mitcad#5994).
+  expect("qRgb", "row[x] = qRgb(10, 20, 30);", 1);
+  expect("qRgb with a space", "row[x] = qRgb (10, 20, 30);", 1);
+  expect("QColor::fromRgb", "c = QColor::fromRgb(10, 20, 30);", 1);
+  expect("fromHslF", "c = QColor::fromHslF(0.1, 0.2, 0.3);", 1);
+  expect("a background name", "s = \"QWidget { background: white; }\";", 1);
+  expect("a background-color name", "s = \"QWidget { background-color: lightgrey; }\";", 1);
+  expect("a color name alone", "s = \"color:black\";", 1);
+  expect("rgb alone", "s = \"rgb(1,2,3)\";", 1);
+  expect("AppKit calibrated red", "c = [NSColor colorWithCalibratedRed:0.2 green:0 blue:0 alpha:1];", 1);
+  expect("AppKit device white", "c = [NSColor colorWithDeviceWhite:1 alpha:1];", 1);
+  expect("an OCCT color of named type", "const Quantity_Color kEdge{0.1, 0.2, 0.3, Quantity_TOC_RGB};", 1);
+  expect("an OCCT color name alone", "c = Quantity_NOC_RED;", 1);
+  expect("braced channels with spaces", "return { 0x2b , 0x86 , 0x7e };", 1);
+  expect("hex with alpha at a line's end", "s = \"#1f7affcc", 1);
+  expect("a line without any", "int a = b + c; s = \"plain text\";", 0);
   if (literalLines("{0x2b3a4a, IconRole::Outline}, // 0xffffff\nx = 0x1f7aff & 0xffff;", true).size() != 2) {
     std::cerr << "self-test: the hex integers of an icon table are not seen\n";
     ++failures;
@@ -359,6 +513,10 @@ int selfTest() {
   }
   if (checkSource("browser/New.cpp", "s = \"#aabbcc\";", "new") != 1) {
     std::cerr << "self-test: a literal in a new file passed\n";
+    ++failures;
+  }
+  if (!readsPlantedFolder()) {
+    std::cerr << "self-test: the sources of a planted folder were not each read once, in order\n";
     ++failures;
   }
   if (failures == 0) {

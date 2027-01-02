@@ -4,6 +4,7 @@
 #include "mitcad/geometry/symmetry_check.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <iomanip>
@@ -13,6 +14,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -43,10 +45,17 @@
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomConvert.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_Curve.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_Surface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <NCollection_Array1.hxx>
+#include <OSD_Chronometer.hxx>
+#include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
 #include <TopAbs_State.hxx>
 #include <TopExp_Explorer.hxx>
@@ -71,7 +80,8 @@
 #include <gp_XYZ.hxx>
 
 #include "mitcad/geometry/cancel.hpp"
-#include "mitcad/geometry/input_check.hpp"
+#include "mitcad/geometry/guard.hpp"
+#include "util.hpp"
 
 namespace mitcad::geometry {
 namespace {
@@ -91,6 +101,10 @@ constexpr double kFuzzy = 1e-6;
 // Cells one leftover piece of a mirror image may be cut into before its
 // class is given up as undecided.
 constexpr int kCellsPerPiece = 20000;
+// What the yes-or-no test counts for its kernel calls (SymmetryLimit::work):
+// a distance from a point is 1 on a small body and grows with the faces.
+constexpr double kBooleanWork = 30.0;
+constexpr double kFacesPerWork = 400.0;
 // Knots of two nets closer than this, relative to their parameter range,
 // are one knot: the rounding of knots scaled onto another range, far below
 // any distance the tolerance can tell.
@@ -99,6 +113,14 @@ constexpr double kKnotMerge = 1e-12;
 const char* const kUndecided =
     "the check could not establish whether a face's mirror image lies within the tolerance of the body: "
     "its geometry could not be bounded closely enough";
+
+// What the check ends with where one of OCCT's failures left it undecided. One
+// OCCT made of an allocation that failed, since the thread's count of those
+// was `before`, is that failure (run() says so).
+[[noreturn]] void undecided(std::size_t before) {
+  detail::throw_if_allocation_failed(before);
+  throw std::runtime_error(kUndecided);
+}
 
 // ---------------------------------------------------------------------------
 // Convex parts of the body: the largest distance from a convex set over a
@@ -317,8 +339,11 @@ public:
     m_distance.LoadS2(faces);
   }
 
-  double at(const gp_Pnt& p) {
-    m_distance.LoadS1(BRepBuilderAPI_MakeVertex(p).Vertex());
+  double at(const gp_Pnt& p) { return of(BRepBuilderAPI_MakeVertex(p).Vertex()); }
+
+  // The least distance between a shape and the faces.
+  double of(const TopoDS_Shape& shape) {
+    m_distance.LoadS1(shape);
     if (!m_distance.Perform() || !m_distance.IsDone() || m_distance.NbSolution() < 1) {
       throw std::runtime_error(kUndecided);
     }
@@ -328,15 +353,6 @@ public:
 private:
   BRepExtrema_DistShapeShape m_distance;
 };
-
-// The least distance between a shape and the body's faces.
-double setDistance(const TopoDS_Shape& shape, const TopoDS_Shape& faces) {
-  BRepExtrema_DistShapeShape distance(shape, faces);
-  if (!distance.IsDone() || distance.NbSolution() < 1) {
-    throw std::runtime_error(kUndecided);
-  }
-  return distance.Value();
-}
 
 // ---------------------------------------------------------------------------
 // Faces of the body on the mirror image's surface.
@@ -428,7 +444,9 @@ TopoDS_Shape cutAway(const TopoDS_Shape& object, const NCollection_List<TopoDS_S
   cut.SetTools(tools);
   cut.SetFuzzyValue(kFuzzy);
   cut.SetNonDestructive(true);
-  cut.Build();
+  CancelRange range;
+  cut.Build(range.range());
+  throw_if_cancelled();
   if (!cut.IsDone() || cut.HasErrors()) {
     throw std::runtime_error(kUndecided);
   }
@@ -500,10 +518,90 @@ std::vector<gp_Pnt> patchPoles(const Handle(Geom_Surface)& surface, const Cell& 
 // face spans its surface's whole parameter rectangle, or when the two
 // faces' boundary curves match the same way.
 
+// A face on a linear extrusion of a B-spline or Bezier curve (mitcad#5459:
+// the curved sides of an extruded sketch, lettering among them) as the
+// B-spline of the part of the extrusion over the face's parameter box, not
+// periodic: exact, a row of the curve's poles at each end of the box's V
+// range. Its parameters are those of the face's own surface, so that the
+// face's boundary curves stay valid on it: the conversion keeps a B-spline
+// curve's and the box's V range, and starts a Bezier curve's piece at 0,
+// so the U knots are scaled back onto the box (a linear change). None for
+// any other surface or a box without extent.
+Handle(Geom_BSplineSurface) extrusionSpline(const TopoDS_Face& face) {
+  Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+  if (surface.IsNull()) {
+    return {};
+  }
+  if (const Handle(Geom_RectangularTrimmedSurface) trimmed = occ::down_cast<Geom_RectangularTrimmedSurface>(surface);
+      !trimmed.IsNull()) {
+    surface = trimmed->BasisSurface();
+  }
+  const Handle(Geom_SurfaceOfLinearExtrusion) extrusion = occ::down_cast<Geom_SurfaceOfLinearExtrusion>(surface);
+  if (extrusion.IsNull()) {
+    return {};
+  }
+  Handle(Geom_Curve) curve = extrusion->BasisCurve();
+  if (const Handle(Geom_TrimmedCurve) trimmedCurve = occ::down_cast<Geom_TrimmedCurve>(curve);
+      !trimmedCurve.IsNull()) {
+    curve = trimmedCurve->BasisCurve();
+  }
+  if (occ::down_cast<Geom_BSplineCurve>(curve).IsNull() && occ::down_cast<Geom_BezierCurve>(curve).IsNull()) {
+    return {};
+  }
+  double u0 = 0.0;
+  double u1 = 0.0;
+  double v0 = 0.0;
+  double v1 = 0.0;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  if (!std::isfinite(u0) || !std::isfinite(u1) || !std::isfinite(v0) || !std::isfinite(v1)) {
+    return {};
+  }
+  if (!extrusion->IsUPeriodic()) {
+    double su0 = 0.0;
+    double su1 = 0.0;
+    double sv0 = 0.0;
+    double sv1 = 0.0;
+    extrusion->Bounds(su0, su1, sv0, sv1);
+    u0 = std::max(u0, su0);
+    u1 = std::min(u1, su1);
+  }
+  if (!(u1 > u0) || !(v1 > v0)) {
+    return {};
+  }
+  const Handle(Geom_BSplineSurface) converted =
+      GeomConvert::SurfaceToBSplineSurface(new Geom_RectangularTrimmedSurface(extrusion, u0, u1, v0, v1));
+  if (converted.IsNull()) {
+    return {};
+  }
+  // A copy of its own: the face's surface is never modified.
+  const Handle(Geom_BSplineSurface) spline = occ::down_cast<Geom_BSplineSurface>(converted->Copy());
+  if (spline.IsNull()) {
+    return {};
+  }
+  if (spline->IsUPeriodic()) {
+    spline->SetUNotPeriodic();
+  }
+  if (spline->IsVPeriodic()) {
+    spline->SetVNotPeriodic();
+  }
+  NCollection_Array1<double> uKnots(spline->UKnots());
+  BSplCLib::Reparametrize(u0, u1, uKnots);
+  spline->SetUKnots(uKnots);
+  NCollection_Array1<double> vKnots(spline->VKnots());
+  BSplCLib::Reparametrize(v0, v1, vKnots);
+  spline->SetVKnots(vKnots);
+  return spline;
+}
+
 // A face's surface as a B-spline that is not periodic, when that is exact
-// (B-spline and Bezier surfaces); none for any other surface.
+// (B-spline and Bezier surfaces, and over the face's parameter box a linear
+// extrusion of a B-spline or Bezier curve, extrusionSpline); none for any
+// other surface.
 Handle(Geom_BSplineSurface) exactSpline(const TopoDS_Face& face) {
   const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face, false).GetType();
+  if (type == GeomAbs_SurfaceOfExtrusion) {
+    return extrusionSpline(face);
+  }
   if (type != GeomAbs_BSplineSurface && type != GeomAbs_BezierSurface) {
     return {};
   }
@@ -891,48 +989,185 @@ bool sampleInBoth(const TopoDS_Face& image, const TopoDS_Face& face, const Param
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// The limit of the yes-or-no test (mitcad#6117): it asks the operations
+// under it to stop as a cancel request does, once the work or the time
+// allowed for a plane is used, or when the caller's own source asks.
+
+class WorkLimit final : public CancelSource {
+public:
+  explicit WorkLimit(const SymmetryLimit& limit)
+      : m_caller(cancel_source()), m_thread(std::this_thread::get_id()), m_left(limit.work),
+        m_end(threadSeconds() + limit.seconds) {
+    share(1);
+  }
+
+  // Allows the next plane an even share of what is left for `planes` planes.
+  void share(std::size_t planes) {
+    const double count = static_cast<double>(std::max<std::size_t>(planes, 1));
+    const double now = threadSeconds();
+    m_floor = m_left - m_left / count;
+    m_until = now + (m_end - now) / count;
+    m_out.store(m_left <= 0.0 || now >= m_end);
+  }
+
+  // Counts work about to be done; throws Cancelled when none is left for it.
+  void charge(double work) {
+    m_left -= work;
+    m_done += work;
+    if (m_left < m_floor) {
+      m_out.store(true);
+    }
+    throw_if_cancelled();
+  }
+
+  double done() const noexcept { return m_done; }
+
+  // Whether the caller asked to stop, not the limit.
+  bool caller_cancelled() const noexcept { return m_caller != nullptr && m_caller->cancel_requested(); }
+
+  bool cancel_requested() const noexcept override {
+    if (caller_cancelled() || m_out.load()) {
+      return true;
+    }
+    // (Processor time of this thread only: another one's is no measure.)
+    if (std::this_thread::get_id() == m_thread && threadSeconds() > m_until) {
+      m_out.store(true);
+      return true;
+    }
+    return false;
+  }
+
+  void progressed() const noexcept override {
+    if (m_caller != nullptr) {
+      m_caller->progressed();
+    }
+  }
+
+private:
+  static double threadSeconds() noexcept {
+    double user = 0.0;
+    double system = 0.0;
+    OSD_Chronometer::GetThreadCPU(user, system);
+    return user + system;
+  }
+
+  const CancelSource* m_caller;
+  std::thread::id m_thread;
+  double m_left;
+  double m_end;
+  double m_done = 0.0;
+  double m_floor = 0.0; // what must stay for the planes after this one
+  double m_until = 0.0;
+  mutable std::atomic<bool> m_out{false};
+};
+
+// The body's vertices by their X, to tell whether one lies near a point
+// without asking a distance to every face.
+class VertexIndex {
+public:
+  explicit VertexIndex(const Shape& body) {
+    for (int v = 0; v < body.vertex_count(); ++v) {
+      m_points.push_back(BRep_Tool::Pnt(body.vertex(v)));
+    }
+    std::sort(m_points.begin(), m_points.end(), [](const gp_Pnt& a, const gp_Pnt& b) { return a.X() < b.X(); });
+  }
+
+  bool hasWithin(const gp_Pnt& p, double distance) const {
+    auto it = std::lower_bound(m_points.begin(), m_points.end(), p.X() - distance,
+                               [](const gp_Pnt& a, double x) { return a.X() < x; });
+    for (; it != m_points.end() && it->X() <= p.X() + distance; ++it) {
+      if (it->Distance(p) <= distance) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const std::vector<gp_Pnt>& points() const { return m_points; }
+
+private:
+  std::vector<gp_Pnt> m_points;
+};
+
+// What the yes-or-no test says of one plane.
+enum class PlaneAnswer { Symmetric, NotSymmetric, Open };
+
 class Checker {
 public:
-  Checker(const Shape& body, const gp_Trsf& mirror, double tolerance)
-      : m_body(body), m_mirror(mirror), m_tolerance(tolerance),
-        m_limit(tolerance + kAllowance * std::max(1.0, tolerance)), m_faces(facesOf(body)),
-        m_pieces(convexPieces(body)), m_distance(m_faces) {
+  // With `limit`, what it asks of the kernel is counted there.
+  Checker(const Shape& body, double tolerance, WorkLimit* limit = nullptr)
+      : m_body(body), m_tolerance(tolerance), m_limit(tolerance + kAllowance * std::max(1.0, tolerance)),
+        m_faces(facesOf(body)), m_distance(m_faces), m_work(limit),
+        m_distanceWork(1.0 + static_cast<double>(body.face_count()) / kFacesPerWork) {
     for (int f = 0; f < body.face_count(); ++f) {
       Bnd_Box box;
       BRepBndLib::Add(body.face(f), box, false);
       m_boxes.push_back(box);
-      GProp_GProps props;
-      BRepGProp::SurfaceProperties(body.face(f), props);
-      m_areas.push_back(props.Mass());
     }
   }
 
+  // The plane what follows is about, by its reflection.
+  void about(const gp_Trsf& mirror) { m_mirror = mirror; }
+
   SymmetryClass classify(int f);
+
+  // Whether the mirror image of a vertex of the body lies past the
+  // tolerance (the plane is none of symmetry then).
+  bool vertexPastTolerance(const VertexIndex& vertices);
+  // Whether every face is Symmetric, given up at the first that is not.
+  PlaneAnswer wholeSymmetric();
 
 private:
   bool pastTolerance(const TopoDS_Face& piece);
+  bool liesOnBody(const TopoDS_Face& image);
+  TopoDS_Face imageOf(int f) const;
+  std::optional<gp_Pnt> middleOf(const TopoDS_Face& face) const;
   bool witnessPastTolerance(const TopoDS_Face& image);
   bool coveredByMatch(const TopoDS_Face& image, const Bnd_Box& imageBox);
   bool coveredBy(const TopoDS_Face& image, const Handle(Geom_BSplineSurface)& imageSpline, bool withinRectangle,
                  const TopoDS_Face& face);
-  double convexBound(const std::vector<gp_Pnt>& poles) const;
+  double convexBound(const std::vector<gp_Pnt>& poles);
+  double distanceAt(const gp_Pnt& p);
+  void charge(double work) {
+    if (m_work != nullptr) {
+      m_work->charge(work);
+    }
+  }
+  double area(int f);
 
   const Shape& m_body;
   gp_Trsf m_mirror;
   double m_tolerance;
   double m_limit; // the tolerance with its rounding allowance
   TopoDS_Compound m_faces;
-  std::vector<ConvexPiece> m_pieces;
+  std::optional<std::vector<ConvexPiece>> m_pieces; // made when first asked for
   BoundaryDistance m_distance;
+  WorkLimit* m_work;
+  double m_distanceWork;
   std::vector<Bnd_Box> m_boxes;
-  std::vector<double> m_areas;
 };
 
+TopoDS_Face Checker::imageOf(int f) const {
+  return TopoDS::Face(BRepBuilderAPI_Transform(m_body.face(f), m_mirror, true).Shape());
+}
+
+double Checker::distanceAt(const gp_Pnt& p) {
+  charge(m_distanceWork);
+  return m_distance.at(p);
+}
+
+double Checker::area(int f) {
+  GProp_GProps props;
+  BRepGProp::SurfaceProperties(m_body.face(f), props);
+  return props.Mass();
+}
+
 SymmetryClass Checker::classify(int f) {
-  const TopoDS_Face image = TopoDS::Face(BRepBuilderAPI_Transform(m_body.face(f), m_mirror, true).Shape());
+  const TopoDS_Face image = imageOf(f);
   // No point of the image within the tolerance of the body: Unique. (A face
   // touching or crossing the plane meets its own image: never Unique.)
-  if (setDistance(image, m_faces) > m_limit) {
+  if (m_distance.of(image) > m_limit) {
     return SymmetryClass::Unique;
   }
   // A vertex of the image or its middle past the tolerance: Asymmetric
@@ -940,6 +1175,12 @@ SymmetryClass Checker::classify(int f) {
   if (witnessPastTolerance(image)) {
     return SymmetryClass::Asymmetric;
   }
+  return liesOnBody(image) ? SymmetryClass::Symmetric : SymmetryClass::Asymmetric;
+}
+
+// Whether every point of a mirror image lies within the tolerance of the
+// body's faces.
+bool Checker::liesOnBody(const TopoDS_Face& image) {
   // The faces of the body on the image's own surface, and for a plane the
   // parallel planes within the tolerance (each group moved onto in turn).
   const BRepAdaptor_Surface imageSurface(image, false);
@@ -949,10 +1190,13 @@ SymmetryClass Checker::classify(int f) {
   // A free-form image on a body face of the same control net (mitcad#3950):
   // the Boolean of coincident faces cannot be relied on for these surfaces,
   // and cells of a coincident image would have to be as small as the
-  // tolerance.
-  if ((imageSurface.GetType() == GeomAbs_BSplineSurface || imageSurface.GetType() == GeomAbs_BezierSurface) &&
+  // tolerance. The same for an image on a linear extrusion of a free-form
+  // curve (mitcad#5459, an extruded sketch's curved sides), by the net of
+  // the extrusion over its face.
+  if ((imageSurface.GetType() == GeomAbs_BSplineSurface || imageSurface.GetType() == GeomAbs_BezierSurface ||
+       imageSurface.GetType() == GeomAbs_SurfaceOfExtrusion) &&
       coveredByMatch(image, imageBox)) {
-    return SymmetryClass::Symmetric;
+    return true;
   }
   NCollection_List<TopoDS_Shape> same;
   std::vector<std::pair<double, NCollection_List<TopoDS_Shape>>> offsets;
@@ -985,8 +1229,9 @@ SymmetryClass Checker::classify(int f) {
       continue;
     }
     if (sameSurface(imageSurface, otherSurface, imageBox, m_boxes[static_cast<std::size_t>(g)])) {
-      if (coversWholeSurface(otherSurface, m_areas[static_cast<std::size_t>(g)])) {
-        return SymmetryClass::Symmetric;
+      if ((otherSurface.GetType() == GeomAbs_Sphere || otherSurface.GetType() == GeomAbs_Torus) &&
+          coversWholeSurface(otherSurface, area(g))) {
+        return true;
       }
       same.Append(other);
     }
@@ -995,6 +1240,7 @@ SymmetryClass Checker::classify(int f) {
   // group's offset (at most the tolerance) of the body.
   TopoDS_Shape left = image;
   if (!same.IsEmpty()) {
+    charge(kBooleanWork);
     left = cutAway(left, same);
   }
   std::sort(offsets.begin(), offsets.end(),
@@ -1006,6 +1252,7 @@ SymmetryClass Checker::classify(int f) {
         break;
       }
       throw_if_cancelled();
+      charge(kBooleanWork);
       const gp_Vec shift = normal * offset;
       left = moved(cutAway(moved(left, shift), faces), -shift);
     }
@@ -1013,33 +1260,105 @@ SymmetryClass Checker::classify(int f) {
   // The rest is certified cell by cell, or a point past the tolerance found.
   for (TopExp_Explorer piece(left, TopAbs_FACE); piece.More(); piece.Next()) {
     if (pastTolerance(TopoDS::Face(piece.Current()))) {
-      return SymmetryClass::Asymmetric;
+      return false;
     }
   }
-  return SymmetryClass::Symmetric;
+  return true;
 }
 
-bool Checker::witnessPastTolerance(const TopoDS_Face& image) {
-  for (TopExp_Explorer v(image, TopAbs_VERTEX); v.More(); v.Next()) {
-    if (m_distance.at(BRep_Tool::Pnt(TopoDS::Vertex(v.Current()))) > m_limit) {
-      return true;
-    }
-  }
+// The point at the middle of a face's parameter box, when it is on the face.
+std::optional<gp_Pnt> Checker::middleOf(const TopoDS_Face& face) const {
   double u0 = 0.0;
   double u1 = 0.0;
   double v0 = 0.0;
   double v1 = 0.0;
-  BRepTools::UVBounds(image, u0, u1, v0, v1);
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
   if (!std::isfinite(u0) || !std::isfinite(u1) || !std::isfinite(v0) || !std::isfinite(v1)) {
-    return false;
+    return std::nullopt;
   }
   const gp_Pnt2d middle(0.5 * (u0 + u1), 0.5 * (v0 + v1));
-  const BRepTopAdaptor_FClass2d inside(image, BRep_Tool::Tolerance(image));
+  const BRepTopAdaptor_FClass2d inside(face, BRep_Tool::Tolerance(face));
   if (inside.Perform(middle) != TopAbs_IN) {
-    return false;
+    return std::nullopt;
   }
-  const Handle(Geom_Surface) surface = BRep_Tool::Surface(image);
-  return !surface.IsNull() && m_distance.at(surface->Value(middle.X(), middle.Y())) > m_limit;
+  const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+  if (surface.IsNull()) {
+    return std::nullopt;
+  }
+  return surface->Value(middle.X(), middle.Y());
+}
+
+bool Checker::vertexPastTolerance(const VertexIndex& vertices) {
+  for (const gp_Pnt& vertex : vertices.points()) {
+    throw_if_cancelled();
+    const gp_Pnt image = vertex.Transformed(m_mirror);
+    if (!vertices.hasWithin(image, m_limit) && distanceAt(image) > m_limit) {
+      return true;
+    }
+  }
+  return false;
+}
+
+PlaneAnswer Checker::wholeSymmetric() {
+  // A face it cannot tell about leaves the answer open, unless another one
+  // is found not symmetric.
+  bool open = false;
+  const auto told = [&open](const auto& notSymmetric) {
+    try {
+      return notSymmetric();
+    } catch (const Cancelled&) {
+      throw;
+    } catch (const Standard_Failure&) {
+      open = true;
+    } catch (const std::runtime_error&) {
+      open = true;
+    }
+    return false;
+  };
+  // The middles of the faces: a distance each. (One that cannot be measured
+  // decides nothing: the whole image is looked at below.)
+  std::vector<int> order;
+  std::vector<int> freeForm;
+  for (int f = 0; f < m_body.face_count(); ++f) {
+    const TopoDS_Face& face = m_body.face(f);
+    if (told([&] {
+          const std::optional<gp_Pnt> middle = middleOf(face);
+          return middle && distanceAt(middle->Transformed(m_mirror)) > m_limit;
+        })) {
+      return PlaneAnswer::NotSymmetric;
+    }
+    switch (BRepAdaptor_Surface(face, false).GetType()) {
+    case GeomAbs_Plane:
+    case GeomAbs_Cylinder:
+    case GeomAbs_Cone:
+    case GeomAbs_Sphere:
+    case GeomAbs_Torus:
+      order.push_back(f);
+      break;
+    default:
+      freeForm.push_back(f);
+      break;
+    }
+  }
+  open = false;
+  order.insert(order.end(), freeForm.begin(), freeForm.end());
+  for (const int f : order) {
+    throw_if_cancelled();
+    if (told([&] { return !liesOnBody(imageOf(f)); })) {
+      return PlaneAnswer::NotSymmetric;
+    }
+  }
+  return open ? PlaneAnswer::Open : PlaneAnswer::Symmetric;
+}
+
+bool Checker::witnessPastTolerance(const TopoDS_Face& image) {
+  for (TopExp_Explorer v(image, TopAbs_VERTEX); v.More(); v.Next()) {
+    if (distanceAt(BRep_Tool::Pnt(TopoDS::Vertex(v.Current()))) > m_limit) {
+      return true;
+    }
+  }
+  const std::optional<gp_Pnt> middle = middleOf(image);
+  return middle && distanceAt(*middle) > m_limit;
 }
 
 // Whether the whole image lies within the tolerance of one body face whose
@@ -1097,6 +1416,7 @@ bool Checker::coveredBy(const TopoDS_Face& image, const Handle(Geom_BSplineSurfa
     std::optional<double> whole;
     for (int orientation = 0; orientation < 8; ++orientation) {
       throw_if_cancelled();
+      charge(1.0);
       ParamMap map;
       map.flipU = (orientation & 1) != 0;
       map.flipV = (orientation & 2) != 0;
@@ -1128,9 +1448,12 @@ bool Checker::coveredBy(const TopoDS_Face& image, const Handle(Geom_BSplineSurfa
   return false;
 }
 
-double Checker::convexBound(const std::vector<gp_Pnt>& poles) const {
+double Checker::convexBound(const std::vector<gp_Pnt>& poles) {
+  if (!m_pieces) {
+    m_pieces = convexPieces(m_body);
+  }
   double best = kInfinity;
-  for (const ConvexPiece& piece : m_pieces) {
+  for (const ConvexPiece& piece : *m_pieces) {
     double farthest = 0.0;
     for (const gp_Pnt& pole : poles) {
       farthest = std::max(farthest, distanceTo(piece, pole));
@@ -1194,14 +1517,14 @@ bool Checker::pastTolerance(const TopoDS_Face& piece) {
       continue; // wholly outside the piece
     }
     const gp_Pnt centre = surface->Value(um, vm);
-    const double centreDistance = m_distance.at(centre);
+    const double centreDistance = distanceAt(centre);
     if (centreIn && centreDistance > m_limit) {
       return true;
     }
     if (crossed) {
       for (const auto& [u, v] : {std::pair(cell.u0, cell.v0), std::pair(cell.u1, cell.v0), std::pair(cell.u0, cell.v1),
                                  std::pair(cell.u1, cell.v1)}) {
-        if (in(u, v) && m_distance.at(surface->Value(u, v)) > m_limit) {
+        if (in(u, v) && distanceAt(surface->Value(u, v)) > m_limit) {
           return true;
         }
       }
@@ -1260,11 +1583,8 @@ std::string millimetres(double value) {
   return text.str();
 }
 
-} // namespace
-
-std::vector<FaceSymmetry> symmetry_check(const Shape& body, const gp_Pnt& origin, const gp_Dir& normal,
-                                         double tolerance) {
-  const CheckedOperation check("symmetry check");
+// Refuses a tolerance the check cannot take.
+void checkTolerance(const Shape& body, double tolerance) {
   if (!(tolerance > 0.0) || !std::isfinite(tolerance)) {
     throw std::invalid_argument("the tolerance must be a length greater than zero");
   }
@@ -1274,20 +1594,112 @@ std::vector<FaceSymmetry> symmetry_check(const Shape& body, const gp_Pnt& origin
                                 "it must be at least " +
                                 millimetres(finest));
   }
-  std::vector<FaceSymmetry> found;
-  try {
-    gp_Trsf mirror;
-    mirror.SetMirror(gp_Ax2(origin, normal));
-    Checker checker(body, mirror, tolerance);
-    found.reserve(static_cast<std::size_t>(body.face_count()));
-    for (int f = 0; f < body.face_count(); ++f) {
-      throw_if_cancelled();
-      found.push_back(FaceSymmetry{f, checker.classify(f)});
+}
+
+gp_Trsf reflection(const gp_Pnt& origin, const gp_Dir& normal) {
+  gp_Trsf mirror;
+  mirror.SetMirror(gp_Ax2(origin, normal));
+  return mirror;
+}
+
+} // namespace
+
+std::vector<FaceSymmetry> symmetry_check(const Shape& body, const gp_Pnt& origin, const gp_Dir& normal,
+                                         double tolerance) {
+  // (W-1030) In run(): the steps take a Standard_Failure for "no match", so a
+  // failed allocation would pass for a class of the face.
+  return detail::run("symmetry check", [&] {
+    const std::size_t failed = failed_allocations_in_thread();
+    checkTolerance(body, tolerance);
+    std::vector<FaceSymmetry> found;
+    try {
+      Checker checker(body, tolerance);
+      checker.about(reflection(origin, normal));
+      found.reserve(static_cast<std::size_t>(body.face_count()));
+      for (int f = 0; f < body.face_count(); ++f) {
+        throw_if_cancelled();
+        found.push_back(FaceSymmetry{f, checker.classify(f)});
+      }
+    } catch (const Standard_Failure&) {
+      undecided(failed);
     }
-  } catch (const Standard_Failure&) {
-    throw std::runtime_error(kUndecided);
-  }
-  return found;
+    return found;
+  });
+}
+
+SymmetricPlane symmetric_plane(const Shape& body, const gp_Pnt& origin, const std::vector<gp_Dir>& normals,
+                               double tolerance, const SymmetryLimit& limit) {
+  // (W-1030) In run(), round the limit's scope: the steps take a
+  // Standard_Failure for "no match" or leave the plane open, so a failed
+  // allocation would pass for an answer. run() tells the caller's own source of
+  // it, which the limit does not pass on.
+  return detail::run("symmetry test", [&] {
+    const std::size_t failed = failed_allocations_in_thread();
+    checkTolerance(body, tolerance);
+    SymmetricPlane found;
+    WorkLimit work(limit);
+    const CancelScope scope(work);
+    // Runs a step about one plane; false when the limit stopped it.
+    const auto within = [&work](const auto& step) {
+      try {
+        step();
+        return true;
+      } catch (const Cancelled&) {
+        if (work.caller_cancelled()) {
+          throw;
+        }
+        return false;
+      }
+    };
+    try {
+      // (A crash comes back to here and not to run(), which would leave the
+      // thread with the source of a scope that is gone.)
+      OCC_CATCH_SIGNALS
+      const VertexIndex vertices(body);
+      Checker checker(body, tolerance, &work);
+      // The vertices about every plane, which gives up most planes at once.
+      std::vector<std::size_t> left;
+      for (std::size_t i = 0; i < normals.size(); ++i) {
+        bool past = false;
+        checker.about(reflection(origin, normals[i]));
+        within([&] {
+          try {
+            past = checker.vertexPastTolerance(vertices);
+          } catch (const Cancelled&) {
+            throw;
+          } catch (const std::runtime_error&) {
+            // A distance that cannot be measured decides nothing here.
+          }
+        });
+        if (past) {
+          found.tested = true;
+        } else {
+          left.push_back(i);
+        }
+      }
+      for (std::size_t k = 0; k < left.size(); ++k) {
+        work.share(left.size() - k);
+        checker.about(reflection(origin, normals[left[k]]));
+        PlaneAnswer answer = PlaneAnswer::Open;
+        if (!within([&] { answer = checker.wholeSymmetric(); })) {
+          found.ran_out = true;
+          continue;
+        }
+        if (answer == PlaneAnswer::Open) {
+          continue;
+        }
+        found.tested = true;
+        if (answer == PlaneAnswer::Symmetric) {
+          found.plane = static_cast<int>(left[k]);
+          break;
+        }
+      }
+    } catch (const Standard_Failure&) {
+      undecided(failed);
+    }
+    found.work = work.done();
+    return found;
+  });
 }
 
 gp_Pnt faces_centroid(const Shape& body, const std::vector<int>& faces) {

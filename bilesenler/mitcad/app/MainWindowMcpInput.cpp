@@ -43,6 +43,7 @@
 #include "framework/CommandRegistry.hpp"
 #include "framework/CommandSession.hpp"
 #include "framework/GlassCard.hpp"
+#include "framework/Unfinished.hpp"
 #include "mcp/AgentFolders.hpp"
 #include "mcp/DialogWatch.hpp"
 #include "mcp/EndpointLimits.hpp"
@@ -50,17 +51,20 @@
 #include "mcp/ModalGuard.hpp"
 #include "mcp/UiCommandList.hpp"
 #include "mcp/UiKeys.hpp"
+#include "agent/AgentContent.hpp"
+#include "agent/PrivateMark.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
 
 [[noreturn]] void refuse(const QString& reason) {
-  qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(mcp::echoed(reason, mcp::kRefusalLogChars));
+  qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(logname::text(mcp::echoed(reason, mcp::kRefusalLogChars)));
   throw std::runtime_error(reason.toStdString());
 }
 
 [[noreturn]] void refuseWith(const QString& reason, const QJsonObject& fields) {
-  qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(mcp::echoed(reason, mcp::kRefusalLogChars));
+  qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(logname::text(mcp::echoed(reason, mcp::kRefusalLogChars)));
   throw mcp::Refusal(reason, fields);
 }
 
@@ -80,10 +84,19 @@ bool waitFor(const std::function<bool()>& done, int milliseconds) {
 }
 
 // What a click or the keys reach, for the agent: its class, its object
-// name, a button's or a field's text and its tooltip.
+// name, a button's or a field's text and its tooltip. Of one kept from
+// agents only that it is there, as ui_dialog's read (mitcad#6274).
 QJsonObject widgetJson(const QWidget* widget) {
   QJsonObject entry{{QStringLiteral("class"), QString::fromLatin1(widget->metaObject()->className())},
                     {QStringLiteral("name"), widget->objectName()}};
+  if (agent::privateFromAgents(widget)) {
+    if (qobject_cast<const QLineEdit*>(widget) != nullptr) {
+      entry.insert(QStringLiteral("field"), true);
+    }
+    entry.insert(QStringLiteral("withheld"), true);
+    entry.insert(QStringLiteral("note"), QStringLiteral("Not shown to AI assistants"));
+    return entry;
+  }
   if (const auto* button = qobject_cast<const QAbstractButton*>(widget)) {
     entry.insert(QStringLiteral("text"), mcp::buttonText(button));
   } else if (const auto* line = qobject_cast<const QLineEdit*>(widget)) {
@@ -98,10 +111,7 @@ QJsonObject widgetJson(const QWidget* widget) {
   return entry;
 }
 
-QString titleOf(const QWidget* window) {
-  return window->windowTitle().isEmpty() ? QString::fromLatin1(window->metaObject()->className())
-                                         : window->windowTitle();
-}
+QString titleOf(const QWidget* window) { return mcp::dialogName(window); }
 
 // Activates a window as a click on it does: a window the system did not
 // activate (a session without a user at the console) has no focused widget
@@ -149,6 +159,25 @@ void MainWindow::mcpRequireInput(bool whileDialog) const {
   }
   if (m_nativeUi) {
     refuse(QStringLiteral("ui_click, ui_type and ui_dialog work only in the Qt window, not in the AppKit one."));
+  }
+  // AI assistant content (mitcad#5776): while the review or an editor of
+  // instructions is open, no click, key or dialog of an agent's reaches
+  // the application, and nothing of it is read.
+  for (const QWidget* window : QApplication::topLevelWidgets()) {
+    // A comment's tooltip is only kept out of the pictures (mitcad#6266); a
+    // menu over a comment's field is its child, no window the user works in
+    // (mitcad#6274).
+    if (!window->isVisible() || window->windowType() == Qt::ToolTip || window->windowType() == Qt::Popup ||
+        !agent::privateFromAgents(window)) {
+      continue;
+    }
+    if (window->property(agent::kPrivateFromAgents).toBool()) {
+      refuse(QStringLiteral("The user is reviewing what AI assistants may read; clicks, keys and dialogs of agents "
+                            "wait until the user closes that window."));
+    }
+    // A dialog over a comment's image: its words or its file.
+    refuse(QStringLiteral("The user is working on a comment's image in a window not shown to AI assistants; clicks, "
+                          "keys and dialogs of agents wait until the user closes that window."));
   }
   if (whileDialog) {
     return;
@@ -241,6 +270,11 @@ QJsonObject MainWindow::mcpClick(const QJsonObject& arguments) {
   if (target == nullptr) {
     target = top;
   }
+  // A control that is the user's alone (mitcad#7113: OK and Share with AI):
+  // nothing of the click is posted, nothing takes the keyboard.
+  if (const QString reason = agent::userOnlyRefusal(target); !reason.isEmpty()) {
+    refuse(reason);
+  }
   activate(top->window());
   giveClickFocus(target);
 
@@ -279,6 +313,13 @@ QJsonObject MainWindow::mcpType(const QJsonObject& arguments) {
   if (strokes.empty()) {
     refuse(QStringLiteral("Give text or keys to type."));
   }
+  // The keys of a control that is the user's alone (mitcad#7113), wherever
+  // the keyboard is: none of the text or keys is posted.
+  for (const mcp::KeyStroke& stroke : strokes) {
+    if (const QString reason = agent::userOnlyKeyRefusal(this, stroke.key, stroke.modifiers); !reason.isEmpty()) {
+      refuse(reason);
+    }
+  }
   // What has the keyboard: an open list, else the focused widget of this
   // window or of one of its panels' windows.
   QWidget* host = window();
@@ -295,6 +336,10 @@ QJsonObject MainWindow::mcpType(const QJsonObject& arguments) {
   }
   if (receiver == nullptr) {
     refuse(QStringLiteral("Nothing in the window has the keyboard: click a field first with ui_click."));
+  }
+  // Nor do an agent's keys reach a control that is the user's alone.
+  if (const QString reason = agent::userOnlyRefusal(receiver); !reason.isEmpty()) {
+    refuse(reason);
   }
   QJsonArray keys;
   for (const mcp::KeyStroke& stroke : strokes) {
@@ -357,11 +402,14 @@ QJsonObject MainWindow::mcpDialog(const QJsonObject& arguments) {
       refuse(QStringLiteral("No command %1 in the command registry. %2")
                  .arg(mcp::echoed(open), mcp::nearestCommandsText(*m_registry, open)));
     }
+    if (unfinished::commandHidden(open)) { // mitcad#7998
+      refuse(QStringLiteral("%1 is not available in this version of MitCad.").arg(open));
+    }
     if (const QString why = mcp::dialogViewRefusal(open); !why.isEmpty()) {
       refuse(QStringLiteral("ui_dialog does not open %1: %2.").arg(def->name, why));
     }
-    if (windowReadOnly() && !readOnlyCommand(*def)) {
-      refuse(readOnlyReason());
+    if (keepsNoChange() && !changesNothing(*def)) {
+      refuse(keepsNoChangeReason());
     }
     if (!isAvailable(*def)) {
       refuse(QStringLiteral("%1 is not available now.").arg(def->name));
@@ -487,7 +535,7 @@ QJsonObject MainWindow::mcpDialog(const QJsonObject& arguments) {
     }
   }
   const bool closed = !guardedWindow || !guardedWindow->isVisible();
-  qInfo().noquote() << QStringLiteral("MCP: an agent pressed %1 in the window %2").arg(pressed, title);
+  qInfo().noquote() << QStringLiteral("MCP: an agent pressed %1 in the window %2").arg(pressed, logname::design(title));
   return {{QStringLiteral("closed"), closed},
           {QStringLiteral("kind"), QStringLiteral("dialog")},
           {QStringLiteral("button"), pressed},

@@ -119,6 +119,18 @@ void caseTests() {
   CHECK(!open.isEmpty() && open[0].contains(QStringLiteral("*.STP")));
   CHECK(!open.isEmpty() && open[0].contains(QStringLiteral("*.solvecraft")));
   CHECK(!open.isEmpty() && open[0].contains(QStringLiteral("*.FCStd")));
+  // XT files (mitcad#5979), text and binary, in either case.
+  CHECK(fileKind(QStringLiteral("bracket.x_t")) == FileKind::Xt);
+  CHECK(fileKind(QStringLiteral("BRACKET.X_T")) == FileKind::Xt);
+  CHECK(fileKind(QStringLiteral("bracket.x_b")) == FileKind::Xt);
+  CHECK(fileKind(QStringLiteral("BRACKET.X_B")) == FileKind::Xt);
+  // .par, .psm and .asm files (mitcad#6766) likewise; Import offers them
+  // into the open design as a component.
+  for (const char* name : {"bracket.par", "TRAY.PSM", "rig.asm", "RIG.ASM"}) {
+    CHECK_FOR(fileKind(QLatin1String(name)) == FileKind::Par, QLatin1String(name));
+  }
+  CHECK(mitcad::importsAsComponent(FileKind::Par));
+  CHECK(!mitcad::importsAsComponent(FileKind::Xt));
 }
 
 } // namespace

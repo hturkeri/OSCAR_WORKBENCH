@@ -13,9 +13,11 @@
 
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <Geom_Curve.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
@@ -28,6 +30,8 @@
 #include "mitcad/geometry/shape.hpp"
 
 namespace mitcad::geometry::detail {
+
+class DistanceTo; // (measured_distance.hpp)
 
 // The edge of a curve in model space.
 TopoDS_Edge model_edge(const ModelCurve& curve);
@@ -59,15 +63,29 @@ public:
 
   // The arc length of the wire's point nearest to `near`.
   double nearest(const gp_Pnt& near) const;
+  // (mitcad#8169) The same in its steps, for many points: a point at an arc
+  // length is measured along the whole of its edge, tenths of a millisecond on a
+  // helix of many turns, and `nearest` takes hundreds of them. Points evenly
+  // along the wire, once for all; between which arc lengths the nearest lies, by
+  // these; and where it lies between them.
+  std::vector<gp_Pnt> samples() const;
+  std::pair<double, double> around_nearest(const gp_Pnt& near, const std::vector<gp_Pnt>& samples) const;
+  double nearest_between(const gp_Pnt& near, const std::pair<double, double>& ends) const;
 
   // The arc lengths where the wire crosses the plane, in order along it
   // (mitcad#469). An end of an open wire within `tolerance` of the plane
   // counts as a crossing there (a rail drawn to end where a path ends),
-  // unless a crossing is found within `tolerance` of it.
-  std::vector<double> crossings(const gp_Pln& plane, double tolerance) const;
+  // unless a crossing is found within `tolerance` of it. A closed wire that
+  // crosses where it closes crosses at 0 (mitcad#6896); without `closing`
+  // that crossing is left out, as it was missed before MitCad 0.97
+  // (mitcad#7741; a wire whose start lies on the plane crosses there still).
+  std::vector<double> crossings(const gp_Pln& plane, double tolerance, bool closing = true) const;
 
+  // A part of the wire. One that starts on a closed wire may end past its
+  // length (mitcad#7001): it runs on through the wire's start.
   // The part between arc lengths `from` < `to`; on a closed wire `from`
-  // may be negative and the part runs on through the wire's start.
+  // may be negative and the part runs on through the wire's start, or with
+  // `to` negative too ends before it.
   TopoDS_Wire part(double from, double to) const;
 
   // The wire's edges in order (mitcad#1697), `i` from 0 to edge_count():
@@ -94,6 +112,8 @@ public:
     bool forward = true;
   };
   EdgeCurve edge_curve(int i) const;
+  // (mitcad#7739) That curve's parameter `local` along the edge from its start.
+  double edge_parameter(int i, double local) const;
 
 private:
   struct Piece {
@@ -134,6 +154,11 @@ struct NamedWire {
 std::vector<NamedWire> face_loops(const TopoDS_Face& face,
                                   const std::vector<std::pair<TopoDS_Edge, std::string>>& names);
 
+// (mitcad#6957) What pipe_shell throws where OCCT's pipe shell is not made,
+// which says no reason: sweep() and pipe() add where the profile and the
+// path lie.
+inline constexpr const char* kNotSwept = "the profile could not be swept along the path";
+
 // How a pipe shell turns its section along the spine. `Support`: with the
 // normal of the faces of `support` the spine's edges lie on (each edge
 // carries its curve on one of them; see `on_faces`).
@@ -146,7 +171,17 @@ std::vector<NamedWire> face_loops(const TopoDS_Face& face,
 // (mitcad#3489): the frames carried along the spine without twisting
 // (`carried_mode`), turned by the plane rule towards `auxiliary`, the curve
 // beside the spine through them. `max_segments` (none: 0) bounds how many
-// pieces approximate the swept surfaces at least (OCCT's default: 30).
+// pieces approximate the swept surfaces at most (OCCT's default: 100).
+// `check_fit` (mitcad#6788) checks the surface fit in the other modes too,
+// with as many pieces allowed as in `ClosedCircularFrenet`. `fit_within`
+// (mitcad#7887; mm, none: 0) refuses a sweep whose surfaces lie farther than
+// that from the section's motion: where the pieces run out, OCCT keeps the
+// last of them however far off it is, and says the pipe is done. `place`
+// (mitcad#7887): the vertex of the spine the section lies at, wherever its
+// plane is; none: where the spine crosses the section's plane nearest to it,
+// as OCCT finds it. `discrete` (mitcad#8094), of `CorrectedFrenet`: the frame
+// carried from point to point along the spine instead (OCCT's discrete
+// trihedron), which needs no normal of the spine (`normal_turns_over`).
 struct PipeMode {
   enum class Kind { CorrectedFrenet, Binormal, Fixed, Support, Auxiliary, Frenet, ClosedCircularFrenet, Carried };
   Kind kind = Kind::CorrectedFrenet;
@@ -156,12 +191,78 @@ struct PipeMode {
   TopoDS_Wire auxiliary;
   bool curvilinear = false;
   int max_segments = 0;
+  bool check_fit = false;
+  double fit_within = 0.0;
+  TopoDS_Vertex place;
+  bool discrete = false;
 };
 
+// (mitcad#7887) What a helix with more turns than its sides can follow is
+// refused with, a surface helix too. A test of sweep.rs reads it
+// (GEOMETRY_REFUSALS), and the next.
+inline constexpr const char* kHelixTooLong = "the helix is too long for this profile: use fewer revolutions";
+// (mitcad#7890) What pipe_shell throws where the swept surfaces lie farther
+// from the section's motion than `PipeMode::fit_within`.
+inline constexpr const char* kTooManyTurns =
+    "the path has too many turns for this profile: shorten the path or give it fewer turns";
+
+// How far a helix's sides may lie from the profile's motion, mm, where it has
+// more turns than OCCT's pieces are enough for (mitcad#7887), and how far the
+// sides of a sweep along a path of as many turns may (mitcad#7890: ten times
+// the tolerance they are approximated within).
+inline constexpr double kHelixFit = 1.0e-4;
+inline constexpr double kTurnsFit = 1.0e-3;
+
+// A helix this steep (its radius to its rise a radian) is swept along a wider
+// one: the section's frame turns with the part of the path's direction that
+// lies across the axis, and a path fitted within 1e-7 mm says that direction
+// poorly where it is a small part. Only for a profile square to the axis: OCCT
+// places the profile where the path crosses its plane nearest to it, and such
+// a plane is crossed once, at the start. The wider path would start off a
+// tilted plane, or cross one along the axis again nearer to the profile, and
+// the whole body would lie turned and shifted along the axis.
+inline constexpr double kSteepHelix = 0.1;
+
+// Room in `mode` for a path whose longest edge makes `turns` turns
+// (mitcad#7887): OCCT's pipe shell approximates the sides along an edge in at
+// most 100 pieces, and where they run out the last one takes all the turns
+// that are left. Where the turns may need more, as many as they need are
+// allowed, and sides farther than `fit_within` mm from the motion are
+// refused. Whether there are that many turns; else the mode stays as it is.
+bool allow_turns(PipeMode& mode, double turns, double fit_within);
+
+// (mitcad#7890) The turns the spine's Frenet frame makes along its edges, the
+// most along one of them: those of a helix, whatever its pitch.
+double frame_turns(const Spine& spine);
+
 // A copy of the wire whose edges each carry their curve on the first of
-// the faces they lie on, within `tolerance` (a pipe shell's `Support`
-// mode). Throws when an edge lies on none of them.
-TopoDS_Wire on_faces(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>& faces, double tolerance);
+// the faces they lie on, within `tolerance`, and in `support` the faces to
+// give a pipe shell's `Support` mode with it: those faces, or where there are
+// several, in place of a plane a face with its normal along the edge
+// (mitcad#7059). Throws when an edge lies on none of them.
+TopoDS_Wire on_faces(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>& faces, double tolerance,
+                     TopoDS_Compound& support);
+
+// How far (radians) a path along a fixed binormal may turn where its
+// curves meet (mitcad#397).
+inline constexpr double kBinormalKink = 1.0e-6;
+
+// Whether a section can keep its angles to a fixed `binormal` along the
+// wire (mitcad#397): throws, saying so in words, where the wire runs along
+// the binormal (the frames below have no normal there) or turns at a corner
+// (the frames on either side do not meet in a mitre).
+void require_binormal_frames(const TopoDS_Wire& wire, const gp_Dir& binormal);
+
+// The support of a fixed binormal (mitcad#397; shared by solid sweeps and
+// surface sweeps of curves, mitcad#6994): the surfaces the path's curves
+// sweep moved along the binormal, each curve's own (a surface of linear
+// extrusion, moved the other way along a curve reversed in the wire, so
+// that every normal is the path's tangent x the binormal), and as `spine` a
+// copy of the path whose curves carry their curves on them (v = 0), for a
+// pipe shell's `Support` mode: its frames are then the tangent, the level
+// normal tangent x binormal and the binormal made square to the tangent.
+// Throws at a corner.
+TopoDS_Compound binormal_support(const TopoDS_Wire& wire, const gp_Dir& binormal, TopoDS_Wire& spine);
 
 // Whether every edge of the wire lies on one of the faces within
 // `tolerance` (as `on_faces` takes them).
@@ -178,6 +279,10 @@ TopoDS_Wire normal_spine(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>
 // The unit normal of the faces (a compound; with their orientation) at
 // their point nearest to `point`, or nothing where none is found.
 std::optional<gp_Dir> guide_normal(const TopoDS_Shape& faces, const gp_Pnt& point);
+
+// The same for one point after another: `to_faces` measures to `faces`,
+// loaded once (mitcad#7190).
+std::optional<gp_Dir> guide_normal(const TopoDS_Shape& faces, DistanceTo& to_faces, const gp_Pnt& point);
 
 // Keeps a section at its angle to the spine: a fixed binormal along the
 // normal of a planar spine, else the corrected Frenet frame.
@@ -196,6 +301,20 @@ PipeMode perpendicular_mode(const Spine& spine, const Path& path);
 // vanishes) is turned from the frame just beside it, so the corrected
 // Frenet frame jumps and the swept surfaces cannot be approximated.
 bool frenet_undefined(const Spine& spine);
+
+// (mitcad#8094) Whether an open, smooth spine in no plane has a curve (not a
+// line or a circle) that bends the other way at a place where it hardly bends
+// at all, or whose bend jumps (at a fit point with a tangent of its own), so
+// fast that its normal turns by a quarter turn or more within a tenth of the
+// curve. OCCT makes the corrected Frenet frame by a law of the angle
+// through stations that far apart, which knows nothing of a turn between two:
+// the frame ripples there or stays turned, and the swept surface is cut into
+// spans of some 0.001 mm, or is wrong although it checks valid. A section that
+// is a circle about the spine sweeps the same solid in any frame and is swept
+// with `PipeMode::discrete` there. One that is not round keeps its frame: the
+// law's steps turn it by some 0.01 rad along such a path against frames
+// carried without twisting, and saved designs hold it so.
+bool normal_turns_over(const Spine& spine);
 
 // (mitcad#3489) The mode that keeps a section at its angle to an open,
 // smooth spine in no plane whose Frenet frame is not defined somewhere
@@ -223,9 +342,13 @@ PipeMode frame_mode(bool frenet, const Path& auxiliary, bool curvilinear,
 // bounds the approximation of the swept surfaces. The spine's corners are
 // joined as `corners` asks (mitcad#1448: a pipe's Corners); where that
 // cannot be built, the other kind, then the loop turned through them.
+// (mitcad#7243) Turned through a corner the loop keeps its frame and leans
+// from square by the corner's angle along the next edge: a valid solid, but
+// a thinner one. `leaning` false: that last try is not made, and what comes
+// back is the first try's solid, sound or not, or its error.
 ShapePtr pipe_shell(const NamedWire& loop, const TopoDS_Wire& spine, const PipeMode& mode,
                     const NameList& first, const NameList& last, double tolerance = 1.0e-4,
-                    PipeCorners corners = PipeCorners::Mitered);
+                    PipeCorners corners = PipeCorners::Mitered, bool leaning = true);
 
 // The solid through the sections (wires, or vertices first and last), side
 // faces named after the edges of `named` (one of the sections), caps

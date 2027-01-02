@@ -12,12 +12,25 @@ mod spaces;
 mod tutorials;
 // The Community library (mitcad#2776).
 mod libraries;
+// Open from the Community without an account or a fork (mitcad#2983).
+mod community_open;
+// Projects with instructions for AI assistants (mitcad#6100).
+mod instructions;
+// Settings profiles (mitcad#1959).
+mod sync;
+// Trial versions' channel (mitcad#5973).
+mod trials;
+// What a project's files may be (mitcad#6461).
+mod project_files;
 
 pub use activity::seeded_activity;
 pub use community::{seeded_community, seeded_links};
 pub use feedback::seeded_feedback;
-pub use libraries::seeded_libraries;
+pub use instructions::seeded_instructions;
+pub use libraries::{seeded_libraries, seeded_library_versions, seeded_subscriber_libraries};
 pub use spaces::{seeded_groups, seeded_groups_pro};
+pub use sync::{seeded_sync, seeded_sync_second};
+pub use trials::seeded_trials;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -135,12 +148,26 @@ pub struct World {
     /// Offline, or the storage full, until then (a scenario's actions).
     pub offline_until: Option<std::time::Instant>,
     pub full_until: Option<std::time::Instant>,
+    /// Edit locks' releases get no answer, and free nothing, until this is
+    /// off again (`/fake/hold-releases`, mitcad#6469).
+    pub hold_releases: bool,
+    /// A design's new version is stored, but its upload gets no answer
+    /// until this is off again (`/fake/hold-uploads`, mitcad#6484).
+    pub hold_uploads: bool,
+    /// Any other request is carried out, but its answer kept back, while
+    /// its `METHOD path` holds this text (`/fake/hold-answers`,
+    /// mitcad#6498).
+    pub hold_answers: Option<String>,
     /// Access tokens live this long.
     pub access_seconds: u64,
     codes: BTreeMap<String, Code>,
     access: BTreeMap<String, (String, u64)>,
     /// Refresh token → (account, used).
     refresh: BTreeMap<String, (String, bool)>,
+    /// Access and refresh tokens → the sign-in they come from (the
+    /// service's token family), which a computer of settings sync is tied
+    /// to.
+    families: BTreeMap<String, String>,
     tickets: BTreeMap<String, String>,
     listeners: Vec<Listener>,
     next: u64,
@@ -171,6 +198,8 @@ pub struct World {
     pub plans: BTreeMap<String, String>,
     /// The accounts' activity feeds (mitcad#2347).
     pub activity: activity::ActivityWorld,
+    /// The trial channel (mitcad#5973).
+    pub trials: trials::TrialWorld,
     /// What was deleted, each delete with everything that went with it,
     /// until `restoreResource` takes it back (mitcad-cloud#48, mitcad#2386).
     pub trash: Vec<spaces::Trashed>,
@@ -187,6 +216,9 @@ pub struct World {
     /// The Community library: the curated tree, the libraries and their
     /// versions in review (mitcad#2776, the service's mitcad-cloud#89).
     pub libraries: libraries::LibraryWorld,
+    /// Settings profiles and computers (mitcad#1959, the service's
+    /// mitcad-cloud#10).
+    pub sync: sync::SyncWorld,
 }
 
 /// What sets a rule off: an account's own `nth` version of a file (the
@@ -238,10 +270,14 @@ impl World {
             offline: false,
             offline_until: None,
             full_until: None,
+            hold_releases: false,
+            hold_uploads: false,
+            hold_answers: None,
             access_seconds: 3600,
             codes: BTreeMap::new(),
             access: BTreeMap::new(),
             refresh: BTreeMap::new(),
+            families: BTreeMap::new(),
             tickets: BTreeMap::new(),
             listeners: Vec::new(),
             next: 0,
@@ -256,11 +292,13 @@ impl World {
             descriptions: BTreeMap::new(),
             plans: BTreeMap::new(),
             activity: activity::ActivityWorld::default(),
+            trials: trials::TrialWorld::default(),
             trash: Vec::new(),
             paid_tiers: false,
             tutorials: tutorials::TutorialWorld::default(),
             handoffs: handoffs::HandoffWorld::default(),
             libraries: libraries::LibraryWorld::default(),
+            sync: sync::SyncWorld::default(),
         }
     }
 
@@ -588,6 +626,17 @@ impl World {
         });
     }
 
+    /// Whether an event stream follows `id`: a test waits for it before the
+    /// change its stream is to tell of.
+    pub fn follows(&self, id: &str) -> bool {
+        self.listeners.iter().any(|(_, followed, _)| {
+            followed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(id)
+        })
+    }
+
     /// An event to every stream of `account`, whatever they follow
     /// (`notification.created`, mitcad#2347).
     fn notify_account(&mut self, account: &str, event: Value) {
@@ -651,6 +700,10 @@ impl World {
         if request.path == "/auth/app-link" {
             return self.app_link_page();
         }
+        // A trial build's file (mitcad#5973).
+        if let Some(token) = request.path.strip_prefix("/downloads/") {
+            return self.trial_download(token);
+        }
         let Some(path) = request.path.strip_prefix("/api/v1/") else {
             return Response::error(404, "not_found", "Not found.", None);
         };
@@ -686,6 +739,9 @@ impl World {
         // The Community library's tree, catalogue and pages are public
         // (mitcad#2776).
         if let Some(response) = self.libraries_public(request, &parts) {
+            return response;
+        }
+        if let Some(response) = self.public_feedback_policy(request, &parts) {
             return response;
         }
         let Some(me) = self.caller(request) else {
@@ -741,9 +797,12 @@ impl World {
         ))
     }
 
-    fn issue(&mut self, account: &str) -> Response {
+    fn issue(&mut self, account: &str, family: Option<String>) -> Response {
         let access = self.token("at");
         let refresh = self.token("rt");
+        let family = family.unwrap_or_else(|| self.token("family"));
+        self.families.insert(access.clone(), family.clone());
+        self.families.insert(refresh.clone(), family);
         self.access.insert(
             access.clone(),
             (account.to_owned(), now() + self.access_seconds),
@@ -771,7 +830,7 @@ impl World {
                 {
                     return invalid();
                 }
-                self.issue(&code.account)
+                self.issue(&code.account, None)
             }
             Some("refresh_token") => {
                 let token = form.get("refresh_token").cloned().unwrap_or_default();
@@ -779,7 +838,8 @@ impl World {
                     Some((account, used)) if !*used => {
                         *used = true;
                         let account = account.clone();
-                        self.issue(&account)
+                        let family = self.families.get(&token).cloned();
+                        self.issue(&account, family)
                     }
                     Some((account, _)) => {
                         // Reuse revokes the chain (here: every token of
@@ -898,6 +958,11 @@ impl World {
                 if !allowed || name.is_empty() {
                     return Response::error(400, "bad_request", "That cannot be made there.", None);
                 }
+                if kind == "file"
+                    && let Some(refused) = self.project_file_refused(&parent, &name)
+                {
+                    return refused;
+                }
                 if self
                     .resources
                     .values()
@@ -924,7 +989,7 @@ impl World {
                     return Response::error(
                         400,
                         "unknown_licence",
-                        "MitCad Cloud does not take that licence.",
+                        "MitCad Cloud does not take that license.",
                         None,
                     );
                 }
@@ -1250,18 +1315,7 @@ impl World {
                 if !self.role(me, file).is_some_and(Role::can_edit) {
                     return forbidden();
                 }
-                let id = self.id();
-                let list = self.requests.entry((*file).to_owned()).or_default();
-                list.retain(|r| r.requester != me);
-                list.push(RequestRow {
-                    id,
-                    requester: me.to_owned(),
-                    message: body["message"].as_str().unwrap_or("").to_owned(),
-                    state: "sent".to_owned(),
-                    created: now(),
-                });
-                self.lock_event("lock.requested", file, me);
-                self.react(me, file, Trigger::LockRequest);
+                self.request_lock(file, me, body["message"].as_str().unwrap_or(""));
                 Response::json(200, &self.lock_json(file))
             }
             ("PATCH", ["files", file, "lock", "requests", request_id]) => {
@@ -1315,12 +1369,22 @@ impl World {
             | ("POST", ["resources", _, "restore"]) => self.spaces_api(me, request, parts),
             // The account's activity (mitcad#2347).
             (_, ["activity", ..]) => self.activity_api(me, request, parts),
+            // Settings profiles (mitcad#1959).
+            (_, ["sync", ..]) => self.sync_api(me, request, parts),
+            // A trial version's channel (mitcad#5973).
+            (_, ["app", "channels", ..]) => self.trials_api(me, request, parts),
             // A library sent to the Community library, and the account's
             // libraries (mitcad#2776).
             ("POST", ["projects", project, "library-versions"]) => {
                 self.publish_library_version(me, project, &body)
             }
             ("GET", ["account", "libraries"]) => self.my_libraries(me),
+            // A vote on a component (mitcad#1962).
+            ("PUT", ["libraries", key, "components", component, "vote"]) => {
+                self.vote_component(me, key, component, &body)
+            }
+            // Its subscription to MitCad's libraries (mitcad#6093).
+            ("GET", ["account", "subscription"]) => self.account_subscription(me),
             _ => not_found(),
         }
     }
@@ -1413,10 +1477,49 @@ impl World {
         let _ = self.acquire(account, file, "another computer");
     }
 
+    /// Asks the holder of a lock for it as `account` (Ask to Edit).
+    pub fn request_lock(&mut self, file: &str, account: &str, message: &str) {
+        let id = self.id();
+        let list = self.requests.entry(file.to_owned()).or_default();
+        list.retain(|r| r.requester != account);
+        list.push(RequestRow {
+            id,
+            requester: account.to_owned(),
+            message: message.to_owned(),
+            state: "sent".to_owned(),
+            created: now(),
+        });
+        self.lock_event("lock.requested", file, account);
+        self.react(account, file, Trigger::LockRequest);
+    }
+
     pub fn release(&mut self, file: &str) {
         if let Some(lock) = self.locks.remove(file) {
             self.lock_event("lock.released", file, &lock.holder);
         }
+    }
+
+    /// Whether the answer to this request is kept back
+    /// ([`World::hold_uploads`], [`World::hold_answers`]).
+    pub fn holds_answer(&self, method: &str, path: &str) -> bool {
+        self.holds_upload(method, path)
+            || (!path.starts_with("/fake/")
+                && self
+                    .hold_answers
+                    .as_deref()
+                    .is_some_and(|held| format!("{method} {path}").contains(held)))
+    }
+
+    /// A new version of a design, not of the project's own files (its
+    /// picture goes before each design).
+    fn holds_upload(&self, method: &str, path: &str) -> bool {
+        self.hold_uploads
+            && method == "POST"
+            && path
+                .strip_suffix("/versions")
+                .and_then(|file| file.rsplit('/').next())
+                .and_then(|id| self.resources.get(id))
+                .is_some_and(|file| file.name.ends_with(".mitcad"))
     }
 
     fn create_version(&mut self, me: &str, file: &str, body: &Value) -> Response {
@@ -1435,6 +1538,12 @@ impl World {
                 "You do not have the right for this.",
                 None,
             );
+        }
+        let name = &self.resources[file].name;
+        if let Some(project) = &self.resources[file].parent
+            && let Some(refused) = self.project_file_refused(project, name)
+        {
+            return refused;
         }
         match self.locks.get(file) {
             None => {
@@ -1544,6 +1653,18 @@ impl World {
                 self.offline = body["offline"].as_bool().unwrap_or(true);
                 Response::json(200, &json!({"offline": self.offline}))
             }
+            "hold-releases" => {
+                self.hold_releases = body["hold"].as_bool().unwrap_or(true);
+                Response::json(200, &json!({"hold": self.hold_releases}))
+            }
+            "hold-uploads" => {
+                self.hold_uploads = body["hold"].as_bool().unwrap_or(true);
+                Response::json(200, &json!({"hold": self.hold_uploads}))
+            }
+            "hold-answers" => {
+                self.hold_answers = body["of"].as_str().map(str::to_owned);
+                Response::json(200, &json!({"of": self.hold_answers}))
+            }
             "quota" => {
                 let limit = body["limit_bytes"].as_u64();
                 let name = body["space"].as_str().unwrap_or("");
@@ -1580,6 +1701,25 @@ impl World {
                 }
                 None => Response::error(400, "bad_request", "needs path", None),
             },
+            // Ask to Edit by someone else (mitcad#6900).
+            "lock-request" => match (account(self), file(self)) {
+                (Some(who), Some(id)) => {
+                    self.request_lock(&id, &who, body["message"].as_str().unwrap_or(""));
+                    Response::json(200, &self.lock_json(&id))
+                }
+                _ => Response::error(400, "bad_request", "needs as and path", None),
+            },
+            // A role on one file (mitcad#6900); it needs `role` too.
+            "grant" => {
+                let role = serde_json::from_value::<Role>(body["role"].clone()).ok();
+                match (account(self), file(self), role) {
+                    (Some(who), Some(id), Some(role)) => {
+                        let grant = self.grant(&id, &who, role);
+                        Response::json(200, &json!({"id": grant}))
+                    }
+                    _ => Response::error(400, "bad_request", "needs as and path", None),
+                }
+            }
             "revoke" => {
                 self.revoke_all();
                 Response::json(200, &json!({}))
@@ -1593,9 +1733,16 @@ impl World {
                         let versions = self.versions.get(&r.id).map_or(0, Vec::len);
                         let lock = self.locks.get(&r.id).map(|l| self.name_of(&l.holder));
                         let requests = self.requests.get(&r.id).map_or(0, Vec::len);
+                        // The newest version's content, for a test that a
+                        // working copy's files are as they came (mitcad#6100).
+                        let sha256 = self
+                            .versions
+                            .get(&r.id)
+                            .and_then(|rows| rows.last())
+                            .map(|row| row.content.0.clone());
                         // Its id for the links' tests (mitcad#2403).
                         json!({"path": self.path(&r.id), "name": r.name, "versions": versions,
-                               "lock": lock, "requests": requests, "id": r.id})
+                               "lock": lock, "requests": requests, "id": r.id, "sha256": sha256})
                     })
                     .collect();
                 let projects: Vec<String> = self
@@ -1632,6 +1779,10 @@ impl World {
                             // What was fetched or forked so far: a link
                             // cancelled fetches nothing (mitcad#2403).
                             "blob_reads": self.log.iter().filter(|l| l.starts_with("GET ") && l.contains("/blobs/")).count(),
+                            // Library pictures asked for with an account's
+                            // sign-in and without one (mitcad#7304).
+                            "preview_reads": {"signed_in": self.libraries.preview_reads.0,
+                                              "without": self.libraries.preview_reads.1},
                             "forks": self.log.iter().filter(|l| l.starts_with("POST ") && l.ends_with("/fork")).count(),
                             // Tutorial courses (mitcad#2401): their ids by
                             // title, and the packages served (a refused try
@@ -1652,9 +1803,42 @@ impl World {
                 self.tutorials_control(tutorials, &body)
             }
             handoffs if handoffs.starts_with("handoffs") => self.handoffs_control(handoffs),
+            // Settings profiles (mitcad#1959).
+            sync if sync.starts_with("sync") => self.sync_control(sync, &body),
             // The Community library's curator and state (mitcad#2776).
             "library-review" => self.library_review_control(&body),
             "libraries" => self.libraries_control(),
+            // The service renders a library's pictures again (mitcad#4684).
+            "library-previews" => self.library_previews_control(&body),
+            // A newer version of a library, its pictures others (mitcad#6793).
+            "library-newer" => self.library_newer_control(&body),
+            // The day's downloads used up (mitcad#6917).
+            "library-downloads" => self.library_downloads_control(&body),
+            // Votes refused as the service refuses some (mitcad#1962).
+            "library-votes" => self.library_votes_control(&body),
+            // A library with a test's own design (mitcad#6182).
+            "library-add" => self.library_add_control(&body),
+            // A group of the curated tree moved (mitcad#6930).
+            "library-group-move" => self.library_group_move_control(&body),
+            // The trial channel (mitcad#5973).
+            trials if trials.starts_with("trials-") => self.trials_control(trials, &body),
+            // An account's library subscription, a version's access level and
+            // a newer version of the Pro library (mitcad#6093).
+            "library-subscription" => self.library_subscription_control(&body),
+            "library-shown" => self.library_shown_control(&body),
+            "library-access" => {
+                let field = |name: &str| body[name].as_str().unwrap_or_default();
+                if !self.set_library_access(field("library"), field("version"), field("access")) {
+                    return Response::error(404, "not_found", "no such version", None);
+                }
+                Response::json(200, &json!({"access": field("access")}))
+            }
+            "precision-pins" => {
+                let version = body["version"].as_str().unwrap_or("1.1.0");
+                let access = body["access"].as_str().unwrap_or("pro");
+                self.add_precision_pins(version, access);
+                self.libraries_control()
+            }
             _ => Response::error(404, "not_found", "no such control", None),
         }
     }

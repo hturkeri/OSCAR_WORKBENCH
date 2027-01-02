@@ -33,7 +33,7 @@
 //!   saved and reopened.
 //! - **Reference Edges** (`reference_edges`): edges of one or more bodies
 //!   joined end to end into one chain, the feature's 3D curve
-//!   ([`FeatureOutput::curve`]), as an Intersection Curve's: paths, loft
+//!   ([`Extras::curve`]), as an Intersection Curve's: paths, loft
 //!   rails, Project and Intersect take it, `{"feature": "F5"}`; its pieces
 //!   are named `<F>:curve1`, `<F>:curve2`, ... in order along it.
 //!
@@ -58,7 +58,8 @@ use super::geom_ref::FixedCurve;
 use super::mapping::map_params;
 use super::path::{chain, edge_curves_of};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo,
+    FeatureOutput, References,
 };
 use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::Kernel;
@@ -66,7 +67,7 @@ use crate::links::OccurrenceLink;
 use crate::notice::FeatureError;
 use crate::parameters::ParamId;
 use crate::sweeps::PathCurve;
-use crate::topo::{EdgeName, FaceName, RoleKey};
+use crate::topo::{EdgeName, FaceName, REPLACED_ROLE, RoleKey};
 use crate::transform::{Instance, Transform};
 
 /// Faces or edges of one body, which the reference reads.
@@ -90,6 +91,16 @@ pub struct ReferenceSource {
     /// each a free curve of its body).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<EdgeName>,
+}
+
+impl ReferenceSource {
+    /// Whether Replace Component marked some of its faces or edges
+    /// (mitcad#7250): marked ones go to one body of the replacement, also
+    /// those of two bodies.
+    fn is_marked(&self) -> bool {
+        let marked = |face: &FaceName| face.role == REPLACED_ROLE;
+        self.faces.iter().any(marked) || self.edges.iter().any(|e| e.faces().iter().any(marked))
+    }
 }
 
 /// A detached Reference Faces' body as it was when detached.
@@ -273,9 +284,10 @@ fn check_sources(
             }
             _ => {}
         }
-        if sources[..i]
-            .iter()
-            .any(|s| s.body == source.body && s.link == source.link)
+        if !source.is_marked()
+            && sources[..i]
+                .iter()
+                .any(|s| s.body == source.body && s.link == source.link && !s.is_marked())
         {
             return Err(FeatureError::new("a body is listed more than once")
                 .with_detail(detail("listed more than once"))
@@ -620,6 +632,14 @@ impl FeatureInfo for ReferenceFacesDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for ReferenceFacesDef {
@@ -648,6 +668,15 @@ impl FeatureInfo for ReferenceEdgesDef {
             None => check_sources(ctx, &self.sources, Kind::Edges),
         }
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: its curve is made again.
+        false
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for ReferenceEdgesDef {
@@ -660,7 +689,7 @@ impl<K: Kernel> Evaluate<K> for ReferenceEdgesDef {
                 .collect(),
         };
         Ok(FeatureOutput {
-            curve: Some(named(ctx.uid, curves)),
+            extras: Extras::of_curve(named(ctx.uid, curves)),
             ..FeatureOutput::default()
         })
     }
@@ -669,7 +698,8 @@ impl<K: Kernel> Evaluate<K> for ReferenceEdgesDef {
 /// The definition with its kept shape: `shape` the reference's surface
 /// body or `curve` its chain as its result has them (see
 /// `Document::detach_reference`).
-pub(crate) fn detached_def<K: Kernel, P: Clone>(
+#[doc(hidden)]
+pub fn detached_def<K: Kernel, P: Clone>(
     def: &super::FeatureDef<P>,
     kernel: &K,
     shape: Option<&K::Shape>,
@@ -711,7 +741,8 @@ pub fn reference_detached<P>(def: &super::FeatureDef<P>) -> Option<bool> {
 }
 
 /// The definition linked again: its kept shape dropped, its sources read.
-pub(crate) fn linked_def<P: Clone>(def: &super::FeatureDef<P>) -> Option<super::FeatureDef<P>> {
+#[doc(hidden)]
+pub fn linked_def<P: Clone>(def: &super::FeatureDef<P>) -> Option<super::FeatureDef<P>> {
     use super::FeatureDef as D;
     match def {
         D::ReferenceFaces(faces) => Some(D::ReferenceFaces(ReferenceFacesDef {

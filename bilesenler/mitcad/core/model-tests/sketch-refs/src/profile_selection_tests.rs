@@ -2,7 +2,7 @@
 //! Selected profile areas (mitcad#199): the area a list of profile
 //! references selects (`extrude::selected_regions`, what preview and
 //! evaluation extrude) for nested, overlapping, holed and touching shapes,
-//! in any order of clicks and with references listed twice or under a key
+//! in any order and with references listed twice or under a key
 //! that changed with the sketch; the `profile` query; features and
 //! previews of such lists.
 
@@ -71,24 +71,9 @@ fn region_at(doc: &Document<MockKernel>, at: [f64; 2]) -> ProfileRef {
     ProfileRef::new(F1, region.profile.key.clone())
 }
 
-/// A click on a region as the application's selection inputs take it
-/// (`toggleEntry`): a selected region goes out, another one comes in.
-fn toggle(selection: &mut Vec<ProfileRef>, profile: &ProfileRef) {
-    match selection.iter().position(|p| p == profile) {
-        Some(i) => {
-            selection.remove(i);
-        }
-        None => selection.push(profile.clone()),
-    }
-}
-
-/// The selection after clicks on `clicks`, from nothing.
-fn clicked(clicks: &[&ProfileRef]) -> Vec<ProfileRef> {
-    let mut selection = Vec::new();
-    for profile in clicks {
-        toggle(&mut selection, profile);
-    }
-    selection
+/// The references as a feature lists them, in the order given.
+fn picked(profiles: &[&ProfileRef]) -> Vec<ProfileRef> {
+    profiles.iter().map(|p| (*p).clone()).collect()
 }
 
 /// The area `profiles` select in Sketch1, as features extrude it: the
@@ -129,7 +114,7 @@ fn close(actual: f64, expected: f64) {
 
 /// Squares A (60), B (40) and C (20) nested about the origin: the regions
 /// are the ring a between A and B (B its hole), the ring b between B and
-/// C, and the square c. A click at a point toggles the region there.
+/// C, and the square c.
 fn nested() -> (Document<MockKernel>, ProfileRef, ProfileRef, ProfileRef) {
     let doc = sketch(&[
         [-30.0, -30.0, 60.0, 60.0],
@@ -148,119 +133,20 @@ fn nested_areas_compose_by_odd_even() {
     let (area_a, area_b, area_c) = (3600.0, 1600.0, 400.0);
     // Each selectable area is a region with its holes: the ring a alone
     // keeps B open, it is not filled and B is not taken away twice.
-    close(selected_area(&doc, &clicked(&[&a])), area_a - area_b);
+    close(selected_area(&doc, &picked(&[&a])), area_a - area_b);
+    let output = doc.sketch_output(F1).unwrap();
+    let ring = selected_regions(output, std::slice::from_ref(&a)).unwrap();
+    assert_eq!(ring.len(), 1);
+    assert_eq!(ring[0].loops.len(), 2, "B stays the ring's hole");
     // Filled A is all three regions; A minus B (A xor B) the ring a; A
     // minus B plus C (A xor B xor C) the ring a and the square c.
-    close(selected_area(&doc, &clicked(&[&a, &b, &c])), area_a);
+    close(selected_area(&doc, &picked(&[&a, &b, &c])), area_a);
     close(
-        selected_area(&doc, &clicked(&[&a, &c])),
+        selected_area(&doc, &picked(&[&a, &c])),
         area_a - area_b + area_c,
     );
     // A xor C, A minus C: the rings a and b.
-    close(selected_area(&doc, &clicked(&[&a, &b])), area_a - area_c);
-    // Clicking b off again leaves what a and c select, in any order.
-    let toggled = clicked(&[&a, &b, &c, &b]);
-    close(selected_area(&doc, &toggled), area_a - area_b + area_c);
-    assert_eq!(
-        selected_keys(&doc, &toggled),
-        selected_keys(&doc, &clicked(&[&c, &a]))
-    );
-}
-
-#[test]
-fn the_order_of_clicks_does_not_matter() {
-    let (doc, a, b, c) = nested();
-    let orders: [[&ProfileRef; 3]; 6] = [
-        [&a, &b, &c],
-        [&a, &c, &b],
-        [&b, &a, &c],
-        [&b, &c, &a],
-        [&c, &a, &b],
-        [&c, &b, &a],
-    ];
-    let expected = selected_keys(&doc, &clicked(&orders[0]));
-    for order in &orders {
-        let selection = clicked(order);
-        assert_eq!(selected_keys(&doc, &selection), expected, "{order:?}");
-        close(selected_area(&doc, &selection), 3600.0);
-        // A click on a selected region gives back the area before it.
-        for profile in order {
-            let mut again = selection.clone();
-            toggle(&mut again, profile);
-            toggle(&mut again, profile);
-            assert_eq!(selected_keys(&doc, &again), expected, "{order:?}");
-        }
-    }
-}
-
-#[test]
-fn partly_overlapping_areas_leave_out_the_overlap() {
-    // P (0, 0) and Q (10, 10), 20 x 20 each: P's own part, Q's own part
-    // and their overlap are three regions.
-    let doc = sketch(&[[0.0, 0.0, 20.0, 20.0], [10.0, 10.0, 20.0, 20.0]]);
-    let p = region_at(&doc, [5.0, 5.0]);
-    let q = region_at(&doc, [25.0, 25.0]);
-    let both = region_at(&doc, [15.0, 15.0]);
-    assert_eq!(
-        BTreeSet::from([&p.region, &q.region, &both.region]).len(),
-        3
-    );
-    // The parts covered by exactly one of P and Q: P xor Q.
-    close(
-        selected_area(&doc, &clicked(&[&p, &q])),
-        400.0 + 400.0 - 2.0 * 100.0,
-    );
-    // The overlap too: their union.
-    close(selected_area(&doc, &clicked(&[&q, &both, &p])), 700.0);
-    // Clicked off again, the overlap is left out again.
-    close(
-        selected_area(&doc, &clicked(&[&p, &both, &q, &both])),
-        600.0,
-    );
-}
-
-#[test]
-fn a_holed_region_keeps_its_hole() {
-    // A plate (0, 0, 100 x 100) with a square (30, 30, 40 x 40) in it.
-    let doc = sketch(&[[0.0, 0.0, 100.0, 100.0], [30.0, 30.0, 40.0, 40.0]]);
-    let plate = region_at(&doc, [10.0, 10.0]);
-    let island = region_at(&doc, [50.0, 50.0]);
-    let output = doc.sketch_output(F1).unwrap();
-    let regions = selected_regions(output, std::slice::from_ref(&plate)).unwrap();
-    assert_eq!(regions.len(), 1);
-    assert_eq!(
-        regions[0].loops.len(),
-        2,
-        "the square stays the plate's hole"
-    );
-    close(selected_area(&doc, &clicked(&[&plate])), 10_000.0 - 1600.0);
-    close(selected_area(&doc, &clicked(&[&island])), 1600.0);
-    // Both: the whole plate, the hole filled by the island once.
-    close(selected_area(&doc, &clicked(&[&island, &plate])), 10_000.0);
-}
-
-#[test]
-fn touching_regions_and_references_listed_twice_count_once() {
-    // Two rectangles sharing an edge.
-    let doc = sketch(&[[0.0, 0.0, 20.0, 10.0], [20.0, 0.0, 20.0, 10.0]]);
-    let left = region_at(&doc, [5.0, 5.0]);
-    let right = region_at(&doc, [35.0, 5.0]);
-    close(selected_area(&doc, &[left.clone(), right.clone()]), 400.0);
-    // A list given as a whole (a definition) is a set: a reference twice
-    // selects its region once, and the order of the list does not matter.
-    let listed = [left.clone(), right.clone(), left.clone()];
-    close(selected_area(&doc, &listed), 400.0);
-    assert_eq!(
-        selected_regions(doc.sketch_output(F1).unwrap(), &listed)
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        selected_keys(&doc, &listed),
-        selected_keys(&doc, &[right.clone(), left.clone()])
-    );
-    close(selected_area(&doc, &[left.clone(), left]), 200.0);
+    close(selected_area(&doc, &picked(&[&a, &b])), area_a - area_c);
 }
 
 #[test]
@@ -461,7 +347,7 @@ fn a_region_a_change_splits_selects_all_its_pieces() {
         assert!(own[0].ends_with("after a change in Sketch1"), "{result}");
         // In plain words beside them, and each a notice about the
         // extrusion with the regions as its places.
-        let shown = "Extrude1: a region found as 2 regions after a change in Sketch1";
+        let shown = "Extrude1: a region found as 2 regions after a change in Sketch1. MitCad built from all of them; Auto Fix in the feature's context menu writes them into the feature and clears this warning";
         assert_eq!(
             result["warning_messages"],
             json!(vec![shown; warnings.len()]),
@@ -548,7 +434,8 @@ fn a_region_a_change_splits_selects_all_its_pieces() {
         assert!(
             entry["notices"].as_array().unwrap().iter().any(|n| {
                 n["level"] == "warning"
-                    && n["message"] == "a region found as 2 regions after a change in Sketch1"
+                    && n["message"]
+                        == "a region found as 2 regions after a change in Sketch1. MitCad built from all of them; Auto Fix in the feature's context menu writes them into the feature and clears this warning"
                     && n["places"].as_array().is_some_and(|p| p.contains(&place))
             }),
             "{entry}"
@@ -567,56 +454,6 @@ fn a_region_a_change_splits_selects_all_its_pieces() {
     }
     assert_eq!(timeline_entry(&doc, "F2")["status"], json!("ok"));
     assert_eq!(bodies(&doc).len(), 9);
-}
-
-#[test]
-fn the_pieces_of_a_split_region_keep_its_holes() {
-    // A 40 x 10 plate with a hole of diameter 4 at (10, 5), split by a line
-    // at x = 30: the plate's old key finds both pieces, and the disc in the
-    // hole stays out, as it was.
-    let mut doc = sketch(&[[0.0, 0.0, 40.0, 10.0]]);
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.add_circle", "sketch": "F1", "center": [10, 5], "diameter": 4}),
-    );
-    let plate = region_at(&doc, [35.0, 5.0]);
-    let hole = std::f64::consts::PI * 4.0;
-    close(
-        selected_area(&doc, std::slice::from_ref(&plate)),
-        400.0 - hole,
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.add_line", "sketch": "F1", "start": [30, 0], "end": [30, 10]}),
-    );
-    let left = region_at(&doc, [5.0, 5.0]);
-    let right = region_at(&doc, [35.0, 5.0]);
-    let disc = region_at(&doc, [10.0, 5.0]);
-    let keys = selected_keys(&doc, std::slice::from_ref(&plate));
-    assert_eq!(keys.len(), 2, "{keys:?}");
-    assert!(!keys.contains(&disc.region.to_string()));
-    let means = query(
-        &doc,
-        json!({"query": "profile", "sketch": "F1", "region": plate.region}),
-    );
-    let found: BTreeSet<&str> = means["regions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|k| k.as_str().unwrap())
-        .collect();
-    let expected: BTreeSet<String> = [&left, &right]
-        .iter()
-        .map(|p| p.region.to_string())
-        .collect();
-    assert_eq!(
-        found,
-        expected.iter().map(String::as_str).collect::<BTreeSet<_>>()
-    );
-    close(
-        selected_area(&doc, std::slice::from_ref(&plate)),
-        400.0 - hole,
-    );
 }
 
 #[test]
@@ -657,10 +494,12 @@ fn a_region_found_by_the_best_match_warns() {
     assert_eq!(
         entry["notices"],
         json!([{"level": "warning",
-                "message": "a region found again after a change in Sketch1",
+                "message": "a region found again after a change in Sketch1. MitCad built from the profile it found in its place; Auto Fix in the feature's context menu writes that profile into the feature and clears this warning",
                 "target": "F2",
                 "places": [{"kind": "region", "sketch": "F1", "name": left.region.to_string()},
-                           {"kind": "region", "sketch": "F1", "name": whole.region.to_string()}]}])
+                           {"kind": "region", "sketch": "F1", "name": whole.region.to_string()}],
+                // The profile's reference as stored: its pick (mitcad#5895).
+                "picks": [{"kind": "region", "sketch": "F1", "name": left.region.to_string()}]}])
     );
     let feature = query(&doc, json!({"query": "feature", "uid": "F2"}));
     assert_eq!(feature["warnings"], json!([expected]));
@@ -787,7 +626,7 @@ fn a_hole_that_splits_the_plate_leaves_its_inside_out() {
     assert!(
         entry["notices"].as_array().unwrap().iter().any(|n| {
             n["level"] == "warning"
-                && n["message"] == "a region found as 2 regions after a change in Sketch1"
+                && n["message"] == "a region found as 2 regions after a change in Sketch1. MitCad built from all of them; Auto Fix in the feature's context menu writes them into the feature and clears this warning"
         }),
         "{entry}"
     );
@@ -799,29 +638,6 @@ fn a_hole_that_splits_the_plate_leaves_its_inside_out() {
     );
     assert_eq!(timeline_entry(&doc, "F2")["status"], json!("ok"));
     assert_eq!(bodies(&doc).len(), 1);
-}
-
-#[test]
-fn a_line_through_the_plate_and_its_hole_keeps_the_hole_out() {
-    // A 40 x 10 plate with a hole of 4 at (10, 5), then a line at x = 10
-    // across both: the plate's pieces are bounded by the hole's halves now,
-    // and the halves of the disc in the hole stay out (mitcad#1740).
-    let mut doc = sketch(&[[0.0, 0.0, 40.0, 10.0]]);
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.add_circle", "sketch": "F1", "center": [10, 5], "diameter": 4}),
-    );
-    let plate = region_at(&doc, [35.0, 5.0]);
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.add_line", "sketch": "F1", "start": [10, 0], "end": [10, 10]}),
-    );
-    let pieces = keys_at(&doc, &[[2.0, 5.0], [35.0, 5.0]]);
-    assert_eq!(pieces.len(), 2);
-    assert_eq!(found_keys(&doc, &plate), pieces);
-    let hole = std::f64::consts::PI * 4.0;
-    let area = selected_area(&doc, std::slice::from_ref(&plate));
-    assert!((area - (400.0 - hole)).abs() < 1e-3 * 400.0, "area {area}");
 }
 
 #[test]

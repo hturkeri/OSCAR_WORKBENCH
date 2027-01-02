@@ -12,6 +12,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QtLogging>
 
@@ -19,6 +20,8 @@
 
 #include "../OcctViewer.hpp"
 #include "CommandSession.hpp"
+#include "Diagnostics.hpp"
+#include "ParameterSuggest.hpp"
 #include "Theme.hpp"
 #include "UiSizes.hpp"
 
@@ -37,6 +40,9 @@ const QColor kBoxColor = [] {
 }();
 const QColor kTextColor = viewColor(ColorRole::SketchDimension, false);
 const QColor kDrivenTextColor = viewColor(ColorRole::SketchDriven, false);
+// A linked parameter's source after the value (mitcad#5898): the light
+// background's secondary text.
+const QColor kSourceTextColor = viewColor(ColorRole::TextSecondary, false);
 constexpr double kPadding = 4.0;
 
 double screenDistance(const QPointF& a, const QPointF& b) { return std::hypot(a.x() - b.x(), a.y() - b.y()); }
@@ -79,13 +85,19 @@ ParameterPicker::ParameterPicker(OcctViewer& viewer, const QString& command)
 
 ParameterPicker::~ParameterPicker() = default;
 
-void ParameterPicker::setContent(std::vector<Sketch> sketches, QHash<QString, QString> texts) {
+void ParameterPicker::setContent(std::vector<Sketch> sketches, QHash<QString, QString> texts,
+                                 QHash<QString, QString> sources) {
   m_sketches = std::move(sketches);
   m_texts = std::move(texts);
+  m_sources = std::move(sources);
   m_hover = -1;
   QStringList shown;
   for (const Label& label : layout()) {
     shown << QStringLiteral("%1 %2").arg(label.source, label.name);
+    // A linked parameter's source (mitcad#5898).
+    if (!label.linked.isEmpty()) {
+      shown.last() += QStringLiteral(" (%1)").arg(label.linked);
+    }
   }
   qDebug().noquote() << QStringLiteral("Parameter labels for %1: %2")
                             .arg(m_command, shown.isEmpty() ? QStringLiteral("none") : shown.join(QStringLiteral(", ")));
@@ -121,7 +133,10 @@ std::vector<ParameterPicker::Label> ParameterPicker::layout() const {
                                   screenDistance(toScreen(sketch::V2{0.0, 1.0}), origin));
     const sketch::Projection projection{toScreen, perMm > 1e-9 ? 1.0 / perMm : 1.0,
                                         model.surface ? model.surface->step() : 0.0};
-    for (const sketch::DimensionData& d : model.dimensions) {
+    std::vector<std::pair<std::size_t, Label>> laid;
+    QSet<QString> shaped; // the offset distances a dimension shows with its lines
+    for (std::size_t i = 0; i < model.dimensions.size(); ++i) {
+      const sketch::DimensionData& d = model.dimensions[i];
       if (d.parameter.isEmpty()) {
         continue;
       }
@@ -133,13 +148,34 @@ std::vector<ParameterPicker::Label> ParameterPicker::layout() const {
       if (d.driven) {
         label.text = QStringLiteral("(%1)").arg(label.text);
       }
+      // The linked parameter a driven dimension of a linked projection
+      // measures, after the value with two spaces (mitcad#5898); the click
+      // still names the local parameter.
+      label.linked = m_sources.value(d.parameter);
+      if (!label.linked.isEmpty()) {
+        label.text += QStringLiteral("  ") + label.linked;
+      }
       label.shape = sketch::dimensionShape(d, model, projection, label.text);
       if (!label.shape.valid) {
         // Only the value then, where the dimension shows it.
         label.shape.textAt = toScreen(d.text ? *d.text : sketch::defaultTextPosition(d, model, projection));
+      } else if (!d.offsetLabel.isEmpty()) {
+        shaped.insert(d.offsetLabel);
       }
       label.rect = box(label.shape.textAt, label.text);
-      labels.push_back(std::move(label));
+      laid.emplace_back(i, std::move(label));
+    }
+    // One label per offset distance, as sketch mode draws it (mitcad#7208):
+    // the value alone only when no dimension of the distance has its lines.
+    std::vector<bool> drawable(model.dimensions.size(), false);
+    for (const auto& [index, label] : laid) {
+      drawable[index] = label.shape.valid || !shaped.contains(model.dimensions[index].offsetLabel);
+    }
+    const std::vector<bool> drawn = model.drawnDimensions(drawable);
+    for (auto& [index, label] : laid) {
+      if (drawn[index]) {
+        labels.push_back(std::move(label));
+      }
     }
   }
   return labels;
@@ -150,7 +186,7 @@ int ParameterPicker::labelAt(const QPointF& position) const {
   // The one drawn last is on top.
   for (int i = static_cast<int>(labels.size()) - 1; i >= 0; --i) {
     if (labels[static_cast<std::size_t>(i)].rect.adjusted(-2, -2, 2, 2).contains(position)) {
-      return i;
+      return m_yieldsTo && m_yieldsTo(position) ? -1 : i;
     }
   }
   return -1;
@@ -253,12 +289,30 @@ void ParameterPicker::paintEvent(QPaintEvent*) {
     painter.setBrush(kBoxColor);
     painter.drawRoundedRect(label.rect, 3.0, 3.0);
     painter.setPen(label.driven ? kDrivenTextColor : kTextColor);
-    painter.drawText(label.rect, Qt::AlignCenter, label.text);
+    if (label.linked.isEmpty()) {
+      painter.drawText(label.rect, Qt::AlignCenter, label.text);
+    } else {
+      // The source after the value in the secondary colour (mitcad#5898).
+      const QFontMetricsF metrics(font());
+      const QString own = label.text.left(label.text.size() - label.linked.size());
+      const double ownWidth = metrics.horizontalAdvance(own);
+      const QRectF inner = label.rect.adjusted(kPadding, 0.0, -kPadding, 0.0);
+      painter.drawText(QRectF(inner.left(), inner.top(), ownWidth, inner.height()),
+                       Qt::AlignLeft | Qt::AlignVCenter | Qt::TextDontClip,
+                       own);
+      painter.setPen(kSourceTextColor);
+      painter.drawText(QRectF(inner.left() + ownWidth, inner.top(), std::max(0.0, inner.width() - ownWidth),
+                              inner.height()),
+                       Qt::AlignLeft | Qt::AlignVCenter | Qt::TextDontClip, label.linked);
+    }
   }
   logDrawn(labels);
 }
 
 void ParameterPicker::logDrawn(const std::vector<Label>& labels) {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   QStringList lines;
   for (const Label& label : labels) {
     const QPoint at = mapTo(window(), label.rect.center().toPoint());
@@ -277,6 +331,9 @@ void ParameterPicker::logDrawn(const std::vector<Label>& labels) {
 }
 
 void ParameterPicker::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible()) {
     return;
   }
@@ -301,12 +358,16 @@ void ParameterPicker::logPlaces() {
 }
 
 void gatherParameterLabels(const CommandHost& host, std::vector<ParameterPicker::Sketch>& sketches,
-                           QHash<QString, QString>& texts) {
-  // Every parameter's value in its unit.
+                           QHash<QString, QString>& texts, QHash<QString, QString>* sources) {
+  // Every parameter's value in its unit, and the linked parameter a driven
+  // dimension of a linked projection measures (mitcad#5898).
   try {
-    for (const QJsonValue& entry : host.queryArray(QStringLiteral("parameters"))) {
-      const QJsonObject p = entry.toObject();
-      texts.insert(p.value(QStringLiteral("name")).toString(), p.value(QStringLiteral("text")).toString());
+    for (const SuggestedParameter& p : suggestedParameters(host.queryArray(QStringLiteral("parameters")))) {
+      texts.insert(p.name, p.text);
+      const QString linked = linkedSourceLabel(p);
+      if (sources != nullptr && !linked.isEmpty()) {
+        sources->insert(p.name, linked);
+      }
     }
   } catch (const std::exception&) {
     return;

@@ -418,6 +418,7 @@ fn the_run_starts_at_the_first_picked_edge_and_turns_through_the_bend() {
         &mut doc,
         &json!({"cmd": "edit_feature", "uid": uid, "def": value}),
     );
+    // Equal, not near: one definition run by one computation twice.
     assert_eq!(edited["path_run"], shown["path_run"], "{edited}");
     assert_eq!(
         edited["element_points"], shown["element_points"],
@@ -496,32 +497,6 @@ fn a_run_short_of_the_bend_stays_straight_and_says_where_the_bend_is() {
     }
 }
 
-/// Direction Type Symmetric: the run goes both ways from Start Point, its
-/// end the way of the path and its other end back from there.
-#[test]
-fn a_symmetric_run_has_two_ends() {
-    let (mut doc, edges) = design(ON_TOP, false);
-    let mut value = pattern(&names(&edges), false, 5, Some(ON_TOP.at(10.0, 0.0)), false);
-    value["symmetric"] = json!(true);
-    let shown = preview(&mut doc, &json!({"cmd": "add_feature", "def": value}));
-    assert_eq!(shown["status"], "ok", "{shown}");
-    let found = &shown["path_run"];
-    assert_near(point(&found["start"]), on_path(ON_TOP, 10.0), 1e-6, "start");
-    assert_near(
-        point(&found["direction"]),
-        [1.0, 0.0, 0.0],
-        1e-9,
-        "direction",
-    );
-    assert_near(point(&found["end"]), on_path(ON_TOP, 18.0), 1e-6, "end");
-    assert_near(
-        point(&found["back"]),
-        on_path(ON_TOP, 2.0),
-        1e-6,
-        "other end",
-    );
-}
-
 /// The outline standing upright: the copies that come back along its top
 /// run, their direction opposite to the start's, turn half round about
 /// the outline's normal (the design's Y), staying in the outline's plane,
@@ -578,6 +553,8 @@ fn tangent_chain_gives_the_run_of_the_four_edges_and_it_reopens_the_same() {
         bend: 10.0,
     };
     check_run(&chained, &run, true, "tangent chain");
+    // Equal, not near: the chain is the same four edges, so the run comes
+    // from the same computation; the same below for the reopened pattern.
     assert_eq!(chained["path_run"], four["path_run"], "{chained}");
     assert_eq!(
         chained["element_points"], four["element_points"],

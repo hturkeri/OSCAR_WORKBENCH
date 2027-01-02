@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Tables on drawings' views (mitcad#707 phase 3, `mitcad_model_drawing::tables`;
-//! commands.md, "Tables on drawing views"): the rows of a hole table and of
+//! reference/drawing-annotations.md, "Tables on drawing views"): the rows of a hole table and of
 //! a parts list worked out from the model whenever a sheet is drawn, and
 //! the numbers of balloons.
 //!
@@ -54,16 +54,18 @@ use mitcad_model::assembly::Assembly;
 use mitcad_model::ids::{BodyUid, ComponentUid, OccurrenceUid};
 use mitcad_model::kernel::Kernel;
 use mitcad_model::{BomStructure, Document, PartsListRow};
-use mitcad_model_drawing::annotate::ViewAnnotation;
+use mitcad_model_drawing::annotate::{AnnotationType, ViewAnnotation};
 use mitcad_model_drawing::internal::hole_text;
 use mitcad_model_drawing::tables::{
-    Levels, TAG_TEXT, TableData, TableOrigin, TableSettings, TagStyle, compare_cells, header,
+    CellAlign, HeaderRow, Levels, SplitSide, TAG_TEXT, TableData, TableDock, TableOrigin,
+    TableSettings, TagStyle, compare_cells,
 };
 use mitcad_model_drawing::{DecimalSeparator, Units};
 
 /// A table's settings as `add_drawing_annotation` and
 /// `edit_drawing_annotation` take them: what is given changes; `null`
-/// sets `sort` and `title` back to their defaults.
+/// sets `sort` and `title` back to their defaults, and an empty `title`
+/// leaves the table without one (mitcad#5427).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TableEdit {
@@ -83,9 +85,155 @@ pub(super) struct TableEdit {
     group_identical: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     title: Option<Option<String>>,
+    /// Columns' own formatting by their keys (mitcad#4704): what is given
+    /// of a column changes, `null` for a column sets all of it back.
+    #[serde(default)]
+    column_formats: Option<BTreeMap<String, Option<ColumnFormatEdit>>>,
+    /// The body rows' least height, mm; `null`: Auto (mitcad#4704).
+    #[serde(default, deserialize_with = "present")]
+    row_height: Option<Option<f64>>,
+    /// Where its header row lies (mitcad#5247): `top` or `bottom`; the
+    /// edit keeps the grid's lower left corner where it is.
+    #[serde(default)]
+    header_row: Option<HeaderRow>,
+    /// How its headers are lettered (mitcad#5247): what is given changes.
+    #[serde(default)]
+    header_style: Option<HeaderStyleEdit>,
+    /// After how many body rows it continues in a new block (mitcad#5522);
+    /// `null`: not split.
+    #[serde(default, deserialize_with = "present")]
+    split_rows: Option<Option<u32>>,
+    /// Whether each block has the header row (mitcad#5522).
+    #[serde(default)]
+    repeat_header: Option<bool>,
+    /// The side the next block goes (mitcad#5522): `left` or `right`.
+    #[serde(default)]
+    split_side: Option<SplitSide>,
+    /// The gap between the blocks, mm on the paper (mitcad#5522); `null`:
+    /// none.
+    #[serde(default, deserialize_with = "present")]
+    split_gap: Option<Option<f64>>,
+    /// The outline and its corner or side it is docked to (mitcad#5473);
+    /// `null`: free, where the sheet draws it now.
+    #[serde(default, deserialize_with = "present")]
+    dock: Option<Option<TableDock>>,
+}
+
+/// A table's header style as `table.header_style` takes it (mitcad#5247):
+/// what is given changes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeaderStyleEdit {
+    #[serde(default)]
+    bold: Option<bool>,
+    #[serde(default)]
+    italic: Option<bool>,
+    #[serde(default)]
+    underline: Option<bool>,
+}
+
+/// A column's formatting as `table.column_formats` takes it (mitcad#4704):
+/// what is given changes; `null` sets `width` and `header` back to Auto
+/// and the column's own.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColumnFormatEdit {
+    #[serde(default, deserialize_with = "present")]
+    width: Option<Option<f64>>,
+    #[serde(default)]
+    align: Option<CellAlign>,
+    #[serde(default, deserialize_with = "present")]
+    header: Option<Option<String>>,
 }
 
 impl TableEdit {
+    /// Whether it changes a column's width or the row height: those the
+    /// table's text height must fit (mitcad#4704, `tables::check_fit`).
+    pub(super) fn sizes(&self) -> bool {
+        self.row_height.is_some()
+            || self.column_formats.as_ref().is_some_and(|f| {
+                f.values()
+                    .any(|e| e.as_ref().is_some_and(|e| e.width.is_some()))
+            })
+    }
+
+    /// The side it puts the header row on, if it gives one (mitcad#5247).
+    pub(super) fn header_row(&self) -> Option<HeaderRow> {
+        self.header_row
+    }
+
+    /// Whether it docks the table or sets it free (mitcad#5473).
+    pub(super) fn sets_dock(&self) -> bool {
+        self.dock.is_some()
+    }
+
+    /// Whether it gives the dock and nothing else (mitcad#5473: a drag
+    /// dropped on a snap of the frame or the title block, still a move).
+    pub(super) fn only_docks(&self) -> bool {
+        self.sets_dock()
+            && self.columns.is_none()
+            && self.sort.is_none()
+            && self.descending.is_none()
+            && self.tags.is_none()
+            && self.origin.is_none()
+            && self.levels.is_none()
+            && self.group_identical.is_none()
+            && self.title.is_none()
+            && self.column_formats.is_none()
+            && self.row_height.is_none()
+            && self.header_row.is_none()
+            && self.header_style.is_none()
+            && self.split_rows.is_none()
+            && self.repeat_header.is_none()
+            && self.split_side.is_none()
+            && self.split_gap.is_none()
+    }
+
+    /// The edit that gives a table (now `current`) the settings of a
+    /// template's format (mitcad#5676, Apply Template Format): every one
+    /// of them, a column format the format lacks cleared; its dock only
+    /// when the format is docked (a free table keeps its place).
+    pub(super) fn whole(format: &TableSettings, current: &TableSettings) -> Self {
+        let mut column_formats: BTreeMap<String, Option<ColumnFormatEdit>> = current
+            .column_formats
+            .keys()
+            .map(|column| (column.clone(), None))
+            .collect();
+        for (column, own) in &format.column_formats {
+            column_formats.insert(
+                column.clone(),
+                Some(ColumnFormatEdit {
+                    width: Some(own.width),
+                    align: Some(own.align),
+                    header: Some(own.header.clone()),
+                }),
+            );
+        }
+        Self {
+            columns: Some(format.columns.clone()),
+            sort: Some(format.sort.clone()),
+            descending: Some(format.descending),
+            tags: Some(format.tags),
+            origin: Some(format.origin),
+            levels: Some(format.levels),
+            group_identical: Some(format.group_identical),
+            title: Some(format.title.clone()),
+            column_formats: Some(column_formats),
+            row_height: Some(format.row_height),
+            header_row: Some(format.header_row),
+            header_style: Some(HeaderStyleEdit {
+                bold: Some(format.header_style.bold),
+                italic: Some(format.header_style.italic),
+                underline: Some(format.header_style.underline),
+            }),
+            split_rows: Some(format.split_rows),
+            repeat_header: Some(format.repeat_header),
+            split_side: Some(format.split_side),
+            split_gap: Some(Some(format.split_gap)),
+            dock: format.dock.map(Some),
+        }
+    }
+
     /// The settings changed as it says.
     pub(super) fn apply(&self, table: &mut TableSettings) {
         if let Some(columns) = &self.columns {
@@ -112,11 +260,65 @@ impl TableEdit {
         if let Some(levels) = self.levels {
             table.levels = levels;
         }
+        // `null`: its type's own title; a blank one (mitcad#5427): no title.
         if let Some(title) = &self.title {
-            table.title = title
-                .as_ref()
-                .map(|t| t.trim().to_owned())
-                .filter(|t| !t.is_empty());
+            table.title = title.as_ref().map(|t| t.trim().to_owned());
+        }
+        if let Some(formats) = &self.column_formats {
+            for (column, edit) in formats {
+                let column = column.trim().to_owned();
+                let Some(edit) = edit else {
+                    table.column_formats.remove(&column);
+                    continue;
+                };
+                let format = table.column_formats.entry(column.clone()).or_default();
+                if let Some(width) = edit.width {
+                    format.width = width;
+                }
+                if let Some(align) = edit.align {
+                    format.align = align;
+                }
+                if let Some(header) = &edit.header {
+                    // As typed, its case and accents kept; empty: the
+                    // column's own.
+                    format.header = header
+                        .as_ref()
+                        .map(|h| h.trim().to_owned())
+                        .filter(|h| !h.is_empty());
+                }
+                if format.is_unset() {
+                    table.column_formats.remove(&column);
+                }
+            }
+        }
+        if let Some(height) = self.row_height {
+            table.row_height = height;
+        }
+        if let Some(side) = self.header_row {
+            table.header_row = side;
+        }
+        if let Some(style) = &self.header_style {
+            let own = &mut table.header_style;
+            own.bold = style.bold.unwrap_or(own.bold);
+            own.italic = style.italic.unwrap_or(own.italic);
+            own.underline = style.underline.unwrap_or(own.underline);
+        }
+        // Its blocks side by side (mitcad#5522).
+        if let Some(rows) = self.split_rows {
+            table.split_rows = rows;
+        }
+        if let Some(repeat) = self.repeat_header {
+            table.repeat_header = repeat;
+        }
+        if let Some(side) = self.split_side {
+            table.split_side = side;
+        }
+        if let Some(gap) = self.split_gap {
+            table.split_gap = gap.unwrap_or(0.0);
+        }
+        // Its dock (mitcad#5473).
+        if let Some(dock) = self.dock {
+            table.dock = dock;
         }
     }
 }
@@ -245,6 +447,17 @@ pub(super) fn row_of(
     Some((RowKey::Component(component), path[..=at].to_vec()))
 }
 
+/// A table's own title, which it shows while its title is left out
+/// (mitcad#5427: the panel's Title field shows it then): a hole table's
+/// and a bend table's in the drawing's unit, a parts list's.
+pub(super) fn own_title(kind: AnnotationType, units: Units) -> String {
+    match kind {
+        AnnotationType::HoleTable => format!("HOLES ({})", units.symbol),
+        AnnotationType::BendTable => format!("BENDS ({})", units.symbol),
+        _ => "BILL OF MATERIALS".to_owned(),
+    }
+}
+
 /// The rows of a table sorted by a column (its index in `columns`, if the
 /// table shows it) and in which way.
 pub(super) fn sorted<T>(rows: &mut [(T, Vec<String>)], at: Option<usize>, descending: bool) {
@@ -321,13 +534,18 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
         for s in &view.shown {
             for h in self.shown_holes(s, threads, &mut warnings) {
                 let hole = &h.hole;
-                let along = mitcad_vec3::dot(hole.direction, eye);
+                let far = mitcad_vec3::add_scaled(hole.opening, hole.direction, hole.depth);
+                // Where the view draws it: turned with the leg of an angled
+                // section that shows it (mitcad#6999).
+                let Some(turn) = view.turn_of_hole(self, s, hole.opening, far) else {
+                    continue;
+                };
+                let along = mitcad_vec3::dot(turn.apply_vector(hole.direction), eye);
                 if along.abs() < 1.0 - 1e-6 || !(hole.through || along < 0.0) {
                     continue;
                 }
-                let far = mitcad_vec3::add_scaled(hole.opening, hole.direction, hole.depth);
-                let at = spec.project(hole.opening);
-                if !view.sees(at) || !(view.kept(hole.opening) || view.kept(far)) {
+                let at = spec.project(turn.apply_point(hole.opening));
+                if !view.sees(at) {
                     continue;
                 }
                 if holes
@@ -423,8 +641,7 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
             title: settings
                 .title
                 .clone()
-                .unwrap_or_else(|| format!("HOLES ({})", units.symbol)),
-            header: columns.iter().map(|c| header(c.as_str())).collect(),
+                .unwrap_or_else(|| own_title(AnnotationType::HoleTable, units)),
             rows: rows.into_iter().map(|(_, cells)| cells).collect(),
             // Below right of each hole, as the export tags them.
             tags: holes
@@ -437,7 +654,10 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
                 })
                 .collect(),
             origin: Some(map.at(origin)),
-        };
+            ..TableData::default()
+        }
+        // Its columns' own widths, alignment and headers (mitcad#4704).
+        .formatted(Some(settings), &columns);
         Ok((data, warnings))
     }
 
@@ -445,16 +665,22 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
         let placed = view.placed;
         let partial =
             placed.spec.section.is_some() || view.circle.is_some() || !placed.map.breaks.is_empty();
+        // With what the view alone hides (mitcad#6258): it hides the lines,
+        // not the parts.
+        let listed: Vec<Shown> = if view.listed.is_empty() {
+            view.shown.clone()
+        } else {
+            view.listed.iter().map(|l| l.shown.clone()).collect()
+        };
         if !partial {
-            return view.shown.clone();
+            return listed;
         }
-        view.shown
-            .iter()
+        listed
+            .into_iter()
             .filter(|s| match self.body_in_view(view, s) {
                 Ok(own) => own.seen,
                 Err(_) => true,
             })
-            .cloned()
             .collect()
     }
 
@@ -482,8 +708,10 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
             RowKey::Purchased(_) => BomStructure::Purchased,
         };
         let mut keys: Vec<(RowKey, Vec<Vec<OccurrenceUid>>)> = Vec::new();
+        // (A wing that only shows where its structure is is no part,
+        // mitcad#7196.)
         let seen = self.bodies_seen(view);
-        for s in &seen {
+        for s in seen.iter().filter(|s| !self.is_reference_body(s.body)) {
             let Some((key, placement)) = row_of(
                 assembly,
                 &structures,
@@ -504,6 +732,22 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
             }
         }
         let list: Vec<PartsListRow> = self.parts_list();
+        // Equal library parts count as one, however they were inserted
+        // (mitcad#7319), with modeled threads or without (mitcad#6716).
+        let same = self.counted_as(&list);
+        let counted = |key: &RowKey| match key {
+            RowKey::Component(c) => RowKey::Component(same.get(c).copied().unwrap_or(*c)),
+            other => *other,
+        };
+        // Measured equal, a changed library part is not the standard one
+        // (mitcad#8163).
+        let modified = |key: &RowKey| match key {
+            RowKey::Component(c) => list
+                .iter()
+                .find(|row| row.component == *c)
+                .and_then(|row| row.modified.as_ref()),
+            RowKey::Body(_) | RowKey::Purchased(_) => None,
+        };
         // Every grouped source key keeps the same item number, including
         // balloons attached to a component other than the representative.
         type Group = (
@@ -517,7 +761,7 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
         for (key, placements) in &keys {
             let bodies = match key {
                 RowKey::Body(body) => vec![*body],
-                RowKey::Component(component) => self.component_bodies(*component),
+                RowKey::Component(component) => self.physical_component_bodies(*component),
                 RowKey::Purchased(_) => Vec::new(),
             };
             // A row of a whole component with what it holds: at `top`, and
@@ -538,8 +782,10 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
             for placement in placements {
                 let mut signature = if !settings.group_identical {
                     None
-                } else if let (RowKey::Component(component), true) = (key, whole) {
-                    self.component_part_signature(*component, view.component, placement)
+                } else if let (RowKey::Component(component), true) = (counted(key), whole) {
+                    self.component_part_signature(component, view.component, placement)
+                } else if let RowKey::Component(component) = counted(key) {
+                    self.part_signature(&self.physical_component_bodies(component))
                 } else {
                     self.part_signature(&bodies)
                 };
@@ -581,13 +827,21 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
                         Some(s) => groups.iter_mut().find(|g| {
                             structure(&g.0) == structure(key)
                                 && g.3.as_ref().is_some_and(|other| other.matches(s))
+                                && mitcad_model::same_modification(modified(&g.0), modified(key))
                         }),
                         // Not measured: its own row still counts each of its
-                        // placements, merged with no other (mitcad#1315).
-                        None => groups.iter_mut().find(|g| g.3.is_none() && g.0 == *key),
+                        // placements, merged with no other (mitcad#1315) but
+                        // an equal library part's.
+                        None => groups.iter_mut().find(|g| {
+                            g.3.is_none()
+                                && (g.0 == *key
+                                    || (counted(&g.0) == counted(key) && g.4 == materials))
+                        }),
                     }
                 } else {
-                    groups.iter_mut().find(|g| g.0 == *key)
+                    groups.iter_mut().find(|g| {
+                        g.0 == *key || (counted(&g.0) == counted(key) && g.4 == materials)
+                    })
                 };
                 if let Some(group) = group {
                     group.1.push((*key, placement.clone()));
@@ -740,12 +994,12 @@ impl<K: Kernel> DrawingTablesOps<K> for Document<K> {
                 title: settings
                     .title
                     .clone()
-                    .unwrap_or_else(|| "BILL OF MATERIALS".to_owned()),
-                header: columns.iter().map(|c| header(c.as_str())).collect(),
+                    .unwrap_or_else(|| own_title(AnnotationType::PartsList, Units::MM)),
                 rows: rows.into_iter().map(|(_, cells)| cells).collect(),
-                tags: Vec::new(),
-                origin: None,
-            },
+                ..TableData::default()
+            }
+            // Its columns' own widths, alignment and headers (mitcad#4704).
+            .formatted(Some(settings), &columns),
         })
     }
 }
@@ -839,6 +1093,11 @@ impl<K: Kernel> DrawingTablesLocal<K> for Document<K> {
                     .body_material_named(body, None)
                     .map(|m| m.name.clone())
                     .unwrap_or_default(),
+                // How its component is made (mitcad#7292).
+                key if mitcad_model::is_method_column(key) => self
+                    .body_component(body)
+                    .map(|component| self.manufacturing_method(component, None).text())
+                    .unwrap_or_default(),
                 // A property of its material (mitcad#1213).
                 other => self
                     .body_material_named(body, None)
@@ -892,7 +1151,7 @@ impl<K: Kernel> DrawingTablesLocal<K> for Document<K> {
         if seen.is_empty() {
             return Vec::new();
         }
-        let assembly = self.assembly();
+        let assembly = self.live_assembly();
         let component_at = |o: &OccurrenceUid| assembly.occurrence(*o).map(|o| o.component);
         // The view's subject: the drawing's component, or the occurrence
         // its view shows.
@@ -907,6 +1166,25 @@ impl<K: Kernel> DrawingTablesLocal<K> for Document<K> {
         for part in self.purchased_parts() {
             let placed = if Some(part.component) == subject {
                 1
+            } else if self.is_drawing_container(part.component) {
+                // A Drawing Only design's container (mitcad#5815) shows no
+                // body: each of its placements within what the view shows
+                // counts, as the Bill of Materials counts them.
+                let mut prefixes: Vec<&[OccurrenceUid]> = Vec::new();
+                for s in seen {
+                    if let Some(prefix) = s.path.get(..depth)
+                        && !prefixes.contains(&prefix)
+                    {
+                        prefixes.push(prefix);
+                    }
+                }
+                assembly
+                    .paths_to(part.component)
+                    .iter()
+                    .filter(|p| {
+                        p.len() > depth && prefixes.iter().any(|prefix| p[..depth] == **prefix)
+                    })
+                    .count()
             } else {
                 // Each placement once, however many bodies it shows.
                 let mut paths: Vec<&[OccurrenceUid]> = Vec::new();
@@ -964,20 +1242,5 @@ fn size_letters(k: usize) -> String {
     } else {
         let k = k - n;
         format!("{}{}", LETTERS[(k / n) % n] as char, LETTERS[k % n] as char)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::size_letters;
-
-    #[test]
-    fn sizes_are_lettered_without_i_o_and_q() {
-        assert_eq!(size_letters(0), "A");
-        assert_eq!(size_letters(7), "H");
-        assert_eq!(size_letters(8), "J");
-        assert_eq!(size_letters(22), "Z");
-        assert_eq!(size_letters(23), "AA");
-        assert_eq!(size_letters(24), "AB");
     }
 }

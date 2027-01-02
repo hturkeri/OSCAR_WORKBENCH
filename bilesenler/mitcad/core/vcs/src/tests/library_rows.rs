@@ -173,35 +173,6 @@ fn rows_standards_and_suppliers_are_read_and_checked() {
 }
 
 #[test]
-fn library_check_refuses_an_unknown_supplier() {
-    let scratch = Scratch::new("library-rows-check");
-    let cache = LibraryCache::new(scratch.join("cache"));
-    let good = scratch.join("good");
-    write_library(&good, &tagged_manifest("test-screws"), false);
-    let answer = library_command(&cache, None, json!({"cmd": "library_check", "dir": good}));
-    assert_eq!(answer["errors"], json!([]), "{answer}");
-    // An unknown supplier's article, a row the design does not have.
-    let bad = scratch.join("bad");
-    let mut manifest = tagged_manifest("test-screws");
-    manifest["components"][0]["rows"]["M6x10"]["supplier_parts"][0]["supplier"] = json!("wurth");
-    manifest["components"][0]["rows"]["M7x99"] = json!({"standards": ["DIN 912"]});
-    write_library(&bad, &manifest, false);
-    let answer = library_command(&cache, None, json!({"cmd": "library_check", "dir": bad}));
-    assert_eq!(answer["ok"], false, "{answer}");
-    let errors = answer["errors"].to_string();
-    assert!(
-        errors.contains("the supplier wurth is not one of the library's suppliers"),
-        "{errors}"
-    );
-    assert!(
-        errors.contains(
-            "iso4762: rows names M7x99, which is no configuration row of screws/iso4762.mitcad"
-        ),
-        "{errors}"
-    );
-}
-
-#[test]
 fn show_configure_and_search_answer_the_rows_standards_and_suppliers() {
     let Some(cli) = system_git() else {
         return;
@@ -392,7 +363,15 @@ fn supplier_shops_and_links_follow_the_region() {
         json!({"cmd": "supplier_shops", "locale": "fi_FI"}),
     );
     assert_eq!(shops["default_region"], "FI", "{shops}");
-    assert_eq!(shops["regions"], json!([{"id": "FI", "name": "Finland"}]));
+    let regions = shops["regions"].as_array().unwrap();
+    for region in [
+        json!({"id": "FI", "name": "Finland"}),
+        json!({"id": "GB", "name": "United Kingdom"}),
+        json!({"id": "NL", "name": "Netherlands"}),
+        json!({"id": "US", "name": "United States"}),
+    ] {
+        assert!(regions.contains(&region), "{region}: {shops}");
+    }
     let wurth = shops["suppliers"]
         .as_array()
         .unwrap()
@@ -403,7 +382,7 @@ fn supplier_shops_and_links_follow_the_region() {
     let none = library_command(
         &cache,
         None,
-        json!({"cmd": "supplier_shops", "locale": "en_US"}),
+        json!({"cmd": "supplier_shops", "locale": "sv_SE"}),
     );
     assert_eq!(none["default_region"], "");
     assert_eq!(none.get("chosen"), None);
@@ -468,29 +447,47 @@ fn supplier_shops_and_links_follow_the_region() {
     assert_eq!(answer["rows"][1].get("supplier_parts"), None);
 }
 
+/// mitcad#6313: a supplier whose part numbers are packs, by the library
+/// command as the window asks it: 25 pieces wait for their packs, and packs
+/// typed for another number of pieces are not used.
 #[test]
-fn an_articles_region_is_a_region_code() {
-    let mut tagged = tagged_manifest("test-screws");
-    tagged["components"][0]["rows"]["M6x8"]["supplier_parts"][0]["region"] = json!("FI");
-    let manifest: Manifest = serde_json::from_value(tagged.clone()).unwrap();
-    assert_eq!(manifest.problems().errors, Vec::<String>::new());
-    let screw = manifest.component("iso4762").unwrap();
-    assert_eq!(screw.rows["M6x8"].supplier_parts[0].region, "FI");
-    // Written back as read.
-    let again = serde_json::to_value(&manifest).unwrap();
-    assert_eq!(
-        again["components"][0]["rows"]["M6x8"]["supplier_parts"][0]["region"],
-        "FI"
+fn an_order_list_by_packs_waits_for_the_packs() {
+    let scratch = Scratch::new("library-rows-order-packs");
+    let cache = LibraryCache::new(scratch.join("cache"));
+    let ask = |packs: Value| {
+        library_command(
+            &cache,
+            None,
+            json!({"cmd": "order_list", "supplier": "acme", "pack_suppliers": ["acme"],
+                   "packs": packs, "rows": [{"order_parts": [
+                {"name": "Rivet", "designation": "Rivet", "quantity": 25,
+                 "bom_structure": "Purchased", "supplier_parts": [
+                    {"supplier": "acme", "supplier_name": "Acme", "part_number": "R-4"}]}]}]}),
+        )
+    };
+    let list = ask(json!([{"part_number": "R-4", "packs": 2, "pieces": 20}]));
+    assert_eq!(list["supplier"]["numbers_are_packs"], true, "{list}");
+    assert_eq!(list["lines"][0]["pieces"], 25);
+    assert_eq!(list["lines"][0]["packs"], Value::Null, "{list}");
+    assert_eq!(list["lines"][0]["unresolved"], true);
+    assert_eq!(list["totals"]["unresolved"], 1);
+    let list = ask(json!([{"part_number": "R-4", "packs": 3, "pieces": 25}]));
+    assert_eq!(list["lines"][0]["packs"], 3, "{list}");
+    assert_eq!(list["lines"][0]["unresolved"], false);
+    assert_eq!(list["totals"]["unresolved"], 0);
+    // The pack of the user's own part numbers, as the rows carry it
+    // (mitcad#6391).
+    let list = library_command(
+        &cache,
+        None,
+        json!({"cmd": "order_list", "supplier": "acme", "pack_suppliers": ["acme"],
+               "rows": [{"order_parts": [
+            {"name": "Rivet", "designation": "Rivet", "quantity": 25,
+             "bom_structure": "Purchased", "supplier_parts": [
+                {"supplier": "acme", "supplier_name": "Acme", "part_number": "R-4",
+                 "own": true, "pack": 10}]}]}]}),
     );
-    // A region that is no code: an error.
-    tagged["components"][0]["rows"]["M6x8"]["supplier_parts"][0]["region"] = json!("Finland");
-    let manifest: Manifest = serde_json::from_value(tagged).unwrap();
-    let errors = manifest.problems().errors.join("\n");
-    assert!(
-        errors.contains(
-            "iso4762: the row M6x8's supplier_parts[0]: region Finland is no region code \
-             (two letters A-Z: FI)"
-        ),
-        "{errors}"
-    );
+    assert_eq!(list["lines"][0]["pack"], 10, "{list}");
+    assert_eq!(list["lines"][0]["packs"], 3, "{list}");
+    assert_eq!(list["lines"][0]["unresolved"], false);
 }

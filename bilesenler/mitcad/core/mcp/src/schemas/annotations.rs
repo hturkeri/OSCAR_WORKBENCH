@@ -93,13 +93,18 @@ const CHARACTERISTICS: &[&str] = &[
 fn pick(description: &str) -> Value {
     json!({
         "type": "object",
-        "description": format!("{description}: a body (\"F2.b0\") with an optional face, edge or vertex by its name, or a datum (\"F5\", \"xy\"), with the occurrence that places it (\"O1/O4\"; left out in the root)"),
+        "description": format!("{description}: a body (\"F2.b0\") with an optional face, edge or vertex by its name, or a datum (\"F5\", \"xy\"), or, for a note's first pick only, a sketch (\"F3\", planar or 3D) with one curve (\"c4\") or point (\"p2\") of it, construction geometry too, with the occurrence that places it (\"O1/O4\"; left out in the root)"),
         "properties": {
             "body": {"type": "string"},
             "face": {"type": "string"},
             "edge": {"type": "string"},
             "vertex": {"type": "string"},
             "datum": {"type": "string"},
+            "sketch": {"type": "string", "description": "A sketch whose curve or point a note points at"},
+            "curve": {"type": "string", "description": "The sketch's curve, c<n>"},
+            "point": {"type": "string", "description": "The sketch's point, p<n>"},
+            "along": {"type": "number", "minimum": 0, "maximum": 1, "description": "Where on the sketch's curve the arrow points: the share of the way along it from its start; the middle when left out. A note's at (a click on the curve) sets it"},
+            "gone": {"type": "boolean", "description": "Set by the model when the sketch's curve or point was deleted; leave it out"},
             "occurrence": {"type": "string"}
         },
         "additionalProperties": false
@@ -123,7 +128,7 @@ fn decal() -> Value {
 }
 
 fn color() -> Value {
-    text("#rrggbb, or auto (the automatic colour)")
+    text("#rrggbb, or auto (the automatic color)")
 }
 
 /// A point or a direction in the design's (or the pick's) coordinates.
@@ -169,13 +174,17 @@ fn format(edit: bool) -> Value {
             "prefix": {"type": ["string", "null"], "description": "In place of the kind's (Ø, R); \"\" for none"},
             "before": text("Own text before the value (4 x)"),
             "after": text("Own text after the value (THRU)"),
-            "replace": {"type": ["string", "null"], "description": "A text in place of the value and its tolerance"}
+            "replace": {"type": ["string", "null"], "description": "A text in place of the value and its tolerance"},
+            "length_display": {"type": ["string", "null"], "enum": ["decimal", "fractional_inches", "feet_inches", "mm", "cm", "m", "in", "ft", null], "description": "Its own Length Display over its sheet's: decimals of the sheet's unit, fractional inches (122 1/2\"), feet and fractional inches (10' 2 1/2\") or decimals of a unit; null: the sheet's (a drawing's Length Display on an inch or foot sheet)"},
+            "fraction_precision": {"type": ["integer", "null"], "enum": [2, 4, 8, 16, 32, 64, null], "description": "The denominator its fractions are rounded to (1/2 to 1/64 inch); null: the drawing's"},
+            "alternate_units": {"type": ["string", "null"], "enum": ["off", "fractional_inches", "feet_inches", "mm", "cm", "m", "in", "ft", null], "description": "Alternate Units: the length again after its own, 12 mm / .47 in or 12 mm / 1/2\"; off: none; null: the drawing's (none in the model)"}
         },
         "additionalProperties": false
     })
 }
 
-fn tolerance() -> Value {
+/// A dimension's tolerance, a sketch dimension's too (mitcad#8219).
+pub(super) fn tolerance() -> Value {
     json!({
         "description": "A dimension's tolerance, mm for lengths and degrees for angles: {\"type\": \"symmetric\", \"value\"}, {\"type\": \"deviations\" or \"limits\", \"upper\", \"lower\"}, or {\"type\": \"fit\", \"code\" (ISO 286, H7, g6), \"deviations\"}",
         "type": "object",
@@ -236,7 +245,7 @@ fn annotation(command: &str) -> Option<Value> {
             "examples": [{"cmd": "rename_measurement", "name": "Distance1", "new_name": "Gap"}]
         }),
         "set_measurement_color" => json!({
-            "description": "Sets a measurement's colour.",
+            "description": "Sets a measurement's color.",
             "properties": {"name": name(), "color": color()},
             "required": ["name", "color"],
             "examples": [{"cmd": "set_measurement_color", "name": "Distance1", "color": "#ff8000"}]
@@ -305,6 +314,7 @@ fn annotation(command: &str) -> Option<Value> {
                 "color": color(),
                 "group": {"type": ["string", "null"], "description": "A group's name; null: none"},
                 "visible": {"type": "boolean", "description": "Shown"},
+                "shows": choice(&["full", "name", "number"], "How it is shown on the model: in full, by its name or by its number; drawings and STEP files always have it in full"),
                 "a": pick("The first pick"),
                 "b": {"description": "The second pick; null: none", "anyOf": [pick("The second pick"), {"type": "null"}]},
                 "plane": {"description": "Its plane; null: chosen from the picks", "anyOf": [plane(), {"type": "null"}]},
@@ -606,7 +616,7 @@ fn point_cloud_tool(command: &str) -> Option<Value> {
             "description": "Makes the contour lines of a point cloud's ground (design Z up) as sketches, one on a horizontal plane at each elevation of the interval between the ground's lowest and highest heights, from every point the cloud keeps collected into a height grid of the given cell.",
             "properties": {
                 "name": cloud(),
-                "interval": {"type": "number", "exclusiveMinimum": 0, "description": "Between neighbouring elevations, mm"},
+                "interval": {"type": "number", "exclusiveMinimum": 0, "description": "Between neighboring elevations, mm"},
                 "cell": {"type": "number", "exclusiveMinimum": 0, "description": "The height grid's cell, mm: the analysis' resolution"},
                 "base": number("An elevation the contours pass through, mm; 0 when left out"),
                 "tolerance": {"type": "number", "minimum": 0, "description": "How far a thinned line may stray from the contour, mm; a quarter of the cell when left out"},

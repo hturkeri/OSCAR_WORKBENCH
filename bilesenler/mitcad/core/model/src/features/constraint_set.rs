@@ -15,12 +15,13 @@ use serde::{Deserialize, Serialize};
 use super::joint::{JointOrigin, Limit};
 use super::pattern::none;
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References, is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    is_false,
 };
 use crate::kernel::Kernel;
 use crate::parameters::ParamId;
 
-/// What a row holds (commands.md, "Assembly constraints").
+/// What a row holds (reference/assemblies.md, "Assembly constraints").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConstraintType {
@@ -329,6 +330,15 @@ impl FeatureInfo for ConstraintSetDef {
                 .map_err(|e| format!("{}: {e}", row_label(i, row.kind)))?;
         }
         Ok(())
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: applied to the whole assembly.
+        false
     }
 }
 

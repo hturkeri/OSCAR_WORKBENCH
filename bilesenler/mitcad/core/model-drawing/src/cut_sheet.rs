@@ -3,10 +3,12 @@
 //! sheet of material and written as DXF and SVG for cutting.
 //!
 //! A part's outline is its body's silhouette along the normal of one of
-//! its planar faces: the kernel projects the body along that normal with
-//! hidden lines removed (`Kernel::project_view`, OCCT's hidden-line
-//! removal), and [`silhouette`] keeps of the lines it sees those that
-//! bound the body's shadow. The lines seen split the view's plane into
+//! its planar faces: the kernel projects the body along that normal
+//! (`Kernel::project_view`, OCCT's hidden-line removal, its hidden lines
+//! included), and [`silhouette`] keeps of its lines those that bound the
+//! body's shadow, visible or hidden: along the normal the walls are seen
+//! edge-on, where which rim is called visible is a matter of rounding
+//! (mitcad#4235). The lines split the view's plane into
 //! regions; each region is asked once whether the body lies behind it (a
 //! line of sight through it crosses the body, `Kernel::segments_crossings`
 //! in the api), and a line with material on one side only is a cut. So a
@@ -553,8 +555,11 @@ pub struct PartView {
     /// known.
     pub frame: Option<MarkFrame>,
     /// Marks of the part itself in the outline's coordinates: a kerf
-    /// bend's slits on a Flat Pattern part (mitcad#1939).
+    /// bend's slits on a Flat Pattern part (mitcad#1939), then its Tears'
+    /// slits, each one cut line (mitcad#4188).
     pub own_marks: Vec<Mark>,
+    /// How many of `own_marks` are Tears' slits (the last ones).
+    pub tears: usize,
 }
 
 /// The outline's coordinates of a part in its component (mitcad#1939): a
@@ -611,6 +616,52 @@ pub struct BendLine {
     pub start: P2,
     pub end: P2,
     pub up: bool,
+    /// An arc of a curved fold's crease (mitcad#6787) from `start` to `end`;
+    /// none for a straight line.
+    pub arc: Option<BendArc>,
+}
+
+/// The circle a bend line runs along: its centre and radius, and the angle
+/// it starts at and turns by (radians, counter-clockwise when positive).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BendArc {
+    pub center: P2,
+    pub radius: f64,
+    pub start: f64,
+    pub sweep: f64,
+}
+
+impl BendLine {
+    pub fn line(start: P2, end: P2, up: bool) -> Self {
+        Self {
+            start,
+            end,
+            up,
+            arc: None,
+        }
+    }
+
+    pub fn along(arc: BendArc, up: bool) -> Self {
+        let at = |a: f64| polar(arc.center, arc.radius, a);
+        Self {
+            start: at(arc.start),
+            end: at(arc.start + arc.sweep),
+            up,
+            arc: Some(arc),
+        }
+    }
+
+    pub fn piece(&self) -> Piece {
+        match self.arc {
+            None => Piece::Line(self.start, self.end),
+            Some(a) => Piece::Arc {
+                center: a.center,
+                radius: a.radius,
+                start: a.start,
+                sweep: a.sweep,
+            },
+        }
+    }
 }
 
 /// A Flat Pattern as a cut sheet's part (mitcad#1980): its loops put end
@@ -667,11 +718,12 @@ pub fn flat_part_view(loops: &[FlatLoop], bends: Vec<BendLine>) -> PartView {
         bends,
         frame: None,
         own_marks: Vec::new(),
+        tears: 0,
     }
 }
 
 /// A loop's pieces each turned to start where the one before it ends.
-fn end_to_end(mut pieces: Vec<Piece>) -> Vec<Piece> {
+pub(crate) fn end_to_end(mut pieces: Vec<Piece>) -> Vec<Piece> {
     const JOIN: f64 = 1e-6;
     if pieces.len() < 2 {
         return pieces;
@@ -1026,10 +1078,12 @@ fn polyline_of(points: &[P2]) -> Option<Piece> {
     (kept.len() >= 2).then_some(Piece::Polyline(kept))
 }
 
-/// The pieces of the lines a projection sees.
+/// The pieces of a projection's lines, visible and hidden alike: the
+/// material behind them, not what the hidden-line removal calls visible,
+/// decides which bound the shadow (mitcad#4235).
 fn pieces_of(edges: &[ViewEdge]) -> Vec<Piece> {
     let mut out = Vec::new();
-    for edge in edges.iter().filter(|e| e.visible) {
+    for edge in edges {
         match &edge.curve {
             ViewCurve::Line(a, b) => out.push(Piece::Line(*a, *b)),
             ViewCurve::Arc {
@@ -1125,7 +1179,10 @@ struct HalfEdge {
 /// The outline of what a projection sees: the lines that bound the
 /// shadow of the body along the view (see the module's documentation).
 /// `material` says for points of the view's plane whether the body lies
-/// along the line of sight through each of them.
+/// along the line of sight through each of them. Every line of the
+/// projection counts, a hidden one too: seen along a face's normal, the
+/// walls standing on it are edge-on, and a rim the hidden-line removal
+/// calls hidden there is still the shadow's boundary (mitcad#4235).
 pub fn silhouette(
     edges: &[ViewEdge],
     mut material: impl FnMut(&[P2]) -> Result<Vec<bool>, String>,
@@ -1512,6 +1569,11 @@ pub fn placed_bends(view: &PartView, place: P2, degrees: f64) -> Vec<BendLine> {
             start: f(b.start),
             end: f(b.end),
             up: b.up,
+            arc: b.arc.map(|a| BendArc {
+                center: f(a.center),
+                start: a.start + angle,
+                ..a
+            }),
         })
         .collect()
 }
@@ -1712,11 +1774,7 @@ pub fn sheet(width: f64, height: f64, title: &str, parts: &[PlacedPart]) -> Shee
         }
         // A Flat Pattern's bend lines (mitcad#1980).
         for bend in &part.bends {
-            group.items.push(Item::Line {
-                pen: Pen::Chain,
-                a: bend.start,
-                b: bend.end,
-            });
+            group.items.push(item(Pen::Chain, &bend.piece()));
         }
         groups.push(group);
         let mut label = Group::new("view-label");
@@ -1735,6 +1793,7 @@ pub fn sheet(width: f64, height: f64, title: &str, parts: &[PlacedPart]) -> Shee
         height,
         title: title.to_owned(),
         groups,
+        widths: Default::default(),
     }
 }
 
@@ -1861,10 +1920,7 @@ pub fn dxf(parts: &[PlacedPart], labels: bool) -> mitcad_dxf::Drawing {
                 } else {
                     preset.bend_down.as_str()
                 },
-                Geometry::Line {
-                    start: p(bend.start),
-                    end: p(bend.end),
-                },
+                geometry_of(&bend.piece()),
             );
         }
         for mark in &part.marks {
@@ -1886,6 +1942,7 @@ pub fn dxf(parts: &[PlacedPart], labels: bool) -> mitcad_dxf::Drawing {
                     height,
                     rotation: 0.0,
                     content: part.name.clone(),
+                    ..Default::default()
                 }),
             );
         }
@@ -2020,14 +2077,35 @@ pub fn svg(parts: &[PlacedPart], width: f64, height: f64, labels: bool) -> Strin
             );
             for part in parts {
                 for bend in part.bends.iter().filter(|b| b.up == up) {
+                    let mut to = String::new();
+                    match bend.arc {
+                        None => {
+                            let _ = write!(to, "L {} {}", n(bend.end[0]), n(height - bend.end[1]));
+                        }
+                        // A curved fold's crease (mitcad#6787), in two
+                        // halves; the sheet's y runs up, SVG's down.
+                        Some(a) => {
+                            let flag = u8::from(a.sweep < 0.0);
+                            for half in [0.5, 1.0] {
+                                let q = polar(a.center, a.radius, a.start + a.sweep * half);
+                                let _ = write!(
+                                    to,
+                                    "{}A {} {} 0 0 {flag} {} {}",
+                                    if half < 1.0 { "" } else { " " },
+                                    n(a.radius),
+                                    n(a.radius),
+                                    n(q[0]),
+                                    n(height - q[1])
+                                );
+                            }
+                        }
+                    }
                     let _ = writeln!(
                         s,
-                        r#"<path data-part="{}" d="M {} {} L {} {}"/>"#,
+                        r#"<path data-part="{}" d="M {} {} {to}"/>"#,
                         part.id,
                         n(bend.start[0]),
                         n(height - bend.start[1]),
-                        n(bend.end[0]),
-                        n(height - bend.end[1])
                     );
                 }
             }
@@ -2096,6 +2174,10 @@ pub fn svg(parts: &[PlacedPart], width: f64, height: f64, labels: bool) -> Strin
 #[cfg(test)]
 #[path = "cut_sheet_tests.rs"]
 mod tests;
+
+// Slits no wider than the beam as their centre lines (mitcad#7214).
+mod slits;
+pub use slits::narrow_slits;
 
 // --- Kerf compensation and nesting (mitcad#1939) ------------------------------
 
@@ -2400,42 +2482,6 @@ fn offset_loop(pieces: &[Piece], d: f64) -> Vec<Piece> {
     out
 }
 
-/// Where parts of these sizes (their boxes' widths and heights at no
-/// turn, mm) go on a sheet `width` wide (mitcad#1939, simple automatic
-/// nesting): each turned so that its longer side lies along the sheet's
-/// width when it fits so, then placed in rows from the sheet's lower left
-/// corner, the tallest first, `gap` apart and from the edges. A part wider
-/// than the sheet starts a row of its own. Each part's place (its box's
-/// middle) and turn (0 or 90 degrees), in the order given.
-pub fn nest(sizes: &[(f64, f64)], width: f64, gap: f64) -> Vec<(P2, f64)> {
-    let turned: Vec<(f64, f64, f64)> = sizes
-        .iter()
-        .map(|&(w, h)| {
-            if h > w && h + 2.0 * gap <= width {
-                (h, w, 90.0)
-            } else {
-                (w, h, 0.0)
-            }
-        })
-        .collect();
-    let mut order: Vec<usize> = (0..sizes.len()).collect();
-    order.sort_by(|a, b| turned[*b].1.total_cmp(&turned[*a].1).then(a.cmp(b)));
-    let mut out = vec![([0.0, 0.0], 0.0); sizes.len()];
-    let (mut x, mut y, mut row) = (gap, gap, 0.0f64);
-    for i in order {
-        let (w, h, degrees) = turned[i];
-        if x > gap && x + w + gap > width {
-            x = gap;
-            y += row + gap;
-            row = 0.0;
-        }
-        out[i] = ([x + w / 2.0, y + h / 2.0], degrees);
-        x += w + gap;
-        row = row.max(h);
-    }
-    out
-}
-
 #[cfg(test)]
 mod kerf_tests {
     use std::f64::consts::FRAC_PI_2;
@@ -2681,6 +2727,7 @@ mod kerf_tests {
                 start: [0.0, 5.0],
                 end: [10.0, 5.0],
                 up: false,
+                arc: None,
             }],
             marks: vec![
                 placed[0].clone(),
@@ -2709,21 +2756,5 @@ mod kerf_tests {
                 .count(),
             1
         );
-    }
-
-    #[test]
-    fn parts_are_nested_in_rows_the_tallest_first() {
-        // A 1000 wide sheet: 300 x 200, a tall 100 x 400 turned, 500 x 50.
-        let places = nest(
-            &[(300.0, 200.0), (100.0, 400.0), (500.0, 50.0)],
-            1000.0,
-            5.0,
-        );
-        assert_eq!(places[1].1, 90.0);
-        // The tallest first: 300 x 200 at the corner, the turned 400 x 100
-        // beside it, the 500 x 50 on a row of its own above.
-        assert_eq!(places[0], ([155.0, 105.0], 0.0));
-        assert_eq!(places[1], ([510.0, 55.0], 90.0));
-        assert_eq!(places[2], ([255.0, 235.0], 0.0));
     }
 }

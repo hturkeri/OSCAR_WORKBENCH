@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use super::component_reuse::same_bom_identity;
-use super::{Document, PartsListRow};
+use super::{Document, MaterialSource, PartsListRow, same_modification};
 use crate::ids::{BodyUid, ComponentUid, OccurrenceUid};
 use crate::kernel::Kernel;
 use crate::properties::PropertyOwner;
@@ -58,6 +58,21 @@ pub struct BomRow {
     /// different owners were combined (Group identical parts, components
     /// with options in the same values), each once.
     pub owners: Vec<PropertyOwner>,
+    /// The parts the row stands for, each with how many of the row's
+    /// quantity are it (mitcad#6166): one, or more when rows were combined.
+    /// What an order list counts, as combined parts may be different
+    /// articles.
+    pub needs: Vec<BomNeed>,
+}
+
+/// How many of one part a Bill of Materials' row stands for, in the whole
+/// design (mitcad#6166).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BomNeed {
+    pub component: ComponentUid,
+    /// A body listed on its own; None for the component as one part.
+    pub body: Option<BodyUid>,
+    pub quantity: usize,
 }
 
 impl BomRow {
@@ -93,12 +108,22 @@ impl<K: Kernel> Document<K> {
     /// source in the same values (variants that differ only in values kept
     /// per occurrence among them) are one row, the first's, with the
     /// others' quantities and names, when their materials are the same too.
-    fn merge_configured_rows(&self, rows: Vec<BomRow>) -> Vec<BomRow> {
+    /// The rows of equal library parts (`same`, [`Document::counted_as`])
+    /// are one too, and so are those of what they hold, body by body where
+    /// its bodies are listed alone (mitcad#7319).
+    fn merge_configured_rows(
+        &self,
+        rows: Vec<BomRow>,
+        same: &BTreeMap<ComponentUid, ComponentUid>,
+    ) -> Vec<BomRow> {
         let mut identities: BTreeMap<ComponentUid, Option<ConfiguredIdentity>> = BTreeMap::new();
         let mut merged: Vec<(Option<ConfiguredIdentity>, BomRow)> = Vec::with_capacity(rows.len());
         for row in rows {
             let component = row.part.component;
-            let identity = if row.body.is_none() && !component.is_root() {
+            // (`same` compares the library parts.)
+            let configured =
+                row.body.is_none() && !component.is_root() && row.part.library.is_none();
+            let identity = if configured {
                 identities
                     .entry(component)
                     .or_insert_with(|| self.bom_identity(component))
@@ -115,11 +140,30 @@ impl<K: Kernel> Document<K> {
                         && kept.materials == row.materials
                 })
             });
+            let counted = |component| same.get(&component).copied().unwrap_or(component);
+            let found = found.or_else(|| {
+                merged.iter().position(|(_, kept)| {
+                    kept.part.component != component
+                        && counted(kept.part.component) == counted(component)
+                        && match (kept.body, row.body) {
+                            (None, None) => true,
+                            (Some(_), Some(_)) => {
+                                kept.part.designation == row.part.designation
+                                    && kept.part.part_number == row.part.part_number
+                                    && kept.part.supplier == row.part.supplier
+                                    && kept.needs.iter().all(|n| n.component != component)
+                            }
+                            _ => false,
+                        }
+                        && kept.materials == row.materials
+                })
+            });
             match found {
                 Some(at) => {
                     let kept = &mut merged[at].1;
                     kept.part.quantity += row.part.quantity;
                     kept.add_owners(&row.owners);
+                    kept.needs.extend(row.needs);
                     kept.names.extend(row.names);
                 }
                 None => merged.push((identity, row)),
@@ -187,13 +231,14 @@ impl<K: Kernel> Document<K> {
             path.to_vec(),
             vec![component],
         )];
+        let live = self.live_assembly();
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
         let mut volume = 0.0;
         let mut faces = 0;
         let mut materials = Vec::new();
         while let Some((component, transform, path, ancestors)) = open.pop() {
-            for body in self.component_bodies(component) {
+            for body in self.physical_component_bodies(component) {
                 let original = self.body_shape(body)?;
                 let moved;
                 let shape = if transform == Transform::IDENTITY {
@@ -220,12 +265,16 @@ impl<K: Kernel> Document<K> {
                 }
                 materials.push(self.body_material_under(body, context, &path).0.id.clone());
             }
-            for occurrence in self.assembly().children(component) {
+            for occurrence in live.children(component) {
                 if ancestors.contains(&occurrence.component) || ancestors.len() >= 64 {
                     return None;
                 }
                 let mut child_path = path.clone();
                 child_path.push(occurrence.uid);
+                // Not a placement a Remove Component step ended (mitcad#8216).
+                if live.ended().ends(&child_path) {
+                    continue;
+                }
                 let mut child_ancestors = ancestors.clone();
                 child_ancestors.push(occurrence.component);
                 let placement = self
@@ -261,27 +310,48 @@ impl<K: Kernel> Document<K> {
         context: ComponentUid,
         path: &[OccurrenceUid],
     ) -> Option<Vec<String>> {
+        let bodies = self.body_materials_in(component, context, path)?;
+        let mut materials: Vec<String> = bodies.into_iter().map(|(id, _)| id).collect();
+        materials.dedup();
+        Some(materials)
+    }
+
+    /// The material of each body of a component and its descendants, sorted,
+    /// with whether anything names it (else it only stands for a density).
+    pub(super) fn body_materials_in(
+        &self,
+        component: ComponentUid,
+        context: ComponentUid,
+        path: &[OccurrenceUid],
+    ) -> Option<Vec<(String, bool)>> {
+        let live = self.live_assembly();
         let mut open = vec![(component, path.to_vec(), vec![component])];
         let mut materials = Vec::new();
         while let Some((component, path, ancestors)) = open.pop() {
             materials.extend(
-                self.component_bodies(component)
+                self.physical_component_bodies(component)
                     .into_iter()
-                    .map(|body| self.body_material_under(body, context, &path).0.id.clone()),
+                    .map(|body| {
+                        let (material, source) = self.body_material_under(body, context, &path);
+                        (material.id.clone(), source != MaterialSource::Default)
+                    }),
             );
-            for occurrence in self.assembly().children(component) {
+            for occurrence in live.children(component) {
                 if ancestors.contains(&occurrence.component) || ancestors.len() >= 64 {
                     return None;
                 }
                 let mut child_path = path.clone();
                 child_path.push(occurrence.uid);
+                // Not a placement a Remove Component step ended (mitcad#8216).
+                if live.ended().ends(&child_path) {
+                    continue;
+                }
                 let mut child_ancestors = ancestors.clone();
                 child_ancestors.push(occurrence.component);
                 open.push((occurrence.component, child_path, child_ancestors));
             }
         }
         materials.sort();
-        materials.dedup();
         Some(materials)
     }
 
@@ -309,6 +379,7 @@ impl<K: Kernel> Document<K> {
             }
         }
         let mut parts = self.parts_list();
+        let same = self.counted_as(&parts);
         parts.push(PartsListRow {
             component: ComponentUid::ROOT,
             name: String::new(),
@@ -320,11 +391,18 @@ impl<K: Kernel> Document<K> {
             part_number: String::new(),
             supplier_url: String::new(),
             supplier_parts: Vec::new(),
+            modified: None,
         });
         for part in parts {
-            let bodies = self.component_bodies(part.component);
+            // Without the wings that are only references (mitcad#7196).
+            let bodies = self.physical_component_bodies(part.component);
             if bodies.is_empty() {
-                if !part.component.is_root() {
+                if !self.component_bodies(part.component).is_empty() {
+                    continue;
+                }
+                // A Drawing Only design's container is no part to make or
+                // buy (mitcad#5815): only its purchased items are listed.
+                if !part.component.is_root() && !self.is_drawing_container(part.component) {
                     rows.push(BomRow {
                         names: vec![part.name.clone()],
                         owners: vec![PropertyOwner::Component(part.component)],
@@ -332,6 +410,7 @@ impl<K: Kernel> Document<K> {
                         body: None,
                         materials: Vec::new(),
                         signature: None,
+                        needs: Vec::new(),
                     });
                 }
                 continue;
@@ -372,7 +451,14 @@ impl<K: Kernel> Document<K> {
                 own.quantity = 0;
                 let mut by_material: Vec<(Vec<String>, BomRow)> = Vec::new();
                 let measured = if group_identical {
-                    self.part_signature(&own_bodies)
+                    // One that counts as another part (its threads modeled,
+                    // mitcad#6716) as that one.
+                    match same.get(&part.component) {
+                        Some(other) if !separate => {
+                            self.part_signature(&self.physical_component_bodies(*other))
+                        }
+                        _ => self.part_signature(&own_bodies),
+                    }
                 } else {
                     None
                 };
@@ -409,6 +495,7 @@ impl<K: Kernel> Document<K> {
                                 materials: material,
                                 signature,
                                 owners: vec![owner],
+                                needs: Vec::new(),
                             },
                         ));
                     }
@@ -433,26 +520,37 @@ impl<K: Kernel> Document<K> {
                             },
                             signature: measured,
                             owners: vec![owner],
+                            needs: Vec::new(),
                         },
                     ));
                 }
                 rows.extend(by_material.into_iter().map(|(_, row)| row));
             }
         }
-        let rows = self.merge_configured_rows(rows);
+        // Each row's own part, before rows are combined (mitcad#6166).
+        for row in &mut rows {
+            row.needs = vec![BomNeed {
+                component: row.part.component,
+                body: row.body,
+                quantity: row.part.quantity,
+            }];
+        }
+        let rows = self.merge_configured_rows(rows, &same);
         if !group_identical {
             return rows;
         }
         let mut grouped: Vec<BomRow> = Vec::new();
         for row in rows {
             let found = row.signature.as_ref().and_then(|key| {
-                grouped
-                    .iter_mut()
-                    .find(|g| g.signature.as_ref().is_some_and(|k| k.matches(key)))
+                grouped.iter_mut().find(|g| {
+                    g.signature.as_ref().is_some_and(|k| k.matches(key))
+                        && same_modification(g.part.modified.as_ref(), row.part.modified.as_ref())
+                })
             });
             if let Some(group) = found {
                 group.part.quantity += row.part.quantity;
                 group.add_owners(&row.owners);
+                group.needs.extend(row.needs);
                 group.names.extend(row.names);
             } else {
                 grouped.push(row);
@@ -491,7 +589,7 @@ impl<K: Kernel> Document<K> {
         if component.is_root() {
             return true;
         }
-        let bodies = self.component_bodies(component).len();
+        let bodies = self.physical_component_bodies(component).len();
         if bodies < 2 {
             return false;
         }
@@ -510,6 +608,7 @@ impl<K: Kernel> Document<K> {
             part_number,
             supplier_url: String::new(),
             supplier_parts: Vec::new(),
+            modified: None,
         };
         self.lists_bodies_alone(&part, bodies)
     }

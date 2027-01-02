@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "mitcad-ffi-commands"
+description = "What changes a document of the OCCT kernel through the model API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# No test binary, as the bridges' crate (mitcad#4433, core/ffi/Cargo.toml):
+# a program of this crate links only with the bridges' C++ side and OCCT.
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+mitcad-model.workspace = true
+mitcad-model-api = { path = "../model-api" }
+mitcad-ffi-kernel = { path = "../ffi-kernel" }
+# The parts that compile the functions here, and their tables.
+mitcad-ffi-parts = { path = "../ffi-parts" }
+mitcad-ffi-engine = { path = "../ffi-parts/engine" }
+mitcad-ffi-part-model = { path = "../ffi-parts/model" }
+mitcad-ffi-part-assembly = { path = "../ffi-parts/assembly" }
+mitcad-ffi-part-drawing = { path = "../ffi-parts/drawing" }
+mitcad-ffi-part-simulation = { path = "../ffi-parts/simulation" }

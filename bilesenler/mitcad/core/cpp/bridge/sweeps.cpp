@@ -3,12 +3,14 @@
 
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
 #include "bridge/profile.hpp"
@@ -100,41 +102,17 @@ geometry::ShapePtr body_at(const ShapeList& bodies, std::size_t index) {
   return bodies.at(index);
 }
 
-// The chain of edges whose faces a Tangent or Smooth end continues.
-void set_chain(geometry::LoftEnd& end, const LoftEndChain& chain, const ShapeList& bodies) {
-  if (chain.edges.empty() && chain.openings.empty()) {
-    return;
-  }
-  end.body = body_at(bodies, chain.body);
-  end.face = std::string(chain.face);
-  for (const rust::String& edge : chain.edges) {
-    end.edges.emplace_back(edge);
-  }
-  for (const LoftEndOpening& opening : chain.openings) {
-    geometry::OpeningEdges edges;
-    edges.index = opening.index;
-    for (const rust::String& face : opening.faces) {
-      edges.faces.emplace_back(face);
-    }
-    for (std::size_t i = 0; i + 2 < opening.at.size(); i += 3) {
-      edges.at.emplace_back(opening.at[i], opening.at[i + 1], opening.at[i + 2]);
-    }
-    end.openings.push_back(std::move(edges));
-  }
-}
-
 } // namespace
 
 // A path curve of the geometry library (thin extrusions along curves, mitcad#463).
 geometry::PathCurve path_curve_of(const SweepCurve& input) { return path_curve(input); }
 
-std::shared_ptr<geometry::Shape> sweep_solid(rust::Str feature, const Frame& frame,
-                                             rust::Slice<const Region> regions, const SweepInput& input,
-                                             const ShapeList& bodies) {
+// The geometry's sweep spec of the bridge's input, without regions.
+geometry::SweepSpec sweep_spec_of(rust::Str feature, const Frame& frame, const SweepInput& input,
+                                  const ShapeList& bodies) {
   geometry::SweepSpec spec;
   spec.feature = std::string(feature);
   spec.frame = to_geometry(frame);
-  spec.regions = to_geometry(regions);
   spec.path = path(input.path);
   spec.extent1 = input.extent1;
   spec.extent2 = input.extent2;
@@ -190,12 +168,31 @@ std::shared_ptr<geometry::Shape> sweep_solid(rust::Str feature, const Frame& fra
     spec.profile_face = std::string(input.profile_face);
     spec.profile_key = std::string(input.profile_key);
   }
+  // Points as profiles (mitcad#4115).
+  if (input.has_start_tip) {
+    spec.start_tip = gp_Pnt(input.start_tip[0], input.start_tip[1], input.start_tip[2]);
+  }
+  if (input.has_end_tip) {
+    spec.end_tip = gp_Pnt(input.end_tip[0], input.end_tip[1], input.end_tip[2]);
+  }
+  // A sweep of a design from before 0.97 (mitcad#7741).
+  spec.older_start = input.older_start;
+  return spec;
+}
+
+std::shared_ptr<geometry::Shape> sweep_solid(rust::Str feature, const Frame& frame,
+                                             rust::Slice<const Region> regions, const SweepInput& input,
+                                             const ShapeList& bodies) {
+  geometry::SweepSpec spec = sweep_spec_of(feature, frame, input, bodies);
+  spec.regions = to_geometry(regions);
   return geometry::sweep(spec);
 }
 
-std::shared_ptr<geometry::Shape> loft_solid(rust::Str feature, const LoftInput& input,
-                                            rust::Slice<const Frame> frames,
-                                            rust::Slice<const Region> regions, const ShapeList& bodies) {
+namespace {
+
+// The geometry's loft spec of the bridge's input.
+geometry::LoftSpec loft_spec(rust::Str feature, const LoftInput& input, rust::Slice<const Frame> frames,
+                             rust::Slice<const Region> regions, const ShapeList& bodies) {
   geometry::LoftSpec spec;
   spec.feature = std::string(feature);
   const std::vector<geometry::Region> converted = to_geometry(regions);
@@ -281,9 +278,49 @@ std::shared_ptr<geometry::Shape> loft_solid(rust::Str feature, const LoftInput& 
     spec.end.body = body_at(bodies, input.end_face_body);
     spec.end.face = std::string(input.end_face);
   }
-  set_chain(spec.start, input.start_chain, bodies);
-  set_chain(spec.end, input.end_chain, bodies);
-  return geometry::loft(spec);
+  // Reverse Edge Pairing of open chains (mitcad#4438).
+  spec.reverse_pairing = input.reverse_pairing;
+  // Keep Opening of two face sections (mitcad#5928).
+  spec.keep_opening = input.keep_opening;
+  // Matching points, as many per match as there are sections, and the inner
+  // sections crossed at right angles (mitcad#4669).
+  const std::size_t count = spec.sections.size();
+  const std::size_t points = input.matches.size() / 3;
+  if (input.matches.size() % 3 != 0 || (count > 0 && points % count != 0)) {
+    throw std::invalid_argument("a loft's matching points do not fit its sections");
+  }
+  for (std::size_t match_at = 0; count > 0 && match_at < points; match_at += count) {
+    std::vector<gp_Pnt> match;
+    for (std::size_t i = match_at; i < match_at + count; ++i) {
+      match.emplace_back(input.matches[3 * i], input.matches[3 * i + 1], input.matches[3 * i + 2]);
+    }
+    spec.matches.push_back(std::move(match));
+  }
+  spec.perpendicular_at.assign(input.perpendicular_at.begin(), input.perpendicular_at.end());
+  return spec;
+}
+
+} // namespace
+
+std::shared_ptr<geometry::Shape> loft_solid(rust::Str feature, const LoftInput& input,
+                                            rust::Slice<const Frame> frames,
+                                            rust::Slice<const Region> regions, const ShapeList& bodies) {
+  return geometry::loft(loft_spec(feature, input, frames, regions, bodies));
+}
+
+LoftLines loft_lines(rust::Str feature, const LoftInput& input, rust::Slice<const Frame> frames,
+                     rust::Slice<const Region> regions, const ShapeList& bodies, const geometry::Shape& loft) {
+  LoftLines result;
+  for (const std::vector<gp_Pnt>& line :
+       geometry::loft_connections(loft_spec(feature, input, frames, regions, bodies), loft)) {
+    for (const gp_Pnt& p : line) {
+      for (const double value : {p.X(), p.Y(), p.Z()}) {
+        result.points.push_back(value);
+      }
+    }
+    result.counts.push_back(line.size());
+  }
+  return result;
 }
 
 std::shared_ptr<geometry::Shape> pipe_solid(rust::Str feature, const PipeInput& input) {
@@ -333,6 +370,10 @@ std::shared_ptr<geometry::Shape> coil_solid(rust::Str feature, const Frame& fram
   spec.start_transition = input.ends[1];
   spec.end_transition = input.ends[2];
   spec.end_flat = input.ends[3];
+  // Cut back from its ends (mitcad#8169).
+  spec.start_setback = input.setbacks[0];
+  spec.end_setback = input.setbacks[1];
+  spec.whole_names = input.whole_names;
   return geometry::coil(spec);
 }
 

@@ -5,10 +5,9 @@
 # check-all sources: tools/ui-scripts/open-save-places.mitcad-ui
 # One Open and one Save As with their places (mitcad#2628) through the real
 # UI, by the shared driver script tools/ui-scripts/open-save-places.mitcad-ui
-# (the Windows counterpart is tools/ui-windows-open-save-places-test.ps1,
-# the macOS one tools/ui-macos-open-save-places-test.sh). A Local project of
-# the projects folder with two recorded designs, and a loose design in no
-# project; MitCad starts on an untitled design:
+# (the Windows counterpart is tools/ui-windows-open-save-places-test.ps1). A
+# Local project of the projects folder with two recorded designs, and a loose
+# design in no project; MitCad starts on an untitled design:
 #   1. Open… from This computer: Browse… hands over to the file dialog,
 #      where the loose design's path is typed.
 #   2. Save As… into a project: A project, Continue, the project picker's
@@ -28,7 +27,7 @@ command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-open-save-places.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-open-save-places.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
 mkdir -p "$HOME"
@@ -59,7 +58,7 @@ cli version save "$shop/bracket.mitcad" -m "The bracket" --author "$author"
 cli run "$work/block.json" --save "$loose/gear.mitcad"
 echo "ok   the designs are made"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_SHOP=$shop MITCAD_TEST_LOOSE=$loose MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work MITCAD_TEST_SHOP=$shop MITCAD_TEST_LOOSE=$loose
 export MITCAD_TEST_INPUT=$here/ui-scripts/open-save-places.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Selection sets (mitcad#2192) with the mock kernel: a set added, its
-//! members added, removed and replaced, renamed (a taken name refused) and
-//! deleted, each an undo step that leaves the timeline and the bill of
-//! materials as they were and recomputes nothing; a member's item renamed
-//! (its new name listed), suppressed or rolled back (inactive) and deleted
-//! (gone from every set); the design file read back. A feature moved into
-//! another component and an occurrence reparented take their members along
-//! (mitcad#2219).
+//! Selection sets (mitcad#2192) with the mock kernel: a set added, its members
+//! added, removed and replaced, renamed (a taken name refused) and deleted,
+//! each an undo step that leaves the timeline and the bill of materials as
+//! they were and recomputes nothing; a member's item renamed (its new name
+//! listed), suppressed or rolled back (inactive) and deleted (gone from every
+//! set); the design file read back. A feature moved into another component
+//! takes its members along (mitcad#2219).
 
 use serde_json::{Value, json};
 
@@ -124,10 +123,6 @@ fn members(doc: &Document<MockKernel>, set: &str) -> Vec<String> {
         .collect()
 }
 
-fn undo_depth(doc: &Document<MockKernel>) -> Value {
-    query(doc, json!({"query": "document"}))["undo"].clone()
-}
-
 #[test]
 fn a_set_is_added_changed_renamed_deleted_and_undone() {
     let Design {
@@ -204,14 +199,14 @@ fn a_set_is_added_changed_renamed_deleted_and_undone() {
     );
     assert_eq!(reply["members"], 2);
     // The same members again is no undo step.
-    let depth = undo_depth(&doc);
+    let depth = doc.undo_depth();
     command(
         &mut doc,
         json!({"cmd": "set_selection_set_members", "name": "SelectionSet1", "members": [
             {"feature": extrude}, {"body": body}
         ]}),
     );
-    assert_eq!(undo_depth(&doc), depth);
+    assert_eq!(doc.undo_depth(), depth);
     assert_eq!(
         members(&doc, "SelectionSet1"),
         vec![
@@ -239,12 +234,12 @@ fn a_set_is_added_changed_renamed_deleted_and_undone() {
         json!({"cmd": "rename_selection_set", "name": "SelectionSet2", "new_name": "  "}),
     );
     assert!(error.contains("needs a name"), "{error}");
-    let depth = undo_depth(&doc);
+    let depth = doc.undo_depth();
     command(
         &mut doc,
         json!({"cmd": "rename_selection_set", "name": "Favourites", "new_name": "Favourites"}),
     );
-    assert_eq!(undo_depth(&doc), depth);
+    assert_eq!(doc.undo_depth(), depth);
 
     // Deleted: the set only, never its items.
     command(
@@ -444,239 +439,6 @@ fn selection_sets_are_saved_and_read_back() {
 }
 
 #[test]
-fn face_members_keep_the_body_topological_name_and_occurrence() {
-    let Design { mut doc, parts, .. } = design();
-    let body = parts[0];
-    let faces = &doc.body_shape(body).unwrap().faces;
-    let first = faces[0].to_string();
-    let second = faces[1].to_string();
-    let first_link = json!({"body": body, "face": first, "occurrence": "O1"});
-    let second_link = json!({"body": body, "face": second, "occurrence": "O1"});
-    let body_link = json!({"body": body, "occurrence": "O1"});
-    let before = untouched(&doc);
-    command(
-        &mut doc,
-        json!({"cmd": "add_selection_set", "name": "Mounting faces",
-               "members": [first_link, body_link, second_link, first_link]}),
-    );
-    assert_eq!(untouched(&doc), before);
-    let original = sets(&doc);
-    let links = original[0]["members"].as_array().unwrap();
-    assert_eq!(links.len(), 3);
-    assert_eq!(links[0]["kind"], "face");
-    assert_eq!(links[0]["body"], json!(body));
-    assert_eq!(links[0]["face"], first);
-    assert_eq!(links[0]["occurrence"], "O1");
-    assert_eq!(links[0]["active"], true);
-    assert_eq!(links[0]["resolved_face"], first);
-    assert_eq!(links[1]["kind"], "body");
-    assert_eq!(links[2]["face"], second);
-
-    // Reject an invalid face without adding its body as a fallback.
-    for invalid in [
-        json!({"body": body, "face": "F99:side", "occurrence": "O1"}),
-        json!({"face": first, "occurrence": "O1"}),
-        json!({"body": body, "face": first, "occurrence": "O2"}),
-    ] {
-        assert!(
-            doc.command(
-                &json!({"cmd":"set_selection_set_members","name":"Mounting faces","add":[invalid]})
-                    .to_string()
-            )
-            .is_err()
-        );
-    }
-    assert_eq!(sets(&doc), original);
-    let json = doc.to_json();
-    let mut opened = Document::from_json(&json, MockKernel::default()).unwrap();
-    opened.recompute();
-    assert_eq!(sets(&opened), original);
-    command(
-        &mut opened,
-        json!({"cmd":"set_selection_set_members","name":"Mounting faces","remove":[first_link]}),
-    );
-    assert_eq!(sets(&opened)[0]["members"], json!([links[1], links[2]]));
-    opened.undo();
-    assert_eq!(sets(&opened), original);
-    command(
-        &mut opened,
-        json!({"cmd":"suppress_feature","uid":body.feature,"suppressed":true}),
-    );
-    assert_eq!(sets(&opened)[0]["members"][0]["active"], false);
-    opened.undo();
-    assert_eq!(sets(&opened), original);
-}
-
-#[test]
-fn members_not_in_the_design_are_refused() {
-    let Design {
-        mut doc,
-        extrude,
-        parts,
-        ..
-    } = design();
-    command(
-        &mut doc,
-        json!({"cmd": "add_selection_set", "name": "Favourites"}),
-    );
-    for (refused, why) in [
-        (
-            json!({"cmd": "add_selection_set", "name": "Favourites"}),
-            "a selection set Favourites exists",
-        ),
-        (
-            json!({"cmd": "add_selection_set", "members": [{"body": "F99.b0"}]}),
-            "no body F99.b0",
-        ),
-        (
-            json!({"cmd": "add_selection_set", "members": [{"feature": "F99"}]}),
-            "F99",
-        ),
-        (
-            json!({"cmd": "add_selection_set", "members": [{"occurrence": "O9"}]}),
-            "no occurrence path O9",
-        ),
-        (
-            json!({"cmd": "add_selection_set", "members": [{}]}),
-            "needs a body, a feature or an occurrence",
-        ),
-        (
-            json!({"cmd": "add_selection_set", "members": [{"body": parts[0], "feature": extrude}]}),
-            "not both",
-        ),
-        // The root's Extrude is not in Rail, nor Rail's body in the root.
-        (
-            json!({"cmd": "set_selection_set_members", "name": "Favourites", "add": [{"feature": extrude, "occurrence": "O1"}]}),
-            "is not in Rail:1",
-        ),
-        (
-            json!({"cmd": "set_selection_set_members", "name": "Favourites", "add": [{"body": parts[0]}]}),
-            "is not in",
-        ),
-        (
-            json!({"cmd": "set_selection_set_members", "name": "Nothing", "add": []}),
-            "there is no selection set Nothing",
-        ),
-        (
-            json!({"cmd": "delete_selection_set", "name": "Nothing"}),
-            "there is no selection set Nothing",
-        ),
-    ] {
-        let error = rejected(&mut doc, refused.clone());
-        assert!(error.contains(why), "{refused}: {error}");
-    }
-    assert_eq!(sets(&doc).len(), 1);
-}
-
-/// mitcad#2219: a feature (with its sketch and body) in a set, moved into
-/// a new component, is still a member, found under its new place (the new
-/// occurrence's path, the component it is in now), in the move's one undo
-/// step; another component's member stays as it was. Undo restores both
-/// the design and the members, Redo moves them again.
-#[test]
-fn members_follow_a_feature_moved_into_a_component() {
-    let Design {
-        mut doc,
-        sketch,
-        extrude,
-        body,
-        parts,
-    } = design();
-    command(
-        &mut doc,
-        json!({"cmd": "add_selection_set", "name": "Moved", "members": [
-            {"feature": sketch}, {"feature": extrude}, {"body": body},
-            {"body": parts[0], "occurrence": "O1"}
-        ]}),
-    );
-    let before = sets(&doc);
-    let depth = doc.undo_depth();
-
-    let moved = doc
-        .move_to_components(
-            ComponentUid::ROOT,
-            &[MoveGroup {
-                bodies: vec![body],
-                features: Vec::new(),
-            }],
-            &[],
-            false,
-        )
-        .unwrap();
-    assert_eq!(moved.len(), 1);
-    assert!(moved[0].features.contains(&extrude) && moved[0].features.contains(&sketch));
-    assert_eq!(doc.undo_depth(), depth + 1);
-    let place = json!(OccurrencePath(vec![moved[0].occurrence]));
-    let component = json!(moved[0].component);
-    let listed = sets(&doc);
-    let members = listed[0]["members"].as_array().unwrap();
-    assert_eq!(members.len(), 4, "{listed:?}");
-    for member in &members[..3] {
-        assert_eq!(member["occurrence"], place, "{member}");
-        assert_eq!(member["component"], component, "{member}");
-        assert_eq!(member["exists"], true, "{member}");
-        assert_eq!(member["active"], true, "{member}");
-        assert!(member["path_name"].is_string(), "{member}");
-    }
-    assert_eq!(members[0]["feature"], json!(sketch));
-    assert_eq!(members[1]["feature"], json!(extrude));
-    assert_eq!(members[2]["body"], json!(body));
-    // Rail's body stays where it was.
-    assert_eq!(members[3], before[0]["members"][3]);
-    // Found under its new place: a member given there is the same one, and
-    // the old place no longer has the feature.
-    let reply = command(
-        &mut doc,
-        json!({"cmd": "set_selection_set_members", "name": "Moved", "add": [
-            {"feature": extrude, "occurrence": place}
-        ]}),
-    );
-    assert_eq!(reply["members"], 4);
-    let error = rejected(
-        &mut doc,
-        json!({"cmd": "set_selection_set_members", "name": "Moved", "add": [{"feature": extrude}]}),
-    );
-    assert!(error.contains("is not in"), "{error}");
-
-    // Undo: the features back in the root, the members with them.
-    doc.undo().unwrap();
-    assert_eq!(doc.undo_depth(), depth);
-    assert_eq!(doc.feature(extrude).unwrap().component, ComponentUid::ROOT);
-    assert_eq!(sets(&doc), before);
-    doc.redo().unwrap();
-    assert_eq!(sets(&doc)[0]["members"][1]["occurrence"], place);
-}
-
-/// mitcad#2219: an occurrence reparented takes its members along: the
-/// occurrence itself and a body it places, now under the new parent; Undo
-/// puts them back.
-#[test]
-fn members_follow_a_reparented_occurrence() {
-    let Design { mut doc, parts, .. } = design();
-    command(
-        &mut doc,
-        json!({"cmd": "add_selection_set", "name": "Rails", "members": [
-            {"occurrence": "O1"}, {"body": parts[0], "occurrence": "O1"}, {"occurrence": "O2"}
-        ]}),
-    );
-    let before = sets(&doc);
-    command(
-        &mut doc,
-        json!({"cmd": "reparent_occurrence", "occurrence": "O1", "parent": "O2"}),
-    );
-    let listed = sets(&doc);
-    let members = listed[0]["members"].as_array().unwrap();
-    assert_eq!(members[0]["occurrence"], "O2/O1", "{listed:?}");
-    assert_eq!(members[0]["exists"], true);
-    assert_eq!(members[1]["occurrence"], "O2/O1", "{listed:?}");
-    assert_eq!(members[1]["exists"], true);
-    assert_eq!(members[1]["active"], true);
-    assert_eq!(members[2]["occurrence"], "O2");
-    command(&mut doc, json!({"cmd": "undo"}));
-    assert_eq!(sets(&doc), before);
-}
-
-#[test]
 fn a_body_member_follows_a_transfer_across_the_marker_suppression_delete_and_undo() {
     let Design { mut doc, body, .. } = design();
     command(
@@ -713,6 +475,35 @@ fn a_body_member_follows_a_transfer_across_the_marker_suppression_delete_and_und
     assert_eq!(sets(&doc), transferred);
     doc.redo().unwrap();
     assert_eq!(sets(&doc), original);
+}
+
+/// mitcad#2219: an occurrence reparented takes its members along: the
+/// occurrence itself and a body it places, now under the new parent; Undo
+/// puts them back.
+#[test]
+fn members_follow_a_reparented_occurrence() {
+    let Design { mut doc, parts, .. } = design();
+    command(
+        &mut doc,
+        json!({"cmd": "add_selection_set", "name": "Rails", "members": [
+            {"occurrence": "O1"}, {"body": parts[0], "occurrence": "O1"}, {"occurrence": "O2"}
+        ]}),
+    );
+    let before = sets(&doc);
+    command(
+        &mut doc,
+        json!({"cmd": "reparent_occurrence", "occurrence": "O1", "parent": "O2"}),
+    );
+    let listed = sets(&doc);
+    let members = listed[0]["members"].as_array().unwrap();
+    assert_eq!(members[0]["occurrence"], "O2/O1", "{listed:?}");
+    assert_eq!(members[0]["exists"], true);
+    assert_eq!(members[1]["occurrence"], "O2/O1", "{listed:?}");
+    assert_eq!(members[1]["exists"], true);
+    assert_eq!(members[1]["active"], true);
+    assert_eq!(members[2]["occurrence"], "O2");
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert_eq!(sets(&doc), before);
 }
 
 #[test]
@@ -765,134 +556,4 @@ fn a_move_into_a_shared_component_s_child_follows_both_placements() {
     }
     doc.undo().unwrap();
     assert_eq!(sets(&doc), original);
-}
-
-#[test]
-fn a_transfer_to_a_shared_component_s_child_preserves_each_members_placement() {
-    let mut doc = Document::new(MockKernel::default());
-    let (shared, first) = doc
-        .create_component(Some("Shared"), Transform::IDENTITY, true)
-        .unwrap();
-    let (_, _, body) = block(&mut doc, 0.0);
-    let (child, child_occurrence) = doc
-        .create_component(Some("Child"), Transform::IDENTITY, false)
-        .unwrap();
-    let second = doc
-        .add_occurrence(
-            shared,
-            ComponentUid::ROOT,
-            Transform::translation([20.0, 0.0, 0.0]),
-        )
-        .unwrap();
-    command(
-        &mut doc,
-        json!({"cmd": "add_selection_set", "name": "Both placements", "members": [
-            {"body": body, "occurrence": OccurrencePath(vec![first])},
-            {"body": body, "occurrence": OccurrencePath(vec![second])},
-        ]}),
-    );
-    let original = sets(&doc);
-    let transfer = doc
-        .transfer_bodies(
-            &[body],
-            Some(&[second]),
-            child,
-            Some(&[second, child_occurrence]),
-            None,
-        )
-        .unwrap()
-        .uid;
-    let transferred = sets(&doc);
-    let members = transferred[0]["members"].as_array().unwrap();
-    assert_eq!(members.len(), 2);
-    for (member, parent) in members.iter().zip([first, second]) {
-        assert_eq!(member["body"], json!(body));
-        assert_eq!(
-            member["occurrence"],
-            json!(OccurrencePath(vec![parent, child_occurrence]))
-        );
-        assert_eq!(member["active"], true);
-    }
-    doc.set_suppressed(transfer, true).unwrap();
-    assert_eq!(sets(&doc), original);
-    doc.undo().unwrap();
-    assert_eq!(sets(&doc), transferred);
-}
-
-/// A face selection set names its faces in STEP files (the boundary names
-/// of meshers): the set's name on each of its faces, found by their
-/// topological names after later edits; the first set's name for a face in
-/// two; nothing for other formats or a design without face sets.
-#[test]
-fn face_sets_name_their_faces_in_step_files() {
-    let mut doc = Document::new(MockKernel::default());
-    let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
-    let region = doc
-        .add_rectangle(sketch, [0.0, 0.0], &num(10.0), &num(10.0))
-        .unwrap()
-        .region;
-    let block = doc
-        .add_feature(&extrude(sketch, &[&region], 5.0, "new_body", &[]), None)
-        .unwrap()
-        .uid;
-    let body = BodyUid::new(block, 0);
-    let names = |doc: &Document<MockKernel>| -> Vec<(usize, String)> {
-        let written = doc.kernel().written_face_names.borrow();
-        written.last().unwrap()[0]
-            .iter()
-            .map(|f| (f.face, f.name.clone()))
-            .collect()
-    };
-    command(
-        &mut doc,
-        json!({"cmd": "export", "path": "/out/plain.step"}),
-    );
-    assert!(names(&doc).is_empty());
-    let faces = doc.body_shape(body).unwrap().faces.clone();
-    let (inlet, outlet) = (faces[0].to_string(), faces[1].to_string());
-    command(
-        &mut doc,
-        json!({"cmd": "add_selection_set", "name": "inlet",
-               "members": [{"body": body, "face": inlet}]}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "add_selection_set", "name": "outlet",
-               "members": [{"body": body, "face": outlet}, {"body": body, "face": inlet}]}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "export", "path": "/out/named.step"}),
-    );
-    assert_eq!(
-        names(&doc),
-        [(0, "inlet".to_owned()), (1, "outlet".to_owned())]
-    );
-    // A later edit of the block keeps the names on the same faces.
-    doc.edit_feature(block, &extrude(sketch, &[&region], 12.0, "new_body", &[]))
-        .unwrap();
-    let after = doc.body_shape(body).unwrap().faces.clone();
-    assert_eq!(after[0].to_string(), inlet);
-    command(
-        &mut doc,
-        json!({"cmd": "export", "path": "/out/edited.step"}),
-    );
-    assert_eq!(
-        names(&doc),
-        [(0, "inlet".to_owned()), (1, "outlet".to_owned())]
-    );
-    // Other formats leave the names out.
-    command(&mut doc, json!({"cmd": "export", "path": "/out/named.igs"}));
-    assert!(names(&doc).is_empty());
-    // The design file keeps them.
-    let mut opened = Document::from_json(&doc.to_json(), MockKernel::default()).unwrap();
-    opened.recompute();
-    command(
-        &mut opened,
-        json!({"cmd": "export", "path": "/out/opened.step"}),
-    );
-    assert_eq!(
-        names(&opened),
-        [(0, "inlet".to_owned()), (1, "outlet".to_owned())]
-    );
 }

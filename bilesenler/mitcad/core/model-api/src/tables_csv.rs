@@ -2,16 +2,18 @@
 //! A table as CSV (mitcad#804, `document/tables_csv.rs`): the `table_csv`
 //! query (the table's CSV), the `table_csv_preview` query (what an import
 //! would do) and the `import_table_csv` command. The CSV is the text
-//! itself: the application reads and writes the file. See `commands.md`,
+//! itself: the application reads and writes the file. See `reference/parameters.md`,
 //! "Tables as CSV".
 
+use mitcad_model_commands::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::ApiError;
 use super::dispatch::named_enum;
+use mitcad_model::Document;
 use mitcad_model::kernel::Kernel;
-use mitcad_model::{Document, TableCsvImport};
+use mitcad_model_commands::TableCsvImport;
 
 named_enum! {
     #[derive(Debug, Deserialize)]

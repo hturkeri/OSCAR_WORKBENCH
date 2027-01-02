@@ -28,7 +28,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-menu-bar.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-menu-bar.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 CONF=$XDG_CONFIG_HOME/Mitcad/Mitcad.conf
 R='r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}'
@@ -142,7 +142,11 @@ top_bar_steps() {
 
 ui_start_display
 top_bar_steps floating false
-top_bar_steps docked false
+if ui_layout_part docked; then
+  top_bar_steps docked false
+fi
 # The old setting of a shown menu bar: no menu bar row either (mitcad#2082).
-top_bar_steps docked true
+if ui_layout_part docked; then
+  top_bar_steps docked true
+fi
 ui_finish "the hidden menu bar"

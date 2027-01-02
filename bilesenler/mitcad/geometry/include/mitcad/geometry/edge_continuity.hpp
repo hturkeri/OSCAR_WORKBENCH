@@ -21,15 +21,9 @@
 //              curvatures, or over 1 / the body's size (its box's
 //              diagonal) where both are flatter, so that two nearly flat
 //              faces are not told apart by noise.
-//   rate       the difference of how fast those curvatures change along
-//              the same direction (1/mm^2, the derivative of the normal
-//              section's curvature by length): G3 where it is about 0;
-//              compared where the curvatures are. Its share is over the
-//              larger rate, or over 1 / the body's size squared.
 // The worst value of each along the edge is kept, with where it is. The
-// class an edge reaches is the highest whose tolerance all the values up
-// to it keep: G3 needs G2, G2 needs G1 and G0, G1 needs G0. G3 is told
-// apart only where its tolerance is given (`rate` not negative). A seam (an edge a closed face
+// class an edge reaches is the highest whose tolerance all three values up
+// to it keep: G2 needs G1 and G0, G1 needs G0. A seam (an edge a closed face
 // meets itself at) is measured between its two sides; a free edge (one
 // face) has no class. The body is not modified.
 
@@ -48,9 +42,6 @@ struct ContinuityTolerances {
   double gap = 0.01;
   double angle = 0.1 * 3.14159265358979323846 / 180.0;
   double curvature = 0.02;
-  // The difference of the curvature's rates as a share; negative: G3 is
-  // not told apart from G2.
-  double rate = -1.0;
 };
 
 // The class an edge reaches within the tolerances.
@@ -59,7 +50,6 @@ enum class ContinuityClass {
   G0,   // they touch
   G1,   // and are tangent
   G2,   // and curvature continuous
-  G3,   // and the curvature changes across the edge alike
   // Nothing to compare: a free edge (one face), or an edge none of whose
   // samples could be measured (a normal undefined on a face all along it).
   Unmeasured,
@@ -84,13 +74,9 @@ struct EdgeContinuity {
   double angle = 0.0;
   double curvature = 0.0;       // 1/mm
   double curvature_share = 0.0; // of the larger curvature, see above
-  double rate = 0.0;            // 1/mm^2
-  double rate_share = 0.0;      // of the larger rate, see above
-  bool rate_measured = false;   // the rates were compared at some sample
   gp_Pnt gap_at;
   gp_Pnt angle_at;
   gp_Pnt curvature_at;
-  gp_Pnt rate_at;
   // The edge's points at the samples, in order along it, for drawing it.
   std::vector<gp_Pnt> points;
 };

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <QString>
+#include <QStringList>
 
 #include "AutoConstraint.hpp"
 #include "SketchModel.hpp"
@@ -60,6 +61,9 @@ struct ToolPreview {
   // beside `marksAt`.
   QStringList marks;
   std::optional<V2> marksAt;
+  // Sketch Dimension's value moved off the pointer (mitcad#4689): the
+  // pointer, which `dimension`'s value box is joined to by a leader.
+  std::optional<V2> dimensionLeaderTo;
 
   void add(std::vector<V2> polyline, Style style = Style::Draw, bool closed = false) {
     paths.push_back({std::move(polyline), style, closed});
@@ -104,12 +108,43 @@ public:
   virtual bool cancel() { return false; }
   // A typed value changed.
   virtual void fieldsEdited() {}
+  // The tool's own panel (SketchController::openToolPanel, mitcad#6990: the
+  // Text tool's settings): it opened; one of its inputs changed (its text as
+  // typed and, for a value, what it gives, in mm or radians); it ended, with
+  // OK (`committed`: its commands are the last undo step) or without.
+  virtual void panelOpened() {}
+  virtual void panelEdited(const QString& input, const QString& text, double value) {
+    (void)input;
+    (void)text;
+    (void)value;
+  }
+  virtual void panelEnded(bool committed) { (void)committed; }
   virtual void paint(ToolPreview& preview) const { (void)preview; }
+  // How many points of the shape in progress the tool holds (mitcad#5755):
+  // a click it takes adds one or commits an action, a click it refuses
+  // does neither, so the controller can tell them apart to release the
+  // points acquired for their alignment. 0 for a tool that commits at each
+  // click.
+  virtual int pointsHeld() const { return 0; }
+  // Where the click goes when the cursor snapped at `snap` onto an acquired
+  // point's guide (mitcad#7599): the snap itself, or one the tool moved
+  // along the guide to meet a direction it infers (the Line tool); off the
+  // guide (Snap::aligned false) when what the tool places leaves it. The
+  // overlay draws the guide and the marker there.
+  virtual Snap placedSnap(const Snap& snap) const { return snap; }
   // Drawing tools snap the cursor; picking tools do not.
   virtual bool snaps() const { return true; }
   // Snapping also to body vertices, edge midpoints and edges in the sketch
   // plane (mitcad#258, mitcad#1967): every tool that snaps.
   virtual bool bodySnaps() const { return snaps(); }
+  // The next click picks a curve, though the cursor snaps (Tangent Arc's
+  // first): the Object snap menu's checks leave it alone (mitcad#8194).
+  virtual bool picksCurve() const { return false; }
+  // The object snaps whose direction the tool infers at a point ("tangent",
+  // "perpendicular", "parallel", mitcad#8194): the Object snap menu offers
+  // them, and the tool asks SketchController::objectSnapRuns before it
+  // infers one.
+  virtual QStringList infersSnaps() const { return {}; }
   // What the tool makes, for the sketch palette's Auto constraint section
   // (mitcad#189); None: the tool takes no auto constraints.
   virtual AutoKind autoKind() const { return AutoKind::None; }
@@ -143,9 +178,16 @@ public:
   virtual bool usesConstruction() const { return false; }
   // Whether it picks the tangent handles of Fit Point Splines
   // (mitcad#3619: Sketch Dimension, Horizontal, Vertical, Parallel,
-  // Perpendicular, Equal): their tips are shown while it runs, on every
-  // spline whose tangents can be held.
+  // Perpendicular, Equal; mitcad#6707: Coincident, Collinear, Tangent):
+  // their tips are shown while it runs, on every spline whose tangents can
+  // be held. A pick is the handle as a line, or its tip as a point, by what
+  // the tool takes.
   virtual bool picksHandles() const { return false; }
+  // Whether it picks the control polygon segments of Control Point Splines
+  // (mitcad#4706: Sketch Dimension, Horizontal/Vertical, Parallel,
+  // Perpendicular, Equal; mitcad#6573: Coincident, Midpoint, Collinear) as
+  // line operands, through SketchController::segmentOr.
+  virtual bool picksSegments() const { return false; }
 
 protected:
   SketchController& m_c;

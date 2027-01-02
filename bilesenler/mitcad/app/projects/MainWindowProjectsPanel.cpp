@@ -10,7 +10,8 @@
 // Folder. The panel lists the open projects only (mitcad#2469): every
 // window tells its current project (updateOpenProjects) to OpenProjects,
 // whose change every window's panel follows. A design dragged onto the 3D
-// view is inserted there as a component (mitcad#2428, dropProjectDesign in
+// view is inserted there as a component (mitcad#2428; several selected
+// designs together, mitcad#5418; dropProjectDesigns in
 // files/MainWindowFiles.cpp). The panel itself is projects/ProjectsPanel.
 #include "../MainWindow.hpp"
 #include "../WindowManager.hpp"
@@ -26,13 +27,16 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QEvent>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
+#include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QToolButton>
@@ -48,26 +52,38 @@
 #include "../files/CloudAddress.hpp"
 #include "../files/LiveController.hpp"
 #include "../files/LockController.hpp"
+#include "../files/NewDesignMaterial.hpp"
 #include "../files/NewDesignPreset.hpp"
+#include "../files/OwnDesignPresets.hpp"
 #include "../files/ProjectIndicator.hpp"
 #include "../files/ProjectSettings.hpp"
 #include "../files/Projects.hpp"
 #include "../files/RemoteController.hpp"
 #include "../files/RemoteTask.hpp"
 #include "../files/StartGroups.hpp"
+#include "../files/StartPage.hpp"
+#include "../files/VersionQueue.hpp"
 #include "../framework/AppSettings.hpp"
 #include "../framework/ChromeStyle.hpp"
 #include "../framework/CommandRegistry.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/FloatingLayout.hpp"
 #include "../framework/GlassCard.hpp"
+#include "../framework/InitialFolder.hpp"
+#include "../framework/InputTurn.hpp"
 #include "../framework/Json.hpp"
+#include "../framework/NewDesignName.hpp"
 #include "../framework/PlaceWatcher.hpp"
 #include "../framework/TestSync.hpp"
+#include "../framework/WaitCursor.hpp"
 #include "../report/ReportCenter.hpp"
 #include "OpenProjects.hpp"
+#include "PickerNewFolder.hpp"
+#include "ProjectPicker.hpp"
 #include "ProjectsPanel.hpp"
 #include "ProjectsTree.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -161,33 +177,53 @@ void MainWindow::createProjectsPanel() {
   host.showForNaming = [this](bool on) { showProjectsForNaming(on); };
   // A design dragged onto the 3D view (mitcad#2428, files/MainWindowFiles.cpp).
   host.viewTakesDesign = [this](const QPoint& global) { return viewTakesProjectDesign(global); };
-  host.designDroppedOnView = [this](const QString& path, const QPoint& global) { dropProjectDesign(path, global); };
+  host.designDroppedOnView = [this](const QStringList& paths, const QPoint& global) {
+    dropProjectDesigns(paths, global);
+  };
   // The panel's New Design asks the preset as Quick New does (mitcad#3547).
-  host.chooseDesignPreset = [this] { return newDesignPresetChoice(false); };
+  // In the project it is made in, whose design policy comes first
+  // (mitcad#4973).
+  host.chooseDesignPreset = [this](const QString& root) { return newDesignPresetChoice(false, root); };
   m_projectsPanel = new ProjectsPanel(std::move(host));
   ProjectsPanel* panel = m_projectsPanel;
   // Queued: the panel's menus, editors and drags end before a dialog shows.
+  // A queued call comes in a job's wait too: what reads or replaces a
+  // design goes on once the job has ended (mitcad#6319).
   const Qt::ConnectionType queued = Qt::QueuedConnection;
-  connect(panel, &ProjectsPanel::openRequested, this, [this](const QString& path) { openPanelDesign(path); }, queued);
+  const auto readable = [this](std::function<void()> call) { onceReadable(*this, this, std::move(call))(); };
+  connect(panel, &ProjectsPanel::openRequested, this,
+          [this, readable](const QStringList& paths) { readable([this, paths] { openPanelDesigns(paths); }); }, queued);
   connect(panel, &ProjectsPanel::newDesignRequested, this,
-          [this](const QString& root, const QString& path, const QString& preset) {
-            createDesignInProject(root, path, preset);
+          [this, readable](const QString& root, const QString& path, const QString& preset) {
+            readable([this, root, path, preset] { createDesignInProject(root, path, preset); });
           }, queued);
   connect(panel, &ProjectsPanel::newFolderRequested, this,
           [this](const QString& root, const QString& path) { createFolderInProject(root, path); }, queued);
   connect(panel, &ProjectsPanel::moveRequested, this,
-          [this](const QString& root, const QString& from, const QString& to, bool folder) {
-            moveInProject(root, from, to, folder);
+          [this, readable](const QString& root, const QString& from, const QString& to, bool folder) {
+            readable([this, root, from, to, folder] { moveInProject(root, from, to, folder); });
           },
           queued);
   connect(panel, &ProjectsPanel::deleteRequested, this,
-          [this](const QString& root, const QString& path, bool folder) { deleteInProject(root, path, folder); },
+          [this, readable](const QString& root, const QString& path, bool folder) {
+            readable([this, root, path, folder] { deleteInProject(root, path, folder); });
+          },
+          queued);
+  connect(panel, &ProjectsPanel::duplicateRequested, this,
+          [this](const QString& root, const QString& path) { duplicateDesign(root, path); }, queued);
+  connect(panel, &ProjectsPanel::moveToProjectRequested, this,
+          [this, readable](const QString& root, const QString& path, const QString& toRoot, const QString& toFolder) {
+            readable([this, root, path, toRoot, toFolder] { moveDesignToProject(root, path, toRoot, toFolder); });
+          },
           queued);
   connect(panel, &ProjectsPanel::versionHistoryRequested, this,
-          [this](const QString& root, const QString& path) { panelVersionHistory(root, path); }, queued);
+          [this, readable](const QString& root, const QString& path) {
+            readable([this, root, path] { panelVersionHistory(root, path); });
+          },
+          queued);
   // A copy of a design as a MitCad Cloud project of its own (mitcad#2470).
   connect(panel, &ProjectsPanel::publishDesignRequested, this,
-          [this](const QString& path) { publishDesignToCloud(path); }, queued);
+          [this, readable](const QString& path) { readable([this, path] { publishDesignToCloud(path); }); }, queued);
   connect(panel, &ProjectsPanel::showInFolderRequested, this, [](const QString& folder) {
     qInfo().noquote() << QStringLiteral("Projects panel: show in folder %1").arg(folder);
     openExternalUrl(QUrl::fromLocalFile(folder));
@@ -195,13 +231,26 @@ void MainWindow::createProjectsPanel() {
   connect(panel, &ProjectsPanel::projectSettingsRequested, this,
           [this](const QString& root) { panelProjectSettings(root); }, queued);
   connect(panel, &ProjectsPanel::syncRequested, this,
-          [this](const QString& root) { panelProjectAction(root, QStringLiteral("file.sync")); }, queued);
+          [this, readable](const QString& root) {
+            readable([this, root] { panelProjectAction(root, QStringLiteral("file.sync")); });
+          },
+          queued);
+  // Open Project of a project without versions (its menu entry, or a
+  // double-click on its row) browses as Open Project… does (mitcad#5824):
+  // an older one gets its history and shows on the Start page with its
+  // designs, none loaded and the window's design and current project kept;
+  // one inside another repository opens with a design, as before.
   connect(panel, &ProjectsPanel::openProjectRequested, this,
-          [this](const QString& root) { openProjectFolder(root, true); }, queued);
+          [this, readable](const QString& root) {
+            qInfo().noquote() << QStringLiteral("Projects panel: Open Project of %1").arg(root);
+            readable([this, root] { browseProjectFolder(root); });
+          },
+          queued);
   connect(panel, &ProjectsPanel::commandRequested, this, [this](const QString& id) { trigger(id); }, queued);
-  connect(panel, &ProjectsPanel::addFolderRequested, this, [this] { addExistingProjectFolder(); }, queued);
+  connect(panel, &ProjectsPanel::addFolderRequested, this,
+          [this, readable] { readable([this] { addExistingProjectFolder(); }); }, queued);
   connect(panel, &ProjectsPanel::removeProjectRequested, this,
-          [this](const QString& root) { removeProject(root); }, queued);
+          [this, readable](const QString& root) { readable([this, root] { removeProject(root); }); }, queued);
   // A MitCad Cloud project deleted there (mitcad#2468), with the Start
   // page's question; its working copy stays a folder here.
   connect(
@@ -211,7 +260,8 @@ void MainWindow::createProjectsPanel() {
         if (cloud == nullptr || !StartGroups::confirmProjectDelete(this, name, root)) {
           return;
         }
-        qInfo().noquote() << QStringLiteral("Projects panel: deleting %1 from MitCad Cloud").arg(name);
+        qInfo().noquote() << QStringLiteral("Projects panel: deleting %1 from MitCad Cloud")
+                                 .arg(logname::project(name));
         QPointer<MainWindow> self(this);
         cloud->remove(id, [self, name](const QString& error, bool) {
           if (self == nullptr) {
@@ -221,7 +271,8 @@ void MainWindow::createProjectsPanel() {
             self->showError(error);
             return;
           }
-          qInfo().noquote() << QStringLiteral("Projects panel: deleted %1 from MitCad Cloud").arg(name);
+          qInfo().noquote() << QStringLiteral("Projects panel: deleted %1 from MitCad Cloud")
+                                   .arg(logname::project(name));
           self->showHint(tr("%1 is deleted from MitCad Cloud; its folder stays on this computer.").arg(name));
           self->refreshProjectsPanel();
         });
@@ -237,6 +288,16 @@ void MainWindow::createProjectsPanel() {
           queued);
   connect(panel, &ProjectsPanel::recordRequested, this,
           [this](const QString& root, const QString& path) { recordProjectFiles(root, path); }, queued);
+  // The hint goes with the drag (mitcad#6692); a message that came in its
+  // place meanwhile stays, as with a component's drag hint (showDragHint).
+  connect(panel, &ProjectsPanel::dropHintChanged, this, [this, shown = QString()](const QString& hint) mutable {
+    if (!hint.isEmpty()) {
+      showHint(hint);
+    } else if (!shown.isEmpty() && m_statusLabel->text() == shown) {
+      showHint(QString());
+    }
+    shown = hint;
+  });
   connect(panel, &ProjectsPanel::statusMessage, this, [this](const QString& message, bool error) {
     if (error) {
       showError(message);
@@ -341,6 +402,15 @@ void MainWindow::addProjectsCard() {
   card->setObjectName(QStringLiteral("projectsDock"));
   card->setTitle(tr("Projects"));
   card->setCollapsible(true);
+  // Hides the panel, as the dock's close button and View › Panels ›
+  // Projects do (mitcad#8049); the chevron only folds the card to its title.
+  QToolButton* close = cardHeaderButton(QStringLiteral("projectsClose"), QStringLiteral("dismiss"), 16,
+                                        tr("Hide the Projects panel"));
+  connect(close, &QToolButton::clicked, this, [this] {
+    qDebug().noquote() << QStringLiteral("Projects panel: closed by its button");
+    setProjectsPanelShown(false, true);
+  });
+  card->addHeaderWidget(close);
   card->setContent(m_projectsPanel, QMargins(6, 0, 6, 8));
   // Its width dragged by its right edge and remembered (mitcad#529).
   card->setWidthAdjustable(ProjectsPanel::kMinimumCardWidth);
@@ -364,8 +434,7 @@ void MainWindow::addProjectsCard() {
                        [panel = m_projectsPanel] { return panel->contentHeight(); }, 1.0, shown});
   connect(m_projectsPanel, &ProjectsPanel::contentHeightChanged, m_floating, &FloatingLayout::requestLayout);
   // Folded and unfolded by its chevron or for a name typed in it
-  // (mitcad#1268); where the chevron is, for UI tests: "Projects panel
-  // chevron at x,y" (main window coordinates) when it moved.
+  // (mitcad#1268).
   connect(card, &GlassCard::collapsedChanged, this, [card](bool now) {
     // Also emitted when the header changes: only a change is logged.
     if (card->property("loggedCollapsed").toBool() != now) {
@@ -374,19 +443,25 @@ void MainWindow::addProjectsCard() {
                                 : QStringLiteral("Projects panel: card expanded"));
     }
   });
-  if (auto* chevron = card->findChild<QToolButton*>(QStringLiteral("cardChevron"))) {
-    new PlaceWatcher(chevron, [chevron, logged = QString()]() mutable {
-      if (!chevron->isVisible()) {
+  // Where the chevron and the close button are, for UI tests: "Projects
+  // panel chevron at x,y" (main window coordinates) when it moved.
+  const auto logPlace = [](QToolButton* button, const QString& what) {
+    new PlaceWatcher(button, [button, what, logged = QString()]() mutable {
+      if (!uiPlacesLogged() || !button->isVisible()) {
         return;
       }
-      const QPoint at = GlassCard::mapToHost(chevron, chevron->rect().center());
-      const QString line = QStringLiteral("Projects panel chevron at %1,%2").arg(at.x()).arg(at.y());
+      const QPoint at = GlassCard::mapToHost(button, button->rect().center());
+      const QString line = QStringLiteral("Projects panel %1 at %2,%3").arg(what).arg(at.x()).arg(at.y());
       if (line != logged) {
         logged = line;
         qDebug().noquote() << line;
       }
     });
+  };
+  if (auto* chevron = card->findChild<QToolButton*>(QStringLiteral("cardChevron"))) {
+    logPlace(chevron, QStringLiteral("chevron"));
   }
+  logPlace(close, QStringLiteral("close"));
   m_projectsContainer = card;
   m_projectsPanel->watchContainer(card);
   if (QAction* action = m_registry->action(QStringLiteral("view.projects"))) {
@@ -550,7 +625,29 @@ QString MainWindow::projectsPanelFolder() const {
 // ---------------------------------------------------------------------------
 // New Design
 
-std::optional<QString> MainWindow::newDesignPresetChoice(bool always) {
+std::optional<QString> MainWindow::newDesignPresetChoice(bool always, const QString& root) {
+  // The project's design policy first (mitcad#4973): it decides before the
+  // user's own default preset, which is not used in the project.
+  const QString project = !root.isEmpty() ? root : m_project.hasHistory() ? m_project.root : QString();
+  const ProjectDesignPolicy policy = projectDesignPolicyAt(project);
+  if (policy.present) {
+    QString chosen;
+    const std::optional<NewDesignPresetOffer> offer = projectPresetOffer(policy, &chosen);
+    if (!offer) {
+      qInfo().noquote() << QStringLiteral("New Design preset: %1 (the project's design policy)").arg(chosen);
+      return chosen;
+    }
+    qInfo().noquote() << QStringLiteral("New Design preset question of the project's design policy: %1; default %2")
+                             .arg(offer->presets.join(QStringLiteral(", ")), offer->defaultPreset);
+    const std::optional<NewDesignPresetAnswer> answer = askNewDesignPreset(this, *offer);
+    if (!answer) {
+      qInfo().noquote() << QStringLiteral("New Design preset: canceled");
+      return std::nullopt;
+    }
+    qInfo().noquote() << QStringLiteral("New Design preset: %1 (asked, the project's design policy)")
+                             .arg(answer->preset);
+    return answer->preset;
+  }
   if (!always) {
     if (const std::optional<QString> remembered = rememberedDesignPreset()) {
       qInfo().noquote() << QStringLiteral("New Design preset: %1 (remembered)").arg(*remembered);
@@ -564,7 +661,7 @@ std::optional<QString> MainWindow::newDesignPresetChoice(bool always) {
     return std::nullopt;
   }
   if (answer->remember) {
-    // The default from now on; Preferences › General puts the question
+    // The default from now on; Preferences › Design puts the question
     // back (Ask every time).
     GeneralSettings general = GeneralSettings::load();
     general.newDesignPreset = answer->preset;
@@ -589,16 +686,54 @@ void MainWindow::quickNewDesign() {
 }
 
 void MainWindow::newDesign(const QString& preset) {
+  // From the Start page while it shows a project with versions whose
+  // folder can be written (mitcad#5750): that project and folder are where
+  // the new design goes. The current project's: named there in the
+  // Projects panel, as always. Another project's (or with none current):
+  // an untitled design, whose first save offers that project and folder in
+  // the project picker to confirm or change.
+  std::pair<QString, QString> shown = startPageProjectPlace();
+  if (!shown.first.isEmpty()) {
+    const QFileInfo place(shown.second.isEmpty() ? shown.first : QDir(shown.first).filePath(shown.second));
+    if (!place.isDir() || !place.isWritable()) {
+      qInfo().noquote() << QStringLiteral("New Design: the Start page's %1 cannot be written, not offered")
+                               .arg(place.absoluteFilePath());
+      shown = {};
+    }
+  }
+  const bool shownCurrent = !shown.first.isEmpty() && m_project.hasHistory() && sameFolderPath(shown.first, m_project.root);
+  if (!shown.first.isEmpty() && !shownCurrent) {
+    qInfo().noquote() << QStringLiteral("New Design: an untitled design; its first save offers %1%2")
+                             .arg(shown.first, shown.second.isEmpty()
+                                                   ? QString()
+                                                   : QStringLiteral(", folder %1").arg(logname::file(shown.second)));
+    if (MainWindow* made = newDocument(preset)) {
+      made->m_newWorkPlace = shown;
+    }
+    return;
+  }
   if (!m_project.hasHistory()) {
     // New and New Design are one command (mitcad#175): without a current
     // project an untitled design, as New was.
     qInfo().noquote() << QStringLiteral("New Design: no project, an untitled design");
-    newDocument(preset);
+    // With its file at once where Preferences say so (mitcad#8218); the
+    // Start action's, which MitCad makes itself, waits for its first change.
+    if (m_startActionNewDesign) {
+      newDocument(preset);
+    } else {
+      newDocument(preset, [](MainWindow* made) {
+        if (made->modelBusy()) {
+          made->whenIdle(made, [made] { made->saveNewDesignAtOnce(); });
+        } else {
+          made->saveNewDesignAtOnce();
+        }
+      });
+    }
     return;
   }
   const QString root = m_project.root;
-  QString folder;
-  if (m_projectsPanel != nullptr) {
+  QString folder = shown.second;
+  if (!shownCurrent && m_projectsPanel != nullptr) {
     // The panel's selected folder when it is the current project's.
     const QString selected = m_projectsPanel->selectedRoot();
     const ProjectRow* row = m_projectsPanel->project(selected);
@@ -609,8 +744,16 @@ void MainWindow::newDesign(const QString& preset) {
     }
   }
   qInfo().noquote() << QStringLiteral("New Design: in %1%2")
-                           .arg(root, folder.isEmpty() ? QString() : QStringLiteral(", folder %1").arg(folder));
+                           .arg(root, folder.isEmpty() ? QString()
+                                                       : QStringLiteral(", folder %1").arg(logname::file(folder)));
   if (m_projectsPanel != nullptr) {
+    // From the Start page (mitcad#4613): the page hides the panel, so the
+    // name would be typed out of sight. The design view comes back first,
+    // as a click on the design's tab brings it, and with it the panel as it
+    // was (and, after the last design closed to the page, the project in
+    // the panel's list again); the naming then shows and restores that
+    // state. The project, folder and preset are taken above, before it.
+    leaveStartPageForDesign(QStringLiteral("New Design in a project"));
     // Named in place in the panel, which is shown for it and put back
     // afterwards (showProjectsForNaming, mitcad#1268).
     m_projectsPanel->startNewDesign(root, folder, preset);
@@ -619,8 +762,10 @@ void MainWindow::newDesign(const QString& preset) {
   // Without the panel: the name asked. Both frontends have it; the AppKit
   // one names the design in its native outline (mitcad#816).
   bool accepted = false;
-  QString name =
-      dialogText(this, tr("New Design"), tr("The new design's name:"), tr("Design1"), &accepted).trimmed();
+  const QString pattern = newDesignNameFrom(GeneralSettings::load().newDesignName, newDesignTime());
+  const QString proposed =
+      pattern.isEmpty() ? tr("Design1") : freeDesignName(pattern, namesTakenIn(QDir(root).filePath(folder)));
+  QString name = dialogText(this, tr("New Design"), tr("The new design's name:"), proposed, &accepted).trimmed();
   if (!accepted || name.isEmpty()) {
     qInfo().noquote() << QStringLiteral("New Design cancelled");
     return;
@@ -637,6 +782,9 @@ void MainWindow::newDesign(const QString& preset) {
 std::optional<QJsonObject> MainWindow::projectWrite(const QString& root, QJsonObject command, const QString& title,
                                                     QJsonObject* refused) {
   const QString name = command.value(QStringLiteral("cmd")).toString();
+  // Busy until the answer is here (mitcad#8188): the window takes no input
+  // meanwhile. A dialog on the way (the sync's, the author's) has the arrow.
+  WaitCursor busy(QStringLiteral("project %1").arg(name), WaitCursor::Nesting::Join);
   const bool current = m_project.hasHistory() && sameFolderPath(m_project.root, root);
   // A sync moves the project's branch: the change waits for it, as Save
   // does (another project's too: a design's edit lock closed in the
@@ -662,26 +810,35 @@ std::optional<QJsonObject> MainWindow::projectWrite(const QString& root, QJsonOb
     answer = projectCommandAside(root, command);
   } catch (const std::exception& e) {
     const QString message = tr("%1 failed: %2").arg(title, errorText(e));
-    qWarning().noquote() << QStringLiteral("Projects panel: %1 failed: %2").arg(name, errorText(e));
+    // The words may hold a folder's or a file's name, which a report's log
+    // must not show (mcp/LogNames.hpp, mitcad#7043); the refusal's too.
+    qWarning().noquote() << QStringLiteral("Projects panel: %1 failed: %2").arg(name, logname::text(errorText(e)));
+    busy.release();
     sheetWarning(this, title, message);
     return std::nullopt;
   }
   const QString cls = errorClassOf(answer);
   if (!cls.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Projects panel: %1 refused (%2): %3").arg(name, cls, errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Projects panel: %1 refused (%2): %3")
+                             .arg(name, cls, logname::text(errorMessageOf(answer)));
     if (refused != nullptr) {
       *refused = answer;
     } else {
+      busy.release();
       sheetWarning(this, title, errorMessageOf(answer));
     }
     return std::nullopt;
+  }
+  if (command.value(QStringLiteral("dry_run")).toBool()) {
+    qInfo().noquote() << QStringLiteral("Projects panel: %1 is possible").arg(name);
+    return answer; // nothing was written, so nothing is sent
   }
   const QString commit = answer.value(QStringLiteral("commit")).toString();
   qInfo().noquote() << QStringLiteral("Projects panel: %1 recorded%2")
                            .arg(name, commit.isEmpty() ? QStringLiteral(" (no new version)")
                                                        : QStringLiteral(" as %1").arg(commit.left(7)));
   for (const QJsonValue& warning : answer.value(QStringLiteral("warnings")).toArray()) {
-    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(warning.toString());
+    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(warning.toString()));
   }
   if (current) {
     // Sent at once (unless turned off), as Save's versions are.
@@ -715,7 +872,7 @@ void MainWindow::sendPanelProjectVersions(const QString& root) {
     const QString failure = errorClassOf(pushed);
     qInfo().noquote() << (failure.isEmpty() ? QStringLiteral("Projects panel: sent the versions of %1").arg(root)
                                             : QStringLiteral("Projects panel: the versions of %1 wait (%2): %3")
-                                                  .arg(root, failure, errorMessageOf(pushed)));
+                                                  .arg(root, failure, logname::text(errorMessageOf(pushed))));
     refreshProjectsPanel();
   });
   task->start();
@@ -747,7 +904,11 @@ void MainWindow::createDesignInProject(const QString& root, const QString& path,
                     {QStringLiteral("units"), units},
                     {QStringLiteral("preset"), preset},
                     // The preferences' sketch display (mitcad#3618).
-                    {QStringLiteral("sketch_display"), newDesignSketchDisplay()}},
+                    {QStringLiteral("sketch_display"), newDesignSketchDisplay()},
+                    // Ground first component (mitcad#6033).
+                    {QStringLiteral("ground_first"), GeneralSettings::load().groundFirstComponent},
+                    // Default material (mitcad#6570).
+                    {QStringLiteral("material"), newDesignMaterialKey()}},
                    tr("New Design"), &refused);
   refreshProjectsPanel();
   if (!answer) {
@@ -757,7 +918,7 @@ void MainWindow::createDesignInProject(const QString& root, const QString& path,
     projectNameRefused(root, path, QString(), tr("New Design"), refused);
     return;
   }
-  qInfo().noquote() << QStringLiteral("New Design: made %1 in %2").arg(file, units);
+  qInfo().noquote() << QStringLiteral("New Design: made %1 in %2").arg(logname::file(file), units);
   QString error;
   // With its Component1 active, as the file stores it (mitcad#844): its
   // first sketch and feature go into it, as in the untitled new design.
@@ -777,9 +938,10 @@ void MainWindow::createDesignInProject(const QString& root, const QString& path,
   }
   (target != nullptr ? target : this)->showHint(tr("%1 is a new design of %2: every save records a version.")
                .arg(QFileInfo(file).fileName(), QFileInfo(root).fileName()));
+  (target != nullptr ? target : this)->showNewDesignMaterialNotice();
 }
 
-void MainWindow::createFolderInProject(const QString& root, const QString& path) {
+bool MainWindow::createFolderInProject(const QString& root, const QString& path, QString* nameRefused) {
   QJsonObject refused;
   const std::optional<QJsonObject> answer = projectWrite(
       root, {{QStringLiteral("cmd"), QStringLiteral("create_folder")}, {QStringLiteral("path"), path}},
@@ -787,9 +949,17 @@ void MainWindow::createFolderInProject(const QString& root, const QString& path)
   refreshProjectsPanel();
   if (answer) {
     showHint(tr("The folder %1 is in %2.").arg(path, QFileInfo(root).fileName()));
+    return true;
+  }
+  // The Start page's New Folder… (mitcad#5961) asks the name again itself
+  // with the refusal; other refusals are told here.
+  const QString cls = errorClassOf(refused);
+  if (nameRefused != nullptr && (cls == QLatin1String("exists") || cls == QLatin1String("invalid_path"))) {
+    *nameRefused = errorMessageOf(refused);
   } else {
     projectNameRefused(root, path, QString(), tr("New Folder"), refused);
   }
+  return false;
 }
 
 void MainWindow::offerNewFolder(ProjectPickerOptions& options) {
@@ -814,7 +984,21 @@ void MainWindow::offerNewFolder(ProjectPickerOptions& options) {
   };
 }
 
-void MainWindow::moveInProject(const QString& root, const QString& from, const QString& to, bool folder) {
+QList<MainWindow*> MainWindow::documentWindows() const {
+  if (m_windowManager != nullptr) {
+    return m_windowManager->windows();
+  }
+  QList<MainWindow*> documents;
+  for (QWidget* widget : QApplication::topLevelWidgets()) {
+    if (auto* window = qobject_cast<MainWindow*>(widget)) {
+      documents.append(window);
+    }
+  }
+  return documents;
+}
+
+bool MainWindow::moveInProject(const QString& root, const QString& from, const QString& to, bool folder,
+                               QString* nameRefused) {
   const bool rename = from.section(QLatin1Char('/'), 0, -2) == to.section(QLatin1Char('/'), 0, -2);
   QJsonArray openDesigns;
   QJsonArray modifiedDesigns;
@@ -823,12 +1007,7 @@ void MainWindow::moveInProject(const QString& root, const QString& from, const Q
   if (canonicalRoot.isEmpty()) {
     canonicalRoot = QFileInfo(root).absoluteFilePath();
   }
-  QList<MainWindow*> documents;
-  if (m_windowManager != nullptr) documents = m_windowManager->windows();
-  else for (QWidget* widget : QApplication::topLevelWidgets()) {
-    if (auto* window = qobject_cast<MainWindow*>(widget)) documents.append(window);
-  }
-  for (MainWindow* window : documents) {
+  for (MainWindow* window : documentWindows()) {
     if (window->m_filePath.isEmpty()) {
       continue;
     }
@@ -851,21 +1030,39 @@ void MainWindow::moveInProject(const QString& root, const QString& from, const Q
        {QStringLiteral("open_designs"), openDesigns}, {QStringLiteral("modified_designs"), modifiedDesigns}},
       rename ? tr("Rename") : tr("Move"), &refused);
   if (!answer) {
-    // A rename's name typed again in the panel (mitcad#1268); a drag's
+    // A rename's name typed again in the panel (mitcad#1268), or where the
+    // caller asks it (the Start page's Rename…, mitcad#5673); a drag's
     // refusal is told.
-    if (rename) {
+    const QString cls = errorClassOf(refused);
+    if (rename && nameRefused != nullptr &&
+        (cls == QLatin1String("exists") || cls == QLatin1String("invalid_path"))) {
+      *nameRefused = errorMessageOf(refused);
+    } else if (rename) {
       projectNameRefused(root, to, from, tr("Rename"), refused);
     } else if (!errorClassOf(refused).isEmpty()) {
       sheetWarning(this, tr("Move"), errorMessageOf(refused));
     }
   }
   if (answer) {
+    // The rows at once, in every window, before the loop hands out the
+    // clicks it kept back: a stale row would open the old path (mitcad#8188).
+    for (MainWindow* window : documentWindows()) {
+      if (window->m_startPage != nullptr) {
+        window->m_startPage->entryMoved(root, from, to);
+      }
+      if (window->m_projectsPanel != nullptr) {
+        window->m_projectsPanel->entryMoved(root, from, to);
+      }
+    }
     // Every window follows a moved design, so a later Save cannot
     // recreate the old filename from another window's stale path.
+    QSettings settings;
     for (const QJsonValue& value : answer->value(QStringLiteral("moved")).toArray()) {
       const QJsonObject moved = value.toObject();
       const QString was = QDir::cleanPath(QDir(canonicalRoot).filePath(moved.value(QStringLiteral("from")).toString()));
       const QString now = QDir::cleanPath(QDir(root).filePath(moved.value(QStringLiteral("to")).toString()));
+      // The folder it was first saved in goes along (mitcad#7912).
+      initial_folder::noteMoved(settings, was, now);
       for (const auto& [window, identity] : windows) {
         if (window && sameFolderPath(was, identity)) {
           window->openDesignMoved(now);
@@ -879,6 +1076,7 @@ void MainWindow::moveInProject(const QString& root, const QString& from, const Q
   }
   Q_UNUSED(folder);
   refreshProjectsPanel();
+  return answer.has_value();
 }
 
 void MainWindow::showProjectsForNaming(bool on) {
@@ -950,31 +1148,35 @@ void MainWindow::openDesignMoved(const QString& path) {
   qInfo().noquote() << QStringLiteral("Projects panel: the open design follows: %1 -> %2").arg(from, m_filePath);
   // Its edit lock: the old path's released, the new path's taken.
   m_locks->designSaved(m_filePath);
+  scheduleFileWatch(); // the moved file (mitcad#5170)
   updateVersionStatus();
 }
 
-void MainWindow::deleteInProject(const QString& root, const QString& path, bool folder) {
+bool MainWindow::deleteInProject(const QString& root, const QString& path, bool folder, const ProjectRow* listed) {
   const QString absolute = QDir::cleanPath(QDir(root).filePath(path));
   const bool open = !m_filePath.isEmpty() && (folder ? atOrInside(m_filePath, absolute) : sameFolderPath(m_filePath, absolute));
-  // What the panel knows of the designs that go.
+  // What the panel knows of the designs that go; it lists the open projects
+  // only, so of another project what the caller read (mitcad#6695).
   int designs = 0;
   QStringList unrecorded;
-  if (m_projectsPanel != nullptr) {
-    if (const ProjectRow* row = m_projectsPanel->project(root)) {
-      for (const ProjectDesignRow& design : row->designs) {
-        if (design.path == path || (folder && design.path.startsWith(path + QLatin1Char('/')))) {
-          ++designs;
-          if (design.changed) {
-            unrecorded << design.path;
-          }
+  const ProjectRow* row = m_projectsPanel != nullptr ? m_projectsPanel->project(root) : nullptr;
+  if (row == nullptr) {
+    row = listed;
+  }
+  if (row != nullptr) {
+    for (const ProjectDesignRow& design : row->designs) {
+      if (design.path == path || (folder && design.path.startsWith(path + QLatin1Char('/')))) {
+        ++designs;
+        if (design.changed) {
+          unrecorded << design.path;
         }
       }
-      // Other files (mitcad#2204): new or changed ones are lost too.
-      for (const ProjectFileRow& file : row->files) {
-        if ((file.path == path || (folder && file.path.startsWith(path + QLatin1Char('/')))) &&
-            (!file.recorded || file.changed)) {
-          unrecorded << file.path;
-        }
+    }
+    // Other files (mitcad#2204): new or changed ones are lost too.
+    for (const ProjectFileRow& file : row->files) {
+      if ((file.path == path || (folder && file.path.startsWith(path + QLatin1Char('/')))) &&
+          (!file.recorded || file.changed)) {
+        unrecorded << file.path;
       }
     }
   }
@@ -988,14 +1190,15 @@ void MainWindow::deleteInProject(const QString& root, const QString& path, bool 
     info << tr("Changes that no version holds are lost: %1.").arg(unrecorded.join(QStringLiteral(", ")));
   }
   if (open) {
-    info << (isModified() ? tr("%1 is open: it closes, and its unsaved changes are lost.").arg(documentName())
-                          : tr("%1 is open: it closes.").arg(documentName()));
+    info << (isModified() || titleBlockChanged()
+                 ? tr("%1 is open: it closes, and its unsaved changes are lost.").arg(documentName())
+                 : tr("%1 is open: it closes.").arg(documentName()));
   }
   box.setInformativeText(info.join(QStringLiteral("\n\n")));
   QPushButton* remove = box.addButton(tr("&Delete"), QMessageBox::DestructiveRole);
   box.setDefaultButton(QMessageBox::Cancel);
   qInfo().noquote() << QStringLiteral("Delete dialog: %1 (%2 designs%3%4)")
-                           .arg(path)
+                           .arg(logname::file(path))
                            .arg(designs)
                            .arg(open ? QStringLiteral(", open") : QString(),
                                 unrecorded.isEmpty() ? QString() : QStringLiteral(", changes no version holds"));
@@ -1003,7 +1206,7 @@ void MainWindow::deleteInProject(const QString& root, const QString& path, bool 
   execDialog(&box);
   if (box.clickedButton() != remove) {
     qInfo().noquote() << QStringLiteral("Delete cancelled");
-    return;
+    return false;
   }
   QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("delete")}, {QStringLiteral("path"), path}};
   QJsonObject refused;
@@ -1034,12 +1237,378 @@ void MainWindow::deleteInProject(const QString& root, const QString& path, bool 
     showHint(tr("Deleted %1: the project's history keeps it.").arg(name));
   }
   refreshProjectsPanel();
+  return answer.has_value();
 }
 
 // ---------------------------------------------------------------------------
 // Other files of a project (mitcad#2204)
 
+void MainWindow::duplicateDesign(const QString& root, const QString& path) {
+  const QString title = tr("Duplicate Design");
+  const QString source = QDir::cleanPath(QDir(root).filePath(path));
+  const QFileInfo info(source);
+  const QString name = info.fileName();
+  // The copy's place and name: the project picker as Save Copy As has it,
+  // the design's own folder and the first free name proposed.
+  ProjectPickerOptions options;
+  options.title = title;
+  options.text = tr("The project and the folder for the copy of %1, and its name there:").arg(name);
+  options.acceptText = tr("&Duplicate");
+  options.otherText = tr("&Another Folder…");
+  options.root = root;
+  options.folder = folderInProject(root, info.absolutePath());
+  options.name = freeCopyName(info.completeBaseName(),
+                              info.absoluteDir().entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+  offerNewFolder(options);
+  const std::optional<ProjectPickerResult> picked = pickInProjects(this, options);
+  QString chosen = picked && !picked->other ? picked->path : QString();
+  if (picked && picked->other) {
+    QFileDialog dialog(this, title, dialogStartFolder(DialogGroup::SaveCopy, info.absolutePath()),
+                       tr("MitCad designs (*.mitcad)"));
+    prepareFileDialog(&dialog);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix(QStringLiteral("mitcad"));
+    dialog.selectFile(options.name + QStringLiteral(".mitcad"));
+    if (execDialog(&dialog) == QDialog::Accepted && !dialog.selectedFiles().isEmpty()) {
+      chosen = dialog.selectedFiles().constFirst();
+    }
+  }
+  if (chosen.isEmpty()) {
+    qInfo().noquote() << QStringLiteral("Duplicate Design cancelled");
+    return;
+  }
+  const QString target = QDir::cleanPath(QFileInfo(chosen).absoluteFilePath());
+  // A file dialog may name a design in use: nothing is written over it.
+  QList<MainWindow*> windows{this};
+  if (m_windowManager != nullptr) {
+    windows = m_windowManager->windows();
+  }
+  const bool open = std::any_of(windows.cbegin(), windows.cend(), [&target](const MainWindow* window) {
+    return window != nullptr && !window->m_filePath.isEmpty() && sameFolderPath(window->m_filePath, target);
+  });
+  if (open || sameFolderPath(source, target)) {
+    qInfo().noquote() << QStringLiteral("Duplicate Design refused: %1 is in use").arg(logname::file(target));
+    sheetInformation(this, title,
+                     open ? tr("%1 is open: choose another name or folder for the copy.").arg(QFileInfo(target).fileName())
+                          : tr("%1 is the design itself: choose another name or folder for the copy.").arg(name));
+    return;
+  }
+  // Linked designs outside the copy's project: asked before anything is
+  // written (mitcad#6383).
+  const QByteArray from = source.toUtf8();
+  const QByteArray to = target.toUtf8();
+  const auto failed = [&](const QString& why) {
+    qWarning().noquote() << QStringLiteral("Projects panel: duplicate failed: %1").arg(logname::text(why));
+    sheetWarning(this, title, tr("%1 failed: %2").arg(title, why));
+  };
+  QStringList linked;
+  try {
+    runAside(QStringLiteral("designs_to_bring"),
+             [&] { linked = pathList(designs_to_bring_from(rustStr(from), rustStr(to))); });
+  } catch (const std::exception& e) {
+    failed(errorText(e));
+    return;
+  }
+  const std::optional<bool> bring = askBringLinked(this, title, linked, target);
+  if (!bring) {
+    qInfo().noquote() << QStringLiteral("Duplicate Design cancelled");
+    return;
+  }
+  qInfo().noquote() << QStringLiteral("Projects panel: duplicate %1 to %2")
+                           .arg(joinPath(root, path), logname::file(target));
+  copyDesignFile(source, target, *bring, false, [&](VersionRecord&) {
+    qInfo().noquote() << QStringLiteral("Projects panel: duplicated %1 as %2")
+                             .arg(joinPath(root, path), logname::file(target));
+  });
+}
+
+bool MainWindow::copyDesignFile(const QString& source, const QString& target, bool bring, bool moving,
+                                const std::function<void(VersionRecord& status)>& written) {
+  const QString title = moving ? tr("Move to Project") : tr("Duplicate Design");
+  const QString name = QFileInfo(source).fileName();
+  const QByteArray from = source.toUtf8();
+  const QByteArray to = target.toUtf8();
+  const auto failed = [&](const QString& why) {
+    qWarning().noquote() << QStringLiteral("Projects panel: %1 failed: %2")
+                                .arg(moving ? QStringLiteral("move to project") : QStringLiteral("duplicate"),
+                                     logname::text(why));
+    sheetWarning(this, title, tr("%1 failed: %2").arg(title, why));
+  };
+  // Where the copy goes: in a project with versions its author is known
+  // before anything is written, and a sync of the project's branch ends
+  // first, as for the panel's other writes.
+  const ProjectState place = projectOfFile(target);
+  std::optional<rust::Box<Project>> project;
+  QString author;
+  if (place.hasHistory()) {
+    m_remote->waitForBranch(isCurrentProject(place) ? QString() : place.root);
+    QString why;
+    project = versionedProject(target, &why);
+    if (!project) {
+      failed(why);
+      return false;
+    }
+    const std::optional<QString> known = versionAuthor(**project);
+    if (!known) {
+      qInfo().noquote() << (moving ? QStringLiteral("Move to Project cancelled")
+                                   : QStringLiteral("Duplicate Design cancelled"));
+      return false;
+    }
+    author = *known;
+  }
+  // The saved file, read and written aside: the window keeps painting.
+  CopiedDesignFiles copied{};
+  try {
+    runAside(QStringLiteral("duplicate_design"),
+             [&] { copied = duplicate_design(rustStr(from), rustStr(to), bring); });
+  } catch (const std::exception& e) {
+    failed(errorText(e));
+    refreshProjectsPanel();
+    return false;
+  }
+  VersionRecord status;
+  status.status = tr("Duplicated %1 as %2.").arg(name, QDir::toNativeSeparators(target));
+  if (project) {
+    // The copy's first version, with the linked designs brought along. The
+    // project a design comes from is not named: this one may be shared with
+    // others.
+    const QString shown = QDir(place.root).relativeFilePath(target);
+    status = recordVersion(**project, target, QStringList{target} + pathList(copied.brought),
+                           moving ? tr("Add %1: moved from another project").arg(shown)
+                                  : tr("Add %1: a copy of %2").arg(shown, name),
+                           author);
+  }
+  written(status);
+  finishDesignCopy(target, copied, status, project.has_value());
+  // Selected where the panel lists its project (it lists the open ones).
+  if (m_projectsPanel != nullptr && place.isProject() && m_projectsPanel->project(place.root) != nullptr) {
+    m_projectsPanel->revealDesign(place.root, QDir(place.root).relativeFilePath(target));
+  }
+  return true;
+}
+
+void MainWindow::moveDesignToProject(const QString& root, const QString& path, const QString& toRoot,
+                                     const QString& toFolder, const std::function<void(const QString& file)>& moved) {
+  const QString title = tr("Move to Project");
+  const QString source = QDir::cleanPath(QDir(root).filePath(path));
+  const QString name = QFileInfo(source).fileName();
+  const auto cancelled = [] { qInfo().noquote() << QStringLiteral("Move to Project cancelled"); };
+  const auto failed = [&](const QString& why) {
+    qWarning().noquote() << QStringLiteral("Projects panel: move to project failed: %1").arg(logname::text(why));
+    sheetWarning(this, title, tr("%1 failed: %2").arg(title, why));
+  };
+  // The windows with the design open, closed below: once no job holds their
+  // models (mitcad#6319).
+  QList<MainWindow*> all{this};
+  if (m_windowManager != nullptr) {
+    all = m_windowManager->windows();
+  }
+  QList<QPointer<MainWindow>> windows;
+  for (MainWindow* window : std::as_const(all)) {
+    if (window == nullptr || window->m_filePath.isEmpty() || !sameFolderPath(window->m_filePath, source)) {
+      continue;
+    }
+    if (window->modelHeld()) {
+      window->whenIdle(this, [this, root, path, toRoot, toFolder, moved] {
+        moveDesignToProject(root, path, toRoot, toFolder, moved);
+      });
+      return;
+    }
+    windows << QPointer<MainWindow>(window);
+  }
+  // Whether the design may leave its project (someone else's edit lock, no
+  // version possible now), before anything is asked or written. What no
+  // version holds is not lost: the copy has the file as it is.
+  const QJsonObject remove{{QStringLiteral("cmd"), QStringLiteral("delete")},
+                           {QStringLiteral("path"), path},
+                           {QStringLiteral("force"), true}};
+  QJsonObject check = remove;
+  check.insert(QStringLiteral("dry_run"), true);
+  QJsonObject refused;
+  if (!projectWrite(root, check, title, &refused)) {
+    if (!errorClassOf(refused).isEmpty()) {
+      sheetWarning(this, title, errorMessageOf(refused));
+    }
+    return;
+  }
+  // Its place: the drag's, else asked as Duplicate Design asks it, another
+  // project selected at first.
+  QString targetRoot = toRoot;
+  QString target = QDir::cleanPath(QDir(toRoot).filePath(joinPath(toFolder, name)));
+  if (toRoot.isEmpty()) {
+    ProjectPickerOptions options;
+    options.title = title;
+    options.text = tr("The project and the folder that %1 moves to, and its name there:").arg(name);
+    options.acceptText = tr("&Move");
+    options.lastRoot = root;
+    options.name = QFileInfo(source).completeBaseName();
+    offerNewFolder(options);
+    const std::optional<ProjectPickerResult> picked = pickInProjects(this, options);
+    if (!picked || picked->path.isEmpty()) {
+      cancelled();
+      return;
+    }
+    targetRoot = picked->root;
+    target = QDir::cleanPath(QFileInfo(picked->path).absoluteFilePath());
+  }
+  if (sameFolderPath(targetRoot, root)) {
+    // A place in its own project: the move a drag there does.
+    const QString to = QDir(root).relativeFilePath(target);
+    if (to != path && moveInProject(root, path, to, false) && moved) {
+      moved(target);
+    }
+    return;
+  }
+  if (QFileInfo::exists(target)) {
+    qInfo().noquote() << QStringLiteral("Move to Project refused: %1 is there already").arg(logname::file(target));
+    sheetWarning(this, title,
+                 tr("%1 is already in that folder. Rename one of the two designs, then move it.")
+                     .arg(QFileInfo(target).fileName()));
+    return;
+  }
+  // The designs that use it here, named before it goes.
+  const QByteArray from = source.toUtf8();
+  const QByteArray to = target.toUtf8();
+  QStringList linking;
+  try {
+    runAside(QStringLiteral("designs_linking"), [&] { linking = pathList(designs_linking(rustStr(from))); });
+  } catch (const std::exception& e) {
+    failed(errorText(e));
+    return;
+  }
+  for (QString& file : linking) {
+    file = QDir(root).relativeFilePath(file);
+  }
+  const auto shownName = [](const ProjectState& project, const QString& folder) {
+    return project.kind == ProjectState::Kind::MitCadCloud && !project.cloudProject.isEmpty()
+               ? project.cloudProject
+               : CloudController::shownProjectName(folder, project.remoteUrl);
+  };
+  const ProjectState place = projectOfFile(target);
+  const QString fromName = shownName(projectOfFile(source), root);
+  const QString toName = shownName(place, targetRoot);
+  const QString folder = dirOf(QDir(targetRoot).relativeFilePath(target));
+  QMessageBox box(linking.isEmpty() ? QMessageBox::Question : QMessageBox::Warning, title,
+                  folder.isEmpty() ? tr("Move %1 to the project %2?").arg(name, toName)
+                                   : tr("Move %1 to the folder %2 of the project %3?").arg(name, folder, toName),
+                  QMessageBox::Cancel, this);
+  box.setObjectName(QStringLiteral("moveToProject"));
+  QStringList info{tr("It leaves %1 as a new version; that project's history keeps it. In %2 it starts a version "
+                      "history of its own.")
+                       .arg(fromName, toName)};
+  if (!linking.isEmpty()) {
+    constexpr int kNamed = 8;
+    const auto count = static_cast<int>(linking.size());
+    QString listed = linking.mid(0, kNamed).join(QStringLiteral(", "));
+    if (count > kNamed) {
+      listed = tr("%1 and %n more", nullptr, count - kNamed).arg(listed);
+    }
+    info << tr("%n design(s) in %1 use it: %2. They no longer follow it after the move: their components keep the "
+               "bodies saved with them and do not update.",
+               nullptr, count)
+                .arg(fromName, listed);
+  }
+  if (!windows.isEmpty()) {
+    info << tr("%1 is open: it closes.").arg(name);
+  }
+  box.setInformativeText(info.join(QStringLiteral("\n\n")));
+  QPushButton* move = box.addButton(tr("&Move"), QMessageBox::AcceptRole);
+  if (linking.isEmpty()) {
+    box.setDefaultButton(move);
+  } else {
+    box.setDefaultButton(QMessageBox::Cancel);
+  }
+  qInfo().noquote() << QStringLiteral("Move to Project dialog: %1 to %2; linked by %3%4")
+                           .arg(logname::file(path), logname::file(target),
+                                linking.isEmpty() ? QStringLiteral("none")
+                                                  : logname::file(linking).join(QStringLiteral(", ")),
+                                windows.isEmpty() ? QString() : QStringLiteral("; open"));
+  prepareModal(&box);
+  execDialog(&box);
+  if (box.clickedButton() != move) {
+    cancelled();
+    return;
+  }
+  // Unsaved changes asked first: the copy is made from the saved file.
+  for (const QPointer<MainWindow>& window : std::as_const(windows)) {
+    if (window && !window->maybeSave()) {
+      cancelled();
+      return;
+    }
+  }
+  // The designs it links in this project: come along, or their bodies stay.
+  QStringList linked;
+  try {
+    runAside(QStringLiteral("designs_to_bring"),
+             [&] { linked = pathList(designs_to_bring_from(rustStr(from), rustStr(to))); });
+  } catch (const std::exception& e) {
+    failed(errorText(e));
+    return;
+  }
+  const std::optional<bool> bring = askBringLinked(this, title, linked, target);
+  if (!bring) {
+    cancelled();
+    return;
+  }
+  for (const QPointer<MainWindow>& window : std::as_const(windows)) {
+    if (!window) {
+      continue;
+    }
+    // The Start page stays where the move was asked there.
+    const bool kept = window->m_keepStartPage;
+    window->m_keepStartPage = kept || window->startPageShown();
+    const bool closed = window->installEmptyDocument(QString());
+    if (window) {
+      window->m_keepStartPage = kept;
+    }
+    if (!closed) {
+      cancelled();
+      return;
+    }
+    qInfo().noquote() << QStringLiteral("Move to Project: closed %1").arg(source);
+  }
+  qInfo().noquote() << QStringLiteral("Projects panel: move %1 to %2")
+                           .arg(joinPath(root, path), logname::file(target));
+  bool gone = false;
+  copyDesignFile(source, target, *bring, true, [&](VersionRecord& status) {
+    if (place.hasHistory() && !status.preserved) {
+      // No version of the copy: the original is not taken away.
+      status.status = tr("%1 is copied, and it stays in %2 too: %3").arg(name, fromName, status.failure);
+      status.problem = true;
+      return;
+    }
+    QJsonObject why;
+    if (!projectWrite(root, remove, title, &why)) {
+      const QString reason = errorMessageOf(why);
+      status.status = reason.isEmpty()
+                          ? tr("%1 is copied, but the original could not be deleted.").arg(name)
+                          : tr("%1 is copied, but the original could not be deleted: %2").arg(name, reason);
+      status.problem = true;
+      return;
+    }
+    gone = true;
+    if (!status.problem) {
+      status.status = tr("Moved %1 to %2.").arg(name, toName);
+    }
+    qInfo().noquote() << QStringLiteral("Projects panel: moved %1 to %2")
+                             .arg(joinPath(root, path), logname::file(target));
+  });
+  if (gone && moved) {
+    moved(target);
+  }
+}
+
 void MainWindow::openProjectFile(const QString& path) {
+  if (!QFileInfo::exists(path)) {
+    // Gone since the rows were read: said, and they are read again
+    // (as openPanelDesign).
+    qInfo().noquote() << QStringLiteral("Projects panel: the file of a row is gone, reading again");
+    refreshProjectsPanel();
+    sheetWarning(this, tr("Open"),
+                 tr("%1 could not be opened: the file is no longer there. It was renamed, moved or deleted.")
+                     .arg(QDir::toNativeSeparators(path)));
+    return;
+  }
   bool opened = false;
   if (qEnvironmentVariableIntValue("MITCAD_TEST_LOG_URLS") != 0) {
     // UI tests: handed over and logged, nothing opened on the desktop;
@@ -1082,7 +1651,7 @@ std::optional<QJsonObject> MainWindow::projectWriteLarge(const QString& root, QJ
                             "for good. Record it anyway?"));
   QPushButton* anyway = box.addButton(tr("Record Anyway"), QMessageBox::AcceptRole);
   box.setDefaultButton(QMessageBox::Cancel);
-  qInfo().noquote() << QStringLiteral("Large files dialog: %1").arg(names);
+  qInfo().noquote() << QStringLiteral("Large files dialog: %1").arg(logname::file(names));
   prepareModal(&box);
   execDialog(&box);
   if (box.clickedButton() != anyway) {
@@ -1094,19 +1663,19 @@ std::optional<QJsonObject> MainWindow::projectWriteLarge(const QString& root, QJ
   return projectWrite(root, command, title);
 }
 
-void MainWindow::addFilesToProject(const QString& root, const QString& folder, QStringList files) {
+bool MainWindow::addFilesToProject(const QString& root, const QString& folder, QStringList files) {
   if (files.isEmpty()) {
     files = dialogOpenFileNames(this, tr("Add Files"));
     if (files.isEmpty()) {
       qInfo().noquote() << QStringLiteral("Add Files cancelled");
-      return;
+      return false;
     }
   }
   QJsonArray list;
   for (const QString& file : std::as_const(files)) {
     list.append(QFileInfo(file).absoluteFilePath());
   }
-  qInfo().noquote() << QStringLiteral("Add Files: %1 to %2").arg(files.join(QStringLiteral(", ")),
+  qInfo().noquote() << QStringLiteral("Add Files: %1 to %2").arg(logname::file(files).join(QStringLiteral(", ")),
                                                                   joinPath(root, folder));
   const std::optional<QJsonObject> answer =
       projectWriteLarge(root,
@@ -1120,6 +1689,7 @@ void MainWindow::addFilesToProject(const QString& root, const QString& folder, Q
     showHint(tr("Added %n file(s) to %1 as a new version.", nullptr, static_cast<int>(added.size()))
                  .arg(folder.isEmpty() ? QFileInfo(root).fileName() : folder));
   }
+  return answer.has_value();
 }
 
 void MainWindow::recordProjectFiles(const QString& root, const QString& path) {
@@ -1141,31 +1711,77 @@ void MainWindow::openPanelDesign(const QString& path) {
     qInfo().noquote() << QStringLiteral("Projects panel: %1 is open already").arg(path);
     return;
   }
+  if (!QFileInfo::exists(path)) {
+    // Gone since the rows were read: the open below says so, and they are
+    // read again.
+    qInfo().noquote() << QStringLiteral("Projects panel: the file of a row is gone, reading again");
+    refreshProjectsPanel();
+  }
   openPath(path);
+}
+
+void MainWindow::openPanelDesigns(const QStringList& paths) {
+  if (paths.isEmpty()) {
+    return;
+  }
+  // The current row's design. Without a window manager one window shows one
+  // design: that one.
+  const QString front = paths.last();
+  if (paths.size() == 1 || m_windowManager == nullptr) {
+    openPanelDesign(front);
+    return;
+  }
+  if (deferForNativeCommand([this, paths] { openPanelDesigns(paths); })) {
+    return;
+  }
+  const bool inPlace = GeneralSettings::load().openInCurrentWindow;
+  // A design open already comes forward and replaces nothing.
+  const bool replacing = inPlace && m_windowManager->findByPath(front) == nullptr;
+  if (replacing && !maybeSaveBeforeOpen()) {
+    qInfo().noquote() << QStringLiteral("Projects panel: the open of %1 designs is cancelled").arg(paths.size());
+    return;
+  }
+  if (std::any_of(paths.cbegin(), paths.cend(), [](const QString& path) { return !QFileInfo::exists(path); })) {
+    // As in openPanelDesign: each open below says its own failure.
+    qInfo().noquote() << QStringLiteral("Projects panel: the file of a row is gone, reading again");
+    refreshProjectsPanel();
+  }
+  const QPointer<MainWindow> guard = this;
+  // Replaced right after the question: the opens of the others let input
+  // through, and a change made meanwhile would be lost unasked.
+  if (replacing) {
+    openChosenFile(front, true, false);
+  }
+  for (const QString& path : paths.first(paths.size() - 1)) {
+    if (!guard) {
+      return;
+    }
+    if (!inPlace) {
+      openChosenFile(path, false, false);
+      continue;
+    }
+    QString error;
+    if (m_windowManager->openFileBeside(this, path, error, true) == nullptr && !error.isEmpty() && guard) {
+      sheetWarning(this, tr("MitCad"), tr("Could not open %1:\n%2").arg(QDir::toNativeSeparators(path), error));
+    }
+  }
+  if (!guard) {
+    return;
+  }
+  if (replacing) {
+    m_windowManager->present(m_windowManager->findByPath(front));
+  } else {
+    openChosenFile(front, false, false);
+  }
 }
 
 void MainWindow::panelVersionHistory(const QString& root, const QString& path) {
   const QString file = QDir::cleanPath(QDir(root).filePath(path));
-  if (m_filePath.isEmpty() || !sameFolderPath(file, m_filePath)) {
-    // The history is the open design's: it opens first.
-    if (m_windowManager == nullptr && !maybeSave()) {
-      return;
-    }
-    QString error;
-    if (m_windowManager != nullptr) {
-      if (MainWindow* target = m_windowManager->openFile(this, file, error)) target->showVersionHistory();
-      else if (!error.isEmpty()) sheetWarning(this, tr("Version History"), error);
-      return;
-    }
-    if (!openFile(file, error)) {
-      if (!error.isEmpty()) {
-        sheetWarning(this, tr("Version History"),
-                     tr("Could not open %1:\n%2").arg(QDir::toNativeSeparators(file), error));
-      }
-      return;
-    }
+  if (!QFileInfo::exists(file)) {
+    refreshProjectsPanel(); // gone since the rows were read: said below
   }
-  showVersionHistory();
+  // A design that is not open stays so (mitcad#8207).
+  showVersionHistory(file);
 }
 
 void MainWindow::panelProjectAction(const QString& root, const QString& id) {
@@ -1222,7 +1838,10 @@ void MainWindow::panelProjectSettings(const QString& root) {
     }
   };
   host.status = [this, root] { return m_projectsPanel != nullptr ? m_projectsPanel->stateText(root) : QString(); };
-  host.settingsChanged = [this](const QJsonObject&) { refreshProjectsPanel(); };
+  host.settingsChanged = [this, root](const QJsonObject&) {
+    refreshProjectsPanel();
+    followProjectPolicy(root); // the design policy (mitcad#4973)
+  };
   host.testBroker = [this](QWidget* parent, const QString& broker, const QString& prefix) {
     m_live->testBroker(parent, broker, prefix);
   };
@@ -1274,7 +1893,8 @@ void MainWindow::removeProject(const QString& root) {
                                             {QStringLiteral("dir"), root},
                                             {QStringLiteral("dry_run"), true}});
   if (!errorClassOf(plan).isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Remove Project refused (%1): %2").arg(errorClassOf(plan), errorMessageOf(plan));
+    qInfo().noquote() << QStringLiteral("Remove Project refused (%1): %2")
+                             .arg(errorClassOf(plan), logname::text(errorMessageOf(plan)));
     sheetWarning(this, tr("Remove Project"), errorMessageOf(plan));
     return;
   }
@@ -1285,6 +1905,14 @@ void MainWindow::removeProject(const QString& root) {
   }
   if (!windows.contains(this)) {
     windows << this;
+  }
+  // Each of them is read, and closed below: once no job holds any of their
+  // models (mitcad#6319; another window's job lets this one's input through).
+  for (MainWindow* window : std::as_const(windows)) {
+    if (window->modelHeld()) {
+      window->whenIdle(this, [this, root] { removeProject(root); });
+      return;
+    }
   }
   QStringList open;
   for (MainWindow* window : windows) {
@@ -1370,7 +1998,7 @@ void MainWindow::removeProject(const QString& root) {
       projectsCommand({{QStringLiteral("cmd"), QStringLiteral("remove_project")}, {QStringLiteral("dir"), root}});
   if (!errorClassOf(answer).isEmpty()) {
     qInfo().noquote() << QStringLiteral("Remove Project failed (%1): %2")
-                             .arg(errorClassOf(answer), errorMessageOf(answer));
+                             .arg(errorClassOf(answer), logname::text(errorMessageOf(answer)));
     sheetWarning(this, tr("Remove Project"), errorMessageOf(answer));
     refreshProjectsPanel();
     return;
@@ -1380,7 +2008,7 @@ void MainWindow::removeProject(const QString& root) {
                            .arg(root, answer.value(QStringLiteral("repository")).toString())
                            .arg(answer.value(QStringLiteral("designs")).toInt());
   for (const QJsonValue& warning : answer.value(QStringLiteral("warnings")).toArray()) {
-    qInfo().noquote() << QStringLiteral("Remove Project: warning: %1").arg(warning.toString());
+    qInfo().noquote() << QStringLiteral("Remove Project: warning: %1").arg(logname::text(warning.toString()));
   }
   showHint(tr("%1 is no longer a project; its designs stay in the folder.").arg(name));
   for (MainWindow* window : windows) {

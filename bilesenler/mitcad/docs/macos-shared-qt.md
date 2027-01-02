@@ -42,7 +42,10 @@ Native, because the system or the keyboard needs them:
 - **Settings window:** Settings… (⌘,) opens a window without OK and
   Cancel; a change applies as it is made and ⌘W closes the window, as in
   macOS applications (the shared `SettingsWindow` with the page list; Linux
-  and Windows keep the Preferences dialog).
+  and Windows keep the Preferences dialog). While its design is in the
+  system's full screen it is an auxiliary window attached above the design,
+  still modeless, so that it opens in the same Space
+  (`app/framework/SettingsFullScreen`, mitcad#7289).
 - **Keyboard:** Backspace deletes (browser, timeline, projects, sketch);
   ⌘0 fits the view (F keys are media keys); Option is the fine step;
   ⌘ and ⌥ in key names; ⌘, opens Settings; ⌘W closes a tool window.
@@ -51,7 +54,7 @@ Native, because the system or the keyboard needs them:
   Alt+C mnemonic (macOS has none).
 - **Menus:** the system menu bar holds the menus; Quit, About and Settings
   go to the application menu (menu roles). The window's own copy of the
-  menu bar is hidden by default (Settings › Display › Show the menu bar in
+  menu bar is hidden by default (Settings › Appearance › Show the menu bar in
   the window).
 - **Appearance:** the 3D view's background follows the system's light or
   dark appearance by default (Automatic Background).
@@ -75,12 +78,22 @@ build with the full `ctest` in the Windows VM. The macOS counterpart is
 tools/release-check-macos.sh                       # everything
 tools/release-check-macos.sh --only native,ctest   # an existing build
 tools/release-check-macos.sh -- -R '^app\.ui-macos'
+tools/release-check-macos.sh --only ctest -- -R '^(core\.flow|geometry\.drawing)$'   # named tests only
 ```
 
 The macOS VM is for testing; a release runs on a native Mac, where the
 GPU is real (the VM's OpenGL is the software renderer and its Metal device
 is paravirtual). The corpus tests need `MITCAD_F3D_CORPUS` and
 `MITCAD_FCSTD_CORPUS`; Linux's full check runs them in any case.
+
+When the check stops at a fault of the machine it runs on (a tool that is
+missing there) and not of the source, it is run again on the same source. A
+release candidate cut for such a run differs from the one before by its
+number only, and the tests that passed on that source count for it.
+
+A script around the check calls Python and CTest by their absolute paths: in
+a login shell `python3` may be the 3.9 of the system's developer tools, which
+has no `hashlib.file_digest` (3.11).
 
 ### Tests of the 0.48 macOS presentation
 
@@ -105,18 +118,15 @@ for 1400 x 990 windows).
 All 665 ctests ran (the scheduler's disk floor stopped the first pass; the
 rest ran in a second). Not passing:
 
-- `app.ui-macos-move-proxy-parity`: failed in this VM before the branch too
-  (software OpenGL, about 2.6 frames a second: every move reaches its exact
-  preview).
-- `app.ui-macos-sketch-dimension-selection`, `app.ui-macos-sketch-polygon-dimensions`:
-  passed with the 0.48 presentation. The shared layout's top cards float
-  over the view, and the VM's window is at most 757 px high: the fitted
-  body's far corner lies under the orientation cube or a value field. A
-  native Mac's screen, a taller VM display, or a fit that leaves the
-  floating cards' area free would decide it.
-- `app.ui-macos-dialog-gallery`: the unchecked checkbox in a table has a
-  fainter outline in the shared style (contrast 69) than the threshold
-  measured for Qt's macOS style.
+-: failed in this VM before the branch too (software OpenGL, about 2.6 frames
+  a second: every move reaches its exact preview).
+- `app.ui-macos-sketch-dimension-selection`: passed with the 0.48
+  presentation. The shared layout's top cards float over the view, and the
+  VM's window is at most 757 px high: the fitted body's far corner lies under
+  the orientation cube or a value field. A native Mac's screen, a taller VM
+  display, or a fit that leaves the floating cards' area free would decide it.
+-: the unchecked checkbox in a table has a fainter outline in the shared style
+  (contrast 69) than the threshold measured for Qt's macOS style.
 
 Corpus tests are skipped without `MITCAD_F3D_CORPUS` and
 `MITCAD_FCSTD_CORPUS`.

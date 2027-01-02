@@ -2,11 +2,13 @@
 #include "AppSettings.hpp"
 
 #include <algorithm>
-#include <optional>
 
 #include <QByteArray>
 #include <QDir>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QtGlobal>
@@ -26,6 +28,26 @@ const QString kSketchLengthDecimals = QStringLiteral("units/sketchLengthDecimals
 const QString kTrimLengthZeros = QStringLiteral("sketch/trimLengthZeros");
 const QString kAngleDecimals = QStringLiteral("sketch/angleDecimals");
 const QString kTrimAngleZeros = QStringLiteral("sketch/trimAngleZeros");
+const QString kLockDesigns = QStringLiteral("documents/lockDesigns");
+
+// Without a saved value.
+bool locksDesignsByDefault() {
+  return qEnvironmentVariable("MITCAD_DESIGN_LOCKS").trimmed() != QLatin1String("0");
+}
+
+// Whether `name` is one of the own design presets saved (mitcad#4973,
+// files/NewDesignPreset.hpp: designPolicy/ownPresets, a JSON list of
+// {name, policy}).
+bool isOwnDesignPreset(const QSettings& settings, const QString& name) {
+  if (name.trimmed().isEmpty()) {
+    return false;
+  }
+  const QJsonArray list =
+      QJsonDocument::fromJson(settings.value(QStringLiteral("designPolicy/ownPresets")).toString().toUtf8()).array();
+  return std::any_of(list.begin(), list.end(), [&name](const QJsonValue& value) {
+    return value.toObject().value(QStringLiteral("name")).toString().compare(name, Qt::CaseInsensitive) == 0;
+  });
+}
 
 } // namespace
 
@@ -71,6 +93,11 @@ GeneralSettings GeneralSettings::load() {
     general.openDesignsIn = presentation;
   }
   general.quitOnLastClose = settings.value(QStringLiteral("documents/quitOnLastClose"), false).toBool();
+  general.lockDesigns = settings.value(kLockDesigns, locksDesignsByDefault()).toBool();
+  general.followInitialFolder =
+      settings.value(QStringLiteral("documents/followInitialFolder"), general.followInitialFolder).toBool();
+  general.idleMinutes = std::clamp(settings.value(QStringLiteral("documents/idleMinutes"), general.idleMinutes).toInt(),
+                                   kMinIdleMinutes, kMaxIdleMinutes);
   // Another text (an edited settings file) is the question.
   const QString newDesignSave =
       settings.value(QStringLiteral("documents/newDesignSave"), general.newDesignSave).toString();
@@ -78,18 +105,36 @@ GeneralSettings GeneralSettings::load() {
       newDesignSave == QStringLiteral("project")) {
     general.newDesignSave = newDesignSave;
   }
+  general.newDesignName = settings.value(QStringLiteral("documents/newDesignName")).toString();
+  general.saveNewDesigns =
+      settings.value(QStringLiteral("documents/saveNewDesigns"), general.saveNewDesigns).toBool();
+  general.newDesignFolder = settings.value(QStringLiteral("documents/newDesignFolder")).toString();
   // Another text (an edited settings file) is the question too.
   const QString newDesignPreset =
       settings.value(QStringLiteral("documents/newDesignPreset"), general.newDesignPreset).toString();
+  // An own preset's name too (mitcad#4973).
   if (newDesignPreset == QStringLiteral("ask") || newDesignPreset == QStringLiteral("hybrid") ||
-      newDesignPreset == QStringLiteral("assembly") || newDesignPreset == QStringLiteral("part")) {
+      newDesignPreset == QStringLiteral("assembly") || newDesignPreset == QStringLiteral("part") ||
+      newDesignPreset == QStringLiteral("drawing") ||
+      isOwnDesignPreset(settings, newDesignPreset)) {
     general.newDesignPreset = newDesignPreset;
+  }
+  general.groundFirstComponent =
+      settings.value(QStringLiteral("documents/groundFirstComponent"), general.groundFirstComponent).toBool();
+  // A material of another place (an edited settings file) is Steel.
+  const QString material =
+      settings.value(QStringLiteral("documents/newDesignMaterial"), general.newDesignMaterial).toString();
+  if ((material.startsWith(QLatin1String("mitcad/")) || material.startsWith(QLatin1String("user/"))) &&
+      !material.endsWith(QLatin1Char('/'))) {
+    general.newDesignMaterial = material;
   }
   // Another text (an edited settings file) is the Start page.
   const QString startAction = settings.value(QStringLiteral("documents/startAction"), general.startAction).toString();
   if (startActionIds().contains(startAction)) {
     general.startAction = startAction;
   }
+  general.showSplash = settings.value(QStringLiteral("documents/showSplash"), general.showSplash).toBool();
+  general.warnAfterDrag = settings.value(QStringLiteral("components/warnAfterDrag"), false).toBool();
   return general;
 }
 
@@ -110,9 +155,22 @@ void GeneralSettings::save() const {
   settings.setValue(QStringLiteral("documents/openInCurrentWindow"), openInCurrentWindow);
   settings.setValue(QStringLiteral("documents/openDesignsIn"), openDesignsIn);
   settings.setValue(QStringLiteral("documents/quitOnLastClose"), quitOnLastClose);
+  // A default the environment gave this run is no choice of the user's.
+  if (settings.contains(kLockDesigns) || lockDesigns != locksDesignsByDefault()) {
+    settings.setValue(kLockDesigns, lockDesigns);
+  }
+  settings.setValue(QStringLiteral("documents/followInitialFolder"), followInitialFolder);
+  settings.setValue(QStringLiteral("documents/idleMinutes"), idleMinutes);
   settings.setValue(QStringLiteral("documents/newDesignSave"), newDesignSave);
+  settings.setValue(QStringLiteral("documents/newDesignName"), newDesignName);
+  settings.setValue(QStringLiteral("documents/saveNewDesigns"), saveNewDesigns);
+  settings.setValue(QStringLiteral("documents/newDesignFolder"), newDesignFolder);
   settings.setValue(QStringLiteral("documents/newDesignPreset"), newDesignPreset);
+  settings.setValue(QStringLiteral("documents/groundFirstComponent"), groundFirstComponent);
+  settings.setValue(QStringLiteral("documents/newDesignMaterial"), newDesignMaterial);
   settings.setValue(QStringLiteral("documents/startAction"), startAction);
+  settings.setValue(QStringLiteral("documents/showSplash"), showSplash);
+  settings.setValue(QStringLiteral("components/warnAfterDrag"), warnAfterDrag);
 }
 
 SketchNumberSettings SketchNumberSettings::load() {
@@ -199,18 +257,8 @@ void RemoteSettings::save() const {
   settings.setValue(QStringLiteral("remote/defaultBroker"), defaultBroker.trimmed());
 }
 
-void RemoteSettings::apply() const {
-  // MITCAD_GIT as the environment had it before Mitcad set it.
-  static const std::optional<QByteArray> original =
-      qEnvironmentVariableIsSet("MITCAD_GIT") ? std::optional<QByteArray>(qgetenv("MITCAD_GIT")) : std::nullopt;
-  if (!git.trimmed().isEmpty()) {
-    qputenv("MITCAD_GIT", QDir::toNativeSeparators(git.trimmed()).toUtf8());
-  } else if (original) {
-    qputenv("MITCAD_GIT", *original);
-  } else {
-    qunsetenv("MITCAD_GIT");
-  }
-}
+// RemoteSettings::apply() is in files/RemoteController.cpp, with the
+// bridge it calls (mitcad#6034).
 
 QString projectsDirectory() {
   const QString given = qEnvironmentVariable("MITCAD_PROJECTS_DIR");
@@ -266,6 +314,7 @@ ProjectsSettings ProjectsSettings::load() {
   projects.dockWidth = std::max(0, settings.value(QStringLiteral("projects/dockWidth")).toInt());
   projects.browseRoot = settings.value(QStringLiteral("projects/browseRoot")).toString();
   projects.browseFolder = settings.value(QStringLiteral("projects/browseFolder")).toString();
+  projects.previews = settings.value(QStringLiteral("projects/previews"), false).toBool();
   return projects;
 }
 
@@ -291,6 +340,10 @@ void ProjectsSettings::save() const {
   if (!browseRoot.isEmpty()) {
     settings.setValue(QStringLiteral("projects/browseRoot"), browseRoot);
     settings.setValue(QStringLiteral("projects/browseFolder"), browseFolder);
+  }
+  // Written once Show Previews was used (mitcad#7411).
+  if (previews || settings.contains(QStringLiteral("projects/previews"))) {
+    settings.setValue(QStringLiteral("projects/previews"), previews);
   }
 }
 

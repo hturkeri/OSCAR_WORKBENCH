@@ -34,10 +34,12 @@
 #include "AutoselectPanel.hpp"
 #include "ChromeStyle.hpp"
 #include "DesignTags.hpp"
+#include "FloatingPanelWindow.hpp"
 #include "IconSizeStyle.hpp"
 #include "SelectionCreate.hpp"
 #include "Theme.hpp"
 #include "UiSizes.hpp"
+#include "../platform/PresentDiagnostics.hpp"
 #include "../platform/WindowsFrame.hpp"
 
 namespace mitcad {
@@ -50,6 +52,37 @@ constexpr int kTitleRight = 6;
 QColor withAlpha(QColor color, int alpha) {
   color.setAlpha(alpha);
   return color;
+}
+
+// The height of a panel's title row, and of the row of a window's design:
+// higher where Text size makes the title's font taller (mitcad#1556).
+int titleRowHeight(const QFont& font) {
+  return std::max(panel::kTitleHeight, QFontMetrics(panelTitleFont(font)).height() + 8);
+}
+
+// The design `cue` carries (kDesignNameProperty and the rest,
+// framework/DesignTags.hpp) as its tag's dot and its name across `row`,
+// `right` pixels kept free at the right; nothing without a name.
+void paintDesignCue(QWidget* row, const QObject& cue, int right) {
+  const QString design = cue.property(kDesignNameProperty).toString();
+  if (design.isEmpty()) {
+    return;
+  }
+  const QVariant tag = cue.property(kDesignTagProperty);
+  const QColor dot = designDotColor(tag.isValid() ? tag.toInt() : -1,
+                                    cue.property(kDesignColorProperty).value<QColor>(), row->palette());
+  QPainter painter(row);
+  painter.setFont(panelTitleFont(row->font()));
+  painter.setPen(windowColors(row->palette()).titleText);
+  const int diameter = uiIconSize(7);
+  int left = kTitleLeft;
+  if (dot.isValid()) {
+    paintDesignDot(painter, QPointF(left + diameter / 2.0, row->height() / 2.0), diameter, dot);
+    left += diameter + 6;
+  }
+  const QRect area(left, 0, std::max(0, row->width() - left - right), row->height());
+  painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
+                   painter.fontMetrics().elidedText(design, Qt::ElideRight, area.width()));
 }
 
 // A raised surface: the panels and the toolbar.
@@ -132,6 +165,10 @@ private:
 };
 
 } // namespace
+
+QAbstractButton* newPanelCloseButton(QWidget* parent) {
+  return new TitleButton(TitleButton::Glyph::Close, parent);
+}
 
 WindowColors windowColors(const QPalette& palette) {
   WindowColors colors;
@@ -216,6 +253,8 @@ QStyleOptionViewItem paintTableRowBand(QPainter* painter, const QTreeView* tree,
     row.palette.setColor(group, QPalette::Accent, Qt::transparent);
     row.palette.setColor(group, QPalette::HighlightedText, option.palette.color(group, QPalette::Text));
   }
+  // No current-row frame of the style's (mitcad#5611).
+  row.state &= ~QStyle::State_HasFocus;
   if (painter == nullptr || tree == nullptr || !index.isValid() || tree->selectionModel() == nullptr ||
       !tree->selectionModel()->rowIntersectsSelection(index.row(), index.parent())) {
     return row;
@@ -228,7 +267,7 @@ QStyleOptionViewItem paintTableRowBand(QPainter* painter, const QTreeView* tree,
 
 QStyleOptionViewItem tableCellOption(const QStyleOptionViewItem& option) {
   QStyleOptionViewItem cell = option;
-  cell.state &= ~QStyle::State_Selected;
+  cell.state &= ~(QStyle::State_Selected | QStyle::State_HasFocus);
   return cell;
 }
 
@@ -293,6 +332,51 @@ QSize PanelRowDelegate::sizeHint(const QStyleOptionViewItem& option, const QMode
   return size;
 }
 
+void PanelListRowDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
+                                 const QModelIndex& index) const {
+  if (index.column() == 0 && option.state.testFlag(QStyle::State_MouseOver) &&
+      !option.state.testFlag(QStyle::State_Selected)) {
+    int width = option.rect.right() + 1;
+    if (const auto* view = qobject_cast<const QAbstractItemView*>(option.widget)) {
+      width = view->viewport()->width();
+    }
+    // The selected band's place and shape, in the hovered row's colour.
+    const QRectF band(panel::kRowInset, option.rect.top() + 1, std::max(0, width - 2 * panel::kRowInset),
+                      option.rect.height() - 2);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(themeColor(ColorRole::HoverFill, option.palette));
+    painter->drawRoundedRect(band, panel::kRowRadius, panel::kRowRadius);
+    painter->restore();
+  }
+  paintPanelRowBand(painter, option, index);
+  QStyleOptionViewItem cell = panelRowOption(option);
+  cell.state &= ~QStyle::State_MouseOver;
+  initStyleOption(&cell, index);
+  const QStyle* style = cell.widget != nullptr ? cell.widget->style() : QApplication::style();
+  style->drawControl(QStyle::CE_ItemViewItem, &cell, painter, cell.widget);
+}
+
+void stylePanelListRows(QAbstractItemView* list) {
+  if (list == nullptr) {
+    return;
+  }
+  // A fresh palette: only these roles are the list's own (as
+  // stylePanelTree's), so that the rest follows the theme.
+  QPalette palette;
+  palette.setColor(QPalette::Highlight, Qt::transparent);
+  palette.setColor(QPalette::Accent, Qt::transparent);
+  list->setPalette(palette);
+  list->setAttribute(Qt::WA_MacShowFocusRect, false);
+  list->viewport()->setAttribute(Qt::WA_Hover);
+  list->setItemDelegate(new PanelListRowDelegate(list));
+  if (QItemSelectionModel* selection = list->selectionModel()) {
+    QWidget* viewport = list->viewport();
+    QObject::connect(selection, &QItemSelectionModel::selectionChanged, viewport, [viewport] { viewport->update(); });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Titles
 
@@ -308,6 +392,16 @@ QSize SectionTitle::sizeHint() const {
 }
 
 QSize SectionTitle::minimumSizeHint() const { return QSize(0, sizeHint().height()); }
+
+void SectionTitle::setText(const QString& text) {
+  if (text == m_text) {
+    return;
+  }
+  m_text = text;
+  setAccessibleName(text);
+  updateGeometry();
+  update();
+}
 
 void SectionTitle::changeEvent(QEvent* event) {
   QWidget::changeEvent(event);
@@ -336,7 +430,7 @@ PanelTitleBar::PanelTitleBar(QDockWidget* dock) : QWidget(dock), m_dock(dock) {
   auto* closeButton = new TitleButton(TitleButton::Glyph::Close, this);
   closeButton->setObjectName(QStringLiteral("panelClose"));
   closeButton->setAccessibleName(tr("Close"));
-  closeButton->setToolTip(tr("Close the panel (View menu shows it again)"));
+  closeButton->setToolTip(tr("Close the panel; the View menu shows it again"));
   connect(closeButton, &QAbstractButton::clicked, dock, &QWidget::close);
   m_float = floatButton;
   m_close = closeButton;
@@ -346,30 +440,21 @@ PanelTitleBar::PanelTitleBar(QDockWidget* dock) : QWidget(dock), m_dock(dock) {
     policy.setRetainSizeWhenHidden(true);
     button->setSizePolicy(policy);
   }
-  QBoxLayout* layout = nullptr;
-  if (vertical()) {
-    layout = new QVBoxLayout(this);
-    layout->setContentsMargins(2, panel::kGap, 2, panel::kGap);
-  } else {
-    layout = new QHBoxLayout(this);
-    layout->setContentsMargins(kTitleLeft, 0, kTitleRight, 0);
-    layout->addStretch();
-  }
+  auto* layout = new QBoxLayout(QBoxLayout::LeftToRight, this);
+  layout->addStretch();
   layout->setSpacing(2);
   layout->addWidget(m_float, 0, Qt::AlignCenter);
   layout->addWidget(m_close, 0, Qt::AlignCenter);
-  if (vertical()) {
-    layout->addStretch();
-  }
   connect(dock, &QDockWidget::featuresChanged, this, [this] {
+    updateOrientation();
     updateButtons();
-    updateGeometry();
   });
   connect(dock, &QDockWidget::topLevelChanged, this, [this] { updateButtons(); });
   connect(dock, &QWidget::windowTitleChanged, this, [this] {
     updateGeometry();
     update();
   });
+  updateOrientation();
   updateButtons();
 }
 
@@ -388,22 +473,36 @@ void PanelTitleBar::addButton(QAbstractButton* button) {
 
 bool PanelTitleBar::vertical() const { return m_dock->features().testFlag(QDockWidget::DockWidgetVerticalTitleBar); }
 
+void PanelTitleBar::updateOrientation() {
+  auto* row = static_cast<QBoxLayout*>(layout());
+  const bool strip = vertical();
+  const auto direction = strip ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+  if (row->direction() != direction) {
+    // Buttons sit at the top of the strip or at the right of the row.
+    QLayoutItem* stretch = row->takeAt(strip ? 0 : row->count() - 1);
+    row->setDirection(direction);
+    row->insertItem(strip ? row->count() : 0, stretch);
+  }
+  row->setContentsMargins(strip ? QMargins(2, panel::kGap, 2, panel::kGap)
+                                : QMargins(kTitleLeft, 0, kTitleRight, 0));
+  updateGeometry();
+  update();
+}
+
 QSize PanelTitleBar::sizeHint() const {
   if (vertical()) {
     return QSize(panel::kStripWidth, 2 * kButton + 2 + 2 * panel::kGap);
   }
   const QFontMetrics metrics(panelTitleFont(font()));
-  // Higher where Text size makes the title's font taller (mitcad#1556).
   return QSize(kTitleLeft + metrics.horizontalAdvance(m_dock->windowTitle()) + 8 + 2 * kButton + 2 + m_extraWidth + kTitleRight,
-               std::max(panel::kTitleHeight, metrics.height() + 8));
+               titleRowHeight(font()));
 }
 
 QSize PanelTitleBar::minimumSizeHint() const {
   if (vertical()) {
     return QSize(panel::kStripWidth, kButton + 2 * panel::kGap);
   }
-  return QSize(kTitleLeft + 2 * kButton + 2 + m_extraWidth + kTitleRight,
-               std::max(panel::kTitleHeight, QFontMetrics(panelTitleFont(font())).height() + 8));
+  return QSize(kTitleLeft + 2 * kButton + 2 + m_extraWidth + kTitleRight, titleRowHeight(font()));
 }
 
 void PanelTitleBar::updateButtons() {
@@ -443,27 +542,10 @@ void PanelTitleBar::paintEvent(QPaintEvent*) {
   // mitcad#3259): its name is there, not a second time below it. Its
   // design's tag dot and name are (mitcad#3634, framework/DesignTags.hpp),
   // so that the panel says whose it is beside the dot, in either theme.
-  if (m_dock->isWindow() && m_dock->windowType() == Qt::Window &&
-      !m_dock->windowFlags().testFlag(Qt::FramelessWindowHint)) {
-    const QString design = m_dock->property(kDesignNameProperty).toString();
-    if (!m_dock->isFloating() || design.isEmpty()) {
-      return;
+  if (FloatingPanelWindow::isSystemWindow(m_dock)) {
+    if (m_dock->isFloating()) {
+      paintDesignCue(this, *m_dock, kTitleRight + 2 * kButton + 2 + m_extraWidth + 8);
     }
-    const QVariant tag = m_dock->property(kDesignTagProperty);
-    const QColor dot = designDotColor(tag.isValid() ? tag.toInt() : -1,
-                                      m_dock->property(kDesignColorProperty).value<QColor>(), palette());
-    QPainter painter(this);
-    painter.setFont(panelTitleFont(font()));
-    painter.setPen(windowColors(palette()).titleText);
-    const int diameter = uiIconSize(7);
-    int left = kTitleLeft;
-    if (dot.isValid()) {
-      paintDesignDot(painter, QPointF(left + diameter / 2.0, height() / 2.0), diameter, dot);
-      left += diameter + 6;
-    }
-    const QRect area(left, 0, std::max(0, width() - left - kTitleRight - 2 * kButton - 2 - m_extraWidth - 8), height());
-    painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
-                     painter.fontMetrics().elidedText(design, Qt::ElideRight, area.width()));
     return;
   }
   QPainter painter(this);
@@ -474,6 +556,63 @@ void PanelTitleBar::paintEvent(QPaintEvent*) {
       painter.fontMetrics().elidedText(m_dock->windowTitle(), Qt::ElideRight, area.width());
   painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, text);
 }
+
+DesignCueRow::DesignCueRow(QWidget* parent) : QWidget(parent) {
+  setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  setVisible(false);
+}
+
+bool DesignCueRow::setDesignCue(const QString& design, int tag, const QColor& override) {
+  if (property(kDesignNameProperty).toString() == design && property(kDesignTagProperty).toInt() == tag &&
+      property(kDesignColorProperty).value<QColor>() == override) {
+    return false;
+  }
+  setProperty(kDesignNameProperty, design);
+  setProperty(kDesignTagProperty, tag);
+  setProperty(kDesignColorProperty, override);
+  setAccessibleName(design);
+  setVisible(!design.isEmpty());
+  updateGeometry();
+  update();
+  return true;
+}
+
+void DesignCueRow::setTrailing(QWidget* control) {
+  auto* layout = new QHBoxLayout(this);
+  layout->setContentsMargins(0, 0, kTitleRight, 0);
+  layout->addStretch(1);
+  layout->addWidget(control);
+  m_trailing = control;
+  updateGeometry();
+}
+
+int DesignCueRow::rightRoom() const {
+  return kTitleRight + (m_trailing != nullptr ? m_trailing->sizeHint().width() + 8 : 0);
+}
+
+QSize DesignCueRow::sizeHint() const {
+  const QFontMetrics metrics(panelTitleFont(font()));
+  return QSize(kTitleLeft + uiIconSize(7) + 6 + metrics.horizontalAdvance(property(kDesignNameProperty).toString()) +
+                   rightRoom(),
+               minimumSizeHint().height());
+}
+
+QSize DesignCueRow::minimumSizeHint() const {
+  const int control = m_trailing != nullptr ? m_trailing->sizeHint().height() : 0;
+  return QSize(kTitleLeft + rightRoom(), std::max(titleRowHeight(font()), control));
+}
+
+void DesignCueRow::changeEvent(QEvent* event) {
+  QWidget::changeEvent(event);
+  if (event->type() == QEvent::FontChange) {
+    updateGeometry();
+  }
+  if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange) {
+    update();
+  }
+}
+
+void DesignCueRow::paintEvent(QPaintEvent*) { paintDesignCue(this, *this, rightRoom()); }
 
 // ---------------------------------------------------------------------------
 // The window
@@ -506,9 +645,10 @@ WindowStyle::WindowStyle(QMainWindow* window) : QObject(window), m_window(window
   if (auto* autoselect = window->findChild<AutoselectPanel*>()) {
     autoselect->setSectionTitle(new SectionTitle(autoselect->title()));
   }
-  // Its Create row above it likewise (mitcad#619).
-  if (auto* create = window->findChild<SelectionCreatePanel*>()) {
-    create->setSectionTitle(new SectionTitle(create->title()));
+  // Its Create row above it likewise (mitcad#619), and the Component row
+  // (mitcad#4355).
+  for (SelectionCreatePanel* row : window->findChildren<SelectionCreatePanel*>()) {
+    row->setSectionTitle(new SectionTitle(row->title()));
   }
   window->installEventFilter(this);
   // The theme's palette changes reach the window's children (the menu bar
@@ -538,22 +678,26 @@ void WindowStyle::watchHost() {
 }
 
 void WindowStyle::styleDock(QDockWidget* dock) {
-  // The timeline is low: its title is a strip at its left, without text.
-  // So is the Render workspace's Shots bar, the bottom bar in its place
-  // with its own Shots label (docs/ui-conventions.md, the bottom bar;
-  // mitcad#2077: a second "Shots" over it).
-  const bool strip = dock->objectName() == QLatin1String("timelineDock") ||
-                     dock->objectName() == QLatin1String("renderBarPanel");
-  if (strip) {
-    dock->setFeatures(dock->features() | QDockWidget::DockWidgetVerticalTitleBar);
+  const bool timeline = dock->objectName() == QLatin1String("timelineDock");
+  const bool shotsBar = dock->objectName() == QLatin1String("renderBarPanel");
+  // The docked Timeline and the Shots bar have a strip at the left. The
+  // floated Timeline has a title row above the content (mitcad#4502).
+  const auto arrangeTitle = [dock, timeline, shotsBar] {
+    const bool strip = shotsBar || (timeline && !dock->isFloating());
+    if (timeline || shotsBar) {
+      dock->setFeatures(dock->features().setFlag(QDockWidget::DockWidgetVerticalTitleBar, strip));
+    }
+    if (QWidget* content = dock->widget()) {
+      content->setContentsMargins(strip ? QMargins(0, panel::kGap, 8, panel::kGap)
+                                        : QMargins(panel::kGap, 0, panel::kGap, 8));
+    }
+  };
+  arrangeTitle();
+  if (timeline) {
+    connect(dock, &QDockWidget::topLevelChanged, this, arrangeTitle);
   }
   dock->setTitleBarWidget(new PanelTitleBar(dock));
   dock->setAutoFillBackground(false);
-  if (QWidget* content = dock->widget()) {
-    // Inside the rounded surface.
-    content->setContentsMargins(strip ? QMargins(0, panel::kGap, 8, panel::kGap)
-                                      : QMargins(panel::kGap, 0, panel::kGap, 8));
-  }
   dock->installEventFilter(this);
   m_docks.append(dock);
 }
@@ -699,6 +843,12 @@ void WindowStyle::applyFrame() {
   // destroyed at the end, with a WinIdChange; DWM then answered E_HANDLE).
   QWidget* host = m_window != nullptr ? m_window->window() : nullptr;
   if (host == nullptr || !m_shown || host->internalWinId() == 0 || !host->testAttribute(Qt::WA_WState_Created)) {
+    return;
+  }
+  if (present::diagSwitch("NO_WINDOW_FRAME")) {
+    // A diagnosis of the window's presentation (mitcad#2874): no DWM
+    // attributes on the window.
+    qInfo().noquote() << QStringLiteral("Window frame: not applied (MITCAD_DIAG_NO_WINDOW_FRAME)");
     return;
   }
   const WindowColors colors = windowColors();

@@ -4,8 +4,7 @@
 //! resolved by `cam_tool_put` and previewed by `cam_tool_shape` through the
 //! same rules, the insert code's corner radius only without a typed nose
 //! radius, the typed values kept beside the codes through Edit Tool, the
-//! design file and the machine library, and tools without an insert as
-//! before.
+//! design file and the machine library.
 
 use serde_json::{Value, json};
 
@@ -224,7 +223,7 @@ fn a_boring_bar_is_drawn_in_the_bore_and_mismatches_are_refused() {
         (
             json!({"kind": "turning"}),
             json!({"insert": "RCMT 1204M0"}),
-            "Insert shape R is not supported yet (S, T, C, D, E, M and V are).",
+            "Insert shape R is not supported yet (S, T, C, D, E, M, V and W are).",
         ),
         (
             json!({"kind": "grooving", "width": "3 mm"}),
@@ -257,54 +256,6 @@ fn kept_numbers(doc: &Document<MockKernel>) -> Vec<u64> {
         .iter()
         .map(|t| t["number"].as_u64().unwrap())
         .collect()
-}
-
-/// A left-hand holder lies towards -z, a neutral one over the nose; angles
-/// typed without codes work and are kept as typed.
-#[test]
-fn hands_are_drawn_their_way_and_angles_work_without_codes() {
-    let mut doc = lathe_doc();
-    let left = shape_of(
-        &doc,
-        json!({"number": 2, "shape": {"kind": "turning"}, "diameter": "25 mm",
-               "insert": {"insert": "CNMG 120408", "holder": "PCLNL 2525 M12"}}),
-    );
-    assert_eq!(left["tool"]["insert"]["hand"], json!("left"));
-    let insert = points(&left["outline"], "insert");
-    assert!(insert.iter().all(|p| p.1 <= 0.01 && p.0 >= -0.01));
-    assert!(
-        points(&left["outline"], "holder")
-            .iter()
-            .all(|p| p.1 <= 0.01)
-    );
-
-    let neutral = shape_of(
-        &doc,
-        json!({"number": 2, "shape": {"kind": "turning"}, "diameter": "25 mm",
-               "insert": {"insert": "VNMG 160404", "holder": "SVVBN 2525 M16"}}),
-    );
-    assert_eq!(neutral["tool"]["insert"]["hand"], json!("neutral"));
-    assert_eq!(neutral["back_angle"], json!(72.5));
-    let holder = points(&neutral["outline"], "holder");
-    assert!(holder.iter().any(|p| p.1 < 0.0) && holder.iter().any(|p| p.1 > 0.0));
-
-    // No codes: the angles alone, the nose radius as typed.
-    let kept = put(
-        &mut doc,
-        json!({"number": 2, "shape": {"kind": "turning", "nose_radius": "0.4 mm"},
-               "diameter": "25 mm",
-               "insert": {"tip_angle": 55, "approach_angle": 93, "hand": "left"}}),
-    );
-    assert_eq!(kept["shape"]["nose_radius"], json!(0.4));
-    assert_eq!(kept["insert"]["tip_angle"], json!(55.0));
-    assert_eq!(kept["insert"]["approach_angle"], json!(93.0));
-    assert_eq!(kept["insert"]["hand"], json!("left"));
-    assert!(kept["insert"].get("insert").is_none());
-    assert!(kept["insert"].get("holder").is_none());
-    assert_eq!(kept["insert"]["typed"]["approach_angle"], json!(93.0));
-    let again = shape_of(&doc, as_edited(&kept));
-    assert_eq!(again["back_angle"], json!(32.0));
-    assert_eq!(again["tool"], kept);
 }
 
 /// A typed nose radius stays when the insert code changes; without one the
@@ -400,34 +351,4 @@ fn typed_angles_survive_reopening_saving_and_the_library() {
 
 fn kept_tool(doc: &Document<MockKernel>) -> Value {
     kept(doc, 2)
-}
-
-/// Tools and designs without an insert read, show and are kept as before:
-/// no `insert` in the tool, and an empty one is none.
-#[test]
-fn tools_without_an_insert_are_as_before() {
-    let mut doc = lathe_doc();
-    let old = kept(&doc, 1);
-    assert!(old.get("insert").is_none(), "{old}");
-    assert_eq!(old["shape"], json!({"kind": "turning", "nose_radius": 0.4}));
-    let saved = doc.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
-    let in_file = &file["cam"]["machines"][0]["tools"]["tools"][0];
-    assert_eq!(in_file["number"], json!(1));
-    assert!(in_file.get("insert").is_none(), "{in_file}");
-    let reopened = Document::from_json(&saved, MockKernel::default()).unwrap();
-    assert_eq!(reopened.to_json(), saved);
-
-    let plain = put(
-        &mut doc,
-        json!({"number": 2, "shape": {"kind": "turning", "nose_radius": "0.4 mm"},
-               "diameter": "20 mm", "insert": {"insert": " ", "holder": ""}}),
-    );
-    assert!(plain.get("insert").is_none(), "{plain}");
-    let shape = shape_of(
-        &doc,
-        json!({"number": 2, "shape": {"kind": "boring"}, "diameter": "20 mm"}),
-    );
-    assert!(shape.get("outline").is_none());
-    assert_eq!(shape["tool"]["shape"]["nose_radius"], json!(0.0));
 }

@@ -318,7 +318,7 @@ bool MainWindow::startGuideStep(const QJsonObject& json, QString* error) {
   // ("F2:top", which has a colon).
   if (const QString plane = step.plane(); !plane.isEmpty()) {
     bool known = guideOriginPlanes().contains(plane.toLower()) || plane.contains(QLatin1Char(':'));
-    for (const DocumentSnapshot::Feature& feature : m_snapshot.features) {
+    for (const DocumentSnapshot::Feature& feature : std::as_const(m_snapshot.features)) {
       if (feature.type == QLatin1String("construction_plane") &&
           (feature.uid == plane || feature.name.compare(plane, Qt::CaseInsensitive) == 0)) {
         known = true;
@@ -545,6 +545,9 @@ QString MainWindow::guideTool() const {
   }
   // Create Sketch waiting for its plane.
   if (m_mode == Mode::PickPlane) {
+    if (!m_sketchCurve.isEmpty()) {
+      return m_sketchCurve; // a curve of the 3D Curves menus (mitcad#7918)
+    }
     return m_sketchSpatial ? QStringLiteral("sketch.create_3d") : QStringLiteral("sketch.create");
   }
   if (m_mode == Mode::Sketch) {

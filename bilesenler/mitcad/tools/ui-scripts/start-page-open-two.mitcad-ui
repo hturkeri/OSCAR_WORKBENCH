@@ -7,7 +7,9 @@
 #   1. At launch open-a's card double-clicked: open-a shown in the launch
 #      window, opened once, no second tab.
 #   2. Home, open-b's card double-clicked: open-b in a new tab, opened once;
-#      open-a's tab stays on Home.
+#      open-a's tab stays on Home. A double-click on a card is one choice:
+#      its second press came while the first click's open was still making
+#      the new tab and opened the design in a third one (mitcad#5993).
 #   3. Home in open-b's tab, open-a's card: open-a's tab shown with its
 #      design and Browser, its Start page left ("Start page left by an open
 #      of the design"), not read again.
@@ -19,6 +21,7 @@
 expect-ever '^Start page at launch: shown$' 30
 expect-ever '^Start page shown$' 30
 expect-ever '^Start page card open-a\.mitcad at ' 10
+expect-document-frame-design none
 capture-document-window A
 
 # 1. open-a's card double-clicked at launch.
@@ -36,13 +39,11 @@ expect-widget-property startPage visible false
 expect-no-log '^Document window created: '
 
 # 2. Home, open-b's card double-clicked: a new tab.
-sleep 300
 mark
 click-logged '^Ribbon tab START at '
 wait-log '^Start page shown$' 10
 wait-log '^Start page card open-b\.mitcad at ' 10
 wait-idle
-sleep 300
 mark
 dblclick-logged '^Start page card open-b\.mitcad at '
 expect-log '^Start page chosen: open open-b\.mitcad$'
@@ -59,13 +60,11 @@ expect-document-window-active B
 expect-no-log '^Start page shown$'
 
 # 3. Home in open-b's tab, open-a's card: open-a's tab, its page left.
-sleep 300
 mark
 click-logged '^Ribbon tab START at '
 wait-log '^Start page shown$' 10
 wait-log '^Start page card open-a\.mitcad at ' 10
 wait-idle
-sleep 300
 mark
 click-logged '^Start page card open-a\.mitcad at '
 expect-log '^Start page chosen: open open-a\.mitcad$'
@@ -80,13 +79,11 @@ expect-widget-property browserDock visible true
 expect-no-log '^Opened .*open-a\.mitcad$'
 
 # 4. Home in open-a's tab, its own card: shown again in the same tab.
-sleep 300
 mark
 click-logged '^Ribbon tab START at '
 wait-log '^Start page shown$' 10
 wait-log '^Start page card open-a\.mitcad at ' 10
 wait-idle
-sleep 300
 mark
 click-logged '^Start page card open-a\.mitcad at '
 expect-log '^Start page chosen: open open-a\.mitcad$'
@@ -101,7 +98,6 @@ expect-widget-property browserDock visible true
 expect-no-log '^Opened .*open-a\.mitcad$'
 
 # 5. open-a's tab ×: open-b's tab stays.
-sleep 300
 mark
 document-tab-close 0
 wait-log '^Document tab closed: open-a$' 10
@@ -111,7 +107,6 @@ expect-document-window-active B
 expect-document-frame-design open
 
 # 6. open-b, the last design, closed: the Start page with no design.
-sleep 300
 mark
 command file.close
 wait-log '^Last design closed: Start page$' 20

@@ -4,7 +4,7 @@
 // or a planar face and edits one placed (its plane, centre, angle, flip,
 // width, opacity, Through Bodies), the images drawn in the view after each
 // refresh, and Calibrate: two points clicked on the image and the distance
-// typed between them (core/model-api/src/commands.md, "Image
+// typed between them (core/model-api/src/reference/app-and-agents.md, "Image
 // references").
 #include "MainWindow.hpp"
 
@@ -37,6 +37,7 @@
 
 #include "commands/CommandSupport.hpp"
 #include "framework/CommandRegistry.hpp"
+#include "framework/Diagnostics.hpp"
 #include "framework/Dialogs.hpp"
 #include "framework/IdleCall.hpp"
 #include "framework/Json.hpp"
@@ -45,6 +46,7 @@
 #include "view/ImageCalibration.hpp"
 #include "view/ImageFile.hpp"
 #include "view/ImageReferences.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -108,13 +110,13 @@ std::optional<HeifPng> heifInsert(const QString& path) {
   }
   if (kept.png->result == HeifDecoded::Result::Decoded) {
     qDebug().noquote() << QStringLiteral("Image Reference HEIF file %1 decoded: %2 x %3 pixels, %4 bytes as PNG")
-                              .arg(info.fileName())
+                              .arg(logname::file(info.fileName()))
                               .arg(kept.png->width)
                               .arg(kept.png->height)
                               .arg(kept.png->png.size());
   } else {
     qDebug().noquote() << QStringLiteral("Image Reference HEIF file %1 not decoded: %2")
-                              .arg(info.fileName(), kept.png->error);
+                              .arg(logname::file(info.fileName()), logname::text(kept.png->error));
   }
   return kept.png;
 }
@@ -375,9 +377,9 @@ CommandDef MainWindow::imageReferenceCommand() {
   // An edit logs "Editing image reference Image1 with Image Reference".
   def.editedKind = QStringLiteral("image reference");
   def.inputs = {
-      textInput(QStringLiteral("file"), tr("Image")).withVisible([](const CommandState& state) {
-        return !editing(state);
-      }),
+      textInput(QStringLiteral("file"), tr("Image"))
+          .withTooltip(tr("The image file to place; Choose Image… picks one"))
+          .withVisible([](const CommandState& state) { return !editing(state); }),
       noteInput(
           QStringLiteral("choose"),
           [](const CommandState&) { return InputNote{QString(), {tr("Choose Image…")}, {}}; },
@@ -390,7 +392,8 @@ CommandDef MainWindow::imageReferenceCommand() {
                 dialogOpenFileName(this, tr("Insert Image Reference"), dialogFolder(DialogGroup::Import), filter);
             if (!path.isEmpty()) {
               rememberDialogFolder(DialogGroup::Import, path);
-              qDebug().noquote() << QStringLiteral("Image Reference file chosen: %1").arg(QFileInfo(path).fileName());
+              qDebug().noquote() << QStringLiteral("Image Reference file chosen: %1")
+                                        .arg(logname::file(QFileInfo(path).fileName()));
               // Into Image as if typed (mitcad#2474): the panel is evaluated
               // again at once, its message, preview and OK follow the file.
               if (!chooseInCommand(kInsertId, QStringLiteral("file"), QDir::toNativeSeparators(path))) {
@@ -404,18 +407,22 @@ CommandDef MainWindow::imageReferenceCommand() {
       // follow the pick); X and Y then move it on the plane.
       selectionInput(QStringLiteral("plane"), tr("Plane"), kPlaneKinds, 0, 1)
           .withAccepts(isPlanar)
+          .withTooltip(tr("The plane or planar face the image lies on, centered on it at first"))
           .withOnChange(centreOnPlane),
       // Handles in the view (mitcad#1747): arrows along the plane's x and y
       // at the image's centre, a ring round the image, the four corners.
       valueInput(QStringLiteral("x"), tr("X"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(tr("Where the image's center is along the plane's x axis"))
           .withManipulator([](const CommandState& state, const CommandContext& context) {
             return centreArrow(state, context, true);
           }),
       valueInput(QStringLiteral("y"), tr("Y"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(tr("Where the image's center is along the plane's y axis"))
           .withManipulator([](const CommandState& state, const CommandContext& context) {
             return centreArrow(state, context, false);
           }),
       valueInput(QStringLiteral("angle"), tr("Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(tr("Turns the image about its center, counter-clockwise seen from the plane's normal"))
           .withManipulator([](const CommandState& state, const CommandContext& context) -> std::optional<Manipulator> {
             const std::optional<ImagePlaced> placed = imagePlaced(state, context);
             if (!placed) {
@@ -489,7 +496,8 @@ CommandDef MainWindow::imageReferenceCommand() {
             state.setText(QStringLiteral("y"), lengthText(y, context));
             state.setValue(QStringLiteral("y"), y);
           }),
-      valueInput(QStringLiteral("opacity"), tr("Opacity %"), ValueKind::Unitless, QStringLiteral("50")),
+      valueInput(QStringLiteral("opacity"), tr("Opacity %"), ValueKind::Unitless, QStringLiteral("50"))
+          .withTooltip(tr("How solid the image is drawn; 0: invisible, 100: fully opaque")),
       checkInput(QStringLiteral("through"), tr("Through Bodies"))
           .withTooltip(tr("Draw the image over the bodies instead of hidden behind them")),
   };
@@ -700,7 +708,8 @@ QImage MainWindow::imageReferencePicture(const QString& name, const QString& sha
     picture = decodeImageFile(QByteArray::fromBase64(file.value(QStringLiteral("data")).toString().toLatin1()),
                               &why, &noDecoder);
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Image reference %1 not read: %2").arg(name, errorText(e));
+    qWarning().noquote() << QStringLiteral("Image reference %1 not read: %2")
+                                .arg(logname::file(name), logname::text(errorText(e)));
   }
   if (noDecoder) {
     // Said once, where the user sees it: what to install.
@@ -708,10 +717,11 @@ QImage MainWindow::imageReferencePicture(const QString& name, const QString& sha
     showStatus(tr("%1 is a HEIF image: %2").arg(name, heifDecoderMissingMessage()), NoticeLevel::Warning);
   }
   if (picture.isNull()) {
-    qWarning().noquote() << QStringLiteral("Image reference %1 cannot be drawn: %2").arg(name, why);
+    qWarning().noquote() << QStringLiteral("Image reference %1 cannot be drawn: %2")
+                                .arg(logname::file(name), logname::text(why));
   } else {
     qDebug().noquote() << QStringLiteral("Image reference %1 decoded: %2 x %3 pixels")
-                              .arg(name)
+                              .arg(logname::file(name))
                               .arg(picture.width())
                               .arg(picture.height());
   }
@@ -759,7 +769,7 @@ void MainWindow::setImageReferencePanel(const std::optional<ImageReferencePanel>
       }
       if (m_imageReferencePanelPicture.isNull()) {
         qDebug().noquote() << QStringLiteral("Image Reference panel image %1 not drawn: %2")
-                                  .arg(next.image.name, why.isEmpty() ? QStringLiteral("not read") : why);
+                                  .arg(next.image.name, why.isEmpty() ? QStringLiteral("not read") : logname::text(why));
       } else {
         qDebug().noquote() << QStringLiteral("Image Reference panel image %1 decoded: %2 x %3 pixels")
                                   .arg(next.image.name)
@@ -876,6 +886,9 @@ void MainWindow::calibrateImageReference(const QString& name) {
 }
 
 void MainWindow::logImageCalibrationPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (m_imageCalibration == nullptr) {
     return;
   }
@@ -969,7 +982,7 @@ void MainWindow::addChatPictureAsImageReference(const QByteArray& bytes, const Q
     if (!folder.isValid() || !QDir().mkpath(place.path()) || !file.open(QIODevice::WriteOnly) ||
         file.write(bytes) != bytes.size()) {
       const QString why = folder.isValid() ? file.errorString() : folder.errorString();
-      qInfo().noquote() << QStringLiteral("Chat picture not added as an image reference: %1").arg(why);
+      qInfo().noquote() << QStringLiteral("Chat picture not added as an image reference: %1").arg(logname::text(why));
       showWarning(tr("The picture could not be kept for Image Reference: %1").arg(why));
       return;
     }
@@ -989,7 +1002,8 @@ void MainWindow::addChatPictureAsImageReference(const QByteArray& bytes, const Q
       return;
     }
     qDebug().noquote()
-        << QStringLiteral("Image Reference file from the chat: %1").arg(QFileInfo(file.fileName()).fileName());
+        << QStringLiteral("Image Reference file from the chat: %1")
+               .arg(logname::file(QFileInfo(file.fileName()).fileName()));
   });
 }
 

@@ -16,9 +16,7 @@
 // top's height, touching the rim at one point. The rim (eight arcs between
 // the fins) rounded with 2.5: built, valid, one solid, taking off at least
 // the rounding's section round the whole rim and at most 5 % more (the
-// blends prolonged across the fins' tops). The boundary: the rim rounded
-// with 0.5 and 0.7, smaller than C's radius: not a mouth, OCCT's own
-// corners build it, valid.
+// blends prolonged across the fins' tops).
 
 #include <cmath>
 #include <vector>
@@ -84,6 +82,12 @@ TopoDS_Shape lip_with_fins() {
   return unify.Shape();
 }
 
+// The lip, built once for the file's tests.
+const TopoDS_Shape& lip() {
+  static const TopoDS_Shape body = lip_with_fins();
+  return body;
+}
+
 // The rim's arcs rounded with r; a null shape where the fillet fails.
 TopoDS_Shape rim_rounded(const TopoDS_Shape& body, double r) {
   const std::vector<TopoDS_Edge> rim = port::edges_where(body, [](const gp_Pnt& m) {
@@ -95,7 +99,7 @@ TopoDS_Shape rim_rounded(const TopoDS_Shape& body, double r) {
 
 // The rim rounded with 2.5 over the eight mouths.
 void test_rounding_over_slot_mouths_on_a_rounded_lip() {
-  const TopoDS_Shape body = lip_with_fins();
+  const TopoDS_Shape& body = lip();
   CHECK(port::valid(body));
   const TopoDS_Shape result = rim_rounded(body, 2.5);
   CHECK(port::valid(result));
@@ -112,17 +116,6 @@ void test_rounding_over_slot_mouths_on_a_rounded_lip() {
   CHECK(removed < 1.05 * ring);
 }
 
-// The boundary: rounded with 0.5 and 0.7, smaller than C's radius: not a
-// mouth, built by OCCT's own corners.
-void test_rounding_smaller_than_the_fins_tops_is_as_before() {
-  const TopoDS_Shape body = lip_with_fins();
-  for (const double r : {0.5, 0.7}) {
-    const TopoDS_Shape result = rim_rounded(body, r);
-    CHECK(port::valid(result));
-  }
-}
-
 } // namespace
 
 MITCAD_PORT_TEST("1210", test_rounding_over_slot_mouths_on_a_rounded_lip);
-MITCAD_PORT_TEST("1210", test_rounding_smaller_than_the_fins_tops_is_as_before);

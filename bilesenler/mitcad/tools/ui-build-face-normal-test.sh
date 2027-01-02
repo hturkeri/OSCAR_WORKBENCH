@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/BuildCommands.cpp app/build/BuildModel.cpp app/framework/Selection.cpp
+# check-all sources: app/commands/BuildCommands.cpp app/build/BuildModel.cpp app/build/BuildParts.cpp app/framework/Selection.cpp
 # check-all sources: app/framework/CommandSession.cpp app/framework/CommandPanel.cpp app/icons
 # check-all sources: app/MainWindow.cpp app/framework/TestDriver.cpp
 # check-all sources: core/model/src/joints.rs core/model/src/build core/model-build core/model-api/src/build.rs core/vcs/src/library tools/cli
@@ -8,15 +8,13 @@
 # check-all sources: tools/ui-scripts/build-end-meets-profile.json tools/ui-scripts/build-end-meets-library.json
 # A BUILD profile started on a face (mitcad#2000, GitHub mitcad/Mitcad#427)
 # through the real UI, the shared input script
-# tools/ui-scripts/build-face-normal.mitcad-ui (also run by
-# tools/ui-windows-build-face-normal-test.ps1 and
-# tools/ui-macos-build-face-normal-test.sh), with the library of one
+# tools/ui-scripts/build-face-normal.mitcad-ui, with the library of one
 # synthetic BUILD profile of the mitering test made here (mitcad-cli; no
-# supplier's files), fetched from a local git repository, and a design of a
-# box standing for an imported machine's leg: a profile on its bottom face
-# runs along the face's normal (Direction Face normal), down, from the
-# face's centre, its sides along the face's longest edge, Rotate offered
-# there; on the XY plane Direction -Z runs it down.
+# supplier's files), fetched from a local git repository, and a design of a box
+# standing for an imported machine's leg: a profile on its bottom face runs
+# along the face's normal (Direction Face normal), down, from the face's
+# centre, its sides along the face's longest edge, Rotate offered there; on the
+# XY plane Direction -Z runs it down.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-build-face-normal-test.sh
@@ -26,7 +24,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-build-face-normal.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-build-face-normal.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-profiles
@@ -47,7 +45,7 @@ g "$lib" tag v1.0.0
 "$cli" run "$here/ui-scripts/build-face-normal.json" --save "$work/build-face-normal.mitcad" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design'; }
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/build-face-normal.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$work/build-face-normal.mitcad"

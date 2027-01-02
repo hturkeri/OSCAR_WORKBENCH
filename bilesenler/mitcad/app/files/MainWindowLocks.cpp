@@ -20,13 +20,18 @@
 #include "../cloud/CloudController.hpp"
 #include "../framework/AppSettings.hpp"
 #include "../framework/CommandRegistry.hpp"
+#include "../framework/SavedState.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/Json.hpp"
 #include "Autosave.hpp"
+#include "DesignActivity.hpp"
+#include "DiskChange.hpp"
 #include "LiveController.hpp"
 #include "LockController.hpp"
+#include "ManufacturingServices.hpp"
 #include "ProjectIndicator.hpp"
 #include "RemoteController.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -35,7 +40,9 @@ void MainWindow::createLocks() {
   host.project = [this] { return m_project; };
   host.session = [this] { return m_autosave != nullptr ? m_autosave->session() : QString(); };
   // While a job computes the document it is not read: taken as changed.
-  host.modified = [this] { return modelBusy() || isModified(); };
+  // Names the opening took from linked designs are no edit to save or keep
+  // before the lock goes (mitcad#7823).
+  host.modified = [this] { return modelBusy() || hasOwnChanges(); };
   host.autosaveOn = [] { return GeneralSettings::load().autosave; };
   host.canSaveNow = [this] { return m_mode == Mode::Idle && !m_session && !modelBusy(); };
   host.saveVersion = [this](const QString& message) {
@@ -61,10 +68,28 @@ void MainWindow::createLocks() {
   // Requests for a lock that Edit in Place holds (mitcad#2397).
   host.inPlaceModified = [this](const QString& path) { return inPlaceModifiedFor(path); };
   host.endInPlace = [this](const QString& path, InPlaceEnd how) { return endInPlaceFor(path, how); };
+  // Designs outside projects (mitcad#5170): a Community publication is
+  // read-only already.
+  host.locksFiles = [this] { return GeneralSettings::load().lockDesigns && !communityReadOnly(); };
+  host.inform = [this](const QString& message, bool warning) {
+    showStatus(message, warning ? NoticeLevel::Warning : NoticeLevel::Information);
+  };
+  host.readAgain = [this](QString& error) {
+    if (m_filePath.isEmpty() || modelBusy() || m_mode != Mode::Idle || hasOwnChanges() || titleBlockChanged() ||
+        diskStateOf(m_filePath, m_autosave->baseDigest()) != DiskState::Changed) {
+      return false;
+    }
+    m_keepView = true;
+    const QString path = m_filePath;
+    const bool read = loadDesign(path, error);
+    m_keepView = false;
+    return read;
+  };
   m_locks = new LockController(*this, *m_remote, *m_indicator, std::move(host), this);
-  // A view change is activity (an idle lock is released), a frame drawn
-  // for a highlight under the mouse is not: the camera that came to rest.
-  connect(m_viewer, &OcctViewer::cameraRested, m_locks, &LockController::activity);
+  // What the user does in the window but its plain keys and clicks
+  // (createActivity, mitcad#6378), and every rest of the 3D view.
+  connect(m_activity, &DesignActivity::worked, m_locks, &LockController::activity);
+  connect(m_activity, &DesignActivity::viewSettled, m_locks, &LockController::activity);
 }
 
 bool MainWindow::windowReadOnly() const {
@@ -129,7 +154,23 @@ bool MainWindow::readOnlyCommand(const CommandDef& def) {
       // Export Drawing Pack reads the project's saved designs, never this
       // window's (mitcad#3493).
       QStringLiteral("file.export_drawing_pack"),
+      // Wing Parts lists and writes files; its Nest… is off (mitcad#7785).
+      QStringLiteral("solid.wing_parts"),
+      // A pose keeps nothing (mitcad#5279): Pose Component…, and the Mode,
+      // the window's own state, whose Joints and Full say how to start
+      // editing.
+      QStringLiteral("assemble.pose"), QStringLiteral("assemble.mode"), QStringLiteral("assemble.mode_play"),
+      QStringLiteral("assemble.mode_joints"), QStringLiteral("assemble.mode_full"),
+      QStringLiteral("assemble.mode_cycle"),
+      // Opens the linked design in a tab of its own (mitcad#6574), as the
+      // context menus do in a read-only window.
+      QStringLiteral("assemble.open_linked_design"),
   };
+  // Send to a manufacturing service writes a Zip, never the design
+  // (mitcad#2043).
+  if (manufacturingServiceOf(def.id) != nullptr) {
+    return true;
+  }
   return allowed.contains(def.id) || def.id.startsWith(QLatin1String("view.")) ||
          def.id.startsWith(QLatin1String("cloud.")) ||
          def.id.startsWith(QLatin1String("inspect.")) || def.id.startsWith(QLatin1String("help."));
@@ -147,6 +188,7 @@ bool MainWindow::readOnlyModelCommand(const QString& name) {
       QStringLiteral("set_isolation"),    QStringLiteral("set_origin_visible"), QStringLiteral("add_analysis"),
       QStringLiteral("edit_analysis"),    QStringLiteral("delete_analysis"),  QStringLiteral("rename_analysis"),
       QStringLiteral("set_analysis_visible"), QStringLiteral("merge_undo"),
+      QStringLiteral("duplicate_analysis"), // mitcad#7237
       // The release the saved state is (mitcad#3548): the file's own state.
       QStringLiteral("set_version_release"),
       QStringLiteral("begin_command"),    QStringLiteral("restore_command"), QStringLiteral("discard_command"),
@@ -167,18 +209,45 @@ bool MainWindow::readOnlyModelCommand(const QString& name) {
       QStringLiteral("set_folder_visible"),
       // Show Dimensions of a sketch's row (mitcad#1772): display state.
       QStringLiteral("set_sketch_dimensions_shown"),
+      // A joint's eye (mitcad#4351): display state.
+      QStringLiteral("set_joint_shown"),
+      // An occurrence's Origin folder's eye (mitcad#6001): display state.
+      QStringLiteral("set_occurrence_origin_visible"),
       // The timeline written as a script (mitcad#2245): read only.
       QStringLiteral("export_script"),
+      // The Notebook written as a folder of Markdown files (mitcad#8137).
+      QStringLiteral("export_notebook"),
+      // Poses (mitcad#5279): for the session, never saved, no undo step;
+      // and the window's movement level given to the model.
+      QStringLiteral("pose_occurrence"), QStringLiteral("set_assembly_pose"),
+      QStringLiteral("reset_assembly_pose"), QStringLiteral("pose_by_move"),
+      QStringLiteral("pose_occurrences"), QStringLiteral("undo_pose"), QStringLiteral("redo_pose"),
+      QStringLiteral("set_movement_level"),
+      // The design's file name, the computed File name (mitcad#6006): the
+      // window's own context, never saved.
+      QStringLiteral("set_file_name"),
+      // Whether the window asks before keeping a move off assembly
+      // constraints (mitcad#5818): the window's own state.
+      QStringLiteral("set_constraint_questions"),
+      // A drawing's 2D drafting written as DXF (mitcad#4748): read only.
+      QStringLiteral("drafting_export_dxf"),
+      QStringLiteral("drafting_export_dwg"), // and as DWG (mitcad#8119)
+      // Bodies packed for a manufacturing service (mitcad#2043).
+      QStringLiteral("export_quote_package"),
+      // A wing's parts written into a folder (mitcad#7785).
+      QStringLiteral("export_wing_production"),
   };
   return allowed.contains(name);
 }
 
 bool MainWindow::refuseReadOnly(const QString& what) {
-  if (!windowReadOnly()) {
+  // Read-only, or the Mode Play, which keeps no change (mitcad#5279).
+  if (!keepsNoChange()) {
     return false;
   }
-  qInfo().noquote() << QStringLiteral("Read-only: refused %1").arg(what);
-  showError(readOnlyReason());
+  qInfo().noquote() << QStringLiteral("%1: refused %2")
+                           .arg(windowReadOnly() ? QStringLiteral("Read-only") : QStringLiteral("Mode Play"), what);
+  showError(keepsNoChangeReason());
   return true;
 }
 
@@ -199,7 +268,7 @@ void MainWindow::readOnlyChanged() {
   const bool on = windowReadOnly();
   qInfo().noquote() << QStringLiteral("Read-only: %1%2")
                            .arg(on ? QStringLiteral("on") : QStringLiteral("off"),
-                                on ? QStringLiteral(" (%1)").arg(readOnlyReason()) : QString());
+                                on ? QStringLiteral(" (%1)").arg(logname::text(readOnlyReason())) : QString());
   if (on) {
     // Editing ends: a command panel open now is cancelled, a sketch
     // finished (its own model commands still pass: they put back what the
@@ -214,6 +283,8 @@ void MainWindow::readOnlyChanged() {
     }
     m_writeAnyway = false;
   }
+  // The Mode drops to Play and comes back with editing (mitcad#5279).
+  followMovementCeiling();
   updateActions();
   updateWindowTitle();
 }
@@ -221,6 +292,10 @@ void MainWindow::readOnlyChanged() {
 bool MainWindow::showLockedVersion(const QString& commit, QString& error) {
   if (m_filePath.isEmpty() || modelBusy() || m_mode != Mode::Idle) {
     error = tr("the window is busy");
+    return false;
+  }
+  if (titleBlockChanged()) { // mitcad#6418
+    error = tr("a title block is being edited");
     return false;
   }
   const QString file = m_filePath;
@@ -232,7 +307,7 @@ bool MainWindow::showLockedVersion(const QString& commit, QString& error) {
     // From the fetched commit; the file in the folder stays as it is.
     const rust::Box<Project> project = open_project(rustStr(path));
     rust::Box<Document> document = load_version(*project, rustStr(id), rustStr(path));
-    document->command(rustStr(compactJson({{QStringLiteral("cmd"), QStringLiteral("mark_saved")}})));
+    markSavedState(*document, name); // never throws (mitcad#4281)
     return document;
   };
   m_keepView = true;
@@ -279,15 +354,19 @@ std::optional<bool> MainWindow::readOnlySave(bool closing) {
                   closing ? tr("Keep your changes to %1?").arg(name)
                           : tr("%1 is read-only: someone else holds its edit lock.").arg(name),
                   QMessageBox::Cancel, this);
-  box.setInformativeText(tr("Save as Copy keeps them in a file of their own; Save as New Version records them as a "
-                            "version of %1 all the same, and Sync then asks which version to keep.")
-                             .arg(name));
+  // Outside projects there is no version to keep them as (mitcad#5170).
+  const bool versions = !m_filePath.isEmpty() && m_locks->keepsAsVersion();
+  box.setInformativeText(versions
+                             ? tr("Save as Copy keeps them in a file of their own; Save as New Version records them as a "
+                                  "version of %1 all the same, and Sync then asks which version to keep.")
+                                   .arg(name)
+                             : tr("Save as Copy keeps them in a file of their own."));
   QPushButton* copy = box.addButton(tr("Save as &Copy…"), QMessageBox::AcceptRole);
-  QPushButton* version = m_filePath.isEmpty() ? nullptr : box.addButton(tr("Save as New &Version"), QMessageBox::ApplyRole);
+  QPushButton* version = !versions ? nullptr : box.addButton(tr("Save as New &Version"), QMessageBox::ApplyRole);
   QPushButton* discard = closing ? box.addButton(tr("&Don't Save"), QMessageBox::DestructiveRole) : nullptr;
   box.setDefaultButton(copy);
   prepareModal(&box);
-  qInfo().noquote() << QStringLiteral("Read-only: unsaved changes of %1 asked about").arg(name);
+  qInfo().noquote() << QStringLiteral("Read-only: unsaved changes of %1 asked about").arg(logname::design(name));
   execDialog(&box);
   if (box.clickedButton() == copy) {
     return saveAs();

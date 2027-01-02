@@ -28,6 +28,7 @@
 #include "../framework/ModelMessages.hpp"
 #include "../framework/PanelTree.hpp"
 #include "../framework/UserText.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -268,7 +269,7 @@ DrawingPackDialog::DrawingPackDialog(const QString& project, const QVector<Drawi
 
   qInfo().noquote() << QStringLiteral("Export Drawing Pack opened: %1 design(s) in %2, %3 face(s) picked")
                            .arg(designs.size())
-                           .arg(project)
+                           .arg(logname::project(project))
                            .arg(faces.size());
   rename();
   showOutputs();
@@ -377,7 +378,7 @@ void DrawingPackDialog::readDesign(QTreeWidgetItem* design) {
     } else {
       design->setIcon(kNameColumn, style()->standardIcon(QStyle::SP_MessageBoxWarning));
       design->setToolTip(kNameColumn, error);
-      qInfo().noquote() << QStringLiteral("Export Drawing Pack read %1: %2").arg(path, error);
+      qInfo().noquote() << QStringLiteral("Export Drawing Pack read %1: %2").arg(path, logname::text(error));
     }
     m_building = false;
     return;
@@ -581,7 +582,9 @@ void DrawingPackDialog::showOutputs() {
       }
       break;
     case pack::Output::State::Written:
-      status = tr("Written");
+      // With what was left out of it (mitcad#7196).
+      warn = !output.note.isEmpty();
+      status = warn ? tr("Written. %1").arg(output.note) : tr("Written");
       break;
     case pack::Output::State::Failed:
       warn = true;

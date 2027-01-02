@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Selection sets (mitcad#2192): named lists of links to bodies,
-//! faces, occurrences and features (sketches, construction geometry and joints
+//! occurrences and features (sketches, construction geometry and joints
 //! are features), kept with the design.
 //!
 //! A set changes no geometry, timeline, bill of materials or export: its
@@ -15,7 +15,9 @@
 //! members along in the undo step that moves it (mitcad#2219): a feature or
 //! body moved into another component ([`DocState::follow_set_members`]), an
 //! occurrence reparented ([`DocState::follow_set_paths`]), the references
-//! Save Component as Design with Replace renames (`DocState::follow`).
+//! Save Component as Design with Replace renames (`DocState::follow`). A
+//! body Convert to Features replaces gives its places to the new body
+//! ([`DocState::replace_set_body`], mitcad#6308).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -29,7 +31,6 @@ use crate::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
 use crate::kernel::Kernel;
 use crate::links::OccurrenceLink;
 use crate::recompute::Recomputed;
-use crate::topo::FaceName;
 
 /// An item a selection set links to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,12 +39,6 @@ pub enum SetMember {
     /// A body, placed by the occurrence path (empty in the root).
     Body {
         body: BodyUid,
-        occurrence: OccurrencePath,
-    },
-    /// One topologically named face on a placed body.
-    Face {
-        body: BodyUid,
-        face: FaceName,
         occurrence: OccurrencePath,
     },
     /// An occurrence (a component placed in the design), by its path from
@@ -67,8 +62,6 @@ struct MemberFile {
     body: Option<BodyUid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     feature: Option<FeatureUid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    face: Option<FaceName>,
     #[serde(default, skip_serializing_if = "OccurrencePath::is_empty")]
     occurrence: OccurrencePath,
 }
@@ -77,16 +70,6 @@ impl TryFrom<MemberFile> for SetMember {
     type Error = String;
 
     fn try_from(file: MemberFile) -> Result<Self, String> {
-        if let Some(face) = file.face {
-            return match (file.body, file.feature) {
-                (Some(body), None) => Ok(Self::Face {
-                    body,
-                    face,
-                    occurrence: file.occurrence,
-                }),
-                _ => Err("a face member needs its body and occurrence path only".to_owned()),
-            };
-        }
         match (file.body, file.feature) {
             (Some(body), None) => Ok(Self::Body {
                 body,
@@ -108,18 +91,7 @@ impl TryFrom<MemberFile> for SetMember {
 impl From<SetMember> for MemberFile {
     fn from(member: SetMember) -> Self {
         match member {
-            SetMember::Face {
-                body,
-                face,
-                occurrence,
-            } => Self {
-                face: Some(face),
-                body: Some(body),
-                feature: None,
-                occurrence,
-            },
             SetMember::Body { body, occurrence } => Self {
-                face: None,
                 body: Some(body),
                 feature: None,
                 occurrence,
@@ -128,13 +100,11 @@ impl From<SetMember> for MemberFile {
                 feature,
                 occurrence,
             } => Self {
-                face: None,
                 body: None,
                 feature: Some(feature),
                 occurrence,
             },
             SetMember::Occurrence { occurrence } => Self {
-                face: None,
                 body: None,
                 feature: None,
                 occurrence,
@@ -148,7 +118,6 @@ impl SetMember {
     pub fn occurrence(&self) -> &OccurrencePath {
         match self {
             Self::Body { occurrence, .. }
-            | Self::Face { occurrence, .. }
             | Self::Occurrence { occurrence }
             | Self::Feature { occurrence, .. } => occurrence,
         }
@@ -214,10 +183,50 @@ fn transfer_path(
     Some(to.clone())
 }
 
+/// A transfer feature's bodies and link, and whether it works.
+type TransferMove<'a> = (&'a [BodyUid], &'a OccurrenceLink, bool);
+
+/// The path that places `body` in its component `owner` now, when `path`
+/// places it in another it was in: back through the `former` transfers and
+/// forward through the `current` ones that work.
+fn transferred_path(
+    assembly: &Assembly,
+    body: BodyUid,
+    path: &OccurrencePath,
+    owner: Option<ComponentUid>,
+    former: &[TransferMove<'_>],
+    current: &[TransferMove<'_>],
+) -> Option<OccurrencePath> {
+    let owner = owner?;
+    let placed_in = |path: &OccurrencePath| {
+        crate::joints::path_component(assembly, ComponentUid::ROOT, &path.0).ok()
+    };
+    if placed_in(path) == Some(owner) {
+        return None;
+    }
+    let mut path = path.clone();
+    for &(bodies, link, _) in former.iter().rev().chain(current.iter().rev()) {
+        if bodies.contains(&body)
+            && let Some(source) = transfer_path(assembly, &path, &link.target, &link.source)
+        {
+            path = source;
+        }
+    }
+    for &(bodies, link, worked) in current {
+        if worked
+            && bodies.contains(&body)
+            && let Some(target) = transfer_path(assembly, &path, &link.source, &link.target)
+        {
+            path = target;
+        }
+    }
+    (placed_in(&path) == Some(owner)).then_some(path)
+}
+
 fn transfer_moves<'a, S>(
     features: &'a [Arc<FeatureEntry>],
     result: &'a Recomputed<S>,
-) -> impl DoubleEndedIterator<Item = (&'a [BodyUid], &'a OccurrenceLink, bool)> {
+) -> impl DoubleEndedIterator<Item = TransferMove<'a>> {
     features
         .iter()
         .zip(&result.results)
@@ -247,9 +256,7 @@ impl DocState {
         .is_ok();
         placed
             && match member {
-                SetMember::Body { body, .. } | SetMember::Face { body, .. } => {
-                    self.entry(body.feature).is_some()
-                }
+                SetMember::Body { body, .. } => self.entry(body.feature).is_some(),
                 SetMember::Feature { feature, .. } => self.entry(*feature).is_some(),
                 SetMember::Occurrence { occurrence } => !occurrence.is_empty(),
             }
@@ -261,7 +268,8 @@ impl DocState {
     /// path it gives. Move Features into a Component, Move History into
     /// Component and Move to Component call it; a member that
     /// becomes one the set has already goes.
-    pub(crate) fn follow_set_members(
+    #[doc(hidden)]
+    pub fn follow_set_members(
         &mut self,
         features: &BTreeSet<FeatureUid>,
         bodies: &[BodyUid],
@@ -275,10 +283,7 @@ impl DocState {
                         feature,
                         occurrence,
                     } => (features.contains(&*feature), occurrence),
-                    SetMember::Body { body, occurrence }
-                    | SetMember::Face {
-                        body, occurrence, ..
-                    } => (
+                    SetMember::Body { body, occurrence } => (
                         bodies.contains(&*body) || features.contains(&body.feature),
                         occurrence,
                     ),
@@ -304,7 +309,6 @@ impl DocState {
             for member in &mut set.members {
                 let path = match member {
                     SetMember::Body { occurrence, .. }
-                    | SetMember::Face { occurrence, .. }
                     | SetMember::Occurrence { occurrence }
                     | SetMember::Feature { occurrence, .. } => &mut occurrence.0,
                 };
@@ -331,7 +335,7 @@ impl DocState {
         previous: Option<(&Self, &Recomputed<S>)>,
         result: &Recomputed<S>,
     ) {
-        if self.selection_sets.is_empty() {
+        if self.selection_sets.is_empty() && self.accepted_overlaps.is_empty() {
             return;
         }
         let former: Vec<_> = previous
@@ -346,47 +350,48 @@ impl DocState {
         let mut sets = std::mem::take(&mut self.selection_sets);
         for set in &mut sets {
             for member in &mut set.members {
-                let (SetMember::Body { body, occurrence }
-                | SetMember::Face {
-                    body, occurrence, ..
-                }) = member
-                else {
+                let SetMember::Body { body, occurrence } = member else {
                     continue;
                 };
-                let Some(owner) = result.owners.get(body).copied() else {
-                    continue;
-                };
-                let placed_in = |path: &OccurrencePath| {
-                    crate::joints::path_component(&self.assembly, ComponentUid::ROOT, &path.0).ok()
-                };
-                if placed_in(occurrence) == Some(owner) {
-                    continue;
-                }
-                let mut path = occurrence.clone();
-                for &(bodies, link, _) in former.iter().rev().chain(current.iter().rev()) {
-                    if bodies.contains(body)
-                        && let Some(source) =
-                            transfer_path(&self.assembly, &path, &link.target, &link.source)
-                    {
-                        path = source;
-                    }
-                }
-                for &(bodies, link, worked) in &current {
-                    if worked
-                        && bodies.contains(body)
-                        && let Some(target) =
-                            transfer_path(&self.assembly, &path, &link.source, &link.target)
-                    {
-                        path = target;
-                    }
-                }
-                if placed_in(&path) == Some(owner) {
+                let owner = result.owners.get(body).copied();
+                if let Some(path) =
+                    transferred_path(&self.assembly, *body, occurrence, owner, &former, &current)
+                {
                     *occurrence = path;
                 }
             }
             set.members = distinct(std::mem::take(&mut set.members));
         }
         self.selection_sets = sets;
+        // The bodies of accepted overlaps (mitcad#7242); where the overlap
+        // is on them does not change ([`Document::overlap_base`]).
+        let mut overlaps = std::mem::take(&mut self.accepted_overlaps);
+        for side in overlaps.iter_mut().flat_map(|o| &mut o.bodies) {
+            let owner = result.owners.get(&side.body).copied();
+            if let Some(path) = &side.occurrence
+                && let Some(path) =
+                    transferred_path(&self.assembly, side.body, path, owner, &former, &current)
+            {
+                side.occurrence = Some(path);
+            }
+        }
+        self.accepted_overlaps = overlaps;
+    }
+
+    /// The members that are the body `old` are `new`, which took its place
+    /// in its component (Convert to Features, mitcad#6308): at the same
+    /// placements and the same places in their sets.
+    #[doc(hidden)]
+    pub fn replace_set_body(&mut self, old: BodyUid, new: BodyUid) {
+        for set in &mut self.selection_sets {
+            for member in &mut set.members {
+                if let SetMember::Body { body, .. } = member
+                    && *body == old
+                {
+                    *body = new;
+                }
+            }
+        }
     }
 
     /// The selection sets lose the members whose items are gone (mitcad#2192):
@@ -401,6 +406,24 @@ impl DocState {
         }
         self.selection_sets = sets;
     }
+
+    /// The members that are the feature `old` are `new`, which stands for it
+    /// in its component (Convert to Features, mitcad#6311): at the same
+    /// placements and the same places in their sets.
+    #[doc(hidden)]
+    pub fn replace_set_feature(&mut self, old: FeatureUid, new: FeatureUid) {
+        for member in self
+            .selection_sets
+            .iter_mut()
+            .flat_map(|set| &mut set.members)
+        {
+            if let SetMember::Feature { feature, .. } = member
+                && *feature == old
+            {
+                *feature = new;
+            }
+        }
+    }
 }
 
 impl<K: Kernel> Document<K> {
@@ -413,24 +436,6 @@ impl<K: Kernel> Document<K> {
     /// [`DocState::prune_selection_sets`]).
     pub fn selection_member_exists(&self, member: &SetMember) -> bool {
         self.state.member_kept(member)
-    }
-
-    /// The current name and surface kind of a face link. A missing or
-    /// ambiguous reference stays in the set so undo can restore it.
-    pub fn selection_set_face(&self, body: BodyUid, face: &FaceName) -> Option<(FaceName, String)> {
-        let shape = self.body_shape(body)?;
-        let current = crate::features::renamed::find_face(self.kernel(), shape, face)
-            .ok()?
-            .unwrap_or_else(|| face.clone());
-        if self.kernel().count_faces(shape, &current).ok()? != 1 {
-            return None;
-        }
-        let surface = self
-            .kernel()
-            .face_geometry(shape, &current)
-            .map(|surface| surface.kind().to_owned())
-            .unwrap_or_default();
-        Some((current, surface))
     }
 
     fn selection_set_index(&self, name: &str) -> Result<usize, ModelError> {
@@ -472,23 +477,12 @@ impl<K: Kernel> Document<K> {
                     return Err(invalid(format!("{} is not in {}", entry.name, place())));
                 }
             }
-            SetMember::Body { body, .. } | SetMember::Face { body, .. } => {
+            SetMember::Body { body, .. } => {
                 let Some(owner) = self.body_component(*body) else {
                     return Err(invalid(format!(
                         "there is no body {body} at the timeline marker"
                     )));
                 };
-                if let SetMember::Face { face, .. } = member
-                    && self
-                        .body_shape(*body)
-                        .and_then(|shape| self.kernel().count_faces(shape, face).ok())
-                        != Some(1)
-                {
-                    return Err(invalid(format!(
-                        "{} has no unique face {face} at the timeline marker",
-                        self.body_name(*body)
-                    )));
-                }
                 if owner != end {
                     return Err(invalid(format!(
                         "{} is not in {}",

@@ -12,32 +12,46 @@
 //   frame, a dock hidden by a page counted as shown; compared within a
 //   tolerance, read back from their text, odd lines passed over;
 // - a floating frame under another one, not under one it only touches;
+// - a floated Timeline hidden with its design's tab kept as shown at its
+//   place, and given back floated there, in sight (mitcad#4544);
 // - the tags: the first one no open design has, else the least taken;
 //   eight apart from one another, off the status hues and the accent's
 //   blue; a tag chosen by its name shown in the theme's value, an override
 //   logged by its tag's name or as custom; a design's settings key and its
-//   kept tab color.
+//   kept tab color;
+// - the row naming a window's design (the Parameters window's, mitcad#6769)
+//   painted as a floated panel's title row, in both themes.
 // Qt Widgets on the offscreen platform.
 #include "UnitTests.hpp"
 #include "framework/DesignTags.hpp"
 #include "framework/DockState.hpp"
+#include "framework/FloatingPanelWindow.hpp"
 #include "framework/PanelLayouts.hpp"
 #include "framework/Theme.hpp"
+#include "framework/WindowStyle.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
+#include <QAbstractButton>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDockWidget>
 #include <QFile>
+#include <QImage>
 #include <QLabel>
 #include <QMainWindow>
 #include <QPalette>
+#include <QRect>
+#include <QRegion>
+#include <QScreen>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QVBoxLayout>
 
 namespace {
 
@@ -302,6 +316,101 @@ void coverTests() {
   CHECK(!floatingFrameCovered(QRect(490, 690, 400, 600), {active}));
   CHECK(!floatingFrameCovered(QRect(), {active}));
   CHECK(!floatingFrameCovered(active, {}));
+
+  // A dock shown again while no page hides it (mitcad#4494): a floated one
+  // of a design behind another's tab waits for its tab, one under the
+  // active design's stays covered, also behind a tab; a docked one and a
+  // floated one of the shown design are shown.
+  CHECK(dockShownAgain(true, false, false) == DockShownAgain::WithTab);
+  CHECK(dockShownAgain(true, true, true) == DockShownAgain::Covered);
+  CHECK(dockShownAgain(true, true, false) == DockShownAgain::Covered);
+  CHECK(dockShownAgain(true, false, true) == DockShownAgain::Shown);
+  CHECK(dockShownAgain(false, false, false) == DockShownAgain::Shown);
+  CHECK(dockShownAgain(false, true, true) == DockShownAgain::Shown);
+}
+
+bool nearlyAt(const QRect& a, const QRect& b) {
+  return a.size() == b.size() && std::abs(a.x() - b.x()) <= 2 && std::abs(a.y() - b.y()) <= 2;
+}
+
+void settle() {
+  for (int i = 0; i < 6; ++i) {
+    QApplication::processEvents();
+  }
+}
+
+// The kept arrangement of a design whose tab is not shown (mitcad#4544,
+// mitcad#4494's Done-when): MainWindow::docksShownOutside lists the
+// floating docks hidden with the tab (m_pageHiddenDocks), so its floated
+// Timeline is kept as shown, floating at its place, and a window given that
+// arrangement (a design opened beside it, the next start, a captured panel
+// layout) floats it there, in sight. Hidden by the user it is kept hidden.
+void tabHiddenArrangementTests() {
+  QMainWindow window;
+  window.setCentralWidget(new QLabel(text("view")));
+  addDock(window, "browserDock", Qt::LeftDockWidgetArea);
+  QDockWidget* timeline = addDock(window, "timelineDock", Qt::BottomDockWidgetArea);
+  window.resize(700, 500);
+  window.show();
+  settle();
+  const QScreen* screen = window.screen();
+  CHECK(screen != nullptr);
+  if (screen == nullptr) {
+    return;
+  }
+  const QRect area = screen->availableGeometry();
+  const QRect place(area.x() + 60, area.y() + 80, 300, 200);
+  timeline->setFloating(true);
+  timeline->show();
+  timeline->setGeometry(place);
+  settle();
+  const QRect frame = timeline->frameGeometry();
+  CHECK(nearlyAt(timeline->geometry(), place));
+
+  // Hidden with its design's tab (MainWindow::setPagePanelsShown).
+  timeline->hide();
+  settle();
+  const QStringList tabHidden{text("timelineDock")};
+  const KeptDockState kept = dockStateOf(window, {}, tabHidden);
+  CHECK(kept.valid());
+  CHECK(kept.docks.contains(text("timelineDock")));
+  CHECK(kept.shown == tabHidden);
+  CHECK(kept.floating.contains(text("timelineDock")));
+  CHECK(nearlyAt(kept.floating.value(text("timelineDock")).frame, frame));
+  CHECK(nearlyAt(kept.floating.value(text("timelineDock")).geometry, place));
+  const DockShapes shapes = dockShapesOf(window, {}, tabHidden);
+  CHECK(shapes.value(text("timelineDock")).shown);
+  CHECK(shapes.value(text("timelineDock")).area == text("floating"));
+  CHECK(nearlyAt(shapes.value(text("timelineDock")).frame, frame));
+  // Hidden for good (View › Panels › Timeline off): kept hidden.
+  CHECK(!dockStateOf(window, {}, {}).shown.contains(text("timelineDock")));
+  CHECK(!dockShapesOf(window, {}, {}).value(text("timelineDock")).shown);
+
+  // Given to another window, its Timeline docked and shown: floated at the
+  // same place, in sight.
+  QMainWindow other;
+  other.setCentralWidget(new QLabel(text("view")));
+  addDock(other, "browserDock", Qt::LeftDockWidgetArea);
+  QDockWidget* otherTimeline = addDock(other, "timelineDock", Qt::BottomDockWidgetArea);
+  other.resize(700, 500);
+  other.show();
+  settle();
+  const DockRestore result = restoreDockState(other, kept, {}, {}, true);
+  settle();
+  CHECK(result.restored);
+  CHECK(result.docked.isEmpty());
+  CHECK(otherTimeline->isFloating());
+  CHECK(otherTimeline->isVisible());
+  CHECK(nearlyAt(otherTimeline->geometry(), place));
+
+  // The same window given its own arrangement back, as its tab shows again
+  // or as a captured layout is applied: floated at its place, in sight.
+  const DockRestore back = restoreDockState(window, kept, {}, {}, true);
+  settle();
+  CHECK(back.restored);
+  CHECK(timeline->isFloating());
+  CHECK(timeline->isVisible());
+  CHECK(nearlyAt(timeline->geometry(), place));
 }
 
 double hueDistance(const QColor& a, const QColor& b) {
@@ -399,6 +508,142 @@ void tagTests(const QString& folder) {
   CHECK(!savedDesignTabColor(settings, path).isValid());
   saveDesignTabColor(settings, QString(), custom);
   CHECK(settings.allKeys().isEmpty());
+
+  // A title naming its design (mitcad#4330): the frameless floated panels'
+  // separator, its own title alone without a name.
+  CHECK(designCueTitle(text("Parameters"), text("Bracket")) == QStringLiteral("Parameters — Bracket"));
+  CHECK(designCueTitle(text("Browser"), text("Untitled 2")) == QStringLiteral("Browser — Untitled 2"));
+  CHECK(designCueTitle(text("Parameters"), QString()) == text("Parameters"));
+}
+
+QImage renderTitle(QWidget& title) {
+  QImage image(title.size(), QImage::Format_ARGB32_Premultiplied);
+  image.fill(Qt::transparent);
+  title.render(&image, QPoint(), QRegion(), QWidget::RenderFlags());
+  return image;
+}
+
+bool containsColor(const QImage& image, const QColor& color) {
+  for (int y = 0; y < image.height(); ++y) {
+    for (int x = 0; x < image.width(); ++x) {
+      if (image.pixelColor(x, y) == color) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// The row naming a window's design (mitcad#6769, the Parameters window's)
+// beside the title row of `dock`, a floated panel with the system's title
+// bar: the same height and, in both themes and with a tag's color and a
+// custom one, the same dot and name at the same place.
+void designRowTests(QDockWidget& dock, QWidget& title) {
+  QWidget holder;
+  auto* layout = new QVBoxLayout(&holder);
+  auto* row = new DesignCueRow;
+  layout->setMenuBar(row);
+  auto* content = new QLabel(text("Contents"));
+  layout->addWidget(content);
+  holder.resize(480, 200);
+  holder.show();
+  QCoreApplication::processEvents();
+  CHECK(row->isHidden()); // no name, no row
+  const int without = content->geometry().top();
+
+  CHECK(row->setDesignCue(text("Bracket"), 1, QColor()));
+  CHECK(!row->setDesignCue(text("Bracket"), 1, QColor()));
+  for (int i = 0; i < 3; ++i) {
+    QCoreApplication::processEvents();
+  }
+  CHECK(row->isVisible());
+  CHECK(row->accessibleName() == text("Bracket"));
+  // Across the window from its top left corner, the contents below it.
+  CHECK(row->geometry().topLeft() == QPoint(0, 0));
+  CHECK(row->width() == holder.width());
+  CHECK(row->height() == title.height());
+  CHECK(content->geometry().top() == without + row->height());
+
+  // The part of both rows left of the panel's buttons.
+  const QRect part(0, 0, 300, title.height());
+  const QColor custom(0x12, 0x34, 0x56);
+  QImage last;
+  for (const bool dark : {false, true}) {
+    title.setPalette(themePalette(dark));
+    row->setPalette(themePalette(dark));
+    for (const QColor& override : {QColor(), custom}) {
+      dock.setProperty(kDesignNameProperty, text("Bracket"));
+      dock.setProperty(kDesignTagProperty, 1);
+      dock.setProperty(kDesignColorProperty, override);
+      row->setDesignCue(text("Bracket"), 1, override);
+      const QImage shown = renderTitle(*row).copy(part);
+      CHECK(shown == renderTitle(title).copy(part));
+      CHECK(containsColor(shown, override.isValid() ? override : designTagColor(1, dark)));
+      CHECK(shown != last);
+      last = shown;
+    }
+  }
+  title.setPalette(QPalette());
+
+  // Another name is another picture; the name gone, so is the row.
+  row->setDesignCue(text("Renamed design"), 1, custom);
+  CHECK(renderTitle(*row).copy(part) != last);
+  row->setDesignCue(QString(), 1, custom);
+  CHECK(row->isHidden());
+}
+
+void timelineTitleTests() {
+  QMainWindow window;
+  window.resize(600, 400);
+  window.setCentralWidget(new QLabel(text("View")));
+  auto* dock = new QDockWidget(text("Timeline"), &window);
+  dock->setObjectName(text("timelineDock"));
+  auto* content = new QLabel(text("Features"));
+  dock->setWidget(content);
+  window.addDockWidget(Qt::BottomDockWidgetArea, dock);
+  FloatingPanelWindow::install(dock);
+  WindowStyle::install(&window);
+  window.show();
+  QCoreApplication::processEvents();
+
+  QWidget* title = dock->titleBarWidget();
+  CHECK(title != nullptr);
+  if (title == nullptr) {
+    return;
+  }
+  CHECK(title->geometry().right() < content->geometry().left());
+
+  dock->setProperty(kDesignNameProperty, text("Bracket"));
+  const QColor dot(0x12, 0x34, 0x56);
+  dock->setProperty(kDesignColorProperty, dot);
+  dock->setFloating(true);
+  dock->resize(480, 120);
+  for (int i = 0; i < 6; ++i) {
+    QCoreApplication::processEvents();
+  }
+  CHECK(FloatingPanelWindow::isSystemWindow(dock));
+  CHECK(dock->windowTitle() == text("Timeline"));
+  CHECK(title->geometry().bottom() < content->geometry().top());
+  const QImage bracket = renderTitle(*title);
+  CHECK(containsColor(bracket, dot));
+  dock->setProperty(kDesignNameProperty, text("Renamed design"));
+  const QImage renamed = renderTitle(*title);
+  CHECK(renamed != bracket);
+  CHECK(containsColor(renamed, dot));
+
+  designRowTests(*dock, *title);
+
+  const auto* close = title->findChild<QAbstractButton*>(text("panelClose"));
+  auto* floatButton = title->findChild<QAbstractButton*>(text("panelFloat"));
+  CHECK(close != nullptr);
+  CHECK(floatButton != nullptr);
+  if (floatButton != nullptr) {
+    floatButton->click();
+  }
+  QCoreApplication::processEvents();
+  CHECK(!dock->isFloating());
+  CHECK(title->geometry().right() < content->geometry().left());
+  CHECK(!containsColor(renderTitle(*title), dot));
 }
 
 } // namespace
@@ -411,7 +656,9 @@ int panelLayoutsTests() {
   dockStateGroupTests(folder.path());
   shapeTests();
   coverTests();
+  tabHiddenArrangementTests();
   tagTests(folder.path());
+  timelineTitleTests();
   return failures;
 }
 MITCAD_UNIT_TEST(panelLayoutsTests);

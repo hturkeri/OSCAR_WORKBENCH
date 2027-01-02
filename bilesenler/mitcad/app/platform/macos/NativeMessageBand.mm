@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QtLogging>
 
+#include "../../mcp/LogNames.hpp"
 #include "NativeColors.hpp"
 #include "framework/MessageLog.hpp"
 #include "framework/NoticeLevel.hpp"
@@ -184,6 +185,7 @@ NSTrackingArea* hoverTracking(NSView* view) {
   // place gives its own).
   NSView* __weak _hovered;
   mitcad::NoticeHover _noticeHover;
+  bool _textHovered; // what textHovered was last called with (mitcad#6253)
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -278,7 +280,7 @@ NSTrackingArea* hoverTracking(NSView* view) {
   }
   if (!shown.isEmpty() && shown != _logged) {
     _logged = shown;
-    qDebug().noquote() << QStringLiteral("Native message band: %1").arg(shown);
+    qDebug().noquote() << QStringLiteral("Native message band: %1").arg(mitcad::logname::text(shown));
   }
   // A message taken from under the pointer no longer paints its places, as
   // the Qt band's hidden text or stub (mitcad#1379); another one shown in
@@ -307,6 +309,11 @@ NSTrackingArea* hoverTracking(NSView* view) {
   NSView* view = _hovered;
   const mitcad::MessageEntry* entry = nullptr;
   if (_log != nullptr && view != nil && !view.hidden) entry = view == _text ? _log->full() : _log->stub();
+  const bool overText = entry != nullptr && view == _text;
+  if (overText != _textHovered) {
+    _textHovered = overText;
+    if (textHovered) textHovered(overText);
+  }
   if (_noticeHover.update(entry != nullptr, entry != nullptr ? entry->feature : QString())) {
     if (noticeHovered) noticeHovered(_noticeHover.feature());
   }
@@ -415,7 +422,7 @@ NSTrackingArea* hoverTracking(NSView* view) {
     ++logged;
     qDebug().noquote() << QStringLiteral("Message history row %1: %2 %3")
                               .arg(logged)
-                              .arg(mitcad::noticeLevelName(entry.level), entry.text.simplified());
+                              .arg(mitcad::noticeLevelName(entry.level), mitcad::logname::text(entry.text.simplified()));
   }
 }
 

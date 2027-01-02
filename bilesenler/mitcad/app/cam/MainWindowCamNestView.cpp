@@ -36,6 +36,7 @@
 #include <QtLogging>
 
 #include "../browser/ComponentColors.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -80,7 +81,8 @@ void MainWindow::appendNestCopies(std::vector<BodyDisplay>& bodies) {
                   .value(QStringLiteral("nests"))
                   .toArray();
     } catch (const std::exception& e) {
-      qWarning().noquote() << QStringLiteral("Nest copies not read: %1").arg(QString::fromUtf8(e.what()));
+      qWarning().noquote() << QStringLiteral("Nest copies not read: %1")
+                                  .arg(logname::text(QString::fromUtf8(e.what())));
     }
   }
   // The design's bodies as shown, for their copies' looks.
@@ -164,7 +166,11 @@ void MainWindow::appendNestCopies(std::vector<BodyDisplay>& bodies) {
 void MainWindow::addNestCopyHighlights(std::vector<HighlightDisplay>& highlights) {
   int drawn = 0;
   if (!m_nestCopies.empty()) {
-    for (const SelectionItem& item : std::as_const(m_selection)) {
+    // Copies: the shapes' reads may wait with the window's events running
+    // (mitcad#7748, SelectionPasses.hpp).
+    const Selection selection = m_selection;
+    const std::vector<NestCopyShown> copies = m_nestCopies;
+    for (const SelectionItem& item : selection) {
       if (item.kind != SelectKind::Face && item.kind != SelectKind::Edge && item.kind != SelectKind::Vertex) {
         continue;
       }
@@ -172,7 +178,7 @@ void MainWindow::addNestCopyHighlights(std::vector<HighlightDisplay>& highlights
       SelectionItem own = item;
       own.occurrence.clear();
       TopoDS_Shape shape;
-      for (const NestCopyShown& copy : m_nestCopies) {
+      for (const NestCopyShown& copy : copies) {
         if (copy.body != item.owner || copy.occurrence != item.occurrence) {
           continue;
         }
@@ -183,6 +189,7 @@ void MainWindow::addNestCopyHighlights(std::vector<HighlightDisplay>& highlights
           }
         }
         HighlightDisplay shown{item, shape.Moved(TopLoc_Location(copy.placement)), selectionColor()};
+        shown.fillColor = selectedFaceColor(); // as the selection's own (mitcad#4295)
         shown.pickable = false; // the copy under it takes the click
         shown.body = bodyShape(item.owner);
         highlights.push_back(std::move(shown));

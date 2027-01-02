@@ -2,16 +2,15 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/files/F3dImport.cpp app/files/MissingFilesDialog.cpp app/files/IamMissingFiles.cpp
 # check-all sources: app/files/MainWindowMissingFiles.cpp app/browser/BrowserController.cpp app/browser/DocumentSnapshot.cpp
-# check-all sources: app/view/ViewController.cpp core/ffi/src/iam_import.rs core/ffi/src/lib.rs core/ipt core/tests
+# check-all sources: app/view/ViewController.cpp core/ffi-imports/src/iam_import.rs core/ffi/src/lib.rs core/ipt core/tests
 # check-all sources: core/model/src/document/components.rs core/model-api/src/components.rs app/framework/TestDriver.cpp
 # check-all sources: tools/ui-scripts/iam-missing-files-locate.mitcad-ui tools/ui-scripts/iam-missing-files-dialog.mitcad-ui
 # check-all sources: tools/ui-scripts/iam-missing-files-remembered.mitcad-ui
 # Missing files of an .iam import (mitcad#2658) through the real UI, the
 # shared input scripts tools/ui-scripts/iam-missing-files-*.mitcad-ui (also
-# run by tools/ui-windows-iam-missing-files-test.ps1 and
-# tools/ui-macos-iam-missing-files-test.sh), on the test project of
-# test_exchange --write-iam, whose part missing.ipt is not in the project,
-# and that part moved and renamed out of it (--write-iam-moved):
+# run by tools/ui-windows-iam-missing-files-test.ps1), on the test project of
+# test_exchange --write-iam, whose part missing.ipt is not in the project, and
+# that part moved and renamed out of it (--write-iam-moved):
 #   1. --open of top.iam asks nothing: missing.ipt is an empty component;
 #      Locate Missing File... of its Browser row fills it from the renamed
 #      part;
@@ -30,9 +29,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 test_exchange=${UI_TEST_EXCHANGE:-$(cd "$(dirname "$UI_APP")/.." && pwd)/core/test_exchange}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-iam-missing-files.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-iam-missing-files.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 
 # wait_driver what: waits for the driver's run of the application to end.
 wait_driver() {

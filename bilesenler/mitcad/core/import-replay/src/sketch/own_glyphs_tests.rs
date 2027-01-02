@@ -206,47 +206,6 @@ fn a_cubic_bspline_splits_into_its_bezier_pieces_exactly() {
 }
 
 #[test]
-fn curves_in_a_parallel_plane_come_in_sketch_coordinates() {
-    // A sketch on a plane 2 mm up, its x along the model's y.
-    let frame = SketchFrame {
-        origin: [1.0, 1.0, 2.0],
-        x_axis: [0.0, 1.0, 0.0],
-        y_axis: [-1.0, 0.0, 0.0],
-    };
-    let line = Curve3::Line {
-        start: [1.0, 2.0, 2.0],
-        end: [0.0, 3.0, 2.0],
-    };
-    let got = bezier_pieces(&line, &frame).unwrap();
-    assert_eq!(got, vec![vec![[1.0, 0.0], [2.0, 1.0]]]);
-}
-
-#[test]
-fn pieces_end_to_end_close_outlines() {
-    // A triangle, one piece against the others' direction, the ends a
-    // tenth of a micrometre apart; and a piece that closes nothing.
-    // The slanted side is one edge of two pieces.
-    let got = outlines(vec![
-        vec![vec![[0.0, 0.0], [1.0, 0.0]]],
-        vec![
-            vec![[0.0, 1.0], [0.5, 0.5]],
-            vec![[0.5, 0.5], [1.0, 0.0 + 1e-7]],
-        ],
-        vec![vec![[0.0, 1.0], [0.0, 0.0]]],
-        vec![vec![[5.0, 5.0], [6.0, 5.0]]],
-    ]);
-    assert_eq!(got.len(), 1, "{got:?}");
-    let o = &got[0];
-    assert_eq!(o.pieces.len(), 4);
-    let mut runs = o.runs.clone();
-    runs.sort_unstable();
-    assert_eq!(runs, vec![1, 1, 2]);
-    for i in 0..4 {
-        assert_eq!(*o.pieces[i].last().unwrap(), o.pieces[(i + 1) % 4][0]);
-    }
-}
-
-#[test]
 fn the_files_letters_become_the_texts_own_outlines() {
     let t = number();
     let font = installed(&t.text);
@@ -355,29 +314,6 @@ fn letters_the_file_does_not_have_all_of_leave_the_text_as_it_is() {
     );
     file.push(twin);
     assert!(counterparts(&contours, &file, near(t.height)).is_none());
-}
-
-#[test]
-fn letters_within_the_tolerance_are_the_installed_fonts() {
-    let t = number();
-    let font = installed(&t.text);
-    let contours = installed_contours(&t, &font, &none(), &none()).unwrap();
-    // The installed letters as they are, the section's edges a tenth of a
-    // micrometre off.
-    let file: Vec<Outline> = contours
-        .iter()
-        .map(|c| {
-            one_edge_each(
-                pieces_of(c)
-                    .into_iter()
-                    .map(|p| p.into_iter().map(|q| [q[0] + 1e-7, q[1]]).collect())
-                    .collect(),
-            )
-        })
-        .collect();
-    let found = counterparts(&contours, &file, near(t.height)).unwrap();
-    let worst = found.iter().map(|(_, d)| *d).fold(0.0, f64::max);
-    assert!(worst < 1e-6, "{worst}");
 }
 
 #[test]
@@ -528,4 +464,188 @@ fn the_edges_in_the_letters_plane_make_their_outlines() {
     assert_eq!(bottom[0].runs, vec![1, 1, 1, 1]);
     // Between the planes there are no edges.
     assert!(plane_outlines(&edges, &frame, 1.0).is_empty());
+    // In a sketch turned and off the origin: its own coordinates.
+    let turned = SketchFrame {
+        origin: [1.0, 1.0, 2.0],
+        x_axis: [0.0, 1.0, 0.0],
+        y_axis: [-1.0, 0.0, 0.0],
+    };
+    assert_eq!(
+        bezier_pieces(&line([1.0, 2.0, 2.0], [0.0, 3.0, 2.0]), &turned).unwrap(),
+        [[[1.0, 0.0], [2.0, 1.0]]]
+    );
+}
+
+/// A substitute font (mitcad#5030): the font the text asks for is not
+/// installed, and the bundled one draws "38" otherwise: narrower letters
+/// (advance 0.5 em against the file's 0.6), the 3 a plain box and the 8's
+/// counters of other sizes, listed upper first.
+fn substitute(content: &str) -> FontGlyphs {
+    let square = |l: f64, b: f64, r: f64, t: f64, ccw: bool| {
+        let mut c = [[l, b], [r, b], [r, t], [l, t]];
+        if !ccw {
+            c.reverse();
+        }
+        (0..4)
+            .map(|i| vec![c[i], c[(i + 1) % 4]])
+            .collect::<Vec<_>>()
+    };
+    let three = vec![square(0.05, 0.0, 0.45, 0.7, true)];
+    let eight = vec![
+        square(0.05, 0.0, 0.45, 0.7, true),
+        square(0.15, 0.42, 0.35, 0.6, false),
+        square(0.15, 0.08, 0.35, 0.3, false),
+    ];
+    FontGlyphs {
+        family: "Bundled".into(),
+        fallback: true,
+        ascender: 0.9,
+        descender: -0.2,
+        cap_height: 0.7,
+        line_spacing: 1.2,
+        glyphs: content
+            .chars()
+            .map(|c| Glyph {
+                advance: 0.5,
+                contours: match c {
+                    '3' => three.clone(),
+                    '8' => eight.clone(),
+                    _ => Vec::new(),
+                },
+            })
+            .collect(),
+    }
+}
+
+/// The plate's number along an arc of radius 20 mm about (0, -20), as
+/// `a_text_on_a_path_takes_its_letters_too` has it.
+fn number_on_arc() -> (SketchText, BTreeMap<mitcad_model::EntityUid, Curve2>) {
+    let mut value = serde_json::to_value(number()).unwrap();
+    value["path"] = serde_json::json!({"curve": "c1"});
+    value.as_object_mut().unwrap().remove("valign");
+    let t: SketchText = serde_json::from_value(value).unwrap();
+    let curves = BTreeMap::from([(
+        mitcad_model::EntityUid(1),
+        Curve2::Arc {
+            center: [0.0, -20.0],
+            radius: 20.0,
+            start: 0.5,
+            end: 2.5,
+        },
+    )]);
+    (t, curves)
+}
+
+/// The glyph and contour numbers of a placed contour.
+fn glyph_contour(c: &PlacedContour) -> (u32, u32) {
+    let mitcad_model::topo::CurveId::Glyph { glyph, contour, .. } = c.id else {
+        panic!("{:?}", c.id);
+    };
+    (glyph, contour)
+}
+
+#[test]
+fn a_text_whose_font_is_not_installed_takes_the_files_letters_in_order() {
+    let (t, curves) = number_on_arc();
+    // The file's letters: the font the file was made with ("Plates"),
+    // listed backwards, with the plate's rim far round them.
+    let theirs = installed_contours(&t, &installed(&t.text), &none(), &curves).unwrap();
+    let mut file: Vec<Outline> = theirs.iter().map(|c| one_edge_each(pieces_of(c))).collect();
+    file.push(one_edge_each(vec![
+        vec![[-60.0, -60.0], [60.0, -60.0]],
+        vec![[60.0, -60.0], [60.0, 60.0]],
+        vec![[60.0, 60.0], [-60.0, 60.0]],
+        vec![[-60.0, 60.0], [-60.0, -60.0]],
+    ]));
+    file.reverse();
+    // (The rim is the first outline, the file's letters follow backwards.)
+    let file_id = |i: usize| glyph_contour(&theirs[theirs.len() - i]);
+    // The substitute font lays the letters out elsewhere: none of the
+    // file's outlines lies near its contours.
+    let font = substitute(&t.text);
+    let contours = installed_contours(&t, &font, &none(), &curves).unwrap();
+    assert_eq!(contours.len(), 4);
+    assert!(counterparts(&contours, &file, near(t.height)).is_none());
+    // In their order along the text each contour finds the file's of the
+    // same glyph, the 8's counters each by its place (upper and lower).
+    let found = in_order_counterparts(&contours, &file, t.height).expect("the file's letters");
+    for (c, (i, _)) in contours.iter().zip(&found) {
+        let (glyph, contour) = glyph_contour(c);
+        let expected = match (glyph, contour) {
+            (1, 1) => (1, 2),
+            (1, 2) => (1, 1),
+            other => other,
+        };
+        assert_eq!(file_id(*i), expected, "{:?}", c.id);
+    }
+    // In the substitute glyphs' frames the text laid out again is the
+    // file's letters exactly.
+    let matched = Matched {
+        contours: &contours,
+        outlines: found.iter().map(|(i, _)| &file[*i]).collect(),
+    };
+    let own = own_outlines(&t, &font, &matched, &none(), &curves, 1e-6).unwrap();
+    assert!(own.own);
+    assert_eq!(own.font, t.font);
+    let mut with = t.clone();
+    with.glyphs = Some(own);
+    let stored = text::stored_glyphs(&with, &font).expect("the text's own outlines");
+    let laid = text::layout(&with, &stored, &none(), &curves).unwrap();
+    for (c, outline) in contours.iter().zip(&matched.outlines) {
+        let again = laid.contours.iter().find(|a| a.id == c.id).unwrap();
+        let points: Vec<[f64; 2]> = again.parts.iter().flat_map(curve_points).collect();
+        for p in outline.pieces.iter().flatten() {
+            let nearest = points
+                .iter()
+                .map(|q| dist(*p, *q))
+                .fold(f64::INFINITY, f64::min);
+            assert!(nearest < 1e-9, "{:?}: {p:?} is {nearest} off", c.id);
+        }
+    }
+}
+
+#[test]
+fn letters_of_a_substitute_font_the_file_does_not_have_all_of_stay_as_they_are() {
+    let (t, curves) = number_on_arc();
+    let theirs = installed_contours(&t, &installed(&t.text), &none(), &curves).unwrap();
+    let font = substitute(&t.text);
+    let contours = installed_contours(&t, &font, &none(), &curves).unwrap();
+    // The 8's upper counter is not in the section: the 8 has one counter
+    // where the substitute's has two.
+    let file: Vec<Outline> = theirs
+        .iter()
+        .filter(|c| glyph_contour(c) != (1, 2))
+        .map(|c| one_edge_each(pieces_of(c)))
+        .collect();
+    assert!(in_order_counterparts(&contours, &file, t.height).is_none());
+    // A letter more than the text has (another outline beside it).
+    let mut file: Vec<Outline> = theirs.iter().map(|c| one_edge_each(pieces_of(c))).collect();
+    let shifted: Vec<Piece> = pieces_of(&theirs[0])
+        .into_iter()
+        .map(|p| p.into_iter().map(|q| [q[0], q[1] + 4.0]).collect())
+        .collect();
+    file.push(one_edge_each(shifted));
+    assert!(in_order_counterparts(&contours, &file, t.height).is_none());
+    // A letter far smaller than the substitute's is no counterpart.
+    let file: Vec<Outline> = theirs
+        .iter()
+        .map(|c| {
+            let pieces = pieces_of(c);
+            if glyph_contour(c) != (0, 0) {
+                return one_edge_each(pieces);
+            }
+            let m = middle(&pieces.iter().flatten().copied().collect::<Vec<_>>());
+            one_edge_each(
+                pieces
+                    .into_iter()
+                    .map(|p| {
+                        p.into_iter()
+                            .map(|q| [m[0] + (q[0] - m[0]) * 0.3, m[1] + (q[1] - m[1]) * 0.3])
+                            .collect()
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    assert!(in_order_counterparts(&contours, &file, t.height).is_none());
 }

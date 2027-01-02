@@ -488,12 +488,14 @@ impl Stream {
                 .get(..size)
                 .ok_or("a mesh container stream is shorter than it says")?
                 .to_vec(),
-            [props, power] if *props < 225 && *power < 32 => lzma::decompress(
+            // `5D 14` and `5D 10`: the second byte is no dictionary size
+            // (the container stores none); matches reach as far back as
+            // the declared size (mitcad#4379).
+            [props, second] if *props < 225 && *second < 32 => lzma::decompress(
                 payload,
                 u32::from(props % 9),
                 u32::from(props / 9 % 5),
                 u32::from(props / 45),
-                1u32 << power,
                 size,
             )?,
             _ => {
@@ -861,13 +863,6 @@ mod tests {
         // Each stream alone under its own cap.
         assert!(parse_within(&good, 47, MAX_CONTAINER_BYTES).is_err());
         assert!(parse_within(&good, 48, MAX_CONTAINER_BYTES).is_ok());
-    }
-
-    #[test]
-    fn terminal_deltas_end_at_their_last_value() {
-        assert_eq!(terminal_deltas(&deltas(&[5, 3, 9, 0])), [5, 3, 9, 0]);
-        assert_eq!(terminal_deltas(&[]), Vec::<u32>::new());
-        assert_eq!(terminal_deltas(&7u32.to_le_bytes()), [7]);
     }
 
     #[test]

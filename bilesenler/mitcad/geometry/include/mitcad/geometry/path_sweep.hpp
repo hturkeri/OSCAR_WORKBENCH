@@ -12,6 +12,7 @@
 
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
 
 #include "mitcad/geometry/profile.hpp"
 #include "mitcad/geometry/shape.hpp"
@@ -54,9 +55,18 @@ enum class RailPoint { Fraction, Plane };
 // millionth of the path's length) of a plane counts as crossing it; a rail
 // that does not reach a plane of the swept part is an error.
 //
+// Where that fails (mitcad#7388), with one rail and `Scale`: a straight path
+// at whose end the profile lies and a rail that start at two points of the
+// one profile's outline (no holes) and end together are followed in planes
+// parallel to the profile, which must meet the rail once each: in each the
+// profile, moved, turned and scaled evenly, touches both. The whole path
+// swept ends in one point, without a cap there. A rail that meets the path
+// earlier, or is no such pair with it, is refused as before.
+//
 // Faces: side(<segment>) from the profile segments (#k pieces), and with
 // caps start(<region>) and end(<region>): start at the profile when it is
-// at an end of the swept part, else at the end of side one. With the
+// at an end of the swept part, else at the end of side one, also where the
+// part of a closed path runs on over the path's start. With the
 // parallel orientation a path turning back through the profile's plane is
 // swept in pieces that are fused; the copy where it turns is the face
 // turn(<region>).
@@ -135,8 +145,45 @@ struct SweepSpec {
   ShapePtr profile_body;
   std::string profile_face;
   std::string profile_key;
+  // Points as profiles (mitcad#4115): a tip at the path's start or at its
+  // end (as the path runs), within 0.01 mm of it. The sweep then covers the
+  // whole path on that side of the profile (`extent2` or `extent1` must be
+  // 1) and narrows to a sharp tip at the point: each side of the profile is
+  // swept on its own and the sides are fused. A side to a tip is OCCT's
+  // pipe shell through the profile and the point (as a loft's point section
+  // along a centre line), in the sweep's orientation and frame; with a
+  // twist it is the profile's copies along the side, turned and shrunk in
+  // proportion to the length run, lofted to the point. A side without a
+  // tip is swept as the sweep's own. One profile without holes; not with a
+  // taper, an end scale, guide rails or guide surfaces, a closed path, or a
+  // tip at the end the profile lies at. Faces: side(<segment>), no cap at a
+  // tip; the other caps as named above (start ends side one, end side two,
+  // with the profile inside the swept part).
+  std::optional<gp_Pnt> start_tip;
+  std::optional<gp_Pnt> end_tip;
+  // (mitcad#7059) Whether a sweep whose profile reaches past the center of a
+  // bend of the path is swept through itself there without a note: for a
+  // caller that measures the path's bends and warns of them itself (a Flex item
+  // along its route).
+  bool bends_warned = false;
+  // (mitcad#7561) Whether the caller refuses a solid turned inside out itself
+  // (a Flex item, which asks for at least half its section's area times its
+  // route's length, routing::build_solid): it is then not measured for that
+  // here, which took 12 s of a long cable's 32.
+  bool caller_measures = false;
+  // (mitcad#7741) Once round a closed path in a plane that closes at the
+  // profile: the path is cut also where it crosses the profile's plane again,
+  // so that each side is two faces, as before MitCad 0.97 where the path's two
+  // ends lie on either side of that plane by a rounding (mitcad#6896); a path
+  // that closes on the plane itself was one piece then too, and is. The solid
+  // is the same. For the sweeps of designs saved then, whose later features
+  // name those faces. Perpendicular sweeps only, without twist, taper, an end
+  // scale, guide rails or guide surfaces; the others it leaves as they are.
+  bool older_start = false;
 };
 
+// (mitcad#7059) A sweep whose profile passes through itself in a bend is one
+// sound solid or an error that says so, whatever turns the profile.
 ShapePtr sweep(const SweepSpec& spec);
 
 enum class PipeSection { Circular, Square, Triangular };
@@ -162,6 +209,7 @@ struct PipeSpec {
   double size = 0.0;
   double thickness = 0.0;
   PipeCorners corners = PipeCorners::Mitered;
+  bool caller_measures = false; // as SweepSpec's
 };
 
 ShapePtr pipe(const PipeSpec& spec);
@@ -186,6 +234,10 @@ enum class CoilPosition { Inside, OnCenter, Outside };
 // growth follows the rise, so the flat parts keep their radius. A flat
 // part of a full turn or more fails; end turns that pass through the turn
 // beside them are swept in pieces and fused.
+//
+// Turns wound closely (mitcad#8169): a circular section may be as large as
+// the pitch, its turns then touch along a line and do not overlap; other
+// sections, and one with flat ends, must be smaller.
 struct CoilSpec {
   std::string feature;
   Frame frame;
@@ -202,11 +254,20 @@ struct CoilSpec {
   double start_transition = 0.0;
   double end_transition = 0.0;
   double end_flat = 0.0;
+  // How far the coil is cut back from each of its original ends, in the
+  // angle turned (radians; mitcad#8169): the same motion over the rest of it.
+  double start_setback = 0.0;
+  double end_setback = 0.0;
+  // Gives each side face, which a coil of a square or triangular section
+  // has in pieces of a third of a turn, the name of the whole face as well
+  // (`side0_whole`, mitcad#7056): for a coil whose references may have been
+  // saved while the faces were whole.
+  bool whole_names = false;
 };
 
 ShapePtr coil(const CoilSpec& spec);
 
-// FreeCAD's helices (mitcad#4): the regions turned about `axis` while
+// Helices (mitcad#4): the regions turned about `axis` while
 // they move along its direction, `revolutions` turns rising `pitch` each,
 // right-handed about the direction unless `left_handed` (a screw motion:
 // every section in a plane through the axis is the profile turned there).
@@ -218,15 +279,15 @@ ShapePtr coil(const CoilSpec& spec);
 // the axis is the profile turned there and moved out; it is the same for
 // every profile position and growth sign. With `freecad` the profiles
 // instead follow the Frenet frame of a helix of the same pitch and growth
-// a hundred times as far from the axis, as FreeCAD builds its conical and
-// growing helices (staying nearly in planes through the axis), for the
-// FreeCAD import (FreeCAD 1.0's and 1.1's construction); with
-// `freecad_0_21` as well, as FreeCAD 0.21 builds them (mitcad#2818): along
+// a hundred times as far from the axis (staying nearly in planes through
+// the axis): the construction of the conical and growing helices that the
+// FreeCAD import reads from files of versions 1.0 and 1.1; with
+// `freecad_0_21` as well, that of files of version 0.21 (mitcad#2818): along
 // that far spiral in one edge per turn, raised by 10000 times the profiles'
 // offset along the axis, the profiles' frame turned towards the same spiral
 // lowered along the axis (an auxiliary spine at the same fraction of its
 // length). `flip`: the travel `axis` is against the reference axis
-// (FreeCAD's construction depends on it). `bodies`: the bodies the result
+// (the construction with `freecad` depends on it). `bodies`: the bodies the result
 // is cut from, joined to or intersected with (mitcad#60, without a
 // growth): where a side of a profile lies on one of their cylinders about
 // the axis, the helix is built of faces of at most a third of a turn, the
@@ -234,7 +295,10 @@ ShapePtr coil(const CoilSpec& spec);
 // side as long as the pitch is also moved 0.1 um off the cylinder, into
 // the void a cut's profile faces or the material a join's faces, so that
 // the turns do not touch in an edge on it; beyond the bodies' faces on the
-// cylinder (where the bodies reach) that sliver is cut back to it.
+// cylinder (where the bodies reach) that sliver is cut back to it. Without
+// such a body a straight side along the axis is on its exact cylinder as
+// well (one profile of corners without a hole, turns that do not overlap),
+// each side one face over all the turns (mitcad#7894).
 //
 // Ends (mitcad#235; angles in radians, none by default): over a
 // `*_transition` the pitch changes linearly between zero at the outer end
@@ -243,6 +307,10 @@ ShapePtr coil(const CoilSpec& spec);
 // the full pitch, the end's transition and flat. With ends the helix is
 // built as Mitcad's widening one (not with `freecad`), and a growth follows
 // the rise: the profiles move out by `growth` for every `pitch` they rise.
+// Without a growth the straight sides along the axis are on their exact
+// cylinders here too, the faces' names and number as swept (mitcad#7961);
+// swept they stay where a flat part has no transition and its turns do not
+// overlap.
 //
 // `piece_shift` (turns, 0 by default; mitcad#235): above 0 (and below a
 // third), the helix is swept in pieces of a third of a turn whose seams are

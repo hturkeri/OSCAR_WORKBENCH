@@ -17,6 +17,7 @@
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_TShape.hxx>
 
+#include "coil_names.hpp"
 #include "mitcad/geometry/shape.hpp"
 
 namespace mitcad::geometry::detail {
@@ -58,8 +59,19 @@ private:
 };
 
 // A copy of the shape (InputCopy) with the same face names, and so the same
-// face, edge and vertex numbers.
-ShapePtr working_copy(const Shape& shape);
+// face, edge and vertex numbers. With `own_curves`, its edges get curves on
+// surfaces of their own (own_pcurves) before the copy is a Shape: given so
+// after the Shape was read, the input check counts that as a change of it
+// outside operations (mitcad#5043).
+ShapePtr working_copy(const Shape& shape, bool own_curves = false);
+// A working copy whose data `change` edits in place (its vertices' tolerances)
+// before the copy is a Shape, for the same reason as `own_curves`: the input
+// check takes a Shape as it was first read. `change` keeps the sub-shapes, their
+// number and order.
+ShapePtr changed_copy(const Shape& shape, const std::function<void(const TopoDS_Shape&)>& change);
+// The same of several shapes copied together (InputCopy of several): the
+// sub-shapes they share stay shared.
+std::vector<ShapePtr> working_copies(const std::vector<ShapePtr>& shapes);
 
 // Gives the edges of a copy (InputCopy) curves on surfaces of their own.
 // The copy shares its source's p-curves, and shape healing moves p-curves
@@ -67,6 +79,8 @@ ShapePtr working_copy(const Shape& shape);
 // missing seam), which would move the source's too: an operation that
 // heals a copy calls this on it first (mitcad#343).
 void own_pcurves(const TopoDS_Shape& copy);
+
+struct PieceWork; // (util.hpp)
 
 class FaceNamer {
 public:
@@ -95,7 +109,9 @@ public:
              const std::function<TopoDS_Shape(const TopoDS_Shape&)>& stand_in, int source = -1);
   // The same with the history of an algorithm that is not a MakeShape
   // (BRepTools_History has a constructor for any algorithm with Modified,
-  // Generated and IsDeleted). Faces listed in `except` are not carried.
+  // Generated and IsDeleted). Faces listed in `except` are not carried. A
+  // face the history marks removed but still gives a modified image in the
+  // result (a merged history's) passes its names to that image.
   void carry(const BRepTools_History& history, const Shape& input,
              const std::vector<int>& except = {});
   void generated(const BRepTools_History& history, const TopoDS_Shape& source,
@@ -135,7 +151,9 @@ public:
 
   // Numbers the pieces of split faces: a name held by several faces becomes
   // "<name>#k" on each, k in geometric order. Call once, after naming.
-  void finish();
+  // (The whole names of a coil's faces: coil_names.hpp.) What measuring the
+  // pieces took is added to `work` where it is given.
+  void finish(PieceWork* work = nullptr);
 
   const TopoDS_Shape& result() const { return m_result; }
   // Marks the shapes it makes as unified (Shape::unified).
@@ -166,9 +184,18 @@ public:
     std::set<int> sources;
   };
   std::vector<Piece> pieces() const;
-  // The faces outside solids: one shape per group of them that hang
-  // together over their edges, in geometric order.
-  std::vector<Piece> sheets() const;
+
+  // Whether a face of the result was made of faces of several inputs that
+  // `made`, the namer of the same operation's result before its faces were
+  // merged, still has apart (by the tags of the inputs).
+  bool merged_across_inputs(const FaceNamer& made) const;
+  // Keeps with the shapes this makes the names that the faces, edges and
+  // vertices had before the merge (Shape::former_names, mitcad#8151, W-768).
+  // `made` as above, not finished; `copy` holds a copy of its result taken
+  // before the merge, which writes into the edges it shares with it: the pieces
+  // are measured on the copy. `tell` prints the vertices at merged faces on
+  // standard error. (The names an input has kept go on by themselves: carry.)
+  void keep_former_names(const FaceNamer& made, const InputCopy& copy, bool tell);
 
 private:
   std::vector<Shape::NamedFace> named_faces() const;
@@ -180,8 +207,18 @@ private:
   std::vector<NameList> m_names;
   std::vector<std::set<int>> m_sources;
   std::vector<Shape::NamedOpenEdge> m_openEdges;
+  // The whole names of a coil's faces the input's and the result's faces
+  // hold (mitcad#7056).
+  WholeNames m_whole;
   bool m_unified = false;
   bool m_valid = false;
+  // Shape::former_names: the inputs that have them, and keep_former_names()'s
+  // solids as they were before the merge.
+  void remember_former(const Shape& input);
+  void give_former_names(Shape& shape) const;
+  std::vector<std::shared_ptr<const Shape>> m_formerInputs;
+  std::vector<ShapePtr> m_beforeMerge;
+  bool m_tellFormer = false;
 };
 
 } // namespace mitcad::geometry::detail

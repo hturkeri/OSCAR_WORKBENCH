@@ -26,6 +26,8 @@ class QToolButton;
 
 namespace mitcad::mcp {
 
+struct Endpoint; // LocalEndpoint.hpp
+
 // Help › Connect AI Assistant (mitcad#682, laid out for clarity in
 // mitcad#706): the assistant as a row of large choices, one state line that
 // names the next step beside one primary button, the folder line, and the
@@ -49,8 +51,15 @@ public:
     QString suggestedFolder;
     // Labels of clients initialized in this run, including before this dialog opened.
     std::function<QStringList()> previousClients;
+    // Labels of the clients the listener let go while idle that have not
+    // come back (mitcad#6605): they connect again by themselves.
+    std::function<QStringList()> releasedClients;
   };
   explicit ConnectAssistantDialog(Host host, QWidget* parent = nullptr);
+  // Cuts its children's connections to it before its members go: QWidget's
+  // destructor deletes the children later, and a window probe's socket or a
+  // registration's process signals then (mitcad#5867).
+  ~ConnectAssistantDialog() override;
 
   // The folder the next Connect allows; Change… sets it (and the test
   // driver, which cannot answer a native folder dialog).
@@ -96,7 +105,7 @@ private:
   void fitConfigurationHeight();
   void refreshConnection();
   void refreshWindows();
-  void verifyWindow(const QString& instance, quint16 port, const QString& token);
+  void verifyWindow(const Endpoint& endpoint);
   // The window's height to its contents, both ways; its width only grows.
   void refit();
   void primaryAction();

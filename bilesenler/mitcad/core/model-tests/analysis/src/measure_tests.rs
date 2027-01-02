@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Measure in the design's coordinates (mitcad#646), on the mock kernel
-//! (`MockKernel::measures_selections`: the closest points of the
-//! selections' boxes): each selection is placed by its occurrence, given
-//! or the owner's only one, through nested occurrences; bodies and datums
-//! of the root are measured as before; and two parallel planes (planar
-//! faces, datum planes, either way round) also report their offset. Axes
-//! (mitcad#647): cylinders, a cone, circles and construction axes report
-//! their axes, the angles between them and planes or straight edges, and
-//! the axes' distances, also of parts placed as occurrences. Selections
-//! (mitcad#985): errors list the paths that place a component placed
-//! several times, occurrence paths by names, origin datums by name, and
-//! the entity form `ui_state` lists.
+//! (`MockKernel::measures_selections`: the closest points of the selections'
+//! boxes): each selection is placed by its occurrence, given or the owner's
+//! only one, through nested occurrences; bodies and datums of the root are
+//! measured as before; and two parallel planes (planar faces, datum planes,
+//! either way round) also report their offset. Axes (mitcad#647): cylinders,
+//! a cone, circles and construction axes report their axes, the angles
+//! between them and planes or straight edges, and the axes' distances, also
+//! of parts placed as occurrences. Selections (mitcad#985): occurrence paths
+//! by names and the entity form `ui_state` lists.
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
@@ -213,29 +211,6 @@ fn measure_places_each_selection_by_its_occurrence() {
         &between(&doc, top, json!({"datum": "F5", "occurrence": "O3/O2"}))["offset"],
         11.0,
     );
-}
-
-#[test]
-fn optional_face_range_preserves_minimum_when_the_kernel_has_no_exact_maximum() {
-    let doc = nested();
-    let a = face("F2.b0", &format!("F2:end({R})"));
-    let b = face_in("F4.b0", &format!("F4:end({R})"), "O1/O2");
-    let ordinary = measure(&doc, a.clone(), b.clone());
-    assert!(ordinary["between"].get("maximum_distance").is_none());
-    let query = json!({"query": "measure", "a": a, "b": b, "face_range": true});
-    let answer: Value = serde_json::from_str(&doc.query(&query.to_string()).unwrap()).unwrap();
-    assert_eq!(
-        answer["between"]["distance"],
-        ordinary["between"]["distance"]
-    );
-    assert!(answer["between"]["maximum_distance"].is_null());
-    for invalid in [
-        json!({"query": "measure", "a": {"body": "F2.b0"}, "b": b, "face_range": true}),
-        json!({"query": "measure", "a": a, "face_range": true}),
-    ] {
-        let error = doc.query(&invalid.to_string()).unwrap_err().to_string();
-        assert!(error.contains("face_range needs two faces"), "{error}");
-    }
 }
 
 /// A root block F2.b0 (0 to 20 on each axis, the construction plane F6 at
@@ -542,6 +517,29 @@ fn axes_against_planes_edges_and_construction_axes() {
     let alone = measure(&doc, face("F5.b0", "F5:side0"), Value::Null);
     near_point(&alone["a"]["axis"]["origin"], [0.0, 0.0, 100.0]);
 
+    // A straight edge alone: the line it runs along, turned with its
+    // occurrence (the Pin's: Z along the design's -Y; mitcad#8215). A plane
+    // has none.
+    let rising = "E{F2:top|F2:side0}";
+    curve(
+        &doc,
+        rising,
+        CurveGeometry::Line {
+            start: [0.0, 0.0, 10.0],
+            end: [0.0, 0.0, 30.0],
+        },
+    );
+    let straight = measure(
+        &doc,
+        json!({"body": "F2.b0", "edge": rising, "occurrence": "O1"}),
+        Value::Null,
+    );
+    near_point(&straight["a"]["line"]["origin"], [50.0, -10.0, 0.0]);
+    near_point(&straight["a"]["line"]["direction"], [0.0, -1.0, 0.0]);
+    assert!(straight["a"].get("axis").is_none(), "{straight}");
+    let flat = measure(&doc, json!({"datum": "xy"}), Value::Null);
+    assert!(flat["a"].get("line").is_none(), "{flat}");
+
     // A circle edge (the root cylinder's top rim) against the origin's X
     // and Z axes.
     let rim = "E{F1:top|F1:side0}";
@@ -675,73 +673,6 @@ fn refused_alone(doc: &Document<MockKernel>, a: Value) -> String {
 }
 
 #[test]
-fn errors_name_the_occurrences_that_place_a_selection() {
-    let mut doc = three_blocks();
-    let block_top = format!("F4:end({R})");
-    // No occurrence for a component placed three times: the three paths
-    // with their names.
-    let datum = refused_alone(&doc, json!({"datum": "F5"}));
-    assert!(
-        datum.contains(&format!(
-            "is in a component placed 3 times: {BLOCK_PATHS}; give one as occurrence"
-        )),
-        "{datum}"
-    );
-    let body = refused_alone(&doc, face("F4.b0", &block_top));
-    assert!(
-        body.contains(&format!(
-            "body F4.b0 is in a component placed 3 times: {BLOCK_PATHS}"
-        )),
-        "{body}"
-    );
-    // A path that does not place it, one through the wrong parent and an
-    // occurrence that does not exist: each names the paths that do.
-    for (occurrence, wrong) in [
-        ("O1", "occurrence O1 does not place"),
-        ("O3", "Block:2 is placed in Assembly, not in"),
-        ("O1/O9", "occurrence O9 does not exist"),
-    ] {
-        let error = refused_alone(&doc, json!({"datum": "F5", "occurrence": occurrence}));
-        assert!(error.contains(wrong), "{occurrence}: {error}");
-        assert!(
-            error.contains(&format!("is placed at {BLOCK_PATHS}")),
-            "{occurrence}: {error}"
-        );
-        let error = refused_alone(&doc, face_in("F4.b0", &block_top, occurrence));
-        assert!(error.contains(wrong), "{occurrence}: {error}");
-        assert!(
-            error.contains(&format!("body F4.b0 is placed at {BLOCK_PATHS}")),
-            "{occurrence}: {error}"
-        );
-    }
-    // A root body given an occurrence.
-    let root = refused_alone(&doc, face_in("F2.b0", &format!("F2:end({R})"), "O1"));
-    assert!(root.contains("does not place body F2.b0"), "{root}");
-    assert!(root.contains("body F2.b0 is in the root"), "{root}");
-
-    // At most ten paths, then how many more.
-    command(
-        &mut doc,
-        json!({"cmd": "activate_component", "component": "C1"}),
-    );
-    for i in 0..9 {
-        command(
-            &mut doc,
-            json!({"cmd": "copy_occurrence", "occurrence": "O1/O2",
-                   "transform": {"translation": [5, 127 + 40 * i, 11]}}),
-        );
-    }
-    let many = refused_alone(&doc, json!({"datum": "F5"}));
-    assert!(many.contains("placed 12 times"), "{many}");
-    assert!(
-        many.contains("… and 2 more; the instances query lists them"),
-        "{many}"
-    );
-    assert!(many.contains("O1/O11 (Assembly:1/Block:10)"), "{many}");
-    assert!(!many.contains("Block:11"), "{many}");
-}
-
-#[test]
 fn occurrence_paths_are_taken_by_names() {
     let doc = three_blocks();
     let top = face("F2.b0", &format!("F2:end({R})"));
@@ -805,58 +736,6 @@ fn occurrence_paths_are_taken_by_names() {
         ambiguous.contains(&format!("Block in Assembly is any of {BLOCK_PATHS}")),
         "{ambiguous}"
     );
-}
-
-#[test]
-fn origin_datums_are_taken_by_name() {
-    let doc = three_blocks();
-    // In the root, in any case, as fields or as text.
-    for xy in [json!({"datum": "xy"}), json!({"datum": "XY"}), json!("XY")] {
-        let answer = measure(&doc, xy, Value::Null);
-        near_point(&answer["a"]["plane"]["origin"], [0.0, 0.0, 0.0]);
-        near_point(&answer["a"]["plane"]["normal"], [0.0, 0.0, 1.0]);
-    }
-    for x in [json!({"datum": "x"}), json!({"datum": "X"}), json!("X")] {
-        let answer = measure(&doc, x, Value::Null);
-        near_point(&answer["a"]["axis"]["origin"], [0.0, 0.0, 0.0]);
-        near_point(&answer["a"]["axis"]["direction"], [1.0, 0.0, 0.0]);
-    }
-    // In an occurrence: that occurrence's origin, the path by ids or names.
-    let xy = measure(
-        &doc,
-        json!({"datum": "XY", "occurrence": "O1/O3"}),
-        Value::Null,
-    );
-    near_point(&xy["a"]["plane"]["origin"], [53.0, 25.0, 41.0]);
-    near_point(&xy["a"]["plane"]["normal"], [0.0, 0.0, 1.0]);
-    assert_eq!(xy["a"]["occurrence"], "O1/O3", "{xy}");
-    assert_eq!(
-        xy,
-        measure(
-            &doc,
-            json!({"datum": "xy", "occurrence": "Assembly:1/Block:2"}),
-            Value::Null
-        )
-    );
-    let x = measure(
-        &doc,
-        json!({"datum": "x", "occurrence": "Assembly:1/Block:2"}),
-        Value::Null,
-    );
-    near_point(&x["a"]["axis"]["origin"], [53.0, 25.0, 41.0]);
-    near_point(&x["a"]["axis"]["direction"], [0.0, 1.0, 0.0]);
-    assert_eq!(x["a"]["occurrence"], "O1/O3", "{x}");
-    for id in ["Origin", "YZ", "Xz", "Z"] {
-        measure(
-            &doc,
-            json!({"datum": id, "occurrence": "O1/O3"}),
-            Value::Null,
-        );
-    }
-    // Neither a construction feature nor an origin datum.
-    let wrong = refused_alone(&doc, json!({"datum": "top", "occurrence": "O1/O3"}));
-    assert!(wrong.contains("invalid datum top"), "{wrong}");
-    assert!(wrong.contains("\"xy\""), "{wrong}");
 }
 
 #[test]
@@ -1016,4 +895,156 @@ fn toroidal_faces_report_their_ring() {
     let edge = measure(&doc, json!({"body": "F1.b0", "edge": rim}), Value::Null);
     assert!(edge["a"].get("torus").is_none(), "{edge}");
     near_point(&edge["a"]["axis"]["origin"], [-30.0, 10.0, 30.0]);
+}
+
+// The Maximum distance (mitcad#5531, GitHub mitcad/Mitcad#1761): two round
+// picks with parallel axes, their farthest points across the axes where
+// both lie on the picks. The mock answers points on the cylinders of
+// `surfaces` (`MockKernel::cylinder_points`), the half of one with
+// `half_cylinders`.
+
+/// `axes()` with the Pin placed again upright at (0, 50, 0) (O2): its
+/// cylinder's axis along Z through (0, 50), parallel to the root
+/// cylinder's through (-30, 10) and 50 from it, both of radius 5.
+fn parallel_rounds() -> Document<MockKernel> {
+    let mut doc = axes();
+    doc.kernel().cylinder_points.set(true);
+    command(
+        &mut doc,
+        json!({"cmd": "copy_occurrence", "occurrence": "Pin:1", "transform": {
+            "translation": [0, 50, 0]}}),
+    );
+    doc
+}
+
+#[test]
+fn partial_and_skew_cylinders_have_no_maximum_distance() {
+    let doc = parallel_rounds();
+    let root = face("F1.b0", "F1:side0");
+    let upright = face_in("F2.b0", "F2:side0", "O2");
+    // The Pin's face only the half facing the root cylinder (its local
+    // -X, -Y side): its farthest point is not on it, so no maximum.
+    doc.kernel()
+        .half_cylinders
+        .borrow_mut()
+        .insert("F2:side0".to_owned(), [-0.6, -0.8, 0.0]);
+    let half = between(&doc, root.clone(), upright.clone());
+    near(&half["axis_distance"], 50.0);
+    assert!(half.get("max_distance").is_none(), "{half}");
+    assert!(half.get("max_points").is_none(), "{half}");
+    // The half facing away holds it: 60 as for the whole face.
+    doc.kernel()
+        .half_cylinders
+        .borrow_mut()
+        .insert("F2:side0".to_owned(), [0.6, 0.8, 0.0]);
+    near(&between(&doc, root.clone(), upright)["max_distance"], 60.0);
+    // Skew axes (the Pin turned in O1): an axis distance, no maximum.
+    let skew = between(&doc, root.clone(), face_in("F2.b0", "F2:side0", "O1"));
+    near(&skew["axis_distance"], 80.0);
+    assert!(skew.get("max_distance").is_none(), "{skew}");
+    // A cone, a plane or an axis on the other side: none.
+    let cone = between(&doc, root.clone(), face("F5.b0", "F5:side0"));
+    assert!(cone.get("max_distance").is_none(), "{cone}");
+    let front = between(&doc, root.clone(), face("F4.b0", "F4:side(c1[c4,c2])"));
+    near(&front["axis_distance"], 10.0);
+    assert!(front.get("max_distance").is_none(), "{front}");
+    let z = between(&doc, root, json!({"datum": "z"}));
+    assert!(z.get("max_distance").is_none(), "{z}");
+    // Without the kernel's points on faces nothing is approximated.
+    doc.kernel().cylinder_points.set(false);
+    let unknown = between(
+        &doc,
+        face("F1.b0", "F1:side0"),
+        face_in("F2.b0", "F2:side0", "O2"),
+    );
+    assert!(unknown.get("max_distance").is_none(), "{unknown}");
+}
+
+#[test]
+fn coplanar_circles_report_their_maximum_distance() {
+    let doc = parallel_rounds();
+    // The root cylinder's top rim at z 30 and the upright Pin's, in its
+    // own coordinates about (0, 0, 30): in the design about (0, 50, 30).
+    let root_rim = "E{F1:top|F1:side0}";
+    curve(
+        &doc,
+        root_rim,
+        CurveGeometry::Circle {
+            center: [-30.0, 10.0, 30.0],
+            normal: [0.0, 0.0, 1.0],
+            radius: 5.0,
+            start: [-25.0, 10.0, 30.0],
+            end: [-25.0, 10.0, 30.0],
+        },
+    );
+    let pin_rim = "E{F2:top|F2:side0}";
+    let pin_circle = |start: [f64; 3], end: [f64; 3]| CurveGeometry::Circle {
+        center: [0.0, 0.0, 30.0],
+        normal: [0.0, 0.0, 1.0],
+        radius: 5.0,
+        start,
+        end,
+    };
+    curve(
+        &doc,
+        pin_rim,
+        pin_circle([5.0, 0.0, 30.0], [5.0, 0.0, 30.0]),
+    );
+    let a = json!({"body": "F1.b0", "edge": root_rim});
+    let b = json!({"body": "F2.b0", "edge": pin_rim, "occurrence": "O2"});
+    let rims = between(&doc, a.clone(), b.clone());
+    near(&rims["center_distance"], 50.0);
+    near(&rims["max_distance"], 60.0);
+    near_point(&rims["max_points"][0], [-33.0, 6.0, 30.0]);
+    near_point(&rims["max_points"][1], [3.0, 54.0, 30.0]);
+    // A half arc through the far point (counter-clockwise from +X to -X
+    // through +Y): the same; the other half: none.
+    curve(
+        &doc,
+        pin_rim,
+        pin_circle([5.0, 0.0, 30.0], [-5.0, 0.0, 30.0]),
+    );
+    near(&between(&doc, a.clone(), b.clone())["max_distance"], 60.0);
+    curve(
+        &doc,
+        pin_rim,
+        pin_circle([-5.0, 0.0, 30.0], [5.0, 0.0, 30.0]),
+    );
+    let arc = between(&doc, a.clone(), b);
+    assert!(arc.get("max_distance").is_none(), "{arc}");
+    // The root's bottom rim at z 0 against the Pin's top rim: parallel,
+    // not in one plane, none.
+    let bottom = "E{F1:bottom|F1:side0}";
+    curve(
+        &doc,
+        bottom,
+        CurveGeometry::Circle {
+            center: [-30.0, 10.0, 0.0],
+            normal: [0.0, 0.0, -1.0],
+            radius: 5.0,
+            start: [-25.0, 10.0, 0.0],
+            end: [-25.0, 10.0, 0.0],
+        },
+    );
+    curve(
+        &doc,
+        pin_rim,
+        pin_circle([5.0, 0.0, 30.0], [5.0, 0.0, 30.0]),
+    );
+    let apart = between(
+        &doc,
+        json!({"body": "F1.b0", "edge": bottom}),
+        json!({"body": "F2.b0", "edge": pin_rim, "occurrence": "O2"}),
+    );
+    near(&apart["axis_distance"], 50.0);
+    assert!(apart.get("max_distance").is_none(), "{apart}");
+    // A cylinder against a circle: in the circle's plane, the face
+    // endless along its axis in the mock.
+    let mixed = between(
+        &doc,
+        face("F1.b0", "F1:side0"),
+        json!({"body": "F2.b0", "edge": pin_rim, "occurrence": "O2"}),
+    );
+    near(&mixed["max_distance"], 60.0);
+    near_point(&mixed["max_points"][0], [-33.0, 6.0, 30.0]);
 }

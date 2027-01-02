@@ -31,8 +31,8 @@ use super::mapping::map_params;
 use super::path::SketchCurves;
 use super::sheet_edges::{self, OpeningEdgesRef};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::ids::BodyUid;
 use crate::kernel::Kernel;
@@ -163,9 +163,7 @@ impl PatchLoop {
                 curves.check_any(ctx)?;
             }
         }
-        self.continuity.up_to_g2("a patch")?;
         for (i, set) in self.edge_continuity.iter().enumerate() {
-            set.continuity.up_to_g2("a patch")?;
             if !self.edges.contains(&set.edge) {
                 return Err(format!(
                     "edge {} has a continuity of its own but is not an edge of the loop",
@@ -223,6 +221,18 @@ impl FeatureInfo for PatchDef {
 
     fn profiles(&self) -> &[ProfileRef] {
         &self.profiles
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        match &self.boundary {
+            Some(boundary) if boundary.stitch => ChangedBodies::these([boundary.body]),
+            Some(boundary) => ChangedBodies::uses([boundary.body]),
+            None => ChangedBodies::none(),
+        }
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 
@@ -317,7 +327,26 @@ pub(crate) fn find_opening<K: Kernel>(
     shape: &K::Shape,
     opening: &Opening,
 ) -> Result<usize, String> {
-    let boundaries = ctx.kernel.open_boundaries(shape).map_err(kernel_error)?;
+    opening_index(
+        ctx.kernel,
+        body,
+        &ctx.feature_name(body.feature),
+        shape,
+        opening,
+    )
+}
+
+/// [`find_opening`] with the kernel and the name of the body's feature
+/// given: a Blend Curve's free edge end is found at the timeline marker
+/// too (mitcad#4096, the `sketch_curve_ends` query).
+pub(crate) fn opening_index<K: Kernel>(
+    kernel: &K,
+    body: BodyUid,
+    maker: &str,
+    shape: &K::Shape,
+    opening: &Opening,
+) -> Result<usize, String> {
+    let boundaries = kernel.open_boundaries(shape).map_err(kernel_error)?;
     let mut wanted: Vec<String> = opening.faces.iter().map(ToString::to_string).collect();
     wanted.sort();
     wanted.dedup();
@@ -336,13 +365,11 @@ pub(crate) fn find_opening<K: Kernel>(
     match along.get(index) {
         Some(found) => Ok(*found),
         None if along.is_empty() => Err(format!(
-            "body {body} (from {}) has no opening along the faces {}",
-            ctx.feature_name(body.feature),
+            "body {body} (from {maker}) has no opening along the faces {}",
             wanted.join(", ")
         )),
         None => Err(format!(
-            "body {body} (from {}) has {} openings along the faces {}, not {}",
-            ctx.feature_name(body.feature),
+            "body {body} (from {maker}) has {} openings along the faces {}, not {}",
             along.len(),
             wanted.join(", "),
             index + 1

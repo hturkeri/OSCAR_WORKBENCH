@@ -6,15 +6,16 @@
 # check-all sources: core/model/src/document/link_updates.rs core/model-api/src/components.rs tools/cli
 # check-all sources: tools/ui-scripts/linked-flexible.mitcad-ui tools/ui-scripts/linked-flexible-source.json
 # check-all sources: tools/ui-scripts/linked-flexible-holder.json core/model/src/document/flexible_default.rs
+# check-all sources: core/model/src/document/linked_feature_names.rs app/files/MainWindowLinks.cpp
 # A design linked with its components made Flexible (mitcad#2209, GitHub
 # mitcad/Mitcad#533) through the real UI, the shared input script
-# tools/ui-scripts/linked-flexible.mitcad-ui (also run by
-# tools/ui-windows-linked-flexible-test.ps1 and
-# tools/ui-macos-linked-flexible-test.sh). mitcad-cli writes the design (a
-# Key sliding along x on a grounded Base) and a design beside it that links
-# it whole, which the app opens: the linked sub-assembly starts Flexible
-# (mitcad#3608), its Browser row's Flexible turns it off and on, and a drag moves the Key along the design's
-# own slider for that occurrence alone.
+# tools/ui-scripts/linked-flexible.mitcad-ui. mitcad-cli writes the design (a
+# Key sliding along x on a grounded Base) and a design beside it that links it
+# whole, which the app opens: the linked sub-assembly starts Flexible
+# (mitcad#3608), its Browser row's Flexible turns it off and on, and a drag
+# moves the Key along the design's own slider for that occurrence alone. The
+# slider renamed in the design has its new name in the timeline and the
+# Browser after Update Link (mitcad#7367).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-linked-flexible-test.sh
@@ -24,7 +25,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-linked-flexible.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-linked-flexible.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 "$cli" run "$here/ui-scripts/linked-flexible-source.json" --save "$work/linked-flexible-source.mitcad" \
   > "$work/cli.log" 2>&1 || { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design to link'; exit 1; }
@@ -34,7 +35,7 @@ sed "s|@SOURCE@|$work/linked-flexible-source.mitcad|" "$here/ui-scripts/linked-f
 "$cli" run "$work/linked-flexible-holder.json" --save "$work/holder.mitcad" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; ui_fail 'mitcad-cli: the holder'; exit 1; }
 [ -f "$work/holder.mitcad" ] || { ui_fail 'the holder was not made'; exit 1; }
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/linked-flexible.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$work/holder.mitcad"

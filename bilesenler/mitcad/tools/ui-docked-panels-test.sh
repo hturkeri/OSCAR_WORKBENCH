@@ -5,8 +5,8 @@
 # check-all sources: app/framework/TestDriverDocks.cpp tools/ui-scripts/docked-panels.mitcad-ui
 # check-all sources: app/MainWindowCommandDock.cpp app/MainWindowOverCommand.cpp
 # The Docked layout's panels hidden and shown again (mitcad#1455) through
-# the real UI, the shared input script tools/ui-scripts/docked-panels.mitcad-ui
-# (also run by tools/ui-windows-docked-panels-test.ps1):
+# the real UI, the shared input script
+# tools/ui-scripts/docked-panels.mitcad-ui:
 #   - The Command dock hidden from the window's menu of its panels (a
 #     right-click on its title row) and with its close button comes back
 #     with View > Command each time (nothing brought it back before).
@@ -23,7 +23,6 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/ui-test-lib.sh"
 trap 'ui_cleanup' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/docked-panels.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --chrome=docked

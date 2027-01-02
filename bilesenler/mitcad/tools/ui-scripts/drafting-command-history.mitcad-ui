@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: MIT
+# The drafting command line's input history, U typed (mitcad#5228), and the
+# command history shown and copied (mitcad#5239), on
+# drafting-command-history.json: Drawing1 with one A3 sheet, a line on layer
+# Walls at y 40 and one on layer 0 at y 80 in its paper space.
+#   1. A circle drawn (C, its center, its radius), one undo step.
+#   2. Up three times recalls C, which Enter starts again; Esc ends it,
+#      nothing drawn.
+#   3. U undoes the circle through the window's Undo.
+#   4. The command history (mitcad#5239): nothing of it shown until the
+#      button at the line's end opens it; Select All and Copy give every
+#      prompt with its answer; a letter typed in it goes to the line, whose
+#      command it lists as it runs; Esc in the idle line closes it; F2
+#      opens it and closes it again, the line keeping the keys.
+wait-idle
+mark
+dblclick-logged '^Browser Root/Drawings/Drawing1 at '
+wait-log '^Drawing opened: D1 Drawing1, sheet 1 of 1'
+wait-log '^Drawing command line at '
+wait-idle
+
+# The field takes the keys (as in drafting-command-line.mitcad-ui: focused
+# by name, Shift alone activating the window).
+mark
+click-logged '^Drawing command line at '
+focus-widget draft_command_field
+key shift
+expect-focus-widget draft_command_field
+wait-log '^Drafting commands: '
+wait-idle
+
+# 1. A circle.
+mark
+type c
+key Return
+wait-log '^Drafting command line: (?=.*"command":"circle")(?=.*"prompt":"Center point")'
+type 200,150
+key Return
+wait-log '^Drafting command line: (?=.*"command":"circle")(?=.*"prompt":"Radius")'
+look-picture command-history-history-circle-radius
+type 10
+key Return
+wait-log '^Drafting command line: (?=.*"ended":"finished")(?=.*"undo":"Circle in the paper space of Sheet1 of Drawing1")'
+expect-model-text '{"query":"drafting_pick","drawing":"D1","sheet":0,"at":[210,150],"tolerance":0.5}' 'entity.type' '^CIRCLE$'
+wait-idle
+
+# 2. Up recalls the inputs, newest first: 10, 200,150, then C.
+mark
+key up
+wait-log '^Drafting input recalled: 10$'
+key up
+wait-log '^Drafting input recalled: 200,150$'
+key up
+wait-log '^Drafting input recalled: c$'
+look-picture command-history-history-recalled
+key Return
+wait-log '^Drafting command line: (?=.*"command":"circle")(?=.*"prompt":"Center point")'
+key Escape
+wait-log '^Drafting command line: (?=.*"ended":"cancelled")'
+expect-no-log '^Drafting command line: .*"undo":'
+wait-idle
+
+# 3. U undoes the circle, as the window's Undo.
+mark
+type u
+key Return
+wait-log '^Drafting command line: (?=.*"ended":"finished")(?=.*"undo_request":\{"action":"undo","steps":1\})'
+wait-log '^Drafting undo typed: 1 step\(s\)$'
+wait-log '^Undo: Circle in the paper space of Sheet1 of Drawing1$'
+look-picture command-history-history-undo
+wait-idle
+expect-model-text '{"query":"drafting_pick","drawing":"D1","sheet":0,"at":[210,150],"tolerance":0.5}' 'entity' '^null$'
+
+# 4. The command history shown over the sheet and copied.
+expect-no-widget draft_command_history
+mark
+click-logged '^Drawing command history button at '
+wait-log '^Drafting command history opened by button: [0-9]+ lines$'
+expect-widget-property draft_command_history_button checked true
+expect-focus-widget draft_command_history_text
+expect-widgets-disjoint draft_command_history draft_command_line
+look-picture command-history-history-shown
+key ctrl+a
+key ctrl+c
+expect-clipboard '(?s)\ACommand: c\r?\nCenter point [^\r\n]*: 200,150\r?\nRadius[^\r\n]*: 10\r?\n.*: \*Cancel\*\r?\n.*Command: u\b'
+# A letter typed in it is the line's; the history stays and lists it.
+mark
+type l
+expect-focus-widget draft_command_field
+key Return
+wait-log '^Drafting command line: (?=.*"command":"line")(?=.*"prompt":"First point")'
+expect-widget-property draft_command_history visible true
+key Escape
+wait-log '^Drafting command line: (?=.*"ended":"cancelled")'
+expect-widget-property draft_command_history visible true
+key Escape
+wait-log '^Drafting command history closed by Esc$'
+expect-no-widget draft_command_history
+expect-widget-property draft_command_history_button checked false
+# F2 opens it with the line's last answers, and closes it.
+mark
+key F2
+wait-log '^Drafting command history opened by F2: [0-9]+ lines$'
+key ctrl+a
+key ctrl+c
+expect-clipboard '(?s)\ACommand: c\r?\n.*Command: l\r?\nFirst point[^\r\n]*: \*Cancel\*\Z'
+key F2
+wait-log '^Drafting command history closed by F2$'
+expect-no-widget draft_command_history
+expect-focus-widget draft_command_field
+expect-no-log '^Drawing command refused'
+expect-never 'TestDriver: FAIL'

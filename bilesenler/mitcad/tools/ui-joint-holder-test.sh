@@ -5,8 +5,7 @@
 # check-all sources: app/framework/CommandSession.cpp app/framework/CommandSessionVisibility.cpp app/framework/TestDriver.cpp
 # check-all sources: core/model/src/joints.rs core/model-api/src/joints.rs tools/cli
 # check-all sources: tools/ui-scripts/joint-holder.mitcad-ui tools/ui-scripts/joint-holder.json
-# check-all sources: tools/ui-scripts/joint-holder-reported.mitcad-ui
-# check-all sources: app/framework/ViewGhosts.hpp app/framework/Command.hpp app/OcctViewer.cpp
+# check-all sources: tools/ui-joint-lib.sh app/framework/ViewGhosts.hpp app/framework/Command.hpp app/OcctViewer.cpp
 # Joint's picks under another component than the active one (mitcad#1856,
 # GitHub mitcad/Mitcad#344) through the real UI, the shared input script
 # tools/ui-scripts/joint-holder.mitcad-ui (also run by the Windows and
@@ -25,11 +24,17 @@
 # mitcad/Mitcad#457): side A's ghost covers only its own occurrence's
 # bodies, B is picked beside it and the question offers the sub-assembly.
 #
-# Then, when the private test files have it (MITCAD_MITCAD_REPORTED,
-# github-344), the reported design itself: with its roller active, a Joint
-# from the roller's tube to a shaft of the frame asks, and Make it in mounts
-# the roller, also when both are selected before Joint starts
-# (tools/ui-scripts/joint-holder-reported.mitcad-ui).
+# The reported design itself: ui-joint-holder-reported-test.sh.
+#
+# Limit (mitcad#4686): the driver has PART_LIMIT wall-clock seconds, 600
+# times MITCAD_TEST_TIME_SCALE (tools/test-time-scale.sh). Over it the test
+# prints the step it was in, how long ago the app last logged, its slowest
+# driver steps and the app's threads (ui-joint-lib.sh, part_timed_out). A
+# passed test's slow steps are in the check's own table (ui_slow_report).
+#
+# Left out of the log: where a click would hit what an input refuses
+# (MITCAD_LOG_REFUSED_PICKS=0), a search over every face, edge and vertex
+# shown, tried twice. No step reads it.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-joint-holder-test.sh
@@ -37,20 +42,24 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
+. "$here/ui-joint-lib.sh"
+# shellcheck source=tools/test-time-scale.sh
+. "$here/test-time-scale.sh"
+test_time_scale_read || exit 2
+PART_LIMIT=$((600 * TIME_SCALE))
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-joint-holder.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-joint-holder.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/joint-holder.mitcad-ui
+# No "Pick refused" lines: no step reads them (above).
+export MITCAD_LOG_REFUSED_PICKS=0
+
 "$cli" run "$here/ui-scripts/joint-holder.json" --save "$work/joint-holder.mitcad" || exit 1
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$work/joint-holder.mitcad"
-for _ in $(seq 1 2700); do
-  kill -0 "$UI_RUNNER" 2> /dev/null || break
-  sleep 0.2
-done
-kill -0 "$UI_RUNNER" 2> /dev/null && { ui_fail 'joint holder driver timed out'; exit 1; }
+wait_part "$PART_LIMIT" 'joint holder driver timed out'
 wait "$UI_RUNNER" || { cat "$UI_LOG" >&2; exit 1; }
 ui_expect_log 'Joint component asked: The two picks are in Roller and in Frame.' 'the question names the picks'"'"' components'
 ui_expect_log 'Joint component answer: make it in ' 'Make it in the root'
@@ -70,34 +79,4 @@ ui_expect_log 'As-Built Joint component answer: make it in Carrier' 'As-Built Jo
 ui_expect_log 'Constraint Set component answer: make it in Carrier' 'Constraint Set asks for the sub-assembly'
 ui_expect_log 'TestDriver: done' 'the joint goes into the component that holds its picks'
 UI_RUNNER=""
-
-# The reported design (GitHub mitcad/Mitcad#344; under
-# MITCAD_MITCAD_REPORTED, never committed).
-REPORTED_ZIP=""
-if [ -n "${MITCAD_MITCAD_REPORTED:-}" ]; then
-  REPORTED_ZIP=$(find "$MITCAD_MITCAD_REPORTED/github-344" -maxdepth 1 -name '*.zip' 2> /dev/null | sort | head -1)
-fi
-if [ -n "$REPORTED_ZIP" ] && command -v unzip > /dev/null; then
-  echo "--- The reported design of GitHub #344: the roller mounted from its own activation"
-  mkdir -p "$work/reported"
-  unzip -o -q "$REPORTED_ZIP" -d "$work/reported" || ui_fail "the reported design's zip"
-  REPORTED=$(find "$work/reported" -name '*.mitcad' | sort | head -1)
-  [ -n "$REPORTED" ] || ui_fail "no design in the reported zip"
-  export MITCAD_TEST_INPUT=$here/ui-scripts/joint-holder-reported.mitcad-ui
-  UI_WINDOW_WAIT=180 ui_start_app --ui=qt --no-mcp --open "$REPORTED"
-  for _ in $(seq 1 2100); do
-    kill -0 "$UI_RUNNER" 2> /dev/null || break
-    sleep 0.2
-  done
-  kill -0 "$UI_RUNNER" 2> /dev/null && { ui_fail 'the reported design'"'"'s driver timed out'; exit 1; }
-  wait "$UI_RUNNER" || { cat "$UI_LOG" >&2; exit 1; }
-  ui_expect_log 'Joint component asked: ' 'asked for the reported roller'
-  ui_expect_log 'Joint component answer: make it in ' 'Make it in the component that holds both'
-  ui_expect_log ', which holds the picks' 'the roller mounted by a joint in the root'
-  ui_expect_log 'Joint component of the selection made before it: 2 pick(s)' 'asked for the tube and the shaft selected before Joint'
-  ui_expect_log 'TestDriver: done' 'the reported mount succeeds through the question'
-  UI_RUNNER=""
-else
-  echo "skip the reported design of GitHub #344 (MITCAD_MITCAD_REPORTED, unzip)"
-fi
 ui_finish 'UI the component that holds the joint'"'"'s picks'

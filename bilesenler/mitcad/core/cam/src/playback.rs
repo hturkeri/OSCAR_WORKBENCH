@@ -22,10 +22,12 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 
+use crate::stock::tiles::Tiles;
 use crate::stock::{
     Cutter, Grid, HeightMap, NodeRows, RAPID_TOLERANCE, RapidCut, Removal, Search, cut_move_rows,
     rapid_cut_message, rapid_legs,
 };
+use crate::timeline::{MoveKind, kind_of};
 use crate::toolpath::{Move, arc_sweep};
 
 pub type P3 = [f64; 3];
@@ -205,24 +207,32 @@ impl<C: Cuts> Keyframes<C> {
     /// The stock after `done` moves (all, when more).
     pub fn seek(&mut self, done: usize) -> &C::Stock {
         let done = done.min(self.moves());
-        if done < self.cursor_done || done - self.cursor_done > self.interval {
-            // The nearest start at or before the place: a keyframe, the
-            // stock before the cut, or the cursor when it is nearer.
-            let frame = self.frames.iter().rev().find(|(d, _)| *d <= done);
-            let best = frame.map_or(0, |(d, _)| *d);
-            if !(self.cursor_done <= done && self.cursor_done >= best) {
-                match frame {
-                    Some((_, f)) => self.cuts.thaw(f, &mut self.cursor),
-                    None => self.cursor = self.initial.clone(),
-                }
-                self.cursor_done = best;
-            }
-        }
+        self.start_for(done);
         while self.cursor_done < done {
             self.cuts.cut(&mut self.cursor, self.cursor_done);
             self.cursor_done += 1;
         }
         &self.cursor
+    }
+
+    /// Puts the cursor at the nearest start at or before the place: a
+    /// keyframe, the stock before the cut, or where it is when that is
+    /// nearer. Whether it was moved.
+    fn start_for(&mut self, done: usize) -> bool {
+        if done >= self.cursor_done && done - self.cursor_done <= self.interval {
+            return false;
+        }
+        let frame = self.frames.iter().rev().find(|(d, _)| *d <= done);
+        let best = frame.map_or(0, |(d, _)| *d);
+        if self.cursor_done <= done && self.cursor_done >= best {
+            return false;
+        }
+        match frame {
+            Some((_, f)) => self.cuts.thaw(f, &mut self.cursor),
+            None => self.cursor = self.initial.clone(),
+        }
+        self.cursor_done = best;
+        true
     }
 
     /// The stock with `done` moves cut and the next one cut over
@@ -416,8 +426,9 @@ struct Bands {
     last: Vec<Weak<Tile>>,
     /// The gouge check (simulation S5), when the build has one.
     check: Option<Arc<GougeCheck>>,
-    /// Its nodes already found gouged, band by band as `bands`.
-    gouged: Vec<Vec<bool>>,
+    /// How deep its nodes are known to lie below the part, band by band as
+    /// `bands`: cut so on purpose; infinite once found gouged.
+    known: Vec<Vec<f64>>,
 }
 
 impl NodeRows for Bands {
@@ -448,7 +459,7 @@ impl Bands {
                 lowered: Vec::new(),
                 last: Vec::new(),
                 check: check.cloned(),
-                gouged: Vec::new(),
+                known: Vec::new(),
             })
             .collect();
         for (b, band) in map.z.chunks(FRAME_ROWS * nx).enumerate() {
@@ -457,10 +468,16 @@ impl Bands {
                 // A node the start stock already has below the part (cut
                 // by operations before the ones played) is no move's gouge.
                 let first = b * FRAME_ROWS * nx;
-                w.gouged.push(
+                w.known.push(
                     band.iter()
                         .enumerate()
-                        .map(|(e, z)| check.heights[first + e] - z > check.tolerance)
+                        .map(|(e, z)| {
+                            if check.heights[first + e] - z > check.tolerance {
+                                f64::INFINITY
+                            } else {
+                                0.0
+                            }
+                        })
                         .collect(),
                 );
             }
@@ -506,7 +523,7 @@ impl Bands {
                         }
                     }
                 }
-                gouges.push(self.gouged_by(&removals));
+                gouges.push(self.gouged_by(&removals, step.operation));
                 removals
             })
             .collect();
@@ -516,9 +533,13 @@ impl Bands {
     /// The deepest of its nodes the move just cut (its `removals`) took
     /// below the part beyond the tolerance for the first time; each node
     /// is found once, at the first move that gouges it (none already below
-    /// in the start stock).
-    fn gouged_by(&mut self, removals: &[Removal]) -> Option<Gouged> {
+    /// in the start stock). As deep as the `operation` is meant to cut into
+    /// the part is no gouge, its own or of a move that passes there later.
+    fn gouged_by(&mut self, removals: &[Removal], operation: usize) -> Option<Gouged> {
         let check = self.check.clone()?;
+        let meant = check.meant.get(operation).map_or(&[][..], Vec::as_slice);
+        let within = check.within.get(operation).and_then(Option::as_ref);
+        let floor = check.floors.get(operation).and_then(Option::as_ref);
         let nx = self.grid.nx;
         let mut best: Option<Gouged> = None;
         for r in removals {
@@ -533,9 +554,18 @@ impl Bands {
                 let row = (j % FRAME_ROWS) * nx;
                 for i in i0..=i1.min(nx.saturating_sub(1)) {
                     let z = self.bands[k][row + i];
-                    let depth = check.heights[self.grid.index(i, j)] - z;
-                    if depth > check.tolerance && !self.gouged[k][row + i] {
-                        self.gouged[k][row + i] = true;
+                    let node = self.grid.index(i, j);
+                    let part = check.heights[node];
+                    let depth = part - z;
+                    let known = &mut self.known[k][row + i];
+                    if depth > check.tolerance && depth > *known {
+                        let here = within.is_none_or(|nodes| nodes[node])
+                            && floor.is_none_or(|low| z >= low[node] - check.tolerance);
+                        if here && meant.iter().any(|m| m.covers(part, depth, check.tolerance)) {
+                            *known = depth;
+                            continue;
+                        }
+                        *known = f64::INFINITY;
                         let found = Gouged { depth, i, j, z };
                         if best.is_none_or(|b| found.deeper_than(&b)) {
                             best = Some(found);
@@ -874,6 +904,50 @@ struct Chunk {
 pub struct GougeCheck {
     pub heights: Vec<f64>,
     pub tolerance: f64,
+    /// How each of the program's operations cuts into the part on purpose,
+    /// as an engraving does and a break of an edge the model has sharp: one
+    /// for each of its areas or lines, any one of which is enough for a
+    /// node; not at all for those left out.
+    pub meant: Vec<Vec<Meant>>,
+    /// Where each of the program's operations is to cut so, by the grid's
+    /// nodes: elsewhere nothing of it is meant. Everywhere for one with none
+    /// and for those left out.
+    pub within: Vec<Option<Arc<Vec<bool>>>>,
+    /// How low each of the program's operations is to cut at the grid's
+    /// nodes (work Z), where that is not as deep all over: a cut below it is
+    /// not meant. None for one with one depth and for those left out.
+    pub floors: Vec<Option<Arc<Vec<f64>>>>,
+}
+
+/// What an operation is to cut out of the part for an area or a line: down
+/// to `depth` below its surface (mm), where that lies no higher than `top`.
+/// The part higher up (a boss beside an engraving) is not its to cut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Meant {
+    pub depth: f64,
+    pub top: f64,
+}
+
+impl Meant {
+    /// Whether a cut `depth` below the part, at `part` there, is meant.
+    fn covers(&self, part: f64, depth: f64, tolerance: f64) -> bool {
+        part <= self.top + tolerance && depth <= self.depth + tolerance
+    }
+
+    /// `all` without those that another one covers: a text's letters on one
+    /// face are one, areas at two heights stay two.
+    pub fn widest(mut all: Vec<Meant>) -> Vec<Meant> {
+        all.sort_by(|a, b| b.top.total_cmp(&a.top).then(b.depth.total_cmp(&a.depth)));
+        let mut deepest = 0.0;
+        all.retain(|m| {
+            let more = m.depth > deepest;
+            if more {
+                deepest = m.depth;
+            }
+            more
+        });
+        all
+    }
 }
 
 /// A node a move gouged first: how deep below the part, its column and
@@ -906,6 +980,18 @@ pub struct GougeMove {
     /// How deep below the part (mm).
     pub depth: f64,
     /// The node, at the stock's height after the move (work coordinates).
+    pub at: P3,
+}
+
+/// A move straight down at a feed into the stock as it was just before the
+/// move (mitcad#8011).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlungeCut {
+    pub operation: usize,
+    pub move_index: usize,
+    /// The most it lowers the stock (mm).
+    pub depth: f64,
+    /// Where the tip first cuts (work coordinates).
     pub at: P3,
 }
 
@@ -947,15 +1033,109 @@ fn count(
     }
 }
 
+/// A stretch of moves this long or longer is cut on the processor's cores.
+const MOVES_ON_THREADS: usize = 8;
+
+/// Bands of a map's rows, every so many of them one thread's.
+struct EveryBand<'a> {
+    nx: usize,
+    first: usize,
+    every: usize,
+    bands: Vec<&'a mut [f64]>,
+}
+
+impl NodeRows for EveryBand<'_> {
+    fn owns(&self, j: usize) -> bool {
+        (j / FRAME_ROWS) % self.every == self.first
+    }
+
+    fn row(&mut self, j: usize) -> &mut [f64] {
+        let r = j % FRAME_ROWS * self.nx;
+        &mut self.bands[j / FRAME_ROWS / self.every][r..r + self.nx]
+    }
+}
+
+impl MillCuts {
+    /// Cuts the moves `moves` in order, marking the tiles they lower: bands
+    /// of rows side by side on threads when they are many. The stock is the
+    /// one [`Cuts::cut`] gives, to the bit, whatever the threads.
+    fn cut_marking(&self, stock: &mut HeightMap, moves: Range<usize>, lowered: &mut Tiles) {
+        let (grid, bottom) = (stock.grid, stock.bottom);
+        let threads = if moves.len() < MOVES_ON_THREADS || grid.nodes() < PARALLEL_NODES {
+            1
+        } else {
+            workers()
+        };
+        let cut = |rows: &mut EveryBand<'_>| {
+            let mut marked = Tiles::none(&grid);
+            for index in moves.clone() {
+                let step = &self.steps[index];
+                let cutter = &self.cutters[step.cutter];
+                let removals = cut_move_rows(
+                    PLAYER_SEARCH,
+                    grid,
+                    bottom,
+                    rows,
+                    cutter,
+                    step.from,
+                    &step.m,
+                );
+                for nodes in removals.iter().filter_map(|r| r.nodes) {
+                    marked.mark_nodes(nodes);
+                }
+            }
+            marked
+        };
+        let nx = grid.nx.max(1);
+        let mut shares: Vec<EveryBand<'_>> = (0..threads)
+            .map(|first| EveryBand {
+                nx,
+                first,
+                every: threads,
+                bands: Vec::new(),
+            })
+            .collect();
+        for (b, band) in stock.z.chunks_mut(FRAME_ROWS * nx).enumerate() {
+            shares[b % threads].bands.push(band);
+        }
+        let Some((mine, others)) = shares.split_first_mut() else {
+            return;
+        };
+        let cut = &cut;
+        std::thread::scope(|scope| {
+            let hands: Vec<_> = others
+                .iter_mut()
+                .map(|rows| scope.spawn(|| cut(rows)))
+                .collect();
+            lowered.mark(&cut(mine));
+            for hand in hands {
+                lowered.mark(&hand.join().expect("a cutting thread"));
+            }
+        });
+    }
+}
+
+/// The stock Simulate shows: the cursor's, with the move in flight cut to
+/// its share.
+#[derive(Clone, Debug)]
+struct Shown {
+    map: HeightMap,
+    /// The tiles that move lowered.
+    in_flight: Tiles,
+}
+
 /// A milling program's stock at any place.
 #[derive(Clone, Debug)]
 pub struct Playback {
     keys: Keyframes<MillCuts>,
+    shown: Option<Shown>,
     /// The program's rapids into the stock and the volume it takes off.
     pub rapid_cuts: Vec<RapidCut>,
     pub removed: f64,
     /// The moves that cut into the part, in order (with a gouge check).
     pub gouges: Vec<GougeMove>,
+    /// The plunges into the stock, in order.
+    pub plunges: Vec<PlungeCut>,
     /// The stock at the end.
     pub end: HeightMap,
 }
@@ -992,6 +1172,7 @@ impl Playback {
         let grid = stock.grid;
         let mut rapid_cuts = Vec::new();
         let mut gouges = Vec::new();
+        let mut plunges = Vec::new();
         let mut removed = 0.0;
         let (end, frames, interval) = cut_on_threads(
             &cuts,
@@ -1001,8 +1182,20 @@ impl Playback {
             progress,
             |index, removals, gouged| {
                 count(&cuts, index, removals, &mut removed, &mut rapid_cuts);
+                let step = &cuts.steps[index];
+                if kind_of(Some(step.from), &step.m) == MoveKind::Plunge
+                    && let Some(cut) = removals.iter().find(|r| r.cut(RAPID_TOLERANCE))
+                {
+                    let (from, to) = (step.from, step.m.to());
+                    let s = cut.first.unwrap_or(0.0);
+                    plunges.push(PlungeCut {
+                        operation: step.operation,
+                        move_index: step.move_index,
+                        depth: cut.depth,
+                        at: std::array::from_fn(|k| from[k] + (to[k] - from[k]) * s),
+                    });
+                }
                 if let Some(g) = gouged {
-                    let step = &cuts.steps[index];
                     gouges.push(GougeMove {
                         operation: step.operation,
                         move_index: step.move_index,
@@ -1016,9 +1209,11 @@ impl Playback {
         let keys = Keyframes::assembled(cuts, stock, frames, interval, budget, end.clone());
         Ok(Playback {
             keys,
+            shown: None,
             rapid_cuts,
             removed,
             gouges,
+            plunges,
             end,
         })
     }
@@ -1069,13 +1264,71 @@ impl Playback {
 
     /// The stock after `done` moves (all, when more).
     pub fn seek(&mut self, done: usize) -> &HeightMap {
+        self.shown = None;
         self.keys.seek(done)
     }
 
     /// The stock with `done` moves cut and the next one cut over
     /// `fraction` of its way (0 to 1), and where the tool's tip is then.
     pub fn seek_partial(&mut self, done: usize, fraction: f64) -> (HeightMap, P3) {
+        self.shown = None;
         self.keys.seek_partial(done, fraction)
+    }
+
+    /// [`Playback::seek_partial`] on one stock kept from place to place,
+    /// changed where the moves in between touched it: that stock, and the
+    /// tip; the tiles that may have changed since the last call are marked
+    /// in `changed` (all of them at first).
+    pub fn show(&mut self, done: usize, fraction: f64, changed: &mut Tiles) -> (&HeightMap, P3) {
+        let total = self.moves();
+        let done = done.min(total);
+        let grid = self.keys.initial.grid;
+        let shown = self.shown.get_or_insert_with(|| {
+            changed.mark_all();
+            Shown {
+                map: self.keys.cursor.clone(),
+                in_flight: Tiles::none(&grid),
+            }
+        });
+        let mut touched = std::mem::replace(&mut shown.in_flight, Tiles::none(&grid));
+        if self.keys.start_for(done) {
+            touched.mark_all();
+        }
+        let from = self.keys.cursor_done;
+        if from < done {
+            self.keys
+                .cuts
+                .cut_marking(&mut self.keys.cursor, from..done, &mut touched);
+            self.keys.cursor_done = done;
+        }
+        shown.map.take_tiles(&self.keys.cursor, &touched);
+        let fraction = if fraction.is_finite() {
+            fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let tip = if done < total {
+            let step = &self.keys.cuts.steps[done];
+            if let Some(part) = partial_move(step.from, &step.m, fraction) {
+                let cutter = &self.keys.cuts.cutters[step.cutter];
+                for removal in shown
+                    .map
+                    .cut_move_by(PLAYER_SEARCH, cutter, step.from, &part)
+                {
+                    if let Some(nodes) = removal.nodes {
+                        shown.in_flight.mark_nodes(nodes);
+                    }
+                }
+            }
+            self.keys.cuts.tip(done, fraction)
+        } else if total > 0 {
+            self.keys.cuts.tip(total - 1, 1.0)
+        } else {
+            [0.0; 3]
+        };
+        touched.mark(&shown.in_flight);
+        changed.mark(&touched);
+        (&shown.map, tip)
     }
 
     /// Where the tip is `fraction` of the way through the move `index`.

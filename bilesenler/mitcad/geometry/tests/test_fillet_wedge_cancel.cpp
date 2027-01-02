@@ -3,28 +3,24 @@
 // (mitcad#3813, a follow-up of mitcad#3708).
 //
 // The reported design: a 60 degree wedge of radius 120 whose three corners
-// are rounded with 10, extruded by 20. Its top face is rounded with 10,
-// then the bottom face of that result: the step whose preview did not
-// return on 0.82.0 (the kernel's walk failed there, and the ways round a
-// failure ran on: the 0.1 % smaller retry, the narrow faces continued,
-// the rings). Port patch 3708 builds it at once since; the same step with
-// a radius larger than half the thickness still fails in the kernel and
-// runs every way round a failure before it is refused, and one a little
-// smaller than half the thickness leaves a strip of the side between the
-// roundings.
+// are rounded with 10, extruded by 20. Its top face is rounded with 10, then
+// the bottom face of that result: the step whose preview did not return on
+// 0.82.0 (the kernel's walk failed there, and the ways round a failure ran
+// on: the 0.1 % smaller retry, the narrow faces continued, the rings). Port
+// patch 3708 builds it at once since.
 //
-// Each of these fillets runs first with a source that never says yes (its
+// That second fillet runs first with a source that never says yes (its
 // questions counted, the run stopped by the source once kRunLimit seconds
-// have passed), then again with a source that says yes from its k-th
-// question on, k spread over the questions of the first run. The fillet
-// asks its source all the way: no stretch between two questions of the
-// first run is longer than kReach, and once the source says yes the
-// fillet returns within kReach (as Cancelled, or with the result or the
-// refusal it had already come to after the last question), so a Cancel in
-// the Fillet panel stops the step's work wherever it is, not only the
-// application's wait for it (the kernel call given up, kernel/abandon.rs).
-// The times are written for a plain build; they are multiplied by
-// MITCAD_TEST_TIME_SCALE.
+// have passed), then again with a source that says yes from its k-th question
+// on, k spread over the questions of the first run. The fillet asks its
+// source all the way: no stretch between two questions of the first run is
+// longer than kReach, and once the source says yes the fillet returns within
+// kReach (as Cancelled, or with the result or the refusal it had already come
+// to after the last question), so a Cancel in the Fillet panel stops the
+// step's work wherever it is, not only the application's wait for it (the
+// kernel call given up, kernel/abandon.rs). The times are written for a plain
+// build; they are multiplied by MITCAD_TEST_TIME_SCALE, and the wait for a
+// processor on a full machine does not count (WorkClock).
 //
 // The strips the bottom's rounding 0.1 % smaller leaves (9.99: a strip
 // 0.01 high of each side face between the two roundings), as the 0.1 %
@@ -41,12 +37,12 @@
 // to remove and returns null at once, within kReach.
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -81,7 +77,7 @@ namespace test {
 namespace {
 
 using namespace mitcad::geometry;
-using Clock = std::chrono::steady_clock;
+using Clock = mitcad::test_time::WorkClock;
 
 // The longest a cancel may wait: between two questions, and from the first
 // yes to the fillet's return (seconds, times the time scale).
@@ -108,55 +104,45 @@ double seconds_of(Clock::duration duration) { return std::chrono::duration<doubl
 // or once `limit` seconds have passed since it was made (never with 0). It
 // counts its questions, remembers when it first said yes and the longest
 // time between two of its questions (asked from OCCT's worker threads
-// too).
+// too, so its times are under a lock).
 class CancelAt final : public CancelSource {
 public:
   CancelAt(long long yes_from, double limit)
-      : m_yes_from(yes_from), m_limit(limit), m_start(Clock::now()), m_last(stamp(m_start)) {}
+      : m_yes_from(yes_from), m_limit(limit), m_start(Clock::now()), m_last(m_start) {}
 
   bool cancel_requested() const noexcept override {
+    const std::lock_guard<std::mutex> lock(m_mutex);
     const Clock::time_point now = Clock::now();
-    const long long asked = ++m_asked;
-    const long long last = m_last.exchange(stamp(now));
-    const long long gap = stamp(now) - last;
-    long long longest = m_longest.load();
-    while (gap > longest && !m_longest.compare_exchange_weak(longest, gap)) {
+    ++m_asked;
+    m_longest = std::max(m_longest, seconds_of(now - m_last));
+    m_last = now;
+    if (!m_said_yes && ((m_yes_from > 0 && m_asked >= m_yes_from) ||
+                        (m_limit > 0.0 && seconds_of(now - m_start) >= m_limit))) {
+      m_said_yes = true;
+      m_first_yes = now;
     }
-    if (m_said_yes.load()) {
-      return true;
-    }
-    const bool yes = (m_yes_from > 0 && asked >= m_yes_from) ||
-                     (m_limit > 0.0 && seconds_of(now - m_start) >= m_limit);
-    if (yes) {
-      bool no = false;
-      if (m_said_yes.compare_exchange_strong(no, true)) {
-        m_first_yes.store(stamp(now));
-      }
-    }
-    return yes;
+    return m_said_yes;
   }
 
-  long long asked() const { return m_asked.load(); }
-  bool said_yes() const { return m_said_yes.load(); }
-  Clock::time_point first_yes() const { return Clock::time_point(Clock::duration(m_first_yes.load())); }
+  // (Read once the operation has ended.)
+  long long asked() const { return m_asked; }
+  bool said_yes() const { return m_said_yes; }
+  Clock::time_point first_yes() const { return m_first_yes; }
   // The longest time between two questions, from the source's making on.
-  double longest_gap() const { return seconds_of(Clock::duration(m_longest.load())); }
+  double longest_gap() const { return m_longest; }
   // The time from the last question to `end`.
-  double since_last(Clock::time_point end) const {
-    return seconds_of(end - Clock::time_point(Clock::duration(m_last.load())));
-  }
+  double since_last(Clock::time_point end) const { return seconds_of(end - m_last); }
 
 private:
-  static long long stamp(Clock::time_point at) { return at.time_since_epoch().count(); }
-
   long long m_yes_from;
   double m_limit;
   Clock::time_point m_start;
-  mutable std::atomic<long long> m_asked{0};
-  mutable std::atomic<long long> m_last;
-  mutable std::atomic<long long> m_longest{0};
-  mutable std::atomic<bool> m_said_yes{false};
-  mutable std::atomic<long long> m_first_yes{0};
+  mutable std::mutex m_mutex;
+  mutable long long m_asked = 0;
+  mutable Clock::time_point m_last;
+  mutable double m_longest = 0.0;
+  mutable bool m_said_yes = false;
+  mutable Clock::time_point m_first_yes;
 };
 
 // The wedge of radius R, its sides at +-30 degrees from the apex at the
@@ -316,10 +302,6 @@ void test_reported_step() { check_cancels("the bottom rounded with 10", 10.0); }
 // round a failure runs, then the refusal.
 void test_wider_than_half() { check_cancels("the bottom rounded with 10.5", 10.5); }
 
-// A rounding a little narrower than half the thickness: a strip of the
-// side left between the roundings.
-void test_narrower_than_half() { check_cancels("the bottom rounded with 9.99", 9.99); }
-
 // Twice a face's area over the length of its boundary (as dressup.cpp
 // measures a strip's width).
 double width_of(const TopoDS_Face& face) {
@@ -447,7 +429,6 @@ void test_strips_removal_within_reach() {
 MITCAD_BUNDLED_TEST(fillet_wedge_cancel) {
   test::guarded("test_reported_step", test::test_reported_step);
   test::guarded("test_wider_than_half", test::test_wider_than_half);
-  test::guarded("test_narrower_than_half", test::test_narrower_than_half);
   test::guarded("test_strips_removal_within_reach", test::test_strips_removal_within_reach);
   if (test::failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", test::failures);

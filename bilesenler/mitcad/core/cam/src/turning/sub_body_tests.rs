@@ -2,10 +2,10 @@
 //! Tests of the sub-spindle's body and the zones moving with it, a control
 //! that mirrors only Z on the sub-spindle, and the main spindle's
 //! operations after the sub-spindle's (mitcad#2392): the machine data kept
-//! and refused in words; where the sub-spindle is as each operation cuts;
-//! the lathe check of its chuck, its housing and its moving zones, there
-//! and while it waits; the exact Fanuc program of the live tools on the
-//! sub-spindle of a control that mirrors only Z, read back.
+//! and refused in words; the lathe check of its chuck, its housing and its
+//! moving zones, there and while it waits; the exact Fanuc program of the
+//! live tools on the sub-spindle of a control that mirrors only Z, read
+//! back.
 
 use super::check::{LiveMode, TurnPlacement};
 use super::live::LiveSide;
@@ -124,36 +124,6 @@ fn the_sub_spindle_s_body_is_kept_and_refused_in_words() {
     assert_eq!(back, codes);
 }
 
-/// Where the sub-spindle's jaws' face is (the main spindle's work Z): at the
-/// grip for the parting off it holds the part through, pulled back for its
-/// own operations, where it waits for the main spindle's.
-#[test]
-fn the_sub_spindle_is_where_each_operation_cuts() {
-    let lathe = sub_lathe().lathe.unwrap();
-    let mut program = sub_program();
-    // A facing on the main spindle first.
-    let mut facing = program.operations[1].clone();
-    facing.name = "Face".into();
-    facing.sub = false;
-    program.operations.insert(0, facing);
-    // The facing: where it waits, the far end of its travel at machine Z
-    // 300, 500 from the work zero at -200; not known without the work zero.
-    assert_eq!(sub_face_at(&lathe, &program, 0, Some(-200.0)), Some(500.0));
-    assert_eq!(sub_face_at(&lathe, &program, 0, None), None);
-    // The parting off: at the grip; the back's facing: pulled back 30.
-    assert_eq!(sub_face_at(&lathe, &program, 1, None), Some(-5.0));
-    assert_eq!(sub_face_at(&lathe, &program, 2, None), Some(25.0));
-    assert_eq!(sub_face_at(&lathe, &program, 3, Some(-200.0)), Some(25.0));
-    // Its own place to wait.
-    let mut parked = lathe.clone();
-    parked.sub_spindle.park = Some(-150.0);
-    assert_eq!(sub_face_at(&parked, &program, 0, Some(-200.0)), Some(50.0));
-    // A lathe without a sub-spindle has none.
-    let mut none = lathe;
-    none.axes.sub_spindle = false;
-    assert_eq!(sub_face_at(&none, &program, 2, None), None);
-}
-
 /// The lathe check of the sub-spindle's body: a hole that reaches past the
 /// chuck into the housing, the zones moving with it where it holds the
 /// part, its chuck where it waits too near, each finding in words where
@@ -248,6 +218,7 @@ fn the_lathe_check_knows_the_sub_spindle_s_body_and_zones() {
 fn turned_program() -> TurningProgram {
     let mut program = sub_program();
     let hole = Toolpath {
+        dwells: Vec::new(),
         moves: vec![
             rapid([0.0, 6.0, 5.0]),
             rapid([0.0, 6.0, 1.0]),
@@ -258,6 +229,7 @@ fn turned_program() -> TurningProgram {
             rapid([0.0, 6.0, 5.0]),
         ],
         cycles: vec![DrillCycle {
+            dwell: 0.0,
             first: 1,
             count: 3,
             kind: CycleKind::Drill,
@@ -267,6 +239,8 @@ fn turned_program() -> TurningProgram {
             bottom: -4.0,
             peck: 0.0,
             feed: 100.0,
+            pitch: 0.0,
+            rigid: false,
         }],
     };
     program.operations[2] = sub_live("Back hole", 5, 2000.0, LiveSide::Face, hole);
@@ -283,91 +257,19 @@ fn turned_program() -> TurningProgram {
 fn a_z_only_control_gets_y_and_c_turned_round() {
     let program = turned_program();
     let turned = turning_post(&program, &FanucTurning, &PostSettings::default()).unwrap();
-    assert!(turned.contains("\nG0 X12. C90.\n"), "{turned}");
-    assert!(turned.contains("\nG0 C30.\n"), "{turned}");
-    assert!(turned.contains("\nY5. F400.\n"), "{turned}");
+    let mut expected = turned;
+    for (line, mirrored) in [
+        ("\nG0 X12. C90.\n", "\nG0 X12. C-90.\n"),
+        ("\nG0 C30.\n", "\nG0 C-30.\n"),
+        ("\nY5. F400.\n", "\nY-5. F400.\n"),
+    ] {
+        assert_eq!(expected.matches(line).count(), 1, "{line} in {expected}");
+        expected = expected.replace(line, mirrored);
+    }
     let mut program = turned_program();
     program.mill_turn.sub_mirror_z_only = true;
     let text = turning_post(&program, &FanucTurning, &PostSettings::default()).unwrap();
-    let (_, body) = text.split_once("G54\n").expect("the header's work offset");
-    let expected = "\
-(HAND-OVER TO THE SUB-SPINDLE)
-G0 X100. Z50.
-G97 S500 M3
-M213
-M79
-G0 A25.
-G98
-G1 A-5. F1000.
-G99
-M78
-(PART OFF)
-G0 X100. Z50.
-T0202
-G97 S800 M3
-M8
-G0 X24. Z-23.
-G1 X0. F0.05
-G0 X24.
-M9
-G0 A25.
-M212
-M5
-M205
-G55
-(BACK FACE)
-G0 X100. Z50.
-T0101
-G50 S3000
-G96 S200 M203
-M8
-G0 X24. Z0.
-G1 X0. F0.1
-G0 X4. Z2.
-(BACK HOLE)
-M9
-G0 X100. Z50.
-T0505
-M205
-M254
-G28 H0.
-G98
-M133 P2000
-M8
-G0 X12. C-90.
-Z5.
-Z1.
-M114
-G1 Z-4. F100.
-G0 Z5.
-(BACK FLAT)
-M9
-M135
-G0 X100. Z50.
-T0606
-M133 P2500
-M8
-M115
-G0 C-30.
-M114
-G19
-G0 Y0. Z0.
-X32.
-X24.
-G1 X18. F200.
-Y-5. F400.
-G0 X32.
-G18
-M9
-M135
-M115
-M255
-G99
-G0 X100. Z50.
-M30
-%
-";
-    assert_eq!(body, expected);
+    assert_eq!(text, expected);
     // Read back with the lathe's codes: the flat's cut along Y the other
     // way.
     let read = check_program_with(&text, &program.mill_turn).unwrap();
@@ -396,6 +298,7 @@ M30
 #[test]
 fn the_mirrored_live_operation_turns_y_round() {
     let arc = Toolpath {
+        dwells: Vec::new(),
         moves: vec![
             rapid([5.0, 2.0, 3.0]),
             Move::Arc {

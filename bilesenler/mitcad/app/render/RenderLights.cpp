@@ -18,6 +18,7 @@
 #include <gp_Trsf.hxx>
 
 #include "OcctViewer.hpp"
+#include "framework/Diagnostics.hpp"
 
 namespace mitcad::render {
 
@@ -104,7 +105,7 @@ std::optional<std::pair<gp_Pnt, gp_Dir>> surfaceAt(OcctViewer& viewer, const QPo
   const gp_XYZ ray = to - from;
   double nearest = std::numeric_limits<double>::infinity();
   gp_XYZ hitNormal;
-  for (const BodyDisplay& body : viewer.shownBodies(true)) {
+  for (const BodyDisplay& body : viewer.shownBodies()) {
     if (!body.shape) {
       continue;
     }
@@ -286,6 +287,9 @@ void RenderLightsOverlay::paintEvent(QPaintEvent*) {
     painter.drawText(centre + QPointF(9, -9), name);
     const QPoint inWindow = mapTo(window, centre.toPoint());
     logged << QStringLiteral("Render light glyph %1 at %2,%3").arg(id).arg(inWindow.x()).arg(inWindow.y());
+  }
+  if (!uiPlacesLogged()) {
+    return;
   }
   const QString text = logged.join(QLatin1Char('\n'));
   if (text != m_logged) {

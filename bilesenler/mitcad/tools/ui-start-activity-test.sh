@@ -14,6 +14,8 @@
 # opens the activity page signed in; Sign Out removes the Activity. The
 # stand-in then holds every entry read and the web links made for /m/a1 and
 # /activity.
+# Kept in the tests' cleanup, with its script: no other test tells what the
+# card's Activity shows and opens.
 # Usage: tools/ui-start-activity-test.sh
 
 source "$(dirname "$0")/ui-test-lib.sh"
@@ -22,7 +24,7 @@ root=$(cd "$here/.." && pwd)
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 command -v curl > /dev/null || { echo "curl is required (apt-get install curl)" >&2; exit 2; }
 mkdir -p "$root/build"
-WORK=$(mktemp -d "$root/build/ui-start-activity.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$root/build}/ui-start-activity.XXXXXX") || exit 2
 SERVER=""
 stop_server() {
   [ -n "$SERVER" ] && kill "$SERVER" 2> /dev/null
@@ -51,7 +53,7 @@ export MITCAD_CLOUD_AVAILABLE=1 # MitCad Cloud available for the run whatever th
 export UI_SCREEN_HEIGHT=${UI_SCREEN_HEIGHT:-1200}
 
 ui_start_display
-MITCAD_TEST_INPUT=$here/ui-scripts/start-activity.mitcad-ui MITCAD_TEST_STEP_MS=100 \
+MITCAD_TEST_INPUT=$here/ui-scripts/start-activity.mitcad-ui \
   ui_start_app --ui=qt --no-mcp
 for _ in $(seq 1 600); do
   kill -0 "$UI_RUNNER" 2> /dev/null || break

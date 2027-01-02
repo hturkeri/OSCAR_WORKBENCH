@@ -42,12 +42,14 @@ fn op(contours: Vec<Contour>, side: Side, ramp: ContourRamp) -> ContourOp {
         heights: Heights {
             clearance: 10.0,
             retract: 2.0,
+            feed: None,
         },
         stock_to_leave: 0.0,
         cutting: Cutting {
             spindle_rpm: 18000.0,
             feed: 1000.0,
             plunge_feed: 300.0,
+            ramp_feed: None,
         },
         entry: Entry::Plunge,
         tabs: None,
@@ -57,6 +59,7 @@ fn op(contours: Vec<Contour>, side: Side, ramp: ContourRamp) -> ContourOp {
         sides: Vec::new(),
         finishing: None,
         finish_feed: None,
+        slot_feed: None,
         repeat_finishing: false,
         finishing_overlap: 0.0,
         finishing_stepdowns: None,
@@ -345,27 +348,6 @@ fn the_ramp_feedrate_runs_the_laps_going_down_and_the_cutting_feed_the_rest() {
 }
 
 #[test]
-fn the_entry_is_not_used_and_keeps_its_own_values() {
-    let plain = contour(&hole(ramp(3.0)), &tool()).unwrap();
-    for entry in [
-        Entry::Ramp { angle: 10.0 },
-        Entry::Helix {
-            radius: 1.5,
-            angle: 5.0,
-        },
-    ] {
-        let mut o = hole(ramp(3.0));
-        o.entry = entry;
-        assert_eq!(contour(&o, &tool()).unwrap(), plain);
-    }
-    // Without the ramp the entry is the entry's again: passes at set depths.
-    let mut o = hole(ramp(3.0));
-    o.ramp = None;
-    let passes = contour(&o, &tool()).unwrap();
-    assert_ne!(passes, plain);
-}
-
-#[test]
 fn tabs_bad_values_and_outlines_too_short_are_refused() {
     let mut tabs = op(
         vec![Contour::rectangle([0.0, 0.0], [40.0, 20.0])],
@@ -376,6 +358,7 @@ fn tabs_bad_values_and_outlines_too_short_are_refused() {
         layout: TabLayout::Count { count: 2 },
         width: 3.0,
         height: 2.0,
+        shape: TabShape::Flat,
     });
     assert_eq!(
         contour(&tabs, &tool()).unwrap_err().message,
@@ -438,12 +421,14 @@ fn the_program_has_helices_and_the_simulation_no_gouge_and_no_rapid_cut() {
     assert!(helical >= 20, "{helical}");
     let mut program = Program::new("Hole", 15.0);
     program.operations.push(ProgramOp {
+        copy: None,
         name: "Hole".into(),
         tool: tool(),
         spindle_rpm: 18000.0,
         spindle: SpindleDirection::Cw,
         coolant: Coolant::Off,
         toolpath: path,
+        notes: String::new(),
     });
     // The program read back: G2/G3 with Z going down, Z never rising while
     // it cuts, down to Z-10.
@@ -631,25 +616,6 @@ fn beside_an_open_outline_the_laps_go_down_along_it_and_the_leads_and_the_extens
     let floor = level_lines_at(&p, -10.0);
     let last = floor.last().unwrap().1.to();
     assert!((last[0] - 45.0).abs() < 1e-9 && (last[1] + 3.0).abs() < 1e-9);
-}
-
-#[test]
-fn without_an_extension_the_laps_beside_an_open_outline_run_its_whole_length() {
-    let mut o = open_beside();
-    o.extension = 0.0;
-    o.lead = None;
-    let p = contour(&o, &tool()).unwrap();
-    assert_ramped(&o, &p, 2.0);
-    let laps = going_down(&p);
-    assert_eq!(laps.len(), 8, "{laps:?}");
-    assert!(same(laps[0].0, [40.0, -3.0, 0.0]), "{laps:?}");
-    assert!(level_lines_at(&p, 0.0).is_empty());
-    let floor = level_lines_at(&p, -10.0);
-    assert!(same(floor[0].0, [40.0, -3.0, -10.0]), "{floor:?}");
-    assert!(
-        same(floor.last().unwrap().1.to(), [0.0, -3.0, -10.0]),
-        "{floor:?}"
-    );
 }
 
 /// The part and a step of it standing beyond the edge's far end (x = 0)

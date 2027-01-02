@@ -5,7 +5,7 @@
 
 use crate::remote::SyncControl;
 
-/// Runs a MitCad Cloud command (commands.md, "MitCad Cloud"); the answer
+/// Runs a MitCad Cloud command (reference/documents.md, "MitCad Cloud"); the answer
 /// in JSON, failures included.
 pub fn cloud_command(json: &str, control: &SyncControl) -> String {
     mitcad_cloud::command(json, Some(control.control()))
@@ -38,9 +38,21 @@ pub fn cloud_test_server(port: u16, address_file: &str, scenario: &str) -> Resul
         "links" => mitcad_cloud::fake::seeded_links(),
         // The Library Manager and the Community library (mitcad#2776).
         "libraries" => mitcad_cloud::fake::seeded_libraries(),
+        // A Community library with a newer approved version (mitcad#4192).
+        "library-versions" => mitcad_cloud::fake::seeded_library_versions(),
+        // MitCad's libraries for Pro and Enterprise subscribers (mitcad#6093).
+        "subscriber-libraries" => mitcad_cloud::fake::seeded_subscriber_libraries(),
+        // Projects with instructions for AI assistants (mitcad#6100).
+        "instructions" => mitcad_cloud::fake::seeded_instructions(),
+        // Settings sync (mitcad#1959): profiles, one of an organization's.
+        "sync" => mitcad_cloud::fake::seeded_sync(),
+        // A trial version's channel (mitcad#5973).
+        "trials" => mitcad_cloud::fake::seeded_trials(),
+        // A computer that takes a profile (mitcad#6355).
+        "sync-second" => mitcad_cloud::fake::seeded_sync_second(),
         other => {
             return Err(format!(
-                "no scenario {other}: journeys, troubles, feedback, community, groups, groups-pro, activity, links or libraries"
+                "no scenario {other}: journeys, troubles, feedback, community, groups, groups-pro, activity, links, libraries, library-versions, subscriber-libraries, instructions, sync, trials or sync-second"
             ));
         }
     };

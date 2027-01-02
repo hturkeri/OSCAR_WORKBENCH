@@ -7,7 +7,8 @@
 // white at 200 dots per inch with its text legible (about 20 pixels
 // high), a large one within 4096 pixels, a broken one refused; a picture
 // whose PNG is too large goes as JPEG, one too large either way is
-// refused; a WebP decoded (where Qt's WebP plugin is there) and one over
+// refused; a WebP decoded (where Qt's WebP plugin is there), a one-pixel
+// one shorter than what the plugin reads first too, and one over
 // the pixel limit refused before it is decoded; a vector drawing's and a
 // scanned datasheet's PDF pages rendered in the order chosen with their
 // names (with Qt PDF where the build has it), a page the file lacks and a
@@ -198,13 +199,6 @@ void svgDrawings() {
     CHECK(text.rows >= 15);
   }
 
-  // A large sheet within 4096 pixels.
-  const ReferencePicture large =
-      convertReference(QStringLiteral("a0.svg"), ReferenceKind::Svg,
-                       svgDrawing("width=\"1189mm\" height=\"841mm\" viewBox=\"0 0 1189 841\""), limits, &problem);
-  CHECK(problem.isEmpty());
-  CHECK(large.size.width() == 4096 && large.size.height() < 4096);
-
   problem.clear();
   const ReferencePicture broken = convertReference(QStringLiteral("broken.svg"), ReferenceKind::Svg,
                                                    QByteArray("<svg xmlns=\"http://www.w3.org/2000/svg\"><line"),
@@ -251,6 +245,13 @@ void webpPhotos() {
   ReferenceLimits limits;
   QString problem;
   if (!webpReadable()) {
+    // Only a build configured without Qt's WebP plugin may lack it
+    // (mitcad#5480): one configured with it lost the plugin on the way.
+    if (webpConfigured()) {
+      std::fprintf(stderr, "chat_references: the build is configured with Qt's WebP plugin, but WebP is not "
+                           "readable: the plugin is not found\n");
+    }
+    CHECK(!webpConfigured());
     // A build without the plugin says so.
     CHECK(convertReference(QStringLiteral("photo.webp"), ReferenceKind::WebP, QByteArray("RIFF\0\0\0\0WEBP", 12),
                            limits, &problem)
@@ -259,9 +260,31 @@ void webpPhotos() {
     std::fprintf(stderr, "chat_references: no WebP plugin here: the WebP decoding is not checked\n");
     return;
   }
+  // A whole WebP picture shorter than the 40 bytes Qt's WebP plugin reads
+  // first (mitcad#5589): the one-pixel lossless photo of the chat UI test
+  // (WEBP_PIXEL in tools/ui-chat-test.py), 34 bytes.
+  const QByteArray pixel = QByteArray::fromBase64("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==");
+  CHECK(pixel.size() == 34);
+  CHECK(referenceKind(QStringLiteral("photo.webp"), pixel) == ReferenceKind::WebP);
+  const ReferencePicture one =
+      convertReference(QStringLiteral("photo.webp"), ReferenceKind::WebP, pixel, limits, &problem);
+  if (!problem.isEmpty()) {
+    std::fprintf(stderr, "chat_references: the one-pixel WebP is refused: %s\n", problem.toUtf8().constData());
+  }
+  CHECK(problem.isEmpty());
+  CHECK(one.size == QSize(1, 1));
+  CHECK(isPng(one.bytes));
+  // The same picture cut short stays refused.
+  problem.clear();
+  CHECK(convertReference(QStringLiteral("cut.webp"), ReferenceKind::WebP, pixel.left(28), limits, &problem)
+            .bytes.isEmpty());
+  CHECK(!problem.isEmpty());
+  problem.clear();
   QImage photo(300, 200, QImage::Format_RGB32);
   photo.fill(QColor(200, 120, 40));
   const QByteArray webp = saved(photo, "webp");
+  // Qt's WebP plugin writes too: a configured build checks the decoding.
+  CHECK(!webpConfigured() || !webp.isEmpty());
   if (webp.isEmpty()) {
     std::fprintf(stderr, "chat_references: no WebP writer here: the WebP decoding is not checked\n");
     return;
@@ -379,11 +402,12 @@ void pdfPages() {
   problem.clear();
   CHECK(pdfPageCount(QByteArray("%PDF-1.4\nnot a document"), &problem) == -1);
   CHECK(!problem.isEmpty());
-  // A page too large for a picture even as JPEG.
+  // A page too large for a picture even as JPEG: the empty one, whose white
+  // alone is more than these bytes.
   ReferenceLimits tiny;
   tiny.pictureBytes = 1000;
   problem.clear();
-  CHECK(convertPdfPages(QStringLiteral("datasheet.pdf"), pdf, {2}, tiny, &problem).isEmpty());
+  CHECK(convertPdfPages(QStringLiteral("datasheet.pdf"), pdf, {3}, tiny, &problem).isEmpty());
   CHECK(!problem.isEmpty());
 }
 

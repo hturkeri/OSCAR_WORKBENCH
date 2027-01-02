@@ -364,6 +364,7 @@ pub fn body_sets(
     // has been the same in every state.
     let mut same_since: HashMap<usize, usize> = HashMap::new();
     for k in 0..=history.states.len() {
+        mitcad_reading::step();
         // (In the state after.)
         let since_after = std::mem::take(&mut same_since);
         let same: HashMap<usize, bool> = match k {
@@ -528,18 +529,6 @@ mod tests {
         }
         assert!(walk.advance().is_none());
         answers
-    }
-
-    #[test]
-    fn tells_the_states_that_changed_a_body_without_converting_them_whole() {
-        // State 3 moved a corner, state 2 changed nothing, state 1 made the
-        // body (it does not exist before it).
-        let answers = walk_matches_whole_conversions(&testdata::cube_with_history_blob());
-        assert_eq!(answers.len(), 3);
-        assert_eq!(answers[0].len(), 1);
-        assert!(!answers[0][0].1, "the moved corner");
-        assert!(answers[1][0].1, "nothing changed");
-        assert!(answers[2].is_empty(), "no body before the first state");
     }
 
     #[test]

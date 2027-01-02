@@ -15,9 +15,11 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include <Bnd_Box.hxx>
 #include <Message_Alert.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Pnt.hxx>
@@ -91,10 +93,12 @@ ShapePtr solids_compound(const std::vector<const Shape*>& shapes);
 // several, the groups beside each other on OCCT's threads (each under the
 // calling thread's cancel request), and a group of one is its shape. The
 // first group whose union fails (the largest first) fails the whole with
-// its error.
+// its error. With `one_by_one` the groups are united one after the other,
+// the largest first, up to the first that fails (mitcad#6829).
 ShapePtr grouped_union(const std::vector<const Shape*>& shapes,
                        const std::vector<std::vector<std::size_t>>& groups,
-                       const std::function<ShapePtr(const std::vector<const Shape*>&)>& unite_group);
+                       const std::function<ShapePtr(const std::vector<const Shape*>&)>& unite_group,
+                       bool one_by_one = false);
 
 // Points inside one solid of the shape `shape` (its index among the shapes
 // given to points_inside), for missing_inputs (mitcad#2053).
@@ -135,16 +139,119 @@ std::vector<std::size_t> missing_inputs(const TopoDS_Shape& result, const std::v
 // piece of the rod, while the classifier put every point of the rod
 // inside.
 bool lies_inside(const Shape& shape, const Shape& other);
+// (W-599) Whether the boundary of `shape` runs through the inside of `other`: a
+// vertex of it, or a point along an edge or along five lines each way across a
+// face, lies inside a solid of `other`, deeper than 1e-6 mm and the tolerance of
+// that vertex, edge or face. Each line is asked in every part between two
+// crossings of `other`'s faces. Where lies_inside(other, shape), `shape` holds
+// all of `other` only if this is false: a bore, a pocket or a hollow of `shape`
+// may pass between the points of `other` that lies_inside asks. True also where
+// OCCT's classifier cannot tell.
+bool enters(const Shape& shape, const Shape& other);
 
 // The shapes (indices, in order) each of which lies wholly inside another
 // of them that is not itself left out (mitcad#2053): its box within the
-// other's (1e-3 mm around), and lies_inside. A union of the others is
+// other's (1e-3 mm around), lies_inside, and the other does not enter it
+// (enters, W-599). A union of the others is
 // the union of all. The reported
 // design's five rods lie each inside a body of the same rod with three
 // thin fins, two of which touch at their tips (an edge on four faces):
 // OCCT's exact union of such a pair gave nothing of either, and of
 // everything they touch, without a warning. A classifier that fails keeps
-// the shape in.
+// the shape in. (mitcad#6112) The tight boxes compared for that are made
+// only for a pair where every vertex of the one lies in the other's loose
+// box: they are slow to make for shapes with B-spline faces, and none of a
+// ring's wrapped tiles comes near lying in another.
 std::vector<std::size_t> contained_inputs(const std::vector<const Shape*>& shapes);
+// (mitcad#8033) For each of the shapes the one it lies wholly inside, itself
+// where it lies in none: contained_inputs, telling also which shape holds each.
+// That one lies in none itself (of a shape in a shape in a third, both lie in
+// the third).
+std::vector<std::size_t> holders(const std::vector<const Shape*>& shapes);
+
+// (mitcad#4219) The words in a failed union's detail before the inputs it
+// lost, counted from 0 in the order the union was given them, separated by
+// ", " ("…; inputs it lost: 1, 3"). The model names those bodies in its
+// message (core/model-base/src/kernel.rs, KernelError::UNION_LOST_INPUTS,
+// the same words).
+inline constexpr const char* kLostInputs = "inputs it lost: ";
+
+// The error text of a union of `shapes` that lost the shapes `lost`
+// (indices in `shapes`, in order; mitcad#4219): `message` for the person,
+// placed (user_error.hpp) with a point inside each lost shape (the first
+// points_inside found; none where it found none) and the detail `message`
+// followed by kLostInputs and the indices. Without `lost`, `message` as it
+// is.
+std::string lost_inputs_error(const std::vector<const Shape*>& shapes, const std::vector<std::size_t>& lost,
+                              const std::string& message);
+
+// (mitcad#6829) The words in a failed union's detail before the inputs it
+// could not join, listed as those after kLostInputs ("…; inputs it could not
+// join: 0, 1"). The model names those bodies in its message
+// (core/model-base/src/kernel.rs, KernelError::UNION_UNJOINED_INPUTS, the
+// same words).
+inline constexpr const char* kUnjoinedInputs = "inputs it could not join: ";
+
+// The error text of a union of `shapes` that could not be made because the
+// shapes `unjoined` could not be joined to each other (mitcad#6829), as
+// lost_inputs_error's with kUnjoinedInputs.
+std::string unjoined_inputs_error(const std::vector<const Shape*>& shapes, const std::vector<std::size_t>& unjoined,
+                                  const std::string& message);
+
+// (mitcad#6112) Two of the shapes (indices, `first` the lower) that meet
+// where no other shape comes: `where` holds everything the two have in
+// common, and no face of another shape reaches it.
+struct LoneSeam {
+  std::size_t first = 0;
+  std::size_t second = 0;
+  Bnd_Box where;
+};
+
+// The lone seams of the shapes, in the order of box_pairs: the pairs whose
+// boxes, each enlarged by `gap`, meet in a box that no face's box of a
+// third shape, enlarged as much, meets. What OCCT's intersection finds
+// between the two there, it finds in a union of all the shapes too. None
+// when a shape has no box.
+std::vector<LoneSeam> lone_seams(const std::vector<const Shape*>& shapes, double gap);
+
+// Whether OCCT's intersection of the two shapes at the fuzzy value `fuzzy`
+// makes sub-shapes of one of them meet through the other (an acquired
+// self-intersection, leaves_pieces_unused). Only the intersection is made,
+// not the union. Of a lone seam's two shapes (the first given first), a
+// union of all the shapes at that fuzzy value acquires it too, and is
+// wrong: it need not be made to know that. False where the intersection
+// fails before it can tell.
+bool acquires_self_intersection(const Shape& first, const Shape& second, double fuzzy);
+
+// (mitcad#7337) Where the sub-shapes of one shape that an acquired
+// self-intersection lists came to meet: what their boxes, each enlarged by
+// `gap`, have in common. Void for another alert, and where they have nothing
+// in common.
+Bnd_Box meeting_place(const occ::handle<Message_Alert>& alert, double gap);
+
+// (mitcad#7337) The faces of a union's shapes at places where sub-shapes of
+// one of them came to meet: for each shape with faces there a compound of
+// them (`parts`, `faces` in all), and those places (`where`).
+struct MeetingFaces {
+  std::vector<TopoDS_Shape> parts;
+  std::size_t faces = 0;
+  std::vector<Bnd_Box> where;
+};
+
+// The faces of the shapes at each of the `places` (meeting_place), by their
+// boxes enlarged by `gap`; places with the same faces are one entry. Those
+// with the most places for their faces first. A place that more than half of
+// all the faces reach is left out (asking them costs about what the union
+// does), and so is one with faces of a single shape.
+std::vector<MeetingFaces> meeting_faces(const std::vector<const Shape*>& shapes, const std::vector<Bnd_Box>& places,
+                                        double gap);
+
+// Whether OCCT's intersection of these faces alone at the fuzzy value
+// `fuzzy` makes sub-shapes of one shape meet at one of their places. Every
+// face that reaches the place is among them, so a union of the whole shapes
+// at that fuzzy value acquires the meeting too, and is wrong. What the
+// intersection says elsewhere, where faces of the shapes are missing, does
+// not count. False where the intersection fails.
+bool acquires_self_intersection(const MeetingFaces& meeting, double fuzzy);
 
 } // namespace mitcad::geometry::detail

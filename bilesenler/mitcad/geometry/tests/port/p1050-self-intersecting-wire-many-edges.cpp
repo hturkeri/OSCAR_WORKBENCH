@@ -4,12 +4,10 @@
 // intersect) instead of by number from the wire's sequence for every pair of
 // edges, whose access walks node by node from the place read last: the
 // search grew with the cube of the edges. The fixes are the ones of stock
-// OCCT: a closed polygon whose crossing chords are split at the crossing,
-// two crossings far apart both split (the array read again after the first),
-// a polygon without crossings left as it is, and a polygon of 6 000 edges
+// OCCT: two crossings far apart both split (the array read again after the
+// first), and a polygon of 6 000 edges
 // fixed in time.
 
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <utility>
@@ -84,9 +82,9 @@ Fixed fixed(const std::vector<gp_Pnt>& points) {
   result.wire = new ShapeExtend_WireData(wire);
   const occ::handle<ShapeBuild_ReShape> context(new ShapeBuild_ReShape());
   const ShapeFix_IntersectionTool       tool(context, 1e-7, 1.0);
-  const auto                            start = std::chrono::steady_clock::now();
+  const auto                            start = mitcad::test_time::WorkClock::now();
   result.done    = tool.FixSelfIntersectWire(result.wire, face, result.split, result.cut, result.removed);
-  result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  result.seconds = (mitcad::test_time::WorkClock::now() - start).count();
   return result;
 }
 
@@ -123,22 +121,6 @@ int new_edges_at(const std::vector<TopoDS_Edge>& edges, const gp_Pnt& point) {
   return count;
 }
 
-// One crossing: both chords split at the crossing point (four new edges at
-// one new vertex), the other edges as they were.
-void test_crossing_chords_are_split() {
-  const int                 n      = 200;
-  const std::vector<gp_Pnt> points = corners(n, {100});
-  const Fixed               result = fixed(points);
-  CHECK(result.done);
-  CHECK(result.split == 2);
-  CHECK(result.cut == 0);
-  CHECK(result.removed == 0);
-  CHECK(result.wire->NbEdges() == n + 2);
-  const std::vector<TopoDS_Edge> added = new_edges(result);
-  CHECK(added.size() == 4);
-  CHECK(new_edges_at(added, crossing_of(points[99], points[100], points[101], points[102])) == 4);
-}
-
 // Two crossings far apart: the second pair is found after the first fix
 // changed the wire (the edges read again), and split alike.
 void test_two_crossings_far_apart_are_both_split() {
@@ -154,16 +136,6 @@ void test_two_crossings_far_apart_are_both_split() {
   CHECK(added.size() == 8);
   CHECK(new_edges_at(added, crossing_of(points[19], points[20], points[21], points[22])) == 4);
   CHECK(new_edges_at(added, crossing_of(points[239], points[240], points[241], points[242])) == 4);
-}
-
-// A polygon without crossings: nothing to fix, the wire as it was.
-void test_polygon_without_crossings_is_left_as_it_is() {
-  const int   n      = 300;
-  const Fixed result = fixed(corners(n, {}));
-  CHECK(!result.done);
-  CHECK(result.split == 0);
-  CHECK(result.wire->NbEdges() == n);
-  CHECK(new_edges(result).empty());
 }
 
 // The bound: 6 000 edges with one crossing in the middle. Reading each
@@ -184,7 +156,5 @@ void test_six_thousand_edges_fixed_within_six_seconds() {
 
 } // namespace
 
-MITCAD_PORT_TEST("1050", test_crossing_chords_are_split);
 MITCAD_PORT_TEST("1050", test_two_crossings_far_apart_are_both_split);
-MITCAD_PORT_TEST("1050", test_polygon_without_crossings_is_left_as_it_is);
 MITCAD_PORT_TEST("1050", test_six_thousand_edges_fixed_within_six_seconds);

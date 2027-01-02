@@ -17,12 +17,21 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
-#include "../framework/Json.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Theme.hpp"
+#include "../mcp/LogNames.hpp"
+#include "MountFrames.hpp"
 #include "PartSuppliers.hpp"
 
 namespace mitcad {
 namespace {
+
+// A string member of a JSON object; empty when the key is missing or not a
+// string. Kept here, not taken from framework/Json.hpp, so that the chooser
+// builds without the model's bridge headers (its unit test, mitcad#4462).
+QString str(const QJsonObject& object, const char* key) {
+  return object.value(QLatin1String(key)).toString();
+}
 
 QString kindOf(const PartOption& option) {
   if (option.driven) {
@@ -67,11 +76,12 @@ bool waitsToShow(const QFormLayout* form) {
   return false;
 }
 
-// One form's rows shown in `top` as "Version 96" (the label's text without
-// its mnemonic and colon, the field's left edge in `top`).
-void appendFieldEdges(QStringList& out, const QFormLayout* form, QWidget* top) {
+// A form's rows shown in `top`: the label's text without its mnemonic and
+// colon, and the field.
+QList<std::pair<QString, QWidget*>> shownFields(const QFormLayout* form, const QWidget* top) {
+  QList<std::pair<QString, QWidget*>> out;
   if (form == nullptr) {
-    return;
+    return out;
   }
   for (int row = 0; row < form->rowCount(); ++row) {
     QLayoutItem* const labelItem = form->itemAt(row, QFormLayout::LabelRole);
@@ -89,6 +99,15 @@ void appendFieldEdges(QStringList& out, const QFormLayout* form, QWidget* top) {
     if (name.endsWith(QLatin1Char(':'))) {
       name.chop(1);
     }
+    out.append({name, field});
+  }
+  return out;
+}
+
+// One form's rows shown in `top` as "Version 96" (the field's left edge in
+// `top`).
+void appendFieldEdges(QStringList& out, const QFormLayout* form, QWidget* top) {
+  for (const auto& [name, field] : shownFields(form, top)) {
     out << QStringLiteral("%1 %2").arg(name).arg(field->mapTo(top, QPoint(0, 0)).x());
   }
 }
@@ -188,6 +207,9 @@ void OptionChooser::changeEvent(QEvent* event) {
 }
 
 void OptionChooser::logFieldEdgesLater() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible()) {
     return;
   }
@@ -240,9 +262,25 @@ void OptionChooser::logFieldEdges() {
   }
 }
 
+void OptionChooser::logPlaces() const {
+  if (!uiPlacesLogged() || !isVisible()) {
+    return;
+  }
+  const QWidget* const top = window();
+  const QList<const QFormLayout*> forms{m_filterForm, m_form};
+  for (const QFormLayout* form : forms) {
+    for (const auto& [name, field] : shownFields(form, top)) {
+      const QPoint at = top->mapFromGlobal(field->mapToGlobal(field->rect().center()));
+      qDebug().noquote() << QStringLiteral("%1 %2 at %3,%4").arg(m_logName, name).arg(at.x()).arg(at.y());
+    }
+  }
+}
+
 void OptionChooser::clear() {
   // The widgets go when control is back in the event loop: a chooser's own
-  // signal may have asked for the new ones.
+  // signal may have asked for the new ones. Those of a window filled before
+  // its exec() stay until it closes, so they give up their names, by which
+  // the UI tests find the new ones (mitcad#7159).
   while (m_form->rowCount() > 0) {
     const QFormLayout::TakeRowResult taken = m_form->takeRow(0);
     QLayoutItem* const items[] = {taken.labelItem, taken.fieldItem};
@@ -252,6 +290,7 @@ void OptionChooser::clear() {
       }
       if (QWidget* widget = item->widget()) {
         widget->hide();
+        widget->setObjectName(QString());
         widget->deleteLater();
       }
       delete item;
@@ -331,12 +370,21 @@ void OptionChooser::applyTable(const QJsonObject& configurations, const QString&
   if (!settle(start, -1) && m_answer.options.isEmpty()) {
     // A library or a model without the options' answer: its rows as before.
     qInfo().noquote() << QStringLiteral("%1 options not read (%2): the rows instead")
-                             .arg(m_logName, m_answer.ok() ? QStringLiteral("refused") : m_answer.error);
+                             .arg(m_logName, m_answer.ok() ? QStringLiteral("refused") : logname::text(m_answer.error));
     m_open = false;
     m_filling = true;
     const QJsonObject shown = filteredTable(configurations, m_filter);
     m_rows = shown.value(QStringLiteral("rows")).toArray();
     setRows(shown, row);
+    // No rows to choose instead (mitcad#4462: a part cut to length): why
+    // nothing is offered, where the options would be.
+    if (configurations.value(QStringLiteral("rows")).toArray().isEmpty()) {
+      const QString why = m_answer.ok() ? m_answer.refused : m_answer.error;
+      qInfo().noquote() << QStringLiteral("%1 options not read and no rows: the reason shown").arg(m_logName);
+      say(why.isEmpty() ? tr("The options of this component cannot be read, so none are offered.")
+                        : tr("The options of this component cannot be read, so none are offered: %1").arg(why),
+          true);
+    }
   }
 }
 
@@ -606,7 +654,12 @@ void OptionChooser::setRows(const QJsonObject& configurations, const QString& ro
     m_form->addRow(tr("Size:"), combo);
     m_combos << combo;
     m_fields << combo;
-    connect(combo, &QComboBox::currentIndexChanged, this, [this] { choose(); });
+    connect(combo, &QComboBox::currentIndexChanged, this, [this] {
+      if (!m_filling) {
+        emit optionSet(QString::fromLatin1(kRowByName));
+      }
+      choose();
+    });
   } else {
     for (int i = 0; i < m_selectors.size(); ++i) {
       auto* combo = new QComboBox;
@@ -616,20 +669,81 @@ void OptionChooser::setRows(const QJsonObject& configurations, const QString& ro
       m_fields << combo;
       connect(combo, &QComboBox::currentIndexChanged, this, [this, i] {
         if (!m_filling) {
+          emit optionSet(m_selectors.value(i));
           fill(i + 1);
           choose();
         }
       });
     }
-    // The values of the first selector, then the start row's.
-    for (int i = 0; i < m_combos.size(); ++i) {
-      fill(i);
-      m_combos[i]->setCurrentText(rowOptionText(start, m_selectors[i]));
-    }
+    showRow(start);
   }
   alignLabels();
   m_filling = false;
   choose();
+}
+
+void OptionChooser::showRow(const QJsonObject& row) {
+  const bool filling = m_filling;
+  m_filling = true;
+  if (m_selectors.isEmpty()) {
+    if (!m_combos.isEmpty()) {
+      m_combos.first()->setCurrentText(str(row, "name"));
+    }
+  } else {
+    // The values of the first selector, then the row's.
+    for (int i = 0; i < m_combos.size() && i < m_selectors.size(); ++i) {
+      fill(i);
+      m_combos[i]->setCurrentText(rowOptionText(row, m_selectors[i]));
+    }
+  }
+  m_filling = filling;
+}
+
+bool OptionChooser::showSize(const QJsonObject& size) {
+  const QSignalBlocker quiet(this);
+  if (m_open) {
+    bool changed = false;
+    const QJsonObject options = size.value(QStringLiteral("options")).toObject();
+    for (auto it = options.begin(); it != options.end(); ++it) {
+      const PartOption* option = m_answer.option(it.key());
+      if (option == nullptr || option->driven) {
+        continue;
+      }
+      // (A text as it is: a size "8" is no number.)
+      const QJsonValue value = option->text ? it.value() : queryValue(*option, it.value().toString());
+      if (sameValue(*option, value)) {
+        continue;
+      }
+      setOption(it.key(), value);
+      changed = true;
+    }
+    return changed;
+  }
+  const QString name = str(size, "config");
+  if (name.isEmpty() || name == m_row) {
+    return false;
+  }
+  // (A row the filters leave out: every row again.)
+  const auto rowNamed = [this, &name] {
+    for (const QJsonValue& value : std::as_const(m_rows)) {
+      if (str(value.toObject(), "name") == name) {
+        return value.toObject();
+      }
+    }
+    return QJsonObject();
+  };
+  const QJsonObject row = rowNamed();
+  if (row.isEmpty()) {
+    m_filter = RowFilter();
+    m_wantedSupplier.clear();
+    m_preferredSupplier = false;
+    fillFilters();
+    applyTable(m_table, name, m_tableParameters);
+    return m_row == name;
+  }
+  showRow(row);
+  choose();
+  return m_row == name;
 }
 
 void OptionChooser::fill(int from) {
@@ -707,7 +821,7 @@ bool OptionChooser::settle(const QJsonObject& wanted, int changed) {
   OptionsAnswer answer = ask(fixed);
   if (!answer.ok() || !answer.refused.isEmpty()) {
     const QString why = answer.ok() ? answer.refused : answer.error;
-    qInfo().noquote() << QStringLiteral("%1 option refused: %2").arg(m_logName, why);
+    qInfo().noquote() << QStringLiteral("%1 option refused: %2").arg(m_logName, logname::text(why));
     if (before.options.isEmpty()) {
       m_answer = answer;
       if (!answer.ok() || answer.options.isEmpty()) {
@@ -943,6 +1057,7 @@ void OptionChooser::optionEdited(int index, const QJsonValue& value) {
     return;
   }
   const QString name = m_answer.options[index].name;
+  emit optionSet(name);
   qInfo().noquote() << QStringLiteral("%1 option %2 chosen: %3")
                            .arg(m_logName, name, value.isString() ? value.toString() : QString::number(value.toDouble()));
   QJsonObject wanted = m_wanted;

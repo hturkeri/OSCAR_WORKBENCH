@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Commands and queries of the BUILD tab (mitcad#375; `commands.md`,
+//! Commands and queries of the BUILD tab (mitcad#375; `reference/build.md`,
 //! "BUILD: profile assemblies"): placing, editing, connecting, panels and
 //! removing, the preview of each, the parts, the junctions and the cut
 //! list. Frames in answers are in the design's coordinates; lengths are
@@ -11,7 +11,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::ApiError;
+use super::build_connections as connections;
 use super::dispatch::named_enum;
+use super::piping::PipingApi;
 use super::prelude::*;
 use mitcad_model::Document;
 use mitcad_model::expr::Unit;
@@ -28,8 +30,8 @@ use mitcad_model::transform::Transform;
 use mitcad_model_build::internal::{LengthPlan, Plan, SourceUse, Spot};
 use mitcad_model_build::prelude::*;
 use mitcad_model_build::{
-    BuildRole, ConnectInput, CutListOptions, EditInput, MitreCut, PanelInput, PartInput,
-    PlaceInput, Placed,
+    BuildRole, ConnectInput, CutListOptions, EditInput, ExistingMember, FastenerClash, Members,
+    MitreCut, PanelInput, PartInput, PlaceInput, Placed,
 };
 
 /// What a placing's ray meets: the occurrence path, the face and the
@@ -78,7 +80,393 @@ named_enum! {
         "build_end_cap" => BuildEndCap(Box<mitcad_model_build::EndCapInput>),
         // Panel joints: a panel's edge in a dado, rabbet or groove (mitcad#2604).
         "build_panel_joint" => BuildPanelJoint(Box<mitcad_model_build::PanelJointInput>),
+        // Mount Component (mitcad#4345): a component's mount setup, the
+        // mount, a mount edited and its holes brought along.
+        "build_mount_setup" => BuildMountSetup(Box<MountSetupCommand>),
+        "build_mount" => BuildMount(Box<mitcad_model_build::BuildMountInput>),
+        "build_mount_edit" => BuildMountEdit(Box<MountEditCommand>),
+        "build_mount_refresh" => BuildMountRefresh {
+            component: String,
+            /// Every mount of its operation that is out of date (mitcad#7328).
+            #[serde(default)]
+            set: bool,
+        },
+        // A mount dissolved into separate features (mitcad#4578), with
+        // `set` its whole operation or it alone (mitcad#7328).
+        "build_mount_dissolve" => BuildMountDissolve {
+            component: String,
+            #[serde(default)]
+            set: Option<bool>,
+        },
+        // A mount removed, its component kept (mitcad#4578).
+        "build_mount_remove" => BuildMountRemove {
+            component: String,
+            #[serde(default)]
+            set: Option<bool>,
+        },
+        // A shaft mounted into a hole (mitcad#4605).
+        "build_mount_shaft" => BuildMountShaft(Box<mitcad_model_build::BuildMountShaftInput>),
+        // A mount taken out of its set (mitcad#7328).
+        "build_mount_take_out" => BuildMountTakeOut {
+            component: String,
+        },
+        // Piping components joined end by end (mitcad#7161).
+        "build_piping" => BuildPiping(Box<mitcad_model_build::PipingInput>),
+        "build_piping_edit" => BuildPipingEdit(Box<mitcad_model_build::PipingEdit>),
+        "build_piping_remove" => BuildPipingRemove { occurrence: String },
+        // Steel frames' plates and all their welds at once (mitcad#7286).
+        "build_frame_plate" => BuildFramePlate(Box<mitcad_model_build::FramePlateInput>),
+        "build_weld_frame" => BuildWeldFrame(Box<mitcad_model_build::FrameWeldInput>),
+        // Ends of profiles trimmed to a face (mitcad#8196).
+        "build_trim" => BuildTrim(Box<mitcad_model_build::TrimInput>),
     }
+}
+
+/// The `build_mount_setup` command (mitcad#4345): a component's mount face
+/// and its mount holes, picked on its bodies.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MountSetupCommand {
+    component: String,
+    face: GeomRef,
+    holes: Vec<GeomRef>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// The `build_mount_edit` command (mitcad#4345): a mounted component's
+/// fields of `build_mount` changed (`at` with `from` and `offset`,
+/// `across`, `rotate`, `flip`, `side`, `face`, `holes`, `hole`,
+/// `hardware`; on a flat face `at` with `geometry` and `point`, `place`,
+/// `center`, `existing`, `holes_in`, mitcad#6892), the others kept.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MountEditCommand {
+    component: String,
+    #[serde(default)]
+    at: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    across: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    rotate: Option<Value>,
+    #[serde(default)]
+    flip: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    side: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    face: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    holes: Option<Value>,
+    #[serde(default)]
+    hole: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    hardware: Option<Value>,
+    // On a flat face (mitcad#6892).
+    #[serde(default, deserialize_with = "given")]
+    place: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    center: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    existing: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    holes_in: Option<Value>,
+    /// The region whose standards new hardware is named by (mitcad#7938).
+    #[serde(default, deserialize_with = "given")]
+    standards_region: Option<Value>,
+    /// The whole repeated set edited as one (mitcad#4374): `count` and
+    /// `distance`, each kept when left out.
+    #[serde(default)]
+    repeat: Option<Value>,
+    /// A pattern of the mounted component (mitcad#4374): a Rectangular,
+    /// Circular or Path Pattern or a Mirror definition of components, its
+    /// copies mounted where it puts them; no other field with it.
+    #[serde(default)]
+    pattern: Option<Value>,
+}
+
+/// A field of `build_mount_edit` given, null included (mitcad#4533): a
+/// null clears what the record keeps (`side` found from the pick again, no
+/// `across`, `rotate`, `face`, `holes` or `hardware`); left out, it is kept.
+fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+impl MountEditCommand {
+    /// The fields given, as `build_mount`'s.
+    fn change(&self) -> Map<String, Value> {
+        [
+            ("at", &self.at),
+            ("across", &self.across),
+            ("rotate", &self.rotate),
+            ("flip", &self.flip),
+            ("side", &self.side),
+            ("face", &self.face),
+            ("holes", &self.holes),
+            ("hole", &self.hole),
+            ("hardware", &self.hardware),
+            ("place", &self.place),
+            ("center", &self.center),
+            ("existing", &self.existing),
+            ("holes_in", &self.holes_in),
+            ("standards_region", &self.standards_region),
+            ("repeat", &self.repeat),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.clone().map(|v| (key.to_owned(), v)))
+        .collect()
+    }
+}
+
+/// The mounts a command's `set` asks for (mitcad#7328).
+fn mounts_asked(set: Option<bool>) -> mitcad_model_build::MountsAsked {
+    use mitcad_model_build::MountsAsked;
+    match set {
+        None => MountsAsked::Set,
+        Some(true) => MountsAsked::Operation,
+        Some(false) => MountsAsked::One,
+    }
+}
+
+/// The `build_mount_holes` query (mitcad#4345): the holes of a component's
+/// mount face, all of them or those of a picked hole's diameter.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MountHolesQuery {
+    component: String,
+    #[serde(default)]
+    face: Option<GeomRef>,
+    #[serde(default)]
+    like: Option<GeomRef>,
+}
+
+/// What a mount made, as `build_mount` answers.
+fn mounted_json(m: &mitcad_model_build::Mounted) -> Value {
+    json!({
+        "component": m.component,
+        "occurrence": m.occurrence,
+        "joint": m.joint,
+        "plane": m.plane,
+        "points": m.points,
+        "holes": m.holes,
+        "hardware": m.hardware,
+        "copies": m.copies,
+        "warnings": m.warnings,
+    })
+}
+
+/// The `build_mount_holes` query.
+pub(crate) fn mount_holes_json<K: Kernel>(
+    doc: &Document<K>,
+    query: &MountHolesQuery,
+) -> Result<Value, ApiError> {
+    let component = doc.component_by_ref(&query.component)?;
+    // Without a face only whether the component has its setup.
+    let holes = match &query.face {
+        Some(face) => doc.mount_holes_on(component, face, query.like.as_ref())?,
+        None => Vec::new(),
+    };
+    // Where the component is first placed in the design, for the holes'
+    // marks.
+    let world = doc
+        .assembly()
+        .paths_to(component)
+        .first()
+        .map(|p| doc.path_transform(p))
+        .unwrap_or(Transform::IDENTITY);
+    let list: Vec<Value> = holes
+        .iter()
+        .map(|h| {
+            json!({
+                "body": h.body,
+                "centre": h.centre,
+                "world": world.apply_point(h.centre),
+                "diameter": h.diameter,
+                "edge": h.rim.as_ref().map(ToString::to_string),
+                "face": h.face.as_ref().map(ToString::to_string),
+                "slot": h.slot,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "component": component,
+        "holes": list,
+        "count": holes.len(),
+        "setup": doc.has_mount_setup(component),
+    }))
+}
+
+/// The `build_mounts` query (mitcad#4345): the mounted components, each with
+/// how it is mounted and whether its holes are out of date (a later
+/// timeline step moved it), with the reason in words.
+pub(crate) fn mounts_json<K: Kernel>(doc: &Document<K>) -> Value {
+    use mitcad_model_build::MountBuild;
+    let stale = doc.mounts_out_of_date();
+    // What each mount's cell holds besides its own features (mitcad#4578).
+    let folds = mitcad_model_build::mount_folds(doc);
+    // The operation each mount is in (mitcad#7328).
+    let operations = mitcad_model_build::mount_operations(doc.assembly());
+    let operation_of: BTreeMap<ComponentUid, usize> = operations
+        .iter()
+        .enumerate()
+        .flat_map(|(k, o)| o.mounts.iter().map(move |c| (*c, k)))
+        .collect();
+    let list: Vec<Value> = doc
+        .mounted_components()
+        .into_iter()
+        .map(|(component, mount)| {
+            let off = stale.iter().find(|s| s.component == component);
+            let fold = folds.get(&component);
+            let operation = operation_of.get(&component).map(|k| &operations[*k]);
+            // What the mount made (mitcad#4533: the application opens Mount
+            // Component's panel on any of them to edit the mount): its
+            // joint, its points, holes and hardware, and the component's
+            // occurrence in the Build host; the features it added (the
+            // linked points and the holes, mitcad#4374: the timeline marks
+            // them when out of date), and the set it is a copy in.
+            let record = doc
+                .assembly()
+                .component(component)
+                .and_then(|c| c.build.as_ref());
+            let occurrence = doc
+                .placed_in_host(component)
+                .and_then(|p| p.first().copied());
+            let features: Vec<_> = record
+                .map(|r| {
+                    r.adds
+                        .iter()
+                        .filter_map(|item| match item {
+                            mitcad_model_build::BuildItem::Feature(f) => Some(*f),
+                            mitcad_model_build::BuildItem::Component(_) => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({
+                "features": features,
+                "component": component,
+                "name": doc.assembly().name(component),
+                "occurrence": occurrence,
+                "joint": record.and_then(|r| r.joint),
+                "adds": record.map(|r| r.adds.clone()).unwrap_or_default(),
+                "mount": mount,
+                "out_of_date": off.is_some(),
+                // The timeline's mount cell (mitcad#4578): the hardware
+                // the mount added with each part's derived part and joint
+                // (the features the cell stands for besides the joint,
+                // points and holes), and the repeated set it is in.
+                "hardware": mount_hardware_json(doc, record),
+                "set": record.and_then(|r| r.set),
+                // What made it with others (mitcad#7328: the timeline shows
+                // an operation as one cell): the operation by its first
+                // mount, its kind, and whether the others' spacing is no
+                // longer even without this one.
+                "operation": operation.map(|o| o.mounts[0]),
+                "operation_kind": operation.map(|o| o.kind.as_str()),
+                "breaks_spacing": operation.is_some_and(|o| o.between.contains(&component)),
+                // The cell is a container for what the mount did
+                // (mitcad#4578): the component's mount setup frames this
+                // mount holds (a shared setup in its earliest mount's
+                // cell only) and, for a copy the mount made, the copy's
+                // own features.
+                "setup": fold.map(|f| f.setup.clone()).unwrap_or_default(),
+                "component_features": fold
+                    .map(|f| f.component_features.clone())
+                    .unwrap_or_default(),
+                "copied": fold.is_some_and(|f| f.copied),
+                "message": off.map(|_| format!(
+                    "The holes of {} are out of date: a later step moved it. Bring them \
+                     along to cut them where it is now.",
+                    doc.assembly().name(component)
+                )),
+            })
+        })
+        .collect();
+    json!({"mounts": list, "count": list.len()})
+}
+
+/// The hardware a mount added (mitcad#4578: the timeline's mount cell and
+/// its list): each screw, washer and nut with its name, its derived part
+/// and the joint that places it.
+fn mount_hardware_json<K: Kernel>(
+    doc: &Document<K>,
+    record: Option<&mitcad_model_build::BuildRecord>,
+) -> Vec<Value> {
+    let Some(record) = record else {
+        return Vec::new();
+    };
+    record
+        .adds
+        .iter()
+        .filter_map(|item| match item {
+            mitcad_model_build::BuildItem::Component(c) => Some(*c),
+            mitcad_model_build::BuildItem::Feature(_) => None,
+        })
+        .map(|c| {
+            let own = doc.assembly().component(c).and_then(|d| d.build.as_ref());
+            json!({
+                "component": c,
+                "name": doc.assembly().name(c),
+                "part": own.and_then(|r| r.part),
+                "joint": own.and_then(|r| r.joint),
+            })
+        })
+        .collect()
+}
+
+/// The `build_mount_preview` query (mitcad#4345): what `build_mount` would
+/// make, in the design's coordinates.
+pub(crate) fn mount_preview_json<K: Kernel>(
+    doc: &Document<K>,
+    input: &mitcad_model_build::BuildMountInput,
+) -> Result<Value, ApiError> {
+    use mitcad_model_build::MountBuild;
+    let plan = doc.plan_mount_preview(input)?;
+    let mut value = mitcad_model_build::mount_plan_json(&plan, &doc.host_placement());
+    // The move from where the component is to where it goes, and its
+    // occurrence (mitcad#4533): the application draws it there.
+    if let Some((moved, path)) = mitcad_model_build::mount_plan_move(doc, &plan) {
+        value["moved"] = json!(mitcad_model::assembly::matrix_rows(&moved));
+        value["occurrence"] = json!(path);
+    }
+    // With `repeat` (mitcad#4606), where each copy goes: its offset and
+    // the move from where the component is now, the first's not repeated.
+    let copies = mitcad_model_build::mount_repeat_plans(doc, input, &plan)?;
+    if !copies.is_empty() {
+        let listed: Vec<Value> = copies
+            .iter()
+            .map(|copy| {
+                let mut entry = json!({
+                    "offset": copy.side().map(|_| copy.offset),
+                    "side": copy.side(),
+                    // One on a face that cannot be mounted (mitcad#6892).
+                    "blocked": copy.blocked.as_ref().map(|(message, _)| message),
+                });
+                if let Some((moved, _)) = mitcad_model_build::mount_plan_move(doc, copy) {
+                    entry["moved"] = json!(mitcad_model::assembly::matrix_rows(&moved));
+                }
+                entry
+            })
+            .collect();
+        value["copies"] = json!(listed);
+    }
+    Ok(value)
+}
+
+/// The `build_mount_shaft_preview` query (mitcad#4605): what
+/// `build_mount_shaft` would do, in the design's coordinates; with `point`
+/// and no hole, the shaft's ghost with its tip at the pointer.
+pub(crate) fn mount_shaft_preview_json<K: Kernel>(
+    doc: &Document<K>,
+    input: &mitcad_model_build::BuildMountShaftInput,
+) -> Result<Value, ApiError> {
+    use mitcad_model_build::MountShaftBuild;
+    let plan = doc.plan_mount_shaft(input)?;
+    let mut value = mitcad_model_build::shaft_plan_json(&plan, &doc.host_placement());
+    if let Some((moved, path)) = mitcad_model_build::shaft_plan_move(doc, &plan) {
+        value["moved"] = json!(mitcad_model::assembly::matrix_rows(&moved));
+        value["occurrence"] = json!(path);
+    }
+    Ok(value)
 }
 
 /// The `build_end_caps` query (mitcad#2243): the design's end caps and,
@@ -98,6 +486,16 @@ pub(crate) struct EndCapsQuery {
     chamfer: Option<ValueInput>,
     #[serde(default)]
     direction: mitcad_model::features::end_cap::CapDirection,
+}
+
+/// The `build_clashes` query (mitcad#6316): the connectors whose fasteners
+/// are checked, or fasteners of theirs (uids or names); left out, every
+/// connector of the design.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClashesQuery {
+    #[serde(default)]
+    components: Option<Vec<String>>,
 }
 
 /// A BUILD end cap as answers give it (mitcad#2243).
@@ -243,6 +641,27 @@ fn frame_json(t: &Transform) -> Value {
     json!({"origin": origin, "x_axis": x_axis, "y_axis": y_axis, "z_axis": z_axis})
 }
 
+/// A member along a sketch line's plan with its ends as its joints make
+/// them (mitcad#5893): its end A moved along its axis, its length between
+/// its ends so made, its end cuts the shared miters'.
+fn joined_plan(member: &mitcad_model_build::LineMember) -> Plan {
+    let mut plan = member.plan.clone();
+    plan.placement =
+        plan.placement
+            .after(&Transform::translation([0.0, 0.0, member.ends.offsets[0]]));
+    match &mut plan.length {
+        LengthPlan::Bound { first, .. } => *first = member.length,
+        LengthPlan::Value(value, v) => {
+            *value = ValueInput::Number(member.length);
+            *v = member.length;
+        }
+        LengthPlan::None => {}
+    }
+    let [a, b] = member.ends.cuts.clone();
+    plan.own_ends = Ends { a, b };
+    plan
+}
+
 fn path_text(path: &[OccurrenceUid]) -> String {
     OccurrencePath(path.to_vec()).to_string()
 }
@@ -250,22 +669,176 @@ fn path_text(path: &[OccurrenceUid]) -> String {
 fn ends_json(
     ends: &Ends,
     tilts: [Option<Tilt>; 2],
+    turns: [Option<f64>; 2],
     angle: &dyn Fn(ParamId) -> Option<f64>,
 ) -> Value {
-    let cut = |c: &Option<EndCut>, tilt: Option<Tilt>| match c {
+    let cut = |c: &Option<EndCut>, tilt: Option<Tilt>, turn: Option<f64>| match c {
         Some(c) => {
-            json!({"angle": angle(c.angle), "tilt": tilt.or(c.tilt).unwrap_or_default().as_str()})
+            let mut cut = json!({
+                "angle": angle(c.angle),
+                "tilt": tilt.or(c.tilt).unwrap_or_default().as_str(),
+            });
+            // One that leans any way (mitcad#8196): the tilt is the nearest.
+            if let Some(turn) = turn {
+                cut["turn_angle"] = json!(turn);
+            }
+            cut
         }
         None => Value::Null,
     };
-    json!({"a": cut(&ends.a, tilts[0]), "b": cut(&ends.b, tilts[1])})
+    json!({"a": cut(&ends.a, tilts[0], turns[0]), "b": cut(&ends.b, tilts[1], turns[1])})
 }
 
-fn placed_json(placed: &Placed) -> Value {
+/// Gives an answer the connectors' fasteners that have too little room
+/// (mitcad#3655): `clashes` for agents, each with its fasteners, frames and
+/// overlap; and a warning per kind, its places the fasteners' occurrences,
+/// and the boxes (in the design) of those only planned. An answer without
+/// any stays as it is.
+fn add_clashes<K: Kernel>(doc: &Document<K>, answer: &mut Value, clashes: &[FastenerClash]) {
+    use mitcad_model::notice::{Notice, NoticePlace, to_json};
+    if clashes.is_empty() {
+        return;
+    }
+    let host = doc.host_placement();
+    let mut warned: Vec<(String, Vec<NoticePlace>)> = Vec::new();
+    for clash in clashes {
+        let message = clash.message();
+        let of_placed = clash.fasteners.iter().filter_map(|c| {
+            let path = doc.assembly().paths_to(*c).into_iter().next()?;
+            Some(NoticePlace::occurrence(path_text(&path)))
+        });
+        let of_planned = clash.boxes.iter().map(|b| {
+            let b = mitcad_model::internal::build::moved_box(b, &host);
+            NoticePlace::Box {
+                min: b.min,
+                max: b.max,
+            }
+        });
+        let places: Vec<NoticePlace> = of_placed.chain(of_planned).collect();
+        match warned.iter_mut().find(|(known, _)| *known == message) {
+            Some((_, known)) => known.extend(places),
+            None => warned.push((message, places)),
+        }
+    }
+    let mut warnings = answer["warnings"].as_array().cloned().unwrap_or_default();
+    warnings.extend(warned.iter().map(|(message, _)| json!(message)));
+    answer["warnings"] = Value::Array(warnings);
+    let notices: Vec<Notice> = warned
+        .into_iter()
+        .map(|(message, places)| Notice::warning(message).with_places(places))
+        .collect();
+    answer["notices"] = to_json(&notices);
+    answer["clashes"] = clashes
+        .iter()
+        .map(|c| {
+            json!({"with": c.with.as_str(), "fasteners": c.fasteners, "frames": c.frames,
+                   "overlap": c.overlap})
+        })
+        .collect();
+}
+
+/// What `build_edit` with `part` or `components` did (mitcad#7465): each
+/// component with what changed and its warnings, and what of the old parts
+/// has no counterpart on the new one.
+fn parts_edited_json(done: &mitcad_model_build::PartsEdited) -> Value {
+    let components: Vec<Value> = done
+        .components
+        .iter()
+        .map(|c| {
+            json!({"component": c.component, "name": c.name, "changed": c.changed,
+                   "warnings": c.warnings})
+        })
+        .collect();
+    json!({
+        "changed": done.changed,
+        "components": components,
+        "unmatched": unmatched_json(done),
+        "warnings": done.warnings,
+    })
+}
+
+/// The references that have no counterpart, as `build_edit` lists them.
+fn unmatched_json(done: &mitcad_model_build::PartsEdited) -> Vec<Value> {
+    done.unmatched
+        .iter()
+        .map(
+            |u| json!({"feature": u.feature, "name": u.name, "field": u.field, "reason": u.reason}),
+        )
+        .collect()
+}
+
+/// `replace_component`'s answer for a Build profile made from another
+/// library profile in its place (mitcad#7465): the component is the one
+/// it was, or the picked occurrence's own.
+pub(crate) fn replaced_part_json<K: Kernel>(
+    doc: &Document<K>,
+    replaced: ComponentUid,
+    component: ComponentUid,
+    done: &mitcad_model_build::PartsEdited,
+) -> Value {
+    let a = doc.assembly();
+    let occurrences: Vec<_> = a.occurrences_of(component).map(|o| o.uid).collect();
+    let references: Vec<Value> = done
+        .unmatched
+        .iter()
+        .map(|u| {
+            json!({"feature": u.feature, "drawing": null, "feature_name": u.name,
+                   "slot": u.field, "matched": null, "message": u.reason})
+        })
+        .collect();
+    let mut answer = json!({
+        "component": component,
+        "name": a.name(component),
+        "replaced": replaced,
+        "removed": false,
+        "occurrences": occurrences,
+        "references": references,
+        "unmatched": done.unmatched.len(),
+        "inserted_name": null,
+        "build_part": true,
+    });
+    let mut warnings: Vec<String> = done
+        .components
+        .iter()
+        .flat_map(|c| c.warnings.iter().cloned())
+        .collect();
+    warnings.extend(done.warnings.iter().cloned());
+    if !warnings.is_empty() {
+        answer["warnings"] = json!(warnings);
+    }
+    answer
+}
+
+/// Where a placed part's axis is, and that a lying one was lifted
+/// (mitcad#7465), in the coordinates `at.point` is given in.
+fn add_axis(value: &mut Value, axis: Option<mitcad_model_build::PlacedAxis>) {
+    let Some(axis) = axis else {
+        return;
+    };
+    // No rounding noise, and never -0.
+    let tidy = |v: [f64; 3]| v.map(|n| (n * 1e6).round() / 1e6 + 0.0);
+    value["axis"] = json!({"start": tidy(axis.start), "direction": tidy(axis.direction)});
+    if let Some((by, direction)) = axis.lifted {
+        let by = (by * 1e6).round() / 1e6;
+        value["lifted"] = json!({"distance": by, "direction": tidy(direction)});
+        value["note"] = json!(format!(
+            "it lies on the plane: its axis is {} mm above the point, so that it rests there. \
+             To have the axis at the point, give the point that much lower",
+            mitcad_model::internal::build::round(by)
+        ));
+    }
+}
+
+fn placed_json<K: Kernel>(doc: &Document<K>, placed: &Placed) -> Value {
+    // The part's derived part and its mount frames (mitcad#7465), which the
+    // next command names it by.
+    let info = placed.component.and_then(|c| doc.part_info(c));
     let mut value = json!({
         "component": placed.component,
         "occurrence": placed.occurrence,
         "name": placed.name,
+        "part": info.as_ref().and_then(|i| i.part),
+        "mounts": info.map(|i| i.mounts.into_keys().collect::<Vec<_>>()).unwrap_or_default(),
         "features": placed.features,
         "joint": placed.joint,
         "bound": placed.bound,
@@ -282,6 +855,21 @@ fn placed_json(placed: &Placed) -> Value {
         value["members"] = json!(placed.members);
         value["count"] = json!(placed.members.len());
     }
+    // The frame they are (mitcad#5579): its name, lead, own component and
+    // its occurrence in the host, and its timeline group.
+    if let Some(frame) = &placed.frame {
+        value["frame"] = json!({
+            "name": frame.name,
+            "lead": frame.lead,
+            "component": frame.component,
+            "occurrence": frame.occurrence,
+            "group": frame.group,
+        });
+    }
+    // The profiles placed earlier that they were joined to (mitcad#7751).
+    if !placed.existing.is_empty() {
+        value["existing"] = json!(placed.existing);
+    }
     if let Some((fits, reason)) = &placed.fits {
         value["fits"] = json!(fits);
         value["reason"] = if reason.is_empty() {
@@ -289,6 +877,14 @@ fn placed_json(placed: &Placed) -> Value {
         } else {
             json!(reason)
         };
+    }
+    // The connections made with it (mitcad#7472).
+    if !placed.connections.is_empty() || placed.other_end {
+        value["connections"] = json!(placed.connections);
+        value["other_end"] = json!(placed.other_end);
+    }
+    if !placed.notices.is_empty() {
+        value["notices"] = mitcad_model::notice::to_json(&placed.notices);
     }
     value
 }
@@ -346,6 +942,9 @@ pub(crate) trait BuildCrateOps<K: Kernel> {
 
     /// The `build_end_caps` query (mitcad#2243).
     fn build_end_caps_json(&self, query: &EndCapsQuery) -> Result<Value, ApiError>;
+
+    /// The `build_clashes` query (mitcad#6316).
+    fn build_clashes_json(&self, query: &ClashesQuery) -> Result<Value, ApiError>;
 }
 
 impl<K: Kernel> BuildCrateOps<K> for Document<K> {
@@ -353,7 +952,15 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
         Ok(match command {
             BuildCommand::BuildPlace(input) => {
                 let placed = self.build_place(&input)?;
-                let mut value = placed_json(&placed);
+                let mut value = placed_json(self, &placed);
+                let axis = placed
+                    .component
+                    .and_then(|c| Some((self.part_info(c)?, self.placed_in_host(c)?)))
+                    .and_then(|(info, path)| {
+                        let at = self.path_transform(&path);
+                        mitcad_model_build::placed_axis(self, &input, &info.mounts, &at)
+                    });
+                add_axis(&mut value, axis);
                 // A set fastened to its hosts (mitcad#497): the junctions
                 // given fasteners.
                 if input.spacing.as_ref().is_some_and(|s| s.fastener.is_some())
@@ -362,6 +969,60 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     value["fasteners"] = json!(self.set_fasteners(*lead).len());
                 }
                 value
+            }
+            // Another part, or several components at once (mitcad#7465).
+            BuildCommand::BuildEdit(input)
+                if input.part.is_some() || !input.components.is_empty() =>
+            {
+                match self.build_edit_parts(&input)? {
+                    Some(done) => {
+                        let mut answer = parts_edited_json(&done);
+                        if done.changed.first().is_some_and(|c| c == "frame") {
+                            self.add_lines_frame(&input.component, &mut answer);
+                        }
+                        answer
+                    }
+                    // With a frame's `corners`: the frame edited as one.
+                    None => {
+                        let (changed, warnings) = self.build_edit_warned(&input)?;
+                        let mut answer = json!({"changed": changed, "warnings": warnings});
+                        self.add_lines_frame(&input.component, &mut answer);
+                        answer
+                    }
+                }
+            }
+            // A mounted component edited (mitcad#4345): mounted again with
+            // its offset, turn and flip, its holes edited in place.
+            BuildCommand::BuildEdit(input)
+                if self
+                    .component_by_ref(&input.component)
+                    .ok()
+                    .and_then(|c| self.part_info(c))
+                    .is_some_and(|i| i.record.role == BuildRole::Mounted) =>
+            {
+                use mitcad_model_build::MountBuild;
+                let component = self.component_by_ref(&input.component)?;
+                let mut change = Map::new();
+                if let Some(at) = &input.at {
+                    let mut moved = Map::new();
+                    if let Some(offset) = &at.offset {
+                        moved.insert("offset".to_owned(), json!(offset));
+                    }
+                    if let Some(from) = at.from {
+                        moved.insert("from".to_owned(), json!(from.as_str()));
+                    }
+                    change.insert("at".to_owned(), Value::Object(moved));
+                }
+                if let Some(rotate) = &input.rotate {
+                    change.insert("rotate".to_owned(), json!(rotate));
+                }
+                if let Some(flip) = input.flip {
+                    change.insert("flip".to_owned(), json!(flip));
+                }
+                let made = self.build_mount_again(component, &Value::Object(change))?;
+                let mut answer = mounted_json(&made);
+                answer["changed"] = json!(["placement"]);
+                answer
             }
             // A timber frame laid out again (mitcad#479).
             BuildCommand::BuildEdit(input) if input.frame.is_some() => {
@@ -374,8 +1035,21 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
             }
             BuildCommand::BuildFrame(input) => framed_json(&self.build_frame(&input)?),
             BuildCommand::BuildEdit(input) => {
-                let changed = self.build_edit(&input)?;
+                // Before the edit: a new size can rename the component.
+                let edited = self.component_by_ref(&input.component).ok();
+                let (changed, warnings) = self.build_edit_warned(&input)?;
+                let frame_edit = changed.first().is_some_and(|c| c == "frame");
                 let mut answer = json!({"changed": changed});
+                // The joints a frame's `corners` could not make as asked,
+                // in words, as the placing gives them (mitcad#5983).
+                if !warnings.is_empty() {
+                    answer["warnings"] = json!(warnings);
+                }
+                // A frame along sketch lines edited as one (mitcad#5579):
+                // its name, own component and members.
+                if frame_edit {
+                    self.add_lines_frame(&input.component, &mut answer);
+                }
                 // A spacing set's members after it was laid out again.
                 if input.spacing.is_some()
                     && let Ok(c) = self.component_by_ref(&input.component)
@@ -386,17 +1060,41 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     answer["count"] = json!(members.len());
                     answer["fasteners"] = json!(self.set_fasteners(lead).len());
                 }
+                // A connector's fasteners placed anew (mitcad#3655), or one
+                // of them in another size (mitcad#6316).
+                if (input.fasteners == Some(true)
+                    || input.flip.is_some()
+                    || input.slot.is_some()
+                    || input.config.is_some()
+                    || !input.parameters.is_empty())
+                    && let Some(c) = edited
+                {
+                    let clashes = self.clashes_of(&self.connectors_of(&[c]));
+                    add_clashes(self, &mut answer, &clashes);
+                }
                 answer
             }
             BuildCommand::BuildConnect(input) => {
                 let placed = self.build_connect(&input)?;
-                let mut value = placed_json(&placed);
+                let mut value = placed_json(self, &placed);
                 if input.joint.is_some() {
                     value["cuts"] = json!(self.joinery_json(&placed.features, &input.junction));
                 }
+                // Its fasteners without room (mitcad#3655), those of each
+                // connector with `slot` `each`.
+                let connectors: Vec<ComponentUid> = if placed.members.is_empty() {
+                    placed.component.into_iter().collect()
+                } else {
+                    placed.members.clone()
+                };
+                let clashes = self.clashes_of(&connectors);
+                add_clashes(self, &mut value, &clashes);
                 value
             }
-            BuildCommand::BuildPanel(input) => placed_json(&self.build_panel(&input)?),
+            BuildCommand::BuildPanel(input) => {
+                let placed = self.build_panel(&input)?;
+                placed_json(self, &placed)
+            }
             BuildCommand::BuildRemove { component, set } => {
                 let before = self.state().clone();
                 let removed = self.build_remove_with(&component, set)?;
@@ -419,7 +1117,7 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
             }
             BuildCommand::BuildSwapFasteners(input) => {
                 let swapped = self.build_swap_fasteners(&input)?;
-                json!({
+                let mut answer = json!({
                     "swapped": swapped.components,
                     "count": swapped.components.len(),
                     "designation": swapped.designation,
@@ -430,12 +1128,39 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                         "length": size.map(|s| s.1),
                     })).collect::<Vec<_>>(),
                     "warnings": swapped.warnings,
-                })
+                });
+                // Their connectors' fasteners without room (mitcad#6316).
+                let clashes = self.clashes_of(&self.connectors_of(&swapped.components));
+                add_clashes(self, &mut answer, &clashes);
+                answer
             }
             BuildCommand::BuildUpgrade {} => {
                 let placed = self.build_upgrade()?;
-                json!({"upgraded": placed, "count": placed.len()})
+                let mut answer = json!({"upgraded": placed, "count": placed.len()});
+                // Their fasteners without room (mitcad#3655).
+                let clashes = self.clashes_of(&placed);
+                add_clashes(self, &mut answer, &clashes);
+                answer
             }
+            // Piping (mitcad#7161, `piping.rs`).
+            BuildCommand::BuildPiping(input) => {
+                let made = self.piping_place(&input)?;
+                self.piping_placed_json(&made)
+            }
+            BuildCommand::BuildPipingEdit(input) => {
+                let edited = self.piping_edit(&input)?;
+                self.piping_edited_json(&edited)
+            }
+            BuildCommand::BuildPipingRemove { occurrence } => {
+                let occurrence = self.occurrence_ref(&occurrence)?;
+                let name = mitcad_model_build::piping_remove(self, occurrence)?;
+                json!({"occurrence": occurrence, "name": name})
+            }
+            // Frame plates and a frame's welds (mitcad#7286).
+            BuildCommand::BuildFramePlate(input) => crate::frame_plates::plates_made(self, &input)?,
+            BuildCommand::BuildWeldFrame(input) => crate::frame_plates::welds_made(self, &input)?,
+            // Ends trimmed to a face (mitcad#8196).
+            BuildCommand::BuildTrim(input) => crate::build_trims::trimmed(self, &input)?,
             // End caps (mitcad#2243).
             BuildCommand::BuildEndCap(input) => {
                 let made = self.build_end_cap(&input)?;
@@ -454,6 +1179,105 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     })
                     .collect();
                 json!({"caps": caps, "count": caps.len()})
+            }
+            // Mount Component (mitcad#4345).
+            BuildCommand::BuildMountSetup(input) => {
+                let component = self.component_by_ref(&input.component)?;
+                let done = self.mount_setup(&mitcad_model::MountSetupInput {
+                    component,
+                    face: input.face.clone(),
+                    holes: input.holes.clone(),
+                    name: input.name.clone(),
+                })?;
+                json!({
+                    "component": component,
+                    "face": {"feature": done.face.0, "name": done.face.1},
+                    "holes": done.holes.iter().map(|(f, name, d)| json!({
+                        "feature": f, "name": name, "diameter": d,
+                    })).collect::<Vec<_>>(),
+                })
+            }
+            BuildCommand::BuildMount(input) => {
+                use mitcad_model_build::MountBuild;
+                mounted_json(&self.build_mount(&input)?)
+            }
+            BuildCommand::BuildMountEdit(input) => {
+                use mitcad_model_build::MountBuild;
+                let component = self.component_by_ref(&input.component)?;
+                let change = Value::Object(input.change());
+                // With `pattern`, its copies mounted where the pattern puts
+                // them (mitcad#4374); with `repeat`, the whole repeated set
+                // as one.
+                let made = if let Some(pattern) = &input.pattern {
+                    if !input.change().is_empty() {
+                        return Err(ApiError(
+                            "a pattern of a mounted component takes no other fields".to_owned(),
+                        ));
+                    }
+                    let def: FeatureDef<ValueInput> = serde_json::from_value(pattern.clone())
+                        .map_err(|e| ApiError(format!("the pattern: {e}")))?;
+                    self.build_mount_pattern(component, &def)?
+                } else if input.repeat.is_some() {
+                    self.build_mount_set_edit(component, &change)?
+                } else {
+                    self.build_mount_again(component, &change)?
+                };
+                mounted_json(&made)
+            }
+            BuildCommand::BuildMountRefresh { component, set } => {
+                use mitcad_model_build::MountBuild;
+                let uid = self.component_by_ref(&component)?;
+                if set {
+                    json!({"component": uid, "refreshed": self.build_mount_refresh_all(uid)?})
+                } else {
+                    self.build_mount_refresh(uid)?;
+                    json!({"component": uid})
+                }
+            }
+            // A mount dissolved (mitcad#4578): its record dropped, what it
+            // made kept.
+            BuildCommand::BuildMountDissolve { component, set } => {
+                use mitcad_model_build::MountDissolveBuild;
+                let uid = self.component_by_ref(&component)?;
+                let dissolved = self.build_mount_dissolve(uid, mounts_asked(set))?;
+                json!({
+                    "component": uid,
+                    "dissolved": dissolved.components,
+                    "features": dissolved.features,
+                    "hardware": dissolved.hardware,
+                })
+            }
+            // A mount removed (mitcad#4578): what it made goes, the
+            // component stays where it is, unmounted.
+            BuildCommand::BuildMountRemove { component, set } => {
+                use mitcad_model_build::MountDissolveBuild;
+                let uid = self.component_by_ref(&component)?;
+                let removed = self.build_mount_remove(uid, mounts_asked(set))?;
+                json!({
+                    "component": uid,
+                    "unmounted": removed.components,
+                    "removed": {
+                        "features": removed.features,
+                        "components": removed.hardware,
+                    },
+                })
+            }
+            // A shaft mounted into a hole (mitcad#4605).
+            BuildCommand::BuildMountShaft(input) => {
+                use mitcad_model_build::MountShaftBuild;
+                mounted_json(&self.build_mount_shaft(&input)?)
+            }
+            // A mount taken out of its set (mitcad#7328): a mount of its
+            // own, nothing moved.
+            BuildCommand::BuildMountTakeOut { component } => {
+                use mitcad_model_build::MountDissolveBuild;
+                let uid = self.component_by_ref(&component)?;
+                let taken = self.build_mount_take_out(uid)?;
+                json!({
+                    "component": uid,
+                    "rest": taken.rest,
+                    "rest_kind": taken.kind.map(|k| k.as_str()),
+                })
             }
             // Panel joints (mitcad#2604).
             BuildCommand::BuildPanelJoint(input) => {
@@ -486,6 +1310,20 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                 })
             }
         })
+    }
+
+    fn build_clashes_json(&self, query: &ClashesQuery) -> Result<Value, ApiError> {
+        let components: Vec<ComponentUid> = match &query.components {
+            Some(given) => given
+                .iter()
+                .map(|c| self.component_by_ref(c))
+                .collect::<Result<_, _>>()?,
+            None => self.assembly().components.iter().map(|c| c.uid).collect(),
+        };
+        let clashes = self.clashes_of(&self.connectors_of(&components));
+        let mut answer = json!({"clashes": [], "warnings": [], "notices": []});
+        add_clashes(self, &mut answer, &clashes);
+        Ok(answer)
     }
 
     fn build_end_caps_json(&self, query: &EndCapsQuery) -> Result<Value, ApiError> {
@@ -569,19 +1407,27 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                         Ok(value) => value,
                         Err(error) => return Ok(json!({"problems": [error.to_string()]})),
                     };
+                    add_axis(
+                        &mut value,
+                        mitcad_model_build::placed_axis(
+                            self,
+                            &input,
+                            &plan.mounts,
+                            &plan.placement,
+                        ),
+                    );
                     // Members along sketch lines (mitcad#1965): each one's
-                    // frame at its end A and its length, the corners square.
+                    // frame at its end A and its length, its ends as its
+                    // joints make them (mitcad#5893).
                     if input.lines.is_some() {
-                        match self.line_inputs(&input) {
-                            Ok(members) => {
+                        match self.line_plan(&input) {
+                            Ok(planned) => {
                                 let active = self.host_placement();
                                 let mut frames = Vec::new();
                                 let mut lengths = Vec::new();
-                                for member in &members {
-                                    let plan = match self.preview_place(member) {
-                                        Ok(plan) => plan,
-                                        Err(e) => return Ok(problems(e)),
-                                    };
+                                let mut ends = Vec::new();
+                                for member in &planned.members {
+                                    let plan = joined_plan(member);
                                     let world = active.after(&plan.placement);
                                     let end_a = plan
                                         .mounts
@@ -597,12 +1443,24 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                                         LengthPlan::Bound { first, .. } => json!(first),
                                         LengthPlan::None => Value::Null,
                                     });
+                                    // Its end cuts, as `build_parts`' `ends`
+                                    // (mitcad#5893).
+                                    let cut = |c: &Option<EndCut<ValueInput>>| match c {
+                                        Some(EndCut {
+                                            angle: ValueInput::Number(angle),
+                                            tilt,
+                                            ..
+                                        }) => json!({"angle": angle,
+                                                     "tilt": tilt.unwrap_or_default().as_str()}),
+                                        _ => Value::Null,
+                                    };
+                                    ends.push(json!({"a": cut(&member.ends.cuts[0]),
+                                                     "b": cut(&member.ends.cuts[1])}));
                                 }
                                 // The joints and their conditions
                                 // (mitcad#2200): which member runs through.
-                                let joints: Vec<Value> = self
-                                    .line_joints(&input)
-                                    .unwrap_or_default()
+                                let joints: Vec<Value> = planned
+                                    .joints
                                     .iter()
                                     .map(|j| {
                                         json!({
@@ -614,12 +1472,44 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                                         })
                                     })
                                     .collect();
+                                // The first member's points a click aligns
+                                // the members by (mitcad#7752).
+                                let align_points: Vec<Value> = planned
+                                    .members
+                                    .first()
+                                    .map(|m| m.align_points.as_slice())
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .map(|(align, at)| {
+                                        json!({"align": align.as_str(),
+                                               "at": active.apply_point(*at)})
+                                    })
+                                    .collect();
                                 value["lines"] = json!({
                                     "count": frames.len(),
                                     "frames": frames,
                                     "lengths": lengths,
+                                    "ends": ends,
                                     "joints": joints,
+                                    "align_points": align_points,
                                 });
+                                // The profiles placed earlier that they join
+                                // (mitcad#7751).
+                                if input.lines.as_ref().is_some_and(|l| l.existing) {
+                                    value["lines"]["existing"] = planned
+                                        .existing
+                                        .iter()
+                                        .map(|m| self.existing_json(m))
+                                        .collect();
+                                    let notes: Vec<&str> =
+                                        planned.notes.iter().map(|n| n.message.as_str()).collect();
+                                    value["lines"]["notes"] = json!(notes);
+                                    // The same with the profiles each is
+                                    // about (mitcad#7888).
+                                    value["lines"]["notices"] =
+                                        mitcad_model::notice::to_json(&planned.notes);
+                                    value["lines"]["left_out"] = json!(planned.left_out);
+                                }
                             }
                             Err(e) => value = problems(e),
                         }
@@ -654,10 +1544,38 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                             Err(e) => value = problems(e),
                         }
                     }
+                    // What a connection is picked by, and the one asked for
+                    // as it would be made (mitcad#7472).
+                    value["meets"] = self.meets_json(&input, &plan);
+                    if input.connection.is_some() {
+                        let tried = connections::trial(self, |doc| doc.build_place(&input));
+                        value["connection"] = match tried {
+                            Some(Ok((doc, placed))) => connections::trial_json(&doc, &placed),
+                            Some(Err(e)) => json!({"problem": e.to_string()}),
+                            None => Value::Null,
+                        };
+                    }
                     value
                 }
                 Err(e) => problems(e),
             },
+            // A library's connection, or several junctions at once
+            // (mitcad#7472).
+            PreviewInput::Connect(input) if joins(&input) => {
+                match connections::trial(self, |doc| doc.build_connect(&input)) {
+                    Some(Ok((doc, placed))) => json!({
+                        "place": "junction",
+                        "junction": input.junction,
+                        "connection": connections::trial_json(&doc, &placed),
+                        "warnings": placed.warnings,
+                        "notices": mitcad_model::notice::to_json(&placed.notices),
+                        "body": "see analysis_shape",
+                        "problems": [],
+                    }),
+                    Some(Err(e)) => problems(e),
+                    None => json!({"problems": ["the connection cannot be shown here"]}),
+                }
+            }
             PreviewInput::Panel(input) => match self.plan_panel(&input) {
                 Ok(plan) => {
                     let world = self.host_placement().after(&plan.placement);
@@ -730,6 +1648,16 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                         .holes
                         .iter()
                         .map(|h| {
+                            // A thread on a core bore's wall (mitcad#8176).
+                            if let Some(bore) = &h.bore {
+                                let part = self.part_info(h.component).and_then(|i| i.part);
+                                return json!({"component": h.component,
+                                    "at": part.map(|p| format!("{p}:mount({})", bore.end)),
+                                    "point": bore.point,
+                                    "diameter": bore.diameter,
+                                    "depth": h.def["length"],
+                                    "thread": h.def["thread"]["designation"]});
+                            }
                             json!({"component": h.component,
                                    "at": h.def["placement"]["plane"]["mount"],
                                    "point": h.def["placement"]["points"][0],
@@ -738,7 +1666,11 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                                    "thread": h.def["thread"]["designation"]})
                         })
                         .collect();
-                    json!({
+                    let clashes: Vec<FastenerClash> = plans
+                        .iter()
+                        .flat_map(|p| p.clashes.iter().cloned())
+                        .collect();
+                    let mut answer = json!({
                         "frame": frame_json(&active.after(&plan.placement)),
                         "place": "junction",
                         "junction": plan.junction.id,
@@ -760,7 +1692,10 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                         "leans": plan.leans,
                         "frames": plans.iter().map(|p| frame_json(&active.after(&p.placement)))
                             .collect::<Vec<_>>(),
-                    })
+                    });
+                    // Its fasteners without room (mitcad#3655).
+                    add_clashes(self, &mut answer, &clashes);
+                    answer
                 }
                 Err(e) => problems(e),
             },
@@ -819,7 +1754,7 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                 if best.as_ref().is_none_or(|(d, ..)| t < *d) {
                     let far = box_along(&bounds, &world, start, along).1;
                     let value = match mode {
-                        BoundMode::Face | BoundMode::ToFace => t,
+                        BoundMode::Face | BoundMode::ToFace | BoundMode::ToOrigin => t,
                         BoundMode::Centre => (t + far) / 2.0,
                         BoundMode::Through => far,
                     };
@@ -845,22 +1780,65 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
         // The source evaluated once per set of values: a set's members
         // share them but for their lengths.
         let mut evaluations = Vec::new();
-        let mut shapes = match self.preview_input(fields)? {
-            // Members along sketch lines (mitcad#1965): each one, its
-            // corners square; run from its frame's start as placed.
+        let request = self.preview_input(fields)?;
+        // The parts of the connection asked for (mitcad#7472).
+        let mut joined = match &request {
+            PreviewInput::Place(input) if input.connection.is_some() => {
+                match connections::trial(self, |doc| doc.build_place(input)) {
+                    Some(Ok((doc, placed))) => connections::trial_bodies(&doc, &placed),
+                    _ => Vec::new(),
+                }
+            }
+            PreviewInput::Connect(input) if joins(input) => {
+                match connections::trial(self, |doc| doc.build_connect(input)) {
+                    Some(Ok((doc, placed))) => connections::trial_bodies(&doc, &placed),
+                    Some(Err(e)) => return Err(e.into()),
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        let mut shapes = match request {
+            PreviewInput::Connect(input) if joins(&input) => Vec::new(),
+            // Members along sketch lines (mitcad#1965): each one with its
+            // ends as its joints make them (mitcad#5893); run from its
+            // frame's start as placed.
             PreviewInput::Place(input) if input.lines.is_some() => {
                 let mut shapes = Vec::new();
-                for member in self.line_inputs(&input)? {
-                    let plan = self.preview_place(&member)?;
+                let planned = self.line_plan(&input)?;
+                for member in planned.members {
+                    let plan = joined_plan(&member);
                     let shown = PlaceInput {
                         flip: false,
-                        ..member
+                        ..member.input
                     };
                     shapes.extend(self.placing_preview_bodies(
                         &shown,
                         &plan,
                         None,
                         &mut evaluations,
+                    )?);
+                }
+                // Those placed earlier that they change, as they will be
+                // (mitcad#7751): drawn in place of the ones shown now.
+                for member in planned.existing.iter().filter(|m| m.changed) {
+                    let mut values = member.values.clone();
+                    if let Some(meta) = &member.source.meta.length {
+                        values.insert(meta.parameter.clone(), ValueInput::Number(member.length));
+                    }
+                    let cuts = PreviewCuts {
+                        touch: Some(("end_a", member.end_a)),
+                        ends: Some((&member.ends, member.length)),
+                        bound_length: true,
+                        ..PreviewCuts::default()
+                    };
+                    // Its source and its row are not the new ones'.
+                    shapes.extend(self.preview_bodies(
+                        &member.source,
+                        &values,
+                        member.placement,
+                        cuts,
+                        &mut Vec::new(),
                     )?);
                 }
                 shapes
@@ -928,6 +1906,7 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                 }
             }
         };
+        shapes.append(&mut joined);
         Ok(match shapes.len() {
             0 => None,
             1 => shapes.pop(),
@@ -963,24 +1942,19 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
         let angle = |id: ParamId| params.value(id);
         // End caps (mitcad#2243).
         let caps = self.end_caps();
+        let frame_plates = self.frame_plates();
+        // The members the fasteners' seats are measured on, each once.
+        let members = Members::new(self);
         let parts: Vec<Value> = self
             .build_parts_info()
             .into_iter()
             .map(|info| {
-                let values = info
-                    .def
-                    .as_ref()
-                    .map(|d| mitcad_model::internal::build::part_values(d, params))
-                    .unwrap_or_default();
                 let config = info.config();
-                let designation = info
-                    .source
-                    .as_ref()
-                    .map(|s| mitcad_model::internal::build::designation(s, config.as_deref(), &values));
+                let designation = info.designation(params);
                 let part_number = info
                     .source
                     .as_ref()
-                    .map(|s| mitcad_model::internal::build::part_number(s, config.as_deref()));
+                    .map(|s| mitcad_model::internal::build::part_number(s, info.row.as_deref()));
                 let bound = info.record.bound.iter().find_map(|uid| {
                     let entry = self.feature(*uid)?;
                     let FeatureDef::BoundLength(b) = &entry.def else {
@@ -1006,6 +1980,13 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     },
                     None => (false, 0.0),
                 };
+                // A connector at a junction sits on its own frames, never on
+                // `end_b`: its Flip is in its record (mitcad#6326).
+                let flip = if info.record.role == BuildRole::Connector && info.record.junction.is_some() {
+                    info.record.connector_flip
+                } else {
+                    flip
+                };
                 let machining: Vec<Value> = self
                     .part_machining(&info)
                     .into_iter()
@@ -1029,7 +2010,12 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     "part_number": part_number,
                     "config": config,
                     "length": info.length.map(|(_, l)| l),
-                    "ends": info.ends().map(|e| ends_json(e, info.end_tilts, &angle)),
+                    "ends": info.ends().map(|e| ends_json(
+                        e,
+                        info.end_tilts,
+                        info.end_turns.map(mitcad_model::features::end_trim::between_tilts),
+                        &angle,
+                    )),
                     "bound": bound,
                     "flip": flip,
                     "rotate": rotate,
@@ -1039,14 +2025,18 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     "junction": info.record.junction,
                     "from": info.record.from.map(|f| f.as_str()),
                     "machining": machining,
-                    "seating": self.wood_seating_json(&info),
+                    "seating": self.wood_seating_json(&members, &info),
                     // Timber construction (mitcad#478).
                     "kind": info.is_timber().then_some("timber"),
                     "grade": info.record.grade.clone().or_else(|| {
                         info.meta.material.as_ref().map(|m| m.grade.clone()).filter(|g| !g.is_empty())
                     }),
                     "set": info.record.set,
-                    "spacing": info.record.spacing.as_ref().map(|s| json!({
+                    // (Not a mounted component's: its series is kept there,
+                    // mitcad#7328, which `build_mounts` gives.)
+                    "spacing": info.record.spacing.as_ref()
+                        .filter(|_| info.record.role != BuildRole::Mounted)
+                        .map(|s| json!({
                         "definition": s["spacing"], "count": s["count"]})),
                     "cuts": info.def.as_ref().map(|d| d.cuts.iter().map(|c| json!({
                         "kind": c.kind, "with": c.with, "junction": c.junction,
@@ -1063,10 +2053,41 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     "frame_component": info.record.frame.and_then(|l| self.frame_component(l)),
                     "member": info.record.member,
                     "framing": info.record.framing.as_ref().map(|f| json!({
-                        "definition": f["frame"], "count": f["count"]})),
+                        "definition": f["frame"], "count": f["count"],
+                        // A frame along sketch lines' (mitcad#5579): its
+                        // name and the lines picked.
+                        "name": f.get("frame").and_then(|d| d.get("name")).or_else(|| f.get("name")),
+                        "lines": f.get("lines"),
+                        // How its joints are treated now (mitcad#5893):
+                        // `mitre`, `butt`, `none` or `custom`.
+                        "corners": f.get("lines").and_then(|_| self.lines_frame_corners(info.component))})),
                 });
+                // The frame's name (a timber frame's or one along sketch
+                // lines', mitcad#5579), on every member.
+                part["frame_name"] = json!(info.record.frame.and_then(|lead| {
+                    let framing = self.assembly().component(lead)?.build.as_ref()?.framing.as_ref()?;
+                    framing
+                        .get("frame")
+                        .and_then(|d| d.get("name"))
+                        .or_else(|| framing.get("name"))
+                        .cloned()
+                }));
+                // Which frame it is: `timber` or `lines` (along sketch
+                // lines, mitcad#5579); null in none.
+                part["frame_kind"] = json!(info.record.frame.and_then(|lead| {
+                    let framing = self.assembly().component(lead)?.build.as_ref()?.framing.as_ref()?;
+                    Some(if framing.get("lines").is_some() {
+                        "lines"
+                    } else {
+                        "timber"
+                    })
+                }));
                 // Centred between these profiles (mitcad#1401).
                 part["gap"] = json!(info.record.gap);
+                // A profile whose section is a region of a sketch of the
+                // design (mitcad#5762): the sketch and the region; null for
+                // a library's part.
+                part["section"] = json!(info.source.as_ref().and_then(|s| s.section.clone()));
                 // A panel's grain (mitcad#2604): its own, else along its
                 // longer side; null for other parts.
                 if info.meta.role == BuildRole::Panel
@@ -1099,6 +2120,10 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     "a": on(mitcad_model::features::end_cap::CapEnd::A),
                     "b": on(mitcad_model::features::end_cap::CapEnd::B),
                 });
+                // A frame's plate, a member's plates by end and its coped
+                // ends (mitcad#7286).
+                crate::frame_plates::add_to_part(self, &frame_plates, &info, &mut part);
+                crate::build_trims::add_to_part(self, &info, &mut part);
                 // A profile with slots: the library's caps of its system
                 // come first (End Cap's panel says so).
                 part["slotted"] = json!(!info.slots().is_empty());
@@ -1115,6 +2140,12 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     mitcad_model_build::side_offset(self, info.component).or(ground)
                 );
                 part["ground"] = json!(ground.is_some());
+                // Where the ends `from` names are, in the design
+                // (mitcad#6293).
+                part["from_ends"] = json!(
+                    mitcad_model_build::side_from_ends(self, info.component)
+                        .map(|(a, b)| json!({"a": a, "b": b}))
+                );
                 // A profile placed in parallel (mitcad#2201): the target and
                 // its frame, how it stands across the side, its turn (also
                 // as `rotate`, which its joint does not turn) and whether
@@ -1206,7 +2237,18 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     "systems": j.systems.iter().map(|s| s.as_ref().map(|s| s.label())).collect::<Vec<_>>(),
                     "space": {"x": j.space[0], "y": j.space[1], "z": j.space[2]},
                     "connectors": j.connectors,
+                    // What connects them, and the junctions joined alike
+                    // (mitcad#7472).
+                    "connection": connections::connection_json(self, j),
+                    "alike": connections::alike(j),
                 });
+                for (name, s) in [("a", &j.a), ("b", &j.b)] {
+                    if let Some(info) = self.part_info(s.component) {
+                        let part = connections::placed_side_json(&info);
+                        value[name]["part"] = part["part"].clone();
+                        value[name]["bores"] = part["bores"].clone();
+                    }
+                }
                 // Two timber members (mitcad#478): how fasteners go.
                 let timber = |c| self.part_info(c).is_some_and(|i| i.is_timber());
                 if timber(j.a.component)
@@ -1280,6 +2322,14 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     "meets": meets,
                     "why": why,
                     "joint": joint,
+                    // What coping it is (mitcad#7286).
+                    "cope": e.cope.as_ref().map(|c| json!({
+                        "components": c.to,
+                        "coped": c.coped,
+                        "gap": c.gap,
+                        "angle": c.angle,
+                        "problem": c.problem,
+                    })),
                 })
             })
             .collect();
@@ -1308,8 +2358,16 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
             return Err(ApiError("a price must be zero or more".to_owned()));
         }
         let list = self.build_cut_list(CutListOptions { kerf });
-        let end = |e: &Option<(f64, mitcad_model::features::derived_part::Tilt)>| match e {
-            Some((angle, tilt)) => json!({"angle": angle, "tilt": tilt.as_str()}),
+        let end = |e: &Option<(f64, mitcad_model::features::derived_part::Tilt)>,
+                   turn: Option<f64>| match e {
+            Some((angle, tilt)) => {
+                let mut cut = json!({"angle": angle, "tilt": tilt.as_str()});
+                // One trimmed to a face leans any way (mitcad#8196).
+                if let Some(turn) = turn {
+                    cut["turn_angle"] = json!(turn);
+                }
+                cut
+            }
             None => Value::Null,
         };
         let has_timber = list.timber.is_some();
@@ -1325,7 +2383,7 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     "part_number": r.part_number,
                     "config": r.config,
                     "length": r.length,
-                    "ends": {"a": end(&r.ends[0]), "b": end(&r.ends[1])},
+                    "ends": {"a": end(&r.ends[0], r.turns[0]), "b": end(&r.ends[1], r.turns[1])},
                     "machining": r.machining.iter().map(|m| match &m.kind {
                         // Joinery (mitcad#478).
                         Some(kind) => json!({
@@ -1333,11 +2391,21 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                             "depth": m.depth, "diameter": null, "thread": null,
                             "connector": null,
                         }),
-                        None => json!({
-                            "at": m.at, "diameter": m.diameter, "depth": m.depth,
-                            "thread": m.thread, "connector": m.connector,
-                        }),
+                        None => {
+                            let mut hole = json!({
+                                "at": m.at, "diameter": m.diameter, "depth": m.depth,
+                                "thread": m.thread, "connector": m.connector,
+                            });
+                            // Where it is on the profile (mitcad#7472).
+                            if let Some(place) = &m.place {
+                                hole["place"] = json!(place);
+                                hole["own"] = json!(m.own);
+                            }
+                            hole
+                        }
                     }).collect::<Vec<_>>(),
+                    // How each end is ordered with its holes (mitcad#7472).
+                    "codes": {"a": r.codes[0], "b": r.codes[1]},
                     "features": r.features,
                     "quantity": r.quantity,
                     "mass": r.mass,
@@ -1348,6 +2416,12 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                 // A section of a typed size (mitcad#1328): its options.
                 if let Some(size) = &r.size {
                     row["size"] = json!(size);
+                }
+                // Coped ends and ends cut to a level plate (mitcad#7286).
+                for (name, angles) in [("coped", &r.coped), ("level", &r.level)] {
+                    if angles.iter().any(Option::is_some) {
+                        row[name] = json!({"a": angles[0], "b": angles[1]});
+                    }
                 }
                 // The timber columns, only in a design with timber.
                 if has_timber {
@@ -1431,7 +2505,9 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                 row["component"]
                     .as_str()
                     .and_then(|c| c.parse::<ComponentUid>().ok())
-                    .is_none_or(|c| !list.cut.contains(&c))
+                    // A connector that comes mounted is ordered by its
+                    // profile's code (mitcad#7472).
+                    .is_none_or(|c| !list.cut.contains(&c) && !list.mounted.contains(&c))
             })
             .collect();
         // End caps' plates (mitcad#2243).
@@ -1451,11 +2527,19 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
                     "mass": p.mass,
                     "components": p.components,
                     "members": p.members,
+                    "holes": p.holes,
+                    "frame": p.frame,
                 })
             })
             .collect();
         let mut answer = json!({"rows": rows, "stock": stock, "kerf": kerf, "other": other,
                                 "plates": plates});
+        // The profiles and panels without a row, and why (mitcad#7465).
+        answer["left_out"] = list
+            .left_out
+            .iter()
+            .map(|(component, reason)| json!({"component": component, "reason": reason}))
+            .collect();
         // The panels by their size as cut (mitcad#2604), with their totals.
         let sheets: Vec<Value> = list
             .sheets
@@ -1572,6 +2656,21 @@ impl<K: Kernel> BuildCrateOps<K> for Document<K> {
 /// extension trait (mitcad#777): the api can then live in a crate above
 /// the model.
 trait BuildLocal<K: Kernel> {
+    /// What a connection of a placing is picked by (mitcad#7472): the
+    /// systems and parts of the profile whose end meets (a) and of the
+    /// other (b), as a junction of `build_junctions` has them; null where
+    /// it meets no profile.
+    fn meets_json(&self, input: &PlaceInput, plan: &Plan) -> Value;
+
+    /// The kind of junction a profile placed on another's side or end makes
+    /// there, as `build_junctions` will say it.
+    fn meeting_kind(&self, plan: &Plan) -> &'static str;
+
+    /// The frame along sketch lines `component` is in, or is, in the
+    /// answer of an edit of the whole (mitcad#5579): its name, own
+    /// component and members.
+    fn add_lines_frame(&self, component: &str, answer: &mut Value);
+
     /// The joinery cuts of a junction in derived parts (mitcad#478):
     /// `{component, kind, size}`.
     fn joinery_json(&self, parts: &[mitcad_model::ids::FeatureUid], junction: &str) -> Vec<Value>;
@@ -1603,6 +2702,10 @@ trait BuildLocal<K: Kernel> {
         evaluations: &mut Evaluations<K::Shape>,
     ) -> Result<Vec<K::Shape>, ApiError>;
 
+    /// A profile placed earlier that new ones along sketch lines join, as
+    /// the placing leaves it (mitcad#7751).
+    fn existing_json(&self, member: &ExistingMember) -> Value;
+
     /// A source's bodies at `values`, placed by `placement` in the BUILD
     /// host, with `cuts`; the source evaluated once per values in
     /// `evaluations`.
@@ -1617,10 +2720,108 @@ trait BuildLocal<K: Kernel> {
 
     /// Physical head-top distance from a wood fastener's unchanged entry
     /// face. Positive is sunk into the member; negative stands proud.
-    fn wood_seating_json(&self, info: &mitcad_model::internal::build::PartInfo) -> Option<Value>;
+    /// The members are looked up in `known`.
+    fn wood_seating_json(
+        &self,
+        known: &Members<'_, K>,
+        info: &mitcad_model::internal::build::PartInfo,
+    ) -> Option<Value>;
+}
+
+/// Whether a connecting is of a library's connection or of several
+/// junctions at once (mitcad#7472).
+fn joins(input: &ConnectInput) -> bool {
+    input.connection.is_some() || !input.junctions.is_empty() || input.replace || input.disconnect
 }
 
 impl<K: Kernel> BuildLocal<K> for Document<K> {
+    fn meets_json(&self, input: &PlaceInput, plan: &Plan) -> Value {
+        let own = (
+            plan.source.meta.system.as_ref().map(|s| s.label()),
+            connections::side_json(
+                &plan.source.meta,
+                Some(plan.source.def.library.component.as_str()),
+            ),
+        );
+        if plan.source.meta.role != BuildRole::Profile || own.0.is_none() {
+            return Value::Null;
+        }
+        // Along sketch lines the members meet each other.
+        let other = if input.lines.is_some() {
+            Some(own.clone())
+        } else {
+            plan.target
+                .as_ref()
+                .filter(|t| t.info.meta.role == BuildRole::Profile)
+                .filter(|_| matches!(plan.place, "side" | "end"))
+                .map(|t| {
+                    (
+                        t.info.meta.system.as_ref().map(|s| s.label()),
+                        connections::placed_side_json(&t.info),
+                    )
+                })
+        };
+        let Some(other) = other.filter(|o| o.0.is_some()) else {
+            return Value::Null;
+        };
+        // On a side its own end meets; across an end the other's does.
+        let (a, b) = if plan.place == "end" {
+            (other, own)
+        } else {
+            (own, other)
+        };
+        // Along sketch lines the joints are of several kinds: none said.
+        let kind = if input.lines.is_some() {
+            Value::Null
+        } else {
+            json!(self.meeting_kind(plan))
+        };
+        json!({"kind": kind, "systems": [a.0, b.0], "a": a.1, "b": b.1})
+    }
+
+    fn meeting_kind(&self, plan: &Plan) -> &'static str {
+        use mitcad_model::internal::build::{dot, inverse};
+        let (Some(target), Spot::Joint(joint)) = (&plan.target, &plan.spot) else {
+            return "T";
+        };
+        if let Some(end) = &joint.end {
+            // Straight on from the end, or turned to a corner there.
+            let axis = target
+                .placement
+                .apply_vector(mitcad_model::internal::build::Z);
+            return if dot(end.direction, axis).abs() > 1.0 - 1e-6 {
+                "inline"
+            } else {
+                "L"
+            };
+        }
+        let Some(bounds) = self.part_bounds(target.info.component) else {
+            return "T";
+        };
+        // On a side: a corner within the section's size of an end.
+        let foot = inverse(&target.placement).apply_point(joint.frame_b.translation)[2];
+        let section = (bounds.max[0] - bounds.min[0]).max(bounds.max[1] - bounds.min[1]);
+        let from_end = (foot - bounds.min[2]).min(bounds.max[2] - foot);
+        if from_end <= section + 1e-3 { "L" } else { "T" }
+    }
+
+    fn add_lines_frame(&self, component: &str, answer: &mut Value) {
+        if let Ok(c) = self.component_by_ref(component)
+            && let Some((lead, def)) = self.lines_frame(c)
+        {
+            let members = self.lines_frame_members(lead);
+            answer["frame"] = json!({
+                "name": def.name,
+                "lead": lead,
+                "component": self.frame_component(lead),
+                "members": members,
+                "count": members.len(),
+                // How its joints are treated now (mitcad#5893).
+                "corners": self.lines_frame_corners(lead),
+            });
+        }
+    }
+
     fn joinery_json(&self, parts: &[mitcad_model::ids::FeatureUid], junction: &str) -> Vec<Value> {
         let params = self.parameters();
         let mut out = Vec::new();
@@ -1651,6 +2852,7 @@ impl<K: Kernel> BuildLocal<K> for Document<K> {
         fields.remove("shape");
         let value = Value::Object(fields);
         if value.get("junction").is_some()
+            || value.get("junctions").is_some()
             || value.get("end").is_some()
             || value.get("joint").is_some()
         {
@@ -2002,6 +3204,33 @@ impl<K: Kernel> BuildLocal<K> for Document<K> {
         self.preview_bodies(&plan.source, &values, plan.placement, cuts, evaluations)
     }
 
+    fn existing_json(&self, member: &ExistingMember) -> Value {
+        let world = self.host_placement().after(&member.placement);
+        let cut = |c: &Option<EndCut<ValueInput>>| match c {
+            Some(c) => json!({"angle": value_in(self, &c.angle, Unit::DEG).ok(),
+                              "tilt": c.tilt.unwrap_or_default().as_str()}),
+            None => Value::Null,
+        };
+        // Its path from the design's root, which the view leaves out while
+        // the preview draws it changed.
+        let mut path = self.build_host_path();
+        path.extend(member.path.iter().copied());
+        json!({
+            "component": member.component,
+            "occurrence": path_text(&path),
+            "name": member.name,
+            "was": member.was,
+            "length": member.length,
+            "changed": member.changed,
+            "frame": frame_json(&mitcad_model::internal::build::frame(
+                world.apply_point(member.end_a),
+                world.apply_vector(mitcad_model::internal::build::X),
+                world.apply_vector(mitcad_model::internal::build::Z),
+            )),
+            "ends": {"a": cut(&member.ends.a), "b": cut(&member.ends.b)},
+        })
+    }
+
     fn preview_bodies(
         &self,
         source: &SourceUse,
@@ -2090,12 +3319,26 @@ impl<K: Kernel> BuildLocal<K> for Document<K> {
                     if angle.abs() <= 1e-12 {
                         continue;
                     }
-                    let Some(plane) = mitcad_model::internal::features::end_plane(
+                    // One trimmed to a face leans any way (mitcad#8196).
+                    let lean = match &cut.turn_angle {
+                        Some(turn) => mitcad_model::features::end_trim::turned_lean(value_in(
+                            self,
+                            turn,
+                            Unit::DEG,
+                        )?),
+                        None => cut.tilt.unwrap_or_default().lean(),
+                    };
+                    let low = match &cut.low {
+                        Some(low) => Some(value_in(self, low, Unit::MM)?),
+                        None => None,
+                    };
+                    let Some(plane) = mitcad_model::internal::features::turned_end_plane(
                         section.as_ref(),
                         b,
                         *length,
                         angle,
-                        cut.tilt.unwrap_or_default(),
+                        lean,
+                        low,
                     ) else {
                         continue;
                     };
@@ -2133,12 +3376,16 @@ impl<K: Kernel> BuildLocal<K> for Document<K> {
         Ok(shapes)
     }
 
-    fn wood_seating_json(&self, info: &mitcad_model::internal::build::PartInfo) -> Option<Value> {
+    fn wood_seating_json(
+        &self,
+        known: &Members<'_, K>,
+        info: &mitcad_model::internal::build::PartInfo,
+    ) -> Option<Value> {
         info.meta.wood.as_ref()?;
         info.record.junction.as_ref()?;
         let joint = info.record.joint?;
-        let entry = self.entry_point(joint)?;
-        let member = self.member(info.component)?;
+        let entry = self.entry_point_in(known, joint)?;
+        let member = known.get(info.component)?;
         let axis = info
             .mounts
             .iter()
@@ -2168,7 +3415,7 @@ impl<K: Kernel> BuildLocal<K> for Document<K> {
             });
         // The junction's members its shaft passes through (mitcad#521).
         let junction = info.record.junction.as_deref().unwrap_or_default();
-        let (met, of) = self.shaft_members(junction, entry, z, distance, tip);
+        let (met, of) = self.shaft_members(known, junction, entry, z, distance, tip);
         Some(json!({"head_top_distance": distance, "tip_distance": tip,
                     "members": met, "of": of}))
     }

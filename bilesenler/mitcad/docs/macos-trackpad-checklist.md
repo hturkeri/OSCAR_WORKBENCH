@@ -21,7 +21,9 @@ off.
       orbit uses. Check that Option does not swap the horizontal and the
       vertical direction (if it does, the orbit goes sideways for a vertical
       scroll); horizontal scroll turns about the vertical axis.
-- [ ] Orbit with "Constrained orbit (Z stays up)" on: Z stays up.
+- [ ] Orbit with the Orbit style "Turntable (Z stays up)": Z stays up.
+      With "Trackball Classic", "Trackball" and "Rounded Arcball" the
+      orbit turns as their tooltips say.
 - [ ] The orbit follows the fingers smoothly, also slowly and on a long
       part seen along its length (no steps of whole pixels), and stops when
       the fingers lift: no coasting, also when Option is let go first (no
@@ -36,7 +38,7 @@ off.
       not change it.
 - [ ] Two-finger rotation rolls the view and the model turns with the fingers
       (clockwise fingers, clockwise model; flip `kRollDirection` if not). Not
-      with the constrained orbit.
+      with the Turntable orbit style.
 - [ ] Two-finger double tap fits the whole design.
 - [ ] A pinch starting on the canvas keeps zooming
       when the pointer crosses a floating card. A pinch starting on a card
@@ -60,6 +62,23 @@ off.
       drawing.
 - [ ] The Keyboard and Mouse Overview (Help) lists the Trackpad rows with
       the Option and Command glyphs.
+
+## Three-finger scroll (mitcad#3622)
+
+- [ ] In Settings › Navigation, set **Three-finger scroll** to **Orbit**.
+      With the pointer over the 3D View, slide three fingers in both axes.
+      The model orbits. Lift one finger mid-slide; the drag ends and the
+      next click selects normally.
+- [ ] Repeat in Floating and Docked. Pinch still zooms, two fingers still
+      pan, and Option + two-finger scroll still orbits. Set the three-finger
+      row to **None** and check regular navigation again.
+- [ ] With Orbit assigned, rest three fingers lightly on the pad and lift
+      them. The camera stays still. Begin another slide over a floating card
+      and check that it leaves the camera still.
+- [ ] If a macOS swipe uses three fingers, check that it still invokes the
+      system action, and that switching spaces cuts off a drag. Then assign
+      conflicting swipes to four fingers or turn them off, and turn off
+      Accessibility's **Three Finger Drag** for the three-finger orbit check.
 
 ## Command-click release ordering
 
@@ -112,7 +131,7 @@ mitcad#1571-#1573) sends application events; these need the real devices.
       including after restarting the app.
 - [ ] Shift + two-finger scroll orbits in both directions and stops when
       the fingers lift, also when Shift is released first. Repeat with
-      constrained orbit on.
+      the Turntable orbit style.
 - [ ] Option or Command + scroll zooms; plain scroll pans and pinch zooms.
       Mouse button shortcuts and Shift + click selection still work as in
       the default Trackpad scheme.

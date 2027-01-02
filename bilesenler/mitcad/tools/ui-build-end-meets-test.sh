@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/BuildCommands.cpp app/build/BuildModel.cpp app/framework/Selection.cpp
+# check-all sources: app/commands/BuildCommands.cpp app/build/BuildModel.cpp app/build/BuildParts.cpp app/framework/Selection.cpp
 # check-all sources: app/framework/CommandSession.cpp app/framework/CommandPanel.cpp app/framework/ManipulatorOverlay.cpp
 # check-all sources: app/MainWindow.cpp app/framework/TestDriver.cpp app/framework/TestDriverOrbitCenter.cpp
 # check-all sources: core/model/src/build core/model-build core/model-api/src/build.rs core/vcs/src/library tools/cli
 # check-all sources: tools/ui-scripts/build-end-meets.mitcad-ui tools/ui-scripts/build-end-meets.json
 # check-all sources: tools/ui-scripts/build-end-meets-profile.json tools/ui-scripts/build-end-meets-library.json
 # Mitering two BUILD profiles placed apart (mitcad#1940) through the real
-# UI, the shared input script tools/ui-scripts/build-end-meets.mitcad-ui
-# (also run by tools/ui-windows-build-end-meets-test.ps1 and
-# tools/ui-macos-build-end-meets-test.sh), with a library of one synthetic
-# BUILD profile with a slot on one side made here (mitcad-cli; no
-# supplier's files), fetched from a local git repository, and a design of
-# two of them meeting in an L: a length bound to the part placed later is
-# refused with the way to miter the corner; Ends labels the ends A and B,
-# a click near the corner chooses the end, Also the Component It Meets is
+# UI, the shared input script tools/ui-scripts/build-end-meets.mitcad-ui, with
+# a library of one synthetic BUILD profile with a slot on one side made here
+# (mitcad-cli; no supplier's files), fetched from a local git repository, and a
+# design of two of them meeting in an L: a length bound to the part placed
+# later is refused with the way to miter the corner; Ends labels the ends A and
+# B, a click near the corner chooses the end, Also the Component It Meets is
 # offered and makes the shared miter in one undo step.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
@@ -25,7 +23,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-build-end-meets.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-build-end-meets.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-profiles
@@ -47,7 +45,7 @@ sed "s|LIBRARY_URL|$lib|g" "$here/ui-scripts/build-end-meets.json" > "$work/desi
 "$cli" run "$work/design.json" --save "$work/build-end-meets.mitcad" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design'; }
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/build-end-meets.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$work/build-end-meets.mitcad"

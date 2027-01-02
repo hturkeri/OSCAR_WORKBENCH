@@ -66,13 +66,23 @@ enum class DisplayTier {
   Interactive, // previewMeshOptions, in stand-ins
 };
 
+// What the meshed shapes are to the job: what becomes of a body with faces
+// left without a triangulation (meshForDisplay).
+enum class DisplayUse {
+  Kept,         // the document's bodies (a command, an open)
+  Preview,      // a preview's bodies, in the tier asked for
+  DensePreview, // a preview's bodies in the final tier in place of stand-ins (previewTier)
+  Refinement,   // the bodies behind a shown preview's stand-ins (refinableShapes)
+};
+
 // The shown bodies' shapes (the `instances` query's visible bodies, each
 // once), and with `uids` their bodies' uids in the same order. Called on
 // the thread that owns the document.
 DisplayShapes shownBodyShapes(const Document& document, std::vector<std::string>* uids = nullptr);
 
 // A preview's changed and made bodies (its report's `bodies` with
-// `changed`, and `instances`) and its tool body.
+// `changed`, and `instances`), its tool body and what it removes (its
+// report's `removed_material`, mitcad#6251).
 DisplayShapes previewShapes(const Document& document, const QJsonObject& report);
 
 // The bodies a preview changes as the document has them before it (its
@@ -83,13 +93,18 @@ DisplayShapes previewDonors(const Document& document, const QJsonObject& report)
 // What meshForDisplay did.
 struct DisplayMeshing {
   std::size_t bodies = 0; // shapes meshed
-  std::size_t incomplete = 0; // of them, shapes with faces OCCT's mesher failed on
+  std::size_t incomplete = 0; // of them, shapes with faces OCCT's mesher failed on or gave up
+  // A preview's or a refinement's shapes with faces left when it was stopped
+  // (mitcad#7825): not drawn until a job meshes them.
+  std::size_t unfinished = 0;
   std::size_t ready = 0; // shapes that had a triangulation on every face, or a stand-in (not meshed)
   std::size_t reused = 0; // faces that took a donor's triangulation
   // Flex items' bodies given their stand-in's meshes (counted in `ready`,
   // mitcad#1713)
   std::size_t fromStandIns = 0;
   DisplayTier tier = DisplayTier::Final;
+  // The longest a face might take (seconds); 0: as the tier has it.
+  double faceSeconds = 0.0;
   qint64 milliseconds = 0;
   // The stand-ins made or drawn again (the interactive tier): the caller
   // keeps them for the view, whose bodies hold them only weakly.
@@ -134,6 +149,19 @@ struct DisplayMeshing {
   // (meshOpenedForDisplay, with or without the store).
   std::size_t shown = 0;
   std::size_t triangles = 0;
+  // The bodies' edge copies made after the meshing (prepareEdgeCopies,
+  // mitcad#5609): bodies, copies made and copies taken from the bodies
+  // made before by their curves, and how long that took.
+  std::size_t edgeBodies = 0;
+  std::size_t edgesMade = 0;
+  std::size_t edgesTaken = 0;
+  qint64 edgeMilliseconds = 0;
+  // Their steps' times summed over the bodies (ViewEdges::Steps,
+  // mitcad#5649), in milliseconds.
+  double edgeSeamsMs = 0.0;
+  double edgeWalkMs = 0.0;
+  double edgeMadeMs = 0.0;
+  double edgeDrawnMs = 0.0;
 };
 
 // Meshes the shapes that have faces without a triangulation as the view
@@ -146,7 +174,8 @@ struct DisplayMeshing {
 // thread). A shape left when the meshing stopped or threw is left to the
 // view, as before; but when a cancel abandoned a face that did not end
 // (io::MeshReport::abandoned, mitcad#846), every shape is marked as meshed
-// to the end, its faces without a triangulation not drawn.
+// to the end, its faces without a triangulation not drawn (the document's
+// bodies; a preview's below).
 //
 // In the interactive tier each such shape gets a stand-in meshed instead
 // (see above), unless it has one; a shape that has a triangulation on
@@ -154,8 +183,80 @@ struct DisplayMeshing {
 // shape meshed to the end drops its stand-in. `donors` are the bodies as
 // the view shows them, meshed in the final tier, whose untouched faces the
 // shapes may take (only bodies meshed to the end by a job are read).
+//
+// `use`: the model keeps a preview's bodies and gives them again for the
+// same value and at OK, so an incomplete preview is never taken for a body
+// meshed to the end (mitcad#7825: a solid Helix lost its side for good when
+// the preview gave it up after kPreviewFaceSeconds). A preview's body with
+// faces left, given up for their time in the interactive tier's limit (also
+// DensePreview's) or not done at a cancel, is drawn through a stand-in with
+// the meshes made and stays unmarked (geometry::Shape::display_unfinished,
+// so the view does not mesh it either). Its refinement or the command that
+// commits it, whichever comes first, meshes those faces within the final
+// tier's limit. A face given up by that too is not tried again: the body is
+// marked as meshed to the end. A refinement that is stopped marks only the
+// bodies it finished.
 DisplayMeshing meshForDisplay(const DisplayShapes& shapes, ModelJob& job, DisplayTier tier = DisplayTier::Final,
-                              const DisplayShapes& donors = {});
+                              const DisplayShapes& donors = {}, DisplayUse use = DisplayUse::Kept);
+
+// A preview whose display meshing gave up a face for its time
+// (io::MeshOptions::face_seconds, kPreviewFaceSeconds, mitcad#3031) says
+// so: a warning notice of its report `answer`, which the command panel shows
+// with the result drawn without that face. GitHub #1066: a fillet radius
+// twice the height of the letter it rounded gave a face the mesher did not
+// finish.
+void noteFacesLeftOut(QJsonObject& answer, const DisplayMeshing& meshing);
+
+// Takes that notice out of a preview's report once the refinement has drawn
+// every face of `drawn`, the shapes the preview is drawn with (mitcad#7825);
+// whether it did.
+bool dropFacesLeftOut(QJsonObject& report, const DisplayShapes& drawn);
+
+// Whether a preview's report has that notice: the feature is computed, only
+// its picture is not whole yet (mitcad#8169).
+bool facesLeftOut(const QJsonObject& report);
+
+// Whether a preview's tool or removed material can be drawn shaded without
+// being meshed by the view: not a stand-in without any triangulation, left so
+// by a cancel (mitcad#7825).
+bool drawsWithoutMeshing(const geometry::Shape& shape);
+
+// From how many faces to mesh a preview goes without stand-ins.
+inline constexpr std::size_t kNoStandInFaces = 5000;
+
+// The tier a preview asked for in `asked` meshes its shapes in: the final
+// one where the interactive has kNoStandInFaces faces or more to mesh, those
+// it takes from `donors` (as meshForDisplay's) not counted (mitcad#6402).
+// The two tiers differ only in how a plane is checked, so over tens of
+// thousands of faces a stand-in, a copy of the whole body, took as long as
+// the final meshes (a raise of a dense drawing's letters,
+// 28 000 faces: 4.8 s against 4.0 s), and the refinement then meshed the
+// same body once more and the view drew it once more, over a second on the
+// window's thread.
+DisplayTier previewTier(DisplayTier asked, const DisplayShapes& shapes, const DisplayShapes& donors = {});
+
+// A preview's shapes (previewShapes) meshed for display with the bodies it
+// changes as donors, in the tier previewTier gives; `meshing.tier` says
+// which.
+DisplayMeshing meshPreview(const Document& document, const QJsonObject& report, ModelJob& job, DisplayTier asked);
+
+// The detached copies of the bodies' edges the view draws their lines from
+// (ViewEdges::prepareForBody, mitcad#5609), made in the job after
+// meshForDisplay, so that the view takes them instead of making them on the
+// window's thread (a dense design's body: 1 s each time it was drawn anew).
+// Only for `bodies` the view draws in their own style (a command's shown
+// bodies, a preview's changed ones), not stand-ins or mesh bodies, nor a
+// body whose copies are made and kept already; at most
+// ViewEdges::kPreparedBodies of them, the others left to the view. Copies
+// of edges on the curves of the bodies made before are taken from them
+// (ViewEdges::forBody). Counted in `meshing` (edgeBodies, edgesMade,
+// edgesTaken, edgeMilliseconds) and logged with it.
+void prepareEdgeCopies(const DisplayShapes& bodies, ModelJob& job, DisplayMeshing& meshing);
+
+// A preview's changed bodies as it has them (its report's `bodies` with
+// `changed`), which the view draws in their own style: those
+// prepareEdgeCopies makes copies for.
+DisplayShapes previewChangedBodies(const Document& document, const QJsonObject& report);
 
 // The shown bodies of a design being opened meshed for display with the
 // result store (mitcad#858): a body whose shape (by its version) has
@@ -435,7 +536,9 @@ DisplayShapes refinableShapes(const DisplayShapes& shown);
 // 85 ms on the model's thread", when it meshed any, and "Display meshes of
 // <label>: 1 bodies with faces that could not be meshed (not drawn)" when
 // some faces failed ("Display meshes of <label>: cancelled, 1 faces that did
-// not end abandoned; ..." after an abandon, mitcad#846). With MITCAD_MESH_TRACE (io::mesh_tracing, mitcad#635)
+// not end abandoned; ..." after an abandon, mitcad#846; "Display meshes of
+// <label>: stopped, 1 bodies with faces left to the next job" for a preview
+// or a refinement, mitcad#7825). With MITCAD_MESH_TRACE (io::mesh_tracing, mitcad#635)
 // also "Mesh trace <label> <tier>: <n> bodies ready, <m> meshed, <r> faces
 // reused, <s> faces from the result store; <the report's line>": which
 // faces kept the triangulation they had, which were meshed, the phases'

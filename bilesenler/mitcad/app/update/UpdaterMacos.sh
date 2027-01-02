@@ -29,7 +29,8 @@ restart() {
   local name
   for name in MITCAD_SETTINGS_DIR MITCAD_AUTOSAVE_DIR MITCAD_PROJECTS_DIR \
     MITCAD_THUMBNAIL_DIR MITCAD_CRASH_DIR MITCAD_MCP_DISCOVERY_DIR MITCAD_RESULT_STORE \
-    MITCAD_DEBUG_LOG MITCAD_UPDATE_URL MITCAD_UPDATE_TEST_KEY MITCAD_UPDATE_TEST_CA \
+    MITCAD_DEBUG_LOG MITCAD_DEBUG_LOG_DIR MITCAD_LIBRARIES_DIR \
+    MITCAD_UPDATE_URL MITCAD_UPDATE_TEST_KEY MITCAD_UPDATE_TEST_CA \
     MITCAD_UPDATE_RELEASES_URL MITCAD_NO_UPDATE_CHECK QT_FORCE_STDERR_LOGGING; do
     if [ "${!name+x}" ]; then args+=(--env "$name=${!name}"); fi
   done
@@ -104,7 +105,12 @@ identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Con
 new_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist") || fail 'the new bundle has no identifier'
 new_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist") || fail 'the new bundle has no version'
 executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist") || fail 'the new bundle has no executable'
-[ "$new_identifier" = "$identifier" ] && [ "$new_version" = "$version" ] || fail 'the new bundle identifier or version does not match'
+# The identifier the application moves to (mitcad#3940): this version
+# already accepts it in the place of its own, and no other.
+moved_identifier=$identifier
+if [ "$identifier" = fi.nocodo.mitcad ]; then moved_identifier=org.mitcad.Mitcad; fi
+{ [ "$new_identifier" = "$identifier" ] || [ "$new_identifier" = "$moved_identifier" ]; } &&
+  [ "$new_version" = "$version" ] || fail 'the new bundle identifier or version does not match'
 case "$executable" in ''|*/*|.|..) fail 'the new bundle executable name is invalid' ;; esac
 [ -x "$source/Contents/MacOS/$executable" ] || fail 'the new bundle executable is missing'
 
@@ -142,13 +148,19 @@ else
 fi
 echo 'Update: atomically exchanging the old and new bundles'
 count=0
+previous=''
+wait_limit=300
+if [ "${MITCAD_TEST_UPDATE_WAIT_SHORT:-}" = 1 ]; then wait_limit=2; fi
 while :; do
-  "$work/mitcad-updater" --swap "$target" "$swap/new.app"
+  running=$("$work/mitcad-updater" --install-swap "$target" "$swap/new.app")
   result=$?
   [ "$result" -ne 0 ] || break
   [ "$result" -eq 3 ] || fail 'cannot atomically exchange the application bundles'
-  if [ "$count" -eq 0 ]; then echo 'Update: waiting for the installed application to close'; fi
-  [ "$count" -lt 300 ] || fail 'the installed application was still running after five minutes'
+  if [ "$running" != "$previous" ]; then
+    echo "Update: waiting for programs in the application bundle to quit: $running"
+    previous=$running
+  fi
+  [ "$count" -lt "$wait_limit" ] || fail "these programs are still running from the application bundle: $running"
   /bin/sleep 1
   count=$((count + 1))
 done

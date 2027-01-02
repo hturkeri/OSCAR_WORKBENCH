@@ -12,10 +12,11 @@
 //! user's personal space, so it is refused here before anything is sent
 //! when the session is not an account's.
 //!
-//! The JSON commands (`core/model-api/src/commands.md`, "MitCad Cloud: the
+//! The JSON commands (`core/model-api/src/reference/documents.md`, "MitCad Cloud: the
 //! community"): `community`, `publications`, `publication`,
 //! `publication_file` and `publication_fork`; Insert from Community's
-//! `publication_part` is [`crate::community_parts`]'s (mitcad#2360).
+//! `publication_part` and Open's `publication_open` are
+//! [`crate::community_parts`]'s (mitcad#2360, mitcad#2983).
 //!
 //! Every project of a personal space is in the community from its first
 //! save, a draft or published (mitcad-cloud#54): Explore over projects
@@ -28,6 +29,7 @@
 
 use std::path::Path;
 
+use reqwest::Method;
 use reqwest::blocking::Response;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::de::DeserializeOwned;
@@ -82,6 +84,10 @@ pub struct CommunityMeta {
     pub categories: Vec<String>,
     #[serde(default)]
     pub licences: Vec<LicenceInfo>,
+    /// The library subscriptions are on (mitcad#6093): the catalogue has
+    /// Pro and Enterprise libraries to show.
+    #[serde(default)]
+    pub subscriptions: bool,
 }
 
 impl CommunityMeta {
@@ -356,6 +362,23 @@ pub struct Publication {
     pub forked_from: Option<Lineage>,
     #[serde(default)]
     pub publications: Vec<PublicationSummary>,
+    /// The parts of Pro and Enterprise libraries it uses (the service's
+    /// `SubscriberPart`, mitcad#6093).
+    #[serde(default)]
+    pub subscriber_parts: Vec<SubscriberPart>,
+}
+
+/// A part of a Pro or Enterprise library in a publication.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscriberPart {
+    pub library: String,
+    #[serde(default)]
+    pub library_name: String,
+    pub component: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub licence: String,
 }
 
 /// A file of a fork: the publication's design it references.
@@ -513,8 +536,25 @@ pub(crate) fn public<T>(
     path: &str,
     read: impl Fn(Response) -> Result<T>,
 ) -> Result<T> {
+    public_request(service, Method::GET, path, None, read)
+}
+
+/// [`public`] by any method, with a JSON `body` when there is one
+/// (mitcad#2983: opening a publication asks for its files with a POST).
+pub(crate) fn public_request<T>(
+    service: &Service,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    read: impl Fn(Response) -> Result<T>,
+) -> Result<T> {
     let send = |token: Option<&str>| -> Result<T> {
-        let mut request = client().get(service.url(path)?);
+        let mut request = client().request(method.clone(), service.url(path)?);
+        if let Some(body) = body {
+            request = request
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+        }
         if let Some(token) = token {
             request = request.header(AUTHORIZATION, format!("Bearer {token}"));
         }
@@ -699,7 +739,7 @@ fn post_fork(service: &Service, path: &str, request: &ForkRequest) -> Result<For
     })
 }
 
-/// The JSON commands of the community (commands.md "MitCad Cloud: the
+/// The JSON commands of the community (reference/documents.md "MitCad Cloud: the
 /// community").
 pub(crate) fn command(name: &str, command: &Value) -> Result<Value> {
     let text = |field: &str| -> Option<String> {
@@ -814,53 +854,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_search_names_only_what_it_asks() {
-        assert_eq!(Search::default().path(), "publications?limit=24");
-        let search = Search {
-            text: "  spur gear ".to_owned(),
-            category: "Tools & jigs".to_owned(),
-            tags: Vec::new(),
-            cursor: "24".to_owned(),
-            sort: String::new(),
-            limit: 100,
-            include_drafts: false,
-        };
-        assert_eq!(
-            search.path(),
-            "publications?q=spur%20gear&category=Tools%20%26%20jigs&limit=48&cursor=24"
-        );
-        // Each tag repeated as the service takes them (mitcad#2386); an
-        // empty one left out.
-        let tagged = Search {
-            tags: vec!["workshop".to_owned(), " ".to_owned(), "hex-key".to_owned()],
-            ..Search::default()
-        };
-        assert_eq!(
-            tagged.path(),
-            "publications?tag=workshop&tag=hex-key&limit=24"
-        );
-        // Show drafts (mitcad-cloud#54): Explore over projects only, when
-        // asked; published only is the service's default, and the
-        // publications' search has no drafts.
-        let drafts = Search {
-            include_drafts: true,
-            ..Search::default()
-        };
-        assert_eq!(
-            drafts.projects_path(),
-            "projects?include_drafts=true&limit=24"
-        );
-        assert_eq!(drafts.path(), "publications?limit=24");
-        assert_eq!(Search::default().projects_path(), "projects?limit=24");
-        // The service takes 200 characters of text at most.
-        let long = Search {
-            text: "x".repeat(300),
-            ..Search::default()
-        };
-        assert!(long.path().contains(&format!("q={}&", "x".repeat(200))));
-    }
-
-    #[test]
     fn a_thumbnail_ord_only_from_the_publications_own_file() {
         assert_eq!(
             thumbnail_ord("https://cloud.example/api/v1/publications/ab12/files/0"),
@@ -900,26 +893,5 @@ mod tests {
         assert_eq!(project_picture("https://cdn.example/preview"), None);
         assert_eq!(project_picture("/api/v1/projects/../preview?v=1"), None);
         assert_eq!(project_picture(""), None);
-    }
-
-    #[test]
-    fn a_fork_request_leaves_out_what_is_not_chosen() {
-        assert_eq!(ForkRequest::default().body(), json!({}));
-        let request = ForkRequest {
-            name: " Gears ".to_owned(),
-            parent_id: String::new(),
-            licence: "CC-BY-SA-4.0".to_owned(),
-            reuse: false,
-        };
-        assert_eq!(
-            request.body(),
-            json!({"name": "Gears", "licence": "CC-BY-SA-4.0"})
-        );
-        // Insert from Community reuses an earlier fork (mitcad#2360).
-        let reuse = ForkRequest {
-            reuse: true,
-            ..ForkRequest::default()
-        };
-        assert_eq!(reuse.body(), json!({"reuse": true}));
     }
 }

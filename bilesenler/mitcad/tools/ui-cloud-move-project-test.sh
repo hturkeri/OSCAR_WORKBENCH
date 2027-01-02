@@ -5,14 +5,12 @@
 # check-all sources: tools/ui-scripts/cloud-move-project.mitcad-ui tools/ui-scripts/panel-message-top.json
 # Move Project to MitCad Cloud… (mitcad#2467, mitcad#2486) against the
 # stand-in for the service that mitcad-cli serves (cloud test-server), on
-# Xvfb, by the shared steps tools/ui-scripts/cloud-move-project.mitcad-ui
-# (the Windows counterpart is tools/ui-windows-cloud-move-project-test.ps1,
-# the macOS one tools/ui-macos-cloud-move-project-test.sh): a project with
-# a design in a folder and its .gitattributes and .gitignore; the Start
-# page's add card in its move form lists the design and says the other
-# files stay; it is moved with tags; after the move the band says where it
-# went; the stand-in received the design and none of the other files, and
-# the project keeps the tags.
+# Xvfb, by the shared steps tools/ui-scripts/cloud-move-project.mitcad-ui: a
+# project with a design in a folder and its .gitattributes and .gitignore; the
+# Start page's add card in its move form lists the design and says the other
+# files and the release marked in the project stay; it is moved with tags;
+# after the move the band says where it went; the stand-in received the design
+# and none of the other files, and the project keeps the tags.
 #
 # git's configuration and HOME are the test's own; the project is outside
 # the checkout (a folder inside a git repository is a project "inside" it,
@@ -32,7 +30,7 @@ stop_server() {
 }
 trap 'stop_server; ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
-mkdir -p "$HOME" "$work/shots"
+mkdir -p "$HOME"
 export GIT_CONFIG_GLOBAL=$work/gitconfig
 export GIT_CONFIG_NOSYSTEM=1
 unset EMAIL GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_DIR GIT_WORK_TREE MITCAD_GIT
@@ -49,6 +47,9 @@ mkdir -p "$work/Lamp/parts"
   ui_fail "the project was not made"
 }
 [ -f "$work/Lamp/.gitignore" ] || printf 'build/\n' > "$work/Lamp/.gitignore"
+# A release marked in it (mitcad#6480): its file stays here.
+mkdir -p "$work/Lamp/.mitcad/releases"
+printf '{}\n' > "$work/Lamp/.mitcad/releases/0123456789ab.json"
 echo "ok   the project is made"
 
 echo "--- The stand-in service"
@@ -67,8 +68,7 @@ export MITCAD_CLOUD_SERVICE=$SERVICE
 export MITCAD_TEST_CLOUD_ENABLED=1
 export MITCAD_TEST_KEYCHAIN=off
 export MITCAD_TEST_CLOUD_BROWSER="curl -s -L -o /dev/null"
-export MITCAD_CLOUD_SHOTS=$work/shots
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/cloud-move-project.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$work/Lamp/parts/shade.mitcad"
@@ -85,7 +85,7 @@ ui_expect_log 'TestDriver: done' "the steps"
 files=$(curl -s -X POST "$SERVICE/fake/state" |
   python3 -I -c 'import json,sys; print("\n".join(f["path"] for f in json.load(sys.stdin)["files"] if "/Lamp/" in f["path"]))')
 echo "$files" | grep -q '/Lamp/parts/shade\.mitcad$' || { echo "$files" >&2; ui_fail "the design did not reach the stand-in"; }
-echo "$files" | grep -qE '/Lamp/(\.gitignore|\.gitattributes)$' && { echo "$files" >&2; ui_fail "a file that is not a design was uploaded"; }
+echo "$files" | grep -qE '/Lamp/(\.gitignore|\.gitattributes|\.mitcad/releases/.*)$' && { echo "$files" >&2; ui_fail "a file that is not a design was uploaded"; }
 echo "ok   the stand-in received the design and none of the other files"
 # The tags typed on the card, kept on the project Lamp by its path.
 tags=$(curl -s -X POST "$SERVICE/fake/state" | python3 -I -c 'import json,sys; t=json.load(sys.stdin).get("tags",{}); print("|".join(",".join(v) for k,v in t.items() if k.split("/")[-1]=="Lamp"))')

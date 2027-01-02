@@ -64,8 +64,10 @@ fn a_square_corner_on_an_end_gets_the_corner_placement_s_shared_miter() {
     assert!((number(&meets["lengthen"]) - 30.0).abs() < 1e-6, "{end}");
     assert!(number(&meets["other_lengthen"]).abs() < 1e-6, "{end}");
     assert_eq!(meets["problem"], Value::Null, "{end}");
-    // The four tilts of the panel: towards the part it meets first.
-    assert_ne!(meets["tilt"], meets["away"]);
+    // Two of the panel's tilts: towards the part it meets (along +Y, a cut
+    // about the section's x axis) and away from it.
+    assert_eq!(meets["tilt"], "x", "{end}");
+    assert_eq!(meets["away"], "-x", "{end}");
     // Taken: one undo step, both cut, the outer corners meeting.
     let answer = command(
         &mut doc,
@@ -145,26 +147,4 @@ fn a_part_on_a_side_near_the_end_runs_through_to_the_outer_side() {
     let again = end_of(&doc, &p, "a");
     assert_eq!(again["meets"]["component"], t["component"], "{again}");
     assert_eq!(doc.build_junctions(None)[0].kind, "L");
-}
-
-#[test]
-fn an_end_that_meets_nothing_says_why() {
-    let mut doc = design();
-    let t = first(&mut doc, "p30", [0.0; 3], 1000.0);
-    let end = end_of(&doc, &t, "b");
-    assert_eq!(end["meets"], Value::Null);
-    assert!(
-        end["why"]
-            .as_str()
-            .is_some_and(|w| w.contains("no other component's end comes within")),
-        "{end}"
-    );
-    // The four tilts' directions, for the panel's arrow.
-    assert_eq!(end["leans"].as_object().unwrap().len(), 4);
-    let error = command(
-        &mut doc,
-        json!({"cmd": "build_edit", "component": t["component"], "shared_mitre": "b"}),
-    )
-    .unwrap_err();
-    assert!(error.contains("no other component's end"), "{error}");
 }

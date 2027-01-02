@@ -48,6 +48,10 @@ struct MaterialData {
   // own plane, the image's width along its longest side, then turned and
   // scaled as planar and box are.
   bool textureGrain = false;
+  // Around an axis (mitcad#8222, RingProjection.hpp): the image's width
+  // round it, its height along a cylinder's side and outward on its ends,
+  // then turned and scaled as the others are.
+  bool textureRings = false;
   // The texture's other maps (mitcad#313, mitcad#314): files as `texture`
   // (empty: none), with its projection, size and rotation, also when the
   // base colour's image is not there. A tangent-space normal map (OpenGL
@@ -58,6 +62,11 @@ struct MaterialData {
   std::string roughnessMap;
   std::string metalnessMap;
   std::string occlusionMap;
+  // A grey height map (mitcad#4093): white stands displacementAmount mm
+  // above black, shaded as a bump of the surface (the mesh is not moved),
+  // with the same projection, size and rotation.
+  std::string displacementMap;
+  float displacementAmount = 0.5f;
   // The colour channel a grey map's values are in (mitcad#1862: an image
   // that packs several, as glTF's metalness in blue, roughness in green
   // and occlusion in red): 0 red, 1 green, 2 blue; -1 the grey value.
@@ -82,7 +91,8 @@ struct MaterialData {
   std::string name;
 
   bool hasMaps() const {
-    return !normalMap.empty() || !roughnessMap.empty() || !metalnessMap.empty() || !occlusionMap.empty();
+    return !normalMap.empty() || !roughnessMap.empty() || !metalnessMap.empty() || !occlusionMap.empty() ||
+           !displacementMap.empty();
   }
 };
 
@@ -120,8 +130,10 @@ struct BodyData {
   std::string id;   // the body's uid, with "@<occurrence>" when placed by one
   std::string mesh; // the key of a mesh the renderer holds (its content hash)
   // Where the body is placed: a row-major 3 x 4 matrix (rotation and
-  // translation, mm).
-  std::array<float, 12> transform{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  // translation, mm). Double precision, for a body far from the design's
+  // origin: the scene is given to the worker about a place near what is
+  // rendered (render::Origin, mitcad#7853), and the renderer takes floats.
+  std::array<double, 12> transform{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
   MaterialData material;
   // Identifies the material: bodies with the same key share a shader (the
   // worker uses the material's JSON text).
@@ -130,17 +142,20 @@ struct BodyData {
   std::vector<FaceMaterial> faces;
   // The way the body's own wood grain runs, in its coordinates (a Build
   // panel whose Grain is set, mitcad#2604; GrainProjection.hpp, rule 7.);
-  // none: each face's longest side.
+  // none: each face's longest side. The axis of images laid around one too
+  // (RingProjection.hpp; none: Z).
   std::optional<std::array<double, 3>> grain;
 
   // Identifies the materials of the body and its faces: bodies of the same
   // mesh with the same look share a Cycles mesh. One laid along the grain
   // carries its body's grain offset in its mesh (GrainProjection.hpp,
   // grainOffset, mitcad#2605), so its key names the body too, and its own
-  // grain's direction (mitcad#2604).
+  // grain's direction (mitcad#2604), as one laid around an axis does
+  // (mitcad#8222).
   std::string lookKey() const {
     std::string key = materialKey;
     bool textureGrain = material.textureGrain;
+    bool textureRings = material.textureRings;
     for (const FaceMaterial& group : faces) {
       key += '|';
       for (const std::uint32_t face : group.faces) {
@@ -148,13 +163,14 @@ struct BodyData {
       }
       key += group.materialKey;
       textureGrain = textureGrain || group.material.textureGrain;
+      textureRings = textureRings || group.material.textureRings;
     }
     if (textureGrain) {
       key += "|grain of " + id;
-      if (grain) {
-        key += " along " + std::to_string((*grain)[0]) + ',' + std::to_string((*grain)[1]) + ',' +
-               std::to_string((*grain)[2]);
-      }
+    }
+    if ((textureGrain || textureRings) && grain) {
+      key += " along " + std::to_string((*grain)[0]) + ',' + std::to_string((*grain)[1]) + ',' +
+             std::to_string((*grain)[2]);
     }
     return key;
   }
@@ -233,6 +249,12 @@ struct EnvironmentData {
   std::vector<LightData> lights;
 };
 
+// A box in the scene (mm): its least and its greatest corner.
+struct ViewBounds {
+  std::array<double, 3> low{};
+  std::array<double, 3> high{};
+};
+
 // The camera of the 3D view and the image size.
 struct ViewData {
   std::uint64_t sequence = 0; // frames say which view they show
@@ -246,6 +268,12 @@ struct ViewData {
   double halfHeight = 100.0;
   int width = 0; // pixels
   int height = 0;
+  // The box of the bodies the picture frames, when it leaves out others
+  // absurdly far away (mitcad#7847): the camera of an orthographic view
+  // stands behind the bodies that reach into it, and the ground lies under
+  // them. Behind bodies 26 000 km away single precision could not tell the
+  // framed ones apart. None: all bodies.
+  std::optional<ViewBounds> bounds;
 };
 
 // A frame's buffers (FrameSink::beginFrame), each width x height RGBA half
@@ -391,17 +419,54 @@ struct RendererOptions {
   std::string testThreadException;
 };
 
-// The devices of this build of Cycles on this machine, the CPU first;
-// after it the GPUs in Cycles' order. Initialises Cycles' paths (with
-// `kernelFolder`) the first time.
-std::vector<DeviceInfo> cyclesDevices(const std::string& kernelFolder);
+// The devices of this build of Cycles on this machine: the CPU, then those
+// of these GPU types ("CUDA", ...) in Cycles' order. Only these types'
+// runtimes are initialised, in this process, which a broken driver can end
+// (mitcad#8167): the worker lists them in children (DeviceProbe.hpp).
+// Initialises Cycles' paths (with `kernelFolder`) the first time.
+std::vector<DeviceInfo> cyclesDevices(const std::string& kernelFolder, const std::vector<std::string>& gpuTypes);
+
+// Called with a GPU type just before Cycles initialises its runtime (tests:
+// DeviceProbe.hpp testGpuListing).
+void setGpuListingHook(void (*hook)(const char* type));
 
 // Open Image Denoise's own view of the GPUs (mitcad#202, the worker's
 // --probe-denoiser): a line with the physical devices it finds, then a line
-// per GPU of cyclesDevices() saying whether OIDN creates and commits its
+// per GPU of these types (cyclesDevices()) saying whether OIDN creates and commits its
 // device there with the arguments Cycles' GPU denoiser uses, or OIDN's
 // error (which Cycles does not read).
-std::vector<std::string> probeDenoisers(const std::string& kernelFolder);
+std::vector<std::string> probeDenoisers(const std::string& kernelFolder, const std::vector<std::string>& gpuTypes);
+
+// Why a GPU type of the build has no device on this machine (mitcad#5527):
+// none of its kind was found; its driver's library did not load; this
+// installation lacks its kernels; the driver has GPUs of the type, but there
+// are no kernels for any of them (mitcad#7165: an older AMD GPU).
+constexpr const char* kGpuMissingDevice = "device";
+constexpr const char* kGpuMissingDriver = "driver";
+constexpr const char* kGpuMissingKernels = "kernels";
+constexpr const char* kGpuMissingSupport = "unsupported";
+// The type was skipped (mitcad#8167, DeviceProbe.hpp): the process that
+// listed it crashed, did not answer in time, or could not be started.
+constexpr const char* kGpuMissingCrashed = "crashed";
+constexpr const char* kGpuMissingTimeout = "timeout";
+constexpr const char* kGpuMissingProbe = "probe";
+
+// A GPU type this build of Cycles renders on (CUDA, OPTIX, HIP, METAL or
+// ONEAPI) and, when cyclesDevices() has no device of it, why (one of
+// kGpuMissing*; empty when it has one).
+struct GpuTypeInfo {
+  std::string type;
+  std::string missing;
+  std::vector<std::string> unsupported; // with kGpuMissingSupport: those GPUs' names
+};
+
+// The GPU types of this build, in the automatic choice's order; empty for a
+// build with the CPU only. Initialises nothing.
+std::vector<std::string> cyclesGpuTypes();
+
+// One of them on this machine (the worker's --list-devices "gpu_types",
+// mitcad#5527). Initialises that type's runtime as cyclesDevices() does.
+GpuTypeInfo cyclesGpuType(const std::string& kernelFolder, const std::string& type);
 
 // Cycles on the options' device; null with the reason in `error` when it
 // cannot start. Interactive: each change restarts from a lower resolution,

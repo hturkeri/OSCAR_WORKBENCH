@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// C++ half of core/ffi/src/kernel/emboss.rs. The profile types are the
+// C++ half of core/ffi-kernel/src/kernel/emboss.rs. The profile types are the
 // ones the profile bridge generates.
 
 #include <memory>
@@ -24,10 +24,11 @@ std::shared_ptr<geometry::Shape> wrapped_emboss(rust::Str feature, const Frame& 
 // geometry::face_cone (mitcad#473).
 ConeOutput face_cone(const geometry::Shape& shape, rust::Str face);
 
-// geometry::projected_emboss (mitcad#1091).
+// geometry::projected_emboss (mitcad#1091; several faces mitcad#4633).
 std::shared_ptr<geometry::Shape> projected_emboss(rust::Str feature, const Frame& frame,
                                                   rust::Slice<const Region> regions, const geometry::Shape& body,
-                                                  rust::Str face, const EmbossProjection& projection);
+                                                  rust::Str face, rust::Slice<const rust::String> more_faces,
+                                                  const EmbossProjection& projection);
 
 // geometry::wrapped_curves (mitcad#1768).
 std::shared_ptr<geometry::Shape> wrapped_curves(rust::Str feature, const Frame& frame,

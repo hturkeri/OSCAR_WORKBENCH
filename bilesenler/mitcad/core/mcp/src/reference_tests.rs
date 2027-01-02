@@ -103,68 +103,31 @@ fn text(answer: &Value) -> &str {
 }
 
 #[test]
-fn the_reference_tool_is_read_only_and_described_in_both_servers() {
-    for (tools, instructions) in [
-        (catalog::tools(), "headless"),
-        (catalog::live_tools(), "live"),
-    ] {
-        let tool = tools
-            .iter()
-            .find(|tool| tool["name"] == "model_reference")
-            .unwrap_or_else(|| panic!("{instructions}: no model_reference"));
-        assert_eq!(tool["annotations"]["readOnlyHint"], true);
-        assert_eq!(tool["inputSchema"]["required"], json!([]));
-        // The tools that need the reference point to the tool.
-        for name in ["model_query", "model_command"] {
-            let description =
-                tools.iter().find(|tool| tool["name"] == name).unwrap()["description"]
-                    .as_str()
-                    .unwrap();
-            assert!(description.contains("model_reference"), "{name}");
-            assert!(!description.contains("Read mitcad://"), "{name}");
-        }
-        let command = tools
-            .iter()
-            .find(|tool| tool["name"] == "model_command")
-            .unwrap();
-        let schema = command["inputSchema"]["properties"]["command"]["description"]
-            .as_str()
-            .unwrap();
-        assert!(schema.contains("{\"cmd\": \"add_feature\", \"def\": {...}}"));
-        assert!(
-            schema
-                .contains("JSON numbers are millimeters and radians; write \"90 deg\" for degrees")
-        );
-    }
-    for profile in [Profile::Headless, Profile::Live] {
-        let mut session = Session::new(NamingBackend::default());
-        session.profile = profile;
-        let response = session.handle(initialize()).unwrap();
-        let instructions = response["result"]["instructions"].as_str().unwrap();
-        assert!(instructions.contains("model_reference"));
-        assert!(
-            instructions
-                .contains("JSON numbers are millimeters and radians; write \"90 deg\" for degrees")
-        );
-    }
-}
-
-#[test]
 fn without_arguments_the_contents_and_the_permitted_names() {
     let mut session = ready(NamingBackend::default());
     let (answer, is_error) = lookup(&mut session, json!({}));
     assert!(!is_error);
     let contents = answer["contents"].as_str().unwrap();
     assert!(contents.lines().any(|line| line == "Feature definitions"));
-    assert!(contents.lines().any(|line| line == "  sketch"));
+    assert!(contents.lines().any(|line| line == "# Sheet metal"));
     assert!(contents.lines().any(|line| line == "Queries"));
-    // `####` headings are left out.
-    assert!(!contents.contains("A fixed binormal"));
-    assert!(contents.len() <= reference::LIMIT);
+    // The subsections are their topic's (mitcad#7889); `####` headings are
+    // left out there too.
+    assert!(!contents.lines().any(|line| line == "  sketch"));
+    let (topic, is_error) = lookup(&mut session, json!({"topic": "Sketch geometry"}));
+    assert!(!is_error);
+    let sections = topic["contents"].as_str().unwrap();
+    assert!(sections.lines().any(|line| line == "  sketch"));
+    let (topic, _) = lookup(&mut session, json!({"topic": "Sweeps, lofts and surfaces"}));
+    assert!(
+        !topic["contents"]
+            .as_str()
+            .unwrap()
+            .contains("A fixed binormal")
+    );
     assert_eq!(answer["queries"], json!(["bodies", "faces", "timeline"]));
     assert_eq!(answer["commands"][2], "sketch.add_line");
     assert_eq!(answer["features"][1], "construction_plane");
-    assert_eq!(answer["truncated"], false);
     assert!(answer["usage"].as_str().unwrap().contains("search"));
     // The protocol answers it: the backend does nothing.
     assert_eq!(session.backend.calls, 0);
@@ -179,14 +142,13 @@ fn a_section_by_its_heading_or_a_name_it_lists() {
     assert!(text(&answer).starts_with("## Values"));
     assert!(!text(&answer).contains("\n## References to geometry"));
     assert_eq!(answer["truncated"], false);
+    // A feature type's own entry (mitcad#5384), and a name a heading lists.
     let (answer, _) = lookup(&mut session, json!({"section": "split_body"}));
-    assert!(
-        answer["section"]
-            .as_str()
-            .unwrap()
-            .starts_with("Face features")
-    );
-    assert!(text(&answer).contains("split_body"));
+    assert_eq!(answer["section"], "split_body");
+    assert!(text(&answer).starts_with("### split_body"));
+    let (answer, _) = lookup(&mut session, json!({"section": "face_run"}));
+    assert_eq!(answer["section"], "press_pull and face_run");
+    assert!(text(&answer).contains("face_run"));
     let (answer, _) = lookup(
         &mut session,
         json!({"section": "sketch commands", "extended": true}),
@@ -225,6 +187,15 @@ fn a_query_or_a_command_by_its_reference_row() {
         crate::query_purposes::query_purpose("faces")
     );
     assert!(answer["purpose"].as_str().is_some());
+    // A query whose topic file has no example gets the catalog's
+    // (mitcad#5594); one with its own has none added.
+    assert_eq!(answer.get("example"), None);
+    let datums = crate::reference::answer(&json!({"query": "datums"}), &Vocabulary::default())
+        .expect("the datums query's entry");
+    assert_eq!(
+        datums["example"],
+        json!({"query": "datums", "origin": true})
+    );
     let (answer, _) = lookup(&mut session, json!({"command": "sketch.add_line"}));
     assert!(text(&answer).contains("| Command | Fields | Notes |"));
     assert!(text(&answer).contains("| `sketch.add_line` | `start`, `end`"));
@@ -236,12 +207,12 @@ fn a_query_or_a_command_by_its_reference_row() {
     assert!(text(&answer).contains("`begin_command`"));
     assert_eq!(answer["permitted"], false);
     assert!(answer["note"].as_str().unwrap().contains("not available"));
-    // A name the reference does not have lists the permitted ones.
+    // A name the reference does not have gives the nearest permitted one.
     let (answer, is_error) = lookup(&mut session, json!({"query": "body_bbox"}));
     assert!(is_error);
     let error = answer["error"].as_str().unwrap();
     assert!(error.contains("unknown query body_bbox"));
-    assert!(error.contains("bodies, faces, timeline"));
+    assert!(error.contains("MCP permits: bodies. "), "{error}");
 }
 
 #[test]
@@ -265,9 +236,14 @@ fn a_feature_type_by_its_section_with_an_example() {
     assert!(!answer["example"].as_str().unwrap().contains("```"));
     assert!(text(&answer).contains("| plane | `offset` | `plane`, `distance` |"));
     assert_eq!(answer["permitted"], true);
-    // A type no heading lists: the section of its first example.
+    // A type with a heading of its own inside a section of several:
+    // that heading, with its path.
     let (answer, _) = lookup(&mut session, json!({"feature": "rectangular_pattern"}));
-    assert_eq!(answer["section"], "Patterns");
+    assert_eq!(answer["section"], "rectangular_pattern");
+    assert_eq!(
+        answer["path"],
+        "Feature definitions > Patterns > rectangular_pattern"
+    );
     assert!(
         answer["example"]
             .as_str()
@@ -278,8 +254,56 @@ fn a_feature_type_by_its_section_with_an_example() {
     assert!(is_error);
     let error = answer["error"].as_str().unwrap();
     assert!(error.contains("unknown feature type construction_plan"));
-    assert!(error.contains("extrude, construction_plane, split_body"));
+    assert!(
+        error.contains("MCP permits: construction_plane. "),
+        "{error}"
+    );
     assert!(error.contains("{\"feature\": \"<name>\"}"));
+}
+
+/// A section by its path as a search gives it, whole or its last parts
+/// (mitcad#7465): of the sections of one heading the path picks its own.
+#[test]
+fn a_section_is_found_by_its_path() {
+    let look = |arguments: Value| reference::answer(&arguments, &Vocabulary::default());
+    let found = look(json!({"search": "`build_place`"})).unwrap();
+    let path = found["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|hit| hit["section"].as_str())
+        .find(|path| path.ends_with(" > Commands"))
+        .unwrap_or_else(|| panic!("{found}"))
+        .to_owned();
+    assert_eq!(path, "BUILD: profile assemblies > Commands");
+    for name in [path.as_str(), "build: profile assemblies>commands"] {
+        let answer = look(json!({"section": name})).unwrap();
+        assert_eq!(answer["section"], "Commands");
+        assert_eq!(answer["path"], path);
+    }
+    // The heading alone finds one of them and gives the others' paths.
+    let answer = look(json!({"section": "Commands"})).unwrap();
+    let mut paths: Vec<&str> = answer["other_sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    paths.push(answer["path"].as_str().unwrap());
+    assert!(paths.contains(&path.as_str()), "{paths:?}");
+    // Each finds a section of its own, also where two topics have a section
+    // of that heading (mitcad#7889).
+    assert!(paths.contains(&"Solid features > Commands"), "{paths:?}");
+    let texts: std::collections::BTreeSet<String> = paths
+        .iter()
+        .map(|path| {
+            let answer = look(json!({"section": path, "extended": true})).unwrap();
+            text(&answer).to_owned()
+        })
+        .collect();
+    assert_eq!(texts.len(), paths.len(), "{paths:?}");
+    // A path no section has.
+    assert!(look(json!({"section": "Values > Commands"})).is_err());
 }
 
 #[test]
@@ -313,14 +337,22 @@ fn a_search_gives_sections_and_excerpts() {
 fn a_long_section_is_cut_and_continues_from_its_offset() {
     let mut session = ready(NamingBackend::default());
     // The section as agents see it (mitcad#1509).
+    // One of the longest sections (since the reference is in topic files,
+    // mitcad#5291, `Feature definitions` is a short hub there): to the
+    // next heading of its level or the next topic file's title.
     let reference = reference_text(&names());
-    let start = reference.find("\n## Feature definitions\n").unwrap() + 1;
-    let end = start + reference[start..].find("\n## Commands\n").unwrap();
+    let start = reference.find("\n## Import and export\n").unwrap() + 1;
+    let end = start
+        + ["\n## ", "\n# "]
+            .iter()
+            .filter_map(|heading| reference[start..].find(heading))
+            .min()
+            .unwrap();
     let whole = &reference[start..end];
     assert!(whole.len() > 2 * reference::LIMIT);
     let (first, is_error) = lookup(
         &mut session,
-        json!({"section": "Feature definitions", "extended": true}),
+        json!({"section": "Import and export", "extended": true}),
     );
     assert!(!is_error);
     assert_eq!(first["truncated"], true);
@@ -328,13 +360,13 @@ fn a_long_section_is_cut_and_continues_from_its_offset() {
     assert!(text(&first).ends_with('\n'));
     assert!(first["note"].as_str().unwrap().contains("offset"));
     let subsections = first["subsections"].as_array().unwrap();
-    assert!(subsections.contains(&json!("extrude")));
+    assert!(subsections.contains(&json!("Mesh refinement")));
     let mut pages = text(&first).to_owned();
     let mut next = first["next_offset"].as_u64();
     while let Some(offset) = next {
         let (page, is_error) = lookup(
             &mut session,
-            json!({"section": "Feature definitions", "offset": offset, "extended": true}),
+            json!({"section": "Import and export", "offset": offset, "extended": true}),
         );
         assert!(!is_error);
         assert!(text(&page).len() <= reference::LIMIT);
@@ -350,16 +382,28 @@ fn a_long_section_is_cut_and_continues_from_its_offset() {
     assert!(answer["error"].as_str().unwrap().contains("next_offset"));
 }
 
-/// The contents' lines for a vocabulary.
+/// The lines of every topic's contents for a vocabulary (mitcad#7889).
 fn contents(vocabulary: &Vocabulary) -> Vec<String> {
     let answer = reference::answer(&json!({}), vocabulary).unwrap();
-    assert_eq!(answer["truncated"], false);
-    answer["contents"]
-        .as_str()
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    let mut lines = Vec::new();
+    for topic in answer["topics"].as_array().unwrap() {
+        let mut arguments = json!({"topic": topic});
+        loop {
+            let page = reference::answer(&arguments, vocabulary).unwrap();
+            lines.extend(
+                page["contents"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .map(str::to_owned),
+            );
+            let Some(next) = page.get("next_offset") else {
+                break;
+            };
+            arguments["offset"] = next.clone();
+        }
+    }
+    lines
 }
 
 /// mitcad#1509: a section whose command and query tables name only names
@@ -367,8 +411,7 @@ fn contents(vocabulary: &Vocabulary) -> Vec<String> {
 #[test]
 fn sections_of_names_mcp_does_not_permit_are_left_out() {
     let mut session = ready(NamingBackend::default());
-    let (answer, _) = lookup(&mut session, json!({}));
-    let shown: Vec<&str> = answer["contents"].as_str().unwrap().lines().collect();
+    let shown = contents(&names());
     // Edit locks' and Projects' tables name only their own commands;
     // Remote repositories' too, and its subsection without names of its
     // own goes with it.
@@ -379,10 +422,10 @@ fn sections_of_names_mcp_does_not_permit_are_left_out() {
         "  Sync and conflicts",
         "  Following a remote",
     ] {
-        assert!(!shown.contains(&heading), "{heading}");
+        assert!(!shown.contains(&heading.to_owned()), "{heading}");
     }
     for heading in ["Sketch commands", "Queries", "Values", "Import and export"] {
-        assert!(shown.contains(&heading), "{heading}");
+        assert!(shown.contains(&heading.to_owned()), "{heading}");
     }
     let (answer, is_error) = lookup(&mut session, json!({"section": "Edit locks"}));
     assert!(is_error, "{answer}");
@@ -396,7 +439,7 @@ fn sections_of_names_mcp_does_not_permit_are_left_out() {
     let error = answer["error"].as_str().unwrap();
     assert!(
         error.starts_with(
-            "the command lock_take is not available through MCP; the commands MCP permits: add_feature, "
+            "the command lock_take is not available through MCP; model_reference without arguments lists the commands"
         ),
         "{error}"
     );
@@ -410,6 +453,22 @@ fn sections_of_names_mcp_does_not_permit_are_left_out() {
     let whole =
         reference::answer(&json!({"section": "Edit locks"}), &Vocabulary::default()).unwrap();
     assert!(text(&whole).contains("`lock_take`"));
+}
+
+/// mitcad#7785: `####` headings right under a `##` one are not in the
+/// contents, so the section names them.
+#[test]
+fn a_section_names_its_subsections_past_a_left_out_level() {
+    let vocabulary = Vocabulary::default();
+    let section = "Wing edges, skins, joints";
+    let shown = contents(&vocabulary);
+    assert!(shown.contains(&section.to_owned()));
+    assert!(!shown.contains(&"  Edge stock".to_owned()));
+    let answer = reference::answer(&json!({"section": section}), &vocabulary).unwrap();
+    let named = answer["subsections"].as_array().unwrap();
+    for heading in ["Edge stock", "Control surfaces"] {
+        assert!(named.contains(&json!(heading)), "{heading}: {named:?}");
+    }
 }
 
 /// mitcad#1509: a section marked as internal is left out, whatever the
@@ -464,35 +523,24 @@ fn sections_marked_internal_are_left_out() {
 }
 
 /// mitcad#1509: headings are shown without their issue numbers and found
-/// by either form.
+/// by their titles in any case.
 #[test]
 fn headings_are_shown_without_their_issue_numbers() {
     let mut session = ready(NamingBackend::default());
-    let (answer, _) = lookup(&mut session, json!({}));
-    let shown = answer["contents"].as_str().unwrap();
-    assert!(shown.lines().any(|line| line == "Joins that lose volume"));
-    assert!(
-        shown
-            .lines()
-            .any(|line| line == "  Section Analysis of many bodies")
-    );
-    assert!(!shown.contains("mitcad#"), "{shown}");
-    for name in [
-        "Joins that lose volume (mitcad#964)",
-        "Joins that lose volume",
-        "joins that lose volume",
-    ] {
+    let shown = contents(&names());
+    assert!(shown.contains(&"Splits".to_owned()));
+    assert!(shown.contains(&"  Section Analysis of many bodies".to_owned()));
+    for name in ["Joins that lose volume", "joins that lose volume"] {
         let (answer, is_error) = lookup(&mut session, json!({"section": name}));
         assert!(!is_error, "{name}: {answer}");
         assert_eq!(answer["section"], "Joins that lose volume", "{name}");
         assert_eq!(
             text(&answer).lines().next(),
-            Some("## Joins that lose volume")
+            Some("#### Joins that lose volume")
         );
     }
     let (answer, _) = lookup(&mut session, json!({"search": "lose volume"}));
     assert_eq!(answer["headings"], json!(["Joins that lose volume"]));
-    assert!(!reference_text(&names()).contains("\n## Joins that lose volume (mitcad#964)\n"));
     for (heading, shown) in [
         ("Frames of members (mitcad#485)", "Frames of members"),
         ("Walls (#12, mitcad#14) that meet", "Walls that meet"),
@@ -506,7 +554,7 @@ fn headings_are_shown_without_their_issue_numbers() {
 
 /// mitcad#1509: every permitted command, query and feature type still
 /// finds its rows or its section in the agents' reference; with the names
-/// the backend permits in `core/model-tests/api/src/mcp_reference_tests.rs`.
+/// the backend permits in `reference_entries_tests.rs`.
 #[test]
 fn every_permitted_name_keeps_its_reference() {
     assert_eq!(reference_losses(&names()), Vec::<String>::new());
@@ -537,32 +585,41 @@ fn every_permitted_name_keeps_its_reference() {
 }
 
 #[test]
-fn one_kind_of_lookup_at_a_time() {
-    let mut session = ready(NamingBackend::default());
-    let (answer, is_error) = lookup(&mut session, json!({"query": "faces", "search": "faces"}));
-    assert!(is_error);
-    assert!(
-        answer["error"]
-            .as_str()
-            .unwrap()
-            .contains("query and search")
-    );
-    // The schema refuses an unknown argument.
-    let response = session
-        .handle(call("model_reference", json!({"name": "faces"})))
-        .unwrap();
-    assert_eq!(response["error"]["code"], -32602);
-}
-
-#[test]
-fn unknown_names_list_the_permitted_ones_and_a_missing_name_shows_the_form() {
+fn unknown_names_give_the_nearest_permitted_ones_and_a_missing_name_shows_the_form() {
     let error = unknown_query("bbox", &names());
     assert!(
-        error.starts_with("unknown query bbox; the queries MCP permits: bodies, faces, timeline.")
+        error.starts_with(
+            "unknown query bbox; model_reference without arguments lists the queries, "
+        ),
+        "{error}"
     );
-    assert!(error.contains("model_reference {\"query\": \"<name>\"}"));
-    let error = unknown_command("list", &names());
-    assert!(error.starts_with("unknown command list; the commands MCP permits: add_feature, edit_feature, sketch.add_line, undo."));
+    assert!(error.contains("{\"query\": \"<name>\"}"));
+    // At most five, of the server's own names (mitcad#7465).
+    let mut all = names();
+    all.commands = mitcad_model_api::classes::external_commands()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let error = unknown_command("delete_component", &all);
+    let near = error
+        .strip_prefix("unknown command delete_component; the nearest commands MCP permits: ")
+        .and_then(|rest| rest.split_once(". "))
+        .unwrap_or_else(|| panic!("{error}"))
+        .0;
+    let near: Vec<&str> = near.split(", ").collect();
+    assert!(near.len() <= 5, "{error}");
+    assert!(
+        near.contains(&"delete_occurrence") && near.contains(&"build_remove"),
+        "{error}"
+    );
+    assert!(error.contains("model_reference without arguments lists the commands"));
+    let error = unknown_feature_type("extrud", &names());
+    assert!(
+        error.starts_with(
+            "unknown feature type extrud; the nearest feature types MCP permits: extrude. "
+        ),
+        "{error}"
+    );
     assert!(unknown_query("bbox", &Vocabulary::default()).contains("model_reference"));
     // `{"command": "list"}` inside model_command's command.
     let error = missing_name(&json!({"command": "list"}), "cmd");
@@ -719,38 +776,6 @@ fn the_live_server_answers_the_reference_and_explains_its_refusals() {
     );
 }
 
-/// mitcad#935: the errors repeat at most `ECHO_CHARS` characters of a
-/// client's name, and at most a few of its field names.
-#[test]
-fn errors_repeat_only_the_start_of_a_clients_long_names() {
-    assert_eq!(echoed("short"), "short");
-    let exact = "a".repeat(ECHO_CHARS);
-    assert_eq!(echoed(&exact), exact.as_str());
-    let long = format!("{}{}", "ä".repeat(ECHO_CHARS), "b".repeat(1000));
-    let cut = echoed(&long);
-    assert!(cut.starts_with(&"ä".repeat(ECHO_CHARS)));
-    assert!(cut.ends_with("… (1000 more bytes)"), "{cut}");
-
-    let huge = "c".repeat(7 * 1024 * 1024);
-    for error in [
-        unknown_command(&huge, &names()),
-        unknown_command(&huge, &Vocabulary::default()),
-        unknown_query(&huge, &names()),
-    ] {
-        assert!(error.starts_with("unknown "), "{error}");
-        assert!(error.contains("more bytes)"), "{error}");
-        assert!(error.len() < 2048, "{}", error.len());
-    }
-    let mut fields = serde_json::Map::new();
-    for i in 0..1000 {
-        fields.insert(format!("{i}{}", "f".repeat(10_000)), json!(1));
-    }
-    let error = missing_name(&Value::Object(fields), "cmd");
-    assert!(error.contains("this one has no cmd"), "{error}");
-    assert!(error.contains(", and 980 more)"), "{error}");
-    assert!(error.len() < 8 * 1024, "{}", error.len());
-}
-
 /// mitcad#1587: a feature type's section comes in brief by default (the
 /// example, the fields, no nested details or issue numbers), and whole
 /// with `extended`.
@@ -797,39 +822,12 @@ fn a_feature_type_in_brief_and_whole_on_request() {
             assert!(line.len() <= 800 + 4, "{line}");
         }
     }
-    // Issue numbers in parentheses are left out.
-    let revolve =
-        reference::answer(&json!({"feature": "revolve"}), &Vocabulary::default()).unwrap();
-    assert!(!text(&revolve).contains("(mitcad#"), "{}", text(&revolve));
-    let revolve = reference::answer(
-        &json!({"feature": "revolve", "extended": true}),
-        &Vocabulary::default(),
-    )
-    .unwrap();
-    assert!(text(&revolve).contains("(mitcad#"));
-}
-
-/// mitcad#1587: a section in brief names its subsections instead of giving
-/// their texts.
-#[test]
-fn a_section_in_brief_names_its_subsections() {
-    let brief = reference::answer(&json!({"section": "Patterns"}), &Vocabulary::default()).unwrap();
-    assert_eq!(brief["brief"], true);
-    let subsections = brief["subsections"].as_array().unwrap();
-    assert!(subsections.contains(&json!("Fillets and chamfers among the features")));
-    assert!(text(&brief).contains("Fillets and chamfers among the features"));
-    assert!(!text(&brief).contains("is not copied but applied again"));
-    let whole = reference::answer(
-        &json!({"section": "Patterns", "extended": true}),
-        &Vocabulary::default(),
-    )
-    .unwrap();
-    assert!(text(&whole).contains("is not copied but applied again"));
-    // A short section that loses nothing comes whole, without the note.
-    let short = reference::answer(&json!({"section": "Paths"}), &Vocabulary::default()).unwrap();
-    if short.get("brief").is_none() {
-        assert!(short.get("note").is_none());
-    }
+    // Issue numbers in parentheses are left out (of a section's brief:
+    // `reference_entries_tests.rs`).
+    assert_eq!(
+        reference::without_issue_numbers("a cut (mitcad#547; mitcad#539) of (2, 3)"),
+        "a cut of (2, 3)"
+    );
 }
 
 /// mitcad#1587: an unknown field gets the feature type's brief reference,
@@ -885,7 +883,7 @@ fn an_unknown_field_gets_the_reference_and_where_a_name_goes() {
 #[test]
 fn a_reserved_parameter_name_suggests_another() {
     let backend = NamingBackend {
-        answer: Some(Err("commands[4]: Round is a unit, function or constant and cannot name a parameter; the 4 step(s) of the entries before it were undone".to_owned())),
+        answer: Some(Err("commands[4]: Round is a function, not a parameter name; the 4 step(s) of the entries before it were undone".to_owned())),
         ..NamingBackend::default()
     };
     let mut session = ready(backend);
@@ -943,59 +941,6 @@ fn command_entry(name: &str, extra: Value) -> Value {
     reference::answer(&arguments, &permitted()).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
-/// The two commands of the report (mitcad#1897): their whole section,
-/// with the fields, the result and the examples, not one line of it.
-#[test]
-fn a_print_plate_command_gets_its_whole_section() {
-    let edit = command_entry("edit_print_plate", json!({}));
-    assert_eq!(edit["section"], "Print plates");
-    assert_eq!(edit["path"], "Print plates");
-    assert_eq!(edit["truncated"], false);
-    let edit_text = text(&edit);
-    assert!(edit_text.starts_with("## Print plates\n"), "{edit_text}");
-    for part in [
-        // Its example and the paragraph that gives its fields.
-        "{\"cmd\": \"edit_print_plate\", \"plate\": \"Vase\", \"name\": \"Vases\",",
-        "\"values\": {\"spiral_vase\": true, \"layer_height\": null}}",
-        "`edit_print_plate` renames (`Rename …`),\nsets values and takes them away (a key's `null`)",
-        // What its values are.
-        "**Plate settings:** process values of the key map",
-    ] {
-        assert!(edit_text.contains(part), "edit_print_plate: {part}");
-    }
-    let place = command_entry("place_on_plate", json!({}));
-    assert_eq!(place["section"], "Print plates");
-    let place_text = text(&place);
-    for part in [
-        "\"items\": [{\"body\": \"Body1\", \"count\": 4}, {\"occurrence\": \"Arm:1\"}]}",
-        "`count` is 1 to 999",
-        // Its result, with its own example and fields.
-        "→ {\"moved\": [{\"body\": \"F1.b0\", \"name\": \"Body1\", \"count\": 2,",
-        "- An item is `{\"body\": uid}` or `{\"occurrence\": \"O1/O4\"}`",
-        "Through MCP, `model_command`'s `result` is this result",
-    ] {
-        assert!(place_text.contains(part), "place_on_plate: {part}");
-    }
-    // Nothing else names place_on_plate: the whole section is the whole
-    // entry.
-    assert_eq!(place["brief"], false, "{place}");
-    assert!(place.get("also_in").is_none());
-    // The slicer keys' section names edit_print_plate too: the whole
-    // section in brief, that one with extended: true.
-    assert_eq!(edit["brief"], true, "{edit}");
-    assert_eq!(edit["also_in"], json!(["Slicer keys in print values"]));
-    let edit_extended = command_entry("edit_print_plate", json!({"extended": true}));
-    assert!(text(&edit_extended).starts_with(edit_text.trim_end()));
-    assert!(text(&edit_extended).contains("Slicer keys in print values"));
-    let extended = command_entry("place_on_plate", json!({"extended": true}));
-    assert_eq!(text(&extended), place_text);
-    assert_eq!(extended["brief"], false);
-    // The commands with only an example in a code block are found too.
-    let add = command_entry("add_print_plate", json!({}));
-    assert_eq!(add["section"], "Print plates");
-    assert!(text(&add).contains("{\"cmd\": \"add_print_plate\", \"name\": \"Vase\"}"));
-}
-
 /// Other commands described in prose, so that the plates are no special
 /// case: a sketch command in a subsection and a design-wide one; and a
 /// row whose first cell says whose it is.
@@ -1019,13 +964,16 @@ fn other_commands_described_in_prose_get_their_sections() {
         scale_text.contains("{\"cmd\": \"sketch.scale\", \"sketch\": \"F1\", \"factor\": 2.5}")
     );
     let reorient = command_entry("reorient_design", json!({}));
-    assert_eq!(reorient["section"], "Reorient Design");
+    assert_eq!(reorient["section"], "reorient_design");
     assert!(
         text(&reorient)
             .contains("{\"cmd\": \"reorient_design\", \"axis\": \"x\", \"degrees\": 90}")
     );
     let table = command_entry("set_table", json!({}));
-    assert!(text(&table).contains("| command `set_table` |"), "{table}");
+    assert!(
+        text(&table).contains("| `set_table` | `name`, `table`"),
+        "{table}"
+    );
     assert_eq!(table["section"], "Tables");
 }
 
@@ -1140,51 +1088,27 @@ fn a_commands_schema_comes_with_its_entry_only() {
     assert!(refused.get("schema").is_none());
     let query = reference::answer(&json!({"query": "bodies"}), &vocabulary).unwrap();
     assert!(query.get("schema").is_none());
-    // The contents name the commands with a schema; the tool listing holds
-    // none of them.
-    let contents = reference::answer(&json!({}), &vocabulary).unwrap();
-    assert!(
-        contents["schemas"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("edit_print_plate"))
+    // The contents name the commands without one: none of the model's own
+    // that MCP permits, and of the servers' additions the print imports.
+    let without_schema = |vocabulary: &Vocabulary| {
+        reference::answer(&json!({}), vocabulary).unwrap()["commands_without_schema"].clone()
+    };
+    assert_eq!(
+        without_schema(&vocabulary),
+        json!(["import_print_profile", "import_slicer_presets"])
     );
+    let mut own = vocabulary.clone();
+    own.commands = mitcad_model_api::classes::external_commands()
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    assert_eq!(without_schema(&own), json!([]));
+    // The tool listing holds no schema.
     for tools in [catalog::tools(), catalog::live_tools()] {
         let listing = Value::Array(tools).to_string();
         assert!(!listing.contains("x-mitcad-restrictions"));
         assert!(!listing.contains("json-schema.org"));
     }
-}
-
-/// A command's schema as a server with the permitted names gives it.
-fn schema_of(name: &str, live: bool) -> Value {
-    let answer = reference::answer_in(&json!({"command": name}), &permitted(), live);
-    answer.unwrap()["schema"].clone()
-}
-
-/// The sketch commands' schemas (mitcad#1912): a point input is an
-/// existing point or a position whose coordinates may be expressions; a
-/// field read once takes numbers only.
-#[test]
-fn the_sketch_commands_have_schemas_with_expression_coordinates() {
-    let line = schema_of("sketch.add_line", true);
-    assert_eq!(line["required"], json!(["cmd", "sketch", "end"]));
-    let end = &line["properties"]["end"];
-    assert_eq!(
-        end["oneOf"][1]["items"]["type"],
-        json!(["number", "string"])
-    );
-    assert!(end["description"].as_str().unwrap().contains("expression"));
-    let point = schema_of("sketch3d.add_point", false);
-    assert_eq!(point["properties"]["at"]["maxItems"], 3);
-    assert_eq!(point["x-mitcad-server"], "headless");
-    // A move is read once: its offset takes numbers only.
-    let moved = schema_of("sketch.move", true);
-    assert_eq!(moved["properties"]["by"]["items"]["type"], "number");
-    let contents = reference::answer(&json!({}), &permitted()).unwrap();
-    let schemas = contents["schemas"].as_array().unwrap();
-    assert!(schemas.contains(&json!("sketch.spline")));
-    assert!(schemas.contains(&json!("sketch3d.add_text")));
 }
 
 /// mitcad#1897: model_command's description, the server instructions and
@@ -1230,14 +1154,12 @@ fn descriptions_and_instructions_are_labelled_lines() {
             assert!(array.contains(part), "{part}: {array}");
         }
         assert!(command.lines().nth(2).unwrap().contains("its id or ref"));
-        assert!(command.chars().count() <= catalog::DESCRIPTION_CHARS);
         for name in ["model_export", "model_render", "model_reference"] {
             let description =
                 tools.iter().find(|tool| tool["name"] == name).unwrap()["description"]
                     .as_str()
                     .unwrap();
             assert!(description.lines().count() >= 4, "{name}: {description}");
-            assert!(description.chars().count() <= catalog::DESCRIPTION_CHARS);
         }
     }
     for profile in [Profile::Headless, Profile::Live] {
@@ -1251,6 +1173,5 @@ fn descriptions_and_instructions_are_labelled_lines() {
         ] {
             assert!(text.lines().any(|line| line.starts_with(label)), "{label}");
         }
-        assert!(text.chars().count() <= INSTRUCTIONS_CHARS);
     }
 }

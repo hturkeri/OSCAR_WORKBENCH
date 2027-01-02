@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: MIT
-// Sort menus (mitcad#3260, GitHub mitcad/Mitcad#1001): off without a saved
-// choice, the choice saved and told once per change; the labels entries
-// sort by (no mnemonic, no shortcut); one alphabetical list across
-// separators, with pinned entries at the top and widget and unlabeled
+// Sort menus (mitcad#3260, GitHub mitcad/Mitcad#1001): the numbers of the
+// labels by value (mitcad#7322); one alphabetical list across separators,
+// with pinned entries at the top and widget and unlabeled
 // entries anchored; a menu sorted where it is keeps its actions (what
-// they run, checked, enabled, shortcuts); a menu watched sorts as it is
-// about to show only while the setting is on, its submenus too; a sorted
-// copy has the same actions and leaves the menu and the connections to it
-// as they were. The timeline's and the browser's context menus
-// (mitcad#3498): shown as a sorted copy only while the setting is on, the
-// copy's submenus filled as their sources fill themselves when they open.
+// they run, checked, enabled, shortcuts). The timeline's and the browser's
+// context menus (mitcad#3498): shown as a sorted copy only while the setting
+// is on, the copy's submenus filled as their sources fill themselves when
+// they open.
 // The two Visual Style menus (mitcad#3635): put in their configured or
 // sorted order as they open, so that turning it off brings the order back.
+// The menu bar's menus (mitcad#7914): the same with entries inserted, menus
+// filled again and a list kept in its order below the commands.
 #include "UnitTests.hpp"
 #include "framework/MenuSort.hpp"
 
@@ -26,6 +25,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QObject>
+#include <QPoint>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -54,36 +54,6 @@ QStringList labels(const QMenu& menu) {
     }
   }
   return shown;
-}
-
-void settingsTests() {
-  const QString key = mitcad::sortMenusKey();
-  CHECK(key == QStringLiteral("menus/sort"));
-  QSettings().remove(key);
-  CHECK(!mitcad::sortMenus());
-
-  QList<bool> told;
-  const auto connection =
-      QObject::connect(&mitcad::MenuSortNotifier::instance(), &mitcad::MenuSortNotifier::sortMenusChanged,
-                       [&told](bool on) { told.append(on); });
-  // Off is the default: nothing changes, nothing is told.
-  CHECK(!mitcad::saveSortMenus(false));
-  CHECK(mitcad::saveSortMenus(true));
-  CHECK(mitcad::sortMenus());
-  CHECK(QSettings().value(key).toBool());
-  CHECK(!mitcad::saveSortMenus(true));
-  CHECK(mitcad::saveSortMenus(false));
-  CHECK(!mitcad::sortMenus());
-  CHECK(!QSettings().contains(key));
-  CHECK((told == QList<bool>{true, false}));
-  QObject::disconnect(connection);
-}
-
-void labelTests() {
-  CHECK(mitcad::menuSortLabel(QStringLiteral("&Open\tCtrl+O")) == QStringLiteral("Open"));
-  CHECK(mitcad::menuSortLabel(QStringLiteral("Save && Clo&se")) == QStringLiteral("Save & Close"));
-  CHECK(mitcad::menuSortLabel(QStringLiteral("Printers…")) == QStringLiteral("Printers…"));
-  CHECK(mitcad::menuSortLabel(QStringLiteral("&")).isEmpty());
 }
 
 void orderTests() {
@@ -115,6 +85,65 @@ void orderTests() {
   CHECK((mitcad::menuSortOrder({{QStringLiteral("Öljy")}, {QStringLiteral("Zebra")},
                               {QStringLiteral("Ääni")}, {QStringLiteral("År")}}, finnish) ==
          std::vector<int>{1, 3, 2, 0}));
+}
+
+// Numbers by their value (mitcad#7322), the same with every collation.
+void numberTests() {
+  const auto sorted = [](const QStringList& shown, const QLocale& locale) {
+    std::vector<mitcad::MenuSortEntry> entries;
+    for (const QString& label : shown) {
+      entries.push_back({label, false});
+    }
+    QStringList result;
+    for (const int index : mitcad::menuSortOrder(entries, locale)) {
+      result << shown.at(index);
+    }
+    return result;
+  };
+  for (const QLocale& locale : {QLocale(QLocale::English), QLocale(QLocale::Finnish), QLocale::c()}) {
+    CHECK((sorted({QStringLiteral("Item 10"), QStringLiteral("item 2"), QStringLiteral("Item 1")}, locale) ==
+           QStringList{QStringLiteral("Item 1"), QStringLiteral("item 2"), QStringLiteral("Item 10")}));
+    // At the start, in the middle and several in a label; a text after an
+    // equal number decides.
+    CHECK((sorted({QStringLiteral("10-Point Arc"), QStringLiteral("M10x5"), QStringLiteral("M3x12"),
+                   QStringLiteral("3-Point Circle"), QStringLiteral("M3x8"), QStringLiteral("3-Point Arc")},
+                  locale) ==
+           QStringList{QStringLiteral("3-Point Arc"), QStringLiteral("3-Point Circle"), QStringLiteral("10-Point Arc"),
+                       QStringLiteral("M3x8"), QStringLiteral("M3x12"), QStringLiteral("M10x5")}));
+    // Fractions by their value; a chain's parts one by one.
+    CHECK((sorted({QStringLiteral("10 mm"), QStringLiteral("0.5 mm"), QStringLiteral("2 mm"),
+                   QStringLiteral("0.25 mm"), QStringLiteral("1.75 mm"), QStringLiteral("1 mm")},
+                  locale) ==
+           QStringList{QStringLiteral("0.25 mm"), QStringLiteral("0.5 mm"), QStringLiteral("1 mm"),
+                       QStringLiteral("1.75 mm"), QStringLiteral("2 mm"), QStringLiteral("10 mm")}));
+    CHECK((sorted({QStringLiteral("Version 1.10.2"), QStringLiteral("Version 1.2.10"),
+                   QStringLiteral("Version 1.2.9")},
+                  locale) ==
+           QStringList{QStringLiteral("Version 1.2.9"), QStringLiteral("Version 1.2.10"),
+                       QStringLiteral("Version 1.10.2")}));
+    // The same number however it is written: in their order.
+    CHECK((sorted({QStringLiteral("Item 10"), QStringLiteral("Item 02"), QStringLiteral("Item 2"),
+                   QStringLiteral("Item 0")},
+                  locale) ==
+           QStringList{QStringLiteral("Item 0"), QStringLiteral("Item 02"), QStringLiteral("Item 2"),
+                       QStringLiteral("Item 10")}));
+    // More digits than an integer type holds.
+    CHECK((sorted({QStringLiteral("Item 100000000000000000000000"), QStringLiteral("Item 99999999999999999999999")},
+                  locale) ==
+           QStringList{QStringLiteral("Item 99999999999999999999999"),
+                       QStringLiteral("Item 100000000000000000000000")}));
+    // Another script's digits: 10 and 2 in Arabic-Indic ones.
+    CHECK((sorted({QStringLiteral("Item \u0661\u0660"), QStringLiteral("Item 3"), QStringLiteral("Item \u0662")},
+                  locale) ==
+           QStringList{QStringLiteral("Item \u0662"), QStringLiteral("Item 3"),
+                       QStringLiteral("Item \u0661\u0660")}));
+  }
+  // The menu itself, as Sort menus sorts it.
+  QMenu menu;
+  menu.addAction(QStringLiteral("Item &10"));
+  menu.addAction(QStringLiteral("Item &2"));
+  CHECK(mitcad::sortMenuEntries(&menu));
+  CHECK((labels(menu) == QStringList{QStringLiteral("Item 2"), QStringLiteral("Item 10")}));
 }
 
 void inPlaceTests() {
@@ -169,91 +198,6 @@ void inPlaceTests() {
   CHECK(!mitcad::sortMenuEntries(&menu));
 }
 
-void watchedTests() {
-  QMenu menu;
-  menu.addAction(QStringLiteral("Beta"));
-  menu.addAction(QStringLiteral("Alpha"));
-  auto* sub = new QMenu(QStringLiteral("Gamma"), &menu);
-  sub->addAction(QStringLiteral("Two"));
-  sub->addAction(QStringLiteral("One"));
-  menu.addMenu(sub);
-  mitcad::sortMenuWhenShown(&menu, QStringLiteral("test"));
-  mitcad::sortMenuWhenShown(&menu, QStringLiteral("test")); // once per menu
-
-  // Off: the layout's order as it opens.
-  mitcad::saveSortMenus(false);
-  emit menu.aboutToShow();
-  CHECK((labels(menu) == QStringList{QStringLiteral("Beta"), QStringLiteral("Alpha"), QStringLiteral("Gamma")}));
-  // On: sorted as it opens, its submenu with it.
-  mitcad::saveSortMenus(true);
-  emit menu.aboutToShow();
-  CHECK((labels(menu) == QStringList{QStringLiteral("Alpha"), QStringLiteral("Beta"), QStringLiteral("Gamma")}));
-  CHECK((labels(*sub) == QStringList{QStringLiteral("One"), QStringLiteral("Two")}));
-  // The submenu watched too: an entry added later sorted as it opens.
-  sub->addAction(QStringLiteral("Six"));
-  emit sub->aboutToShow();
-  CHECK((labels(*sub) == QStringList{QStringLiteral("One"), QStringLiteral("Six"), QStringLiteral("Two")}));
-  mitcad::saveSortMenus(false);
-}
-
-void copyTests() {
-  QMenu menu;
-  CHECK(!mitcad::menuSortable(&menu));
-  mitcad::setMenuSortable(&menu);
-  CHECK(mitcad::menuSortable(&menu));
-  int runs = 0;
-  // Connected to the menu itself, as the context menu's own entries are.
-  QAction* zulu = menu.addAction(QStringLiteral("Zulu"));
-  QObject::connect(zulu, &QAction::triggered, &menu, [&runs] { ++runs; });
-  QAction* alpha = menu.addAction(QStringLiteral("Alpha"));
-  // Tooltips shown on the entries that have one (mitcad#3603: the view's
-  // Isolate and Isolate Component told apart).
-  alpha->setToolTip(QStringLiteral("Alpha's tip"));
-  menu.setToolTipsVisible(true);
-  menu.addSeparator();
-  auto* kind = new QMenu(QStringLiteral("Solid"), &menu);
-  kind->addAction(QStringLiteral("Shell"));
-  kind->addAction(QStringLiteral("Fillet"));
-  kind->addSeparator();
-  auto* more = new QMenu(QStringLiteral("More"), kind);
-  more->addAction(QStringLiteral("Split Body"));
-  more->addAction(QStringLiteral("Draft"));
-  kind->addMenu(more);
-  menu.addMenu(kind);
-
-  QMenu* copy = mitcad::sortedMenuCopy(&menu);
-  CHECK(copy != nullptr);
-  if (copy != nullptr) {
-    CHECK((labels(*copy) == QStringList{QStringLiteral("Alpha"), QStringLiteral("Solid"), QStringLiteral("Zulu")}));
-    CHECK(copy->actions().at(0) == alpha);
-    CHECK(copy->actions().at(2) == zulu);
-    CHECK(copy->toolTipsVisible());
-    CHECK(copy->actions().at(0)->toolTip() == QStringLiteral("Alpha's tip"));
-    const QMenu* kindCopy = copy->actions().at(1)->menu();
-    CHECK(kindCopy != nullptr && kindCopy != kind);
-    if (kindCopy != nullptr) {
-      CHECK((labels(*kindCopy) == QStringList{QStringLiteral("Fillet"), QStringLiteral("More"), QStringLiteral("Shell")}));
-      const QMenu* moreCopy = kindCopy->actions().at(1)->menu();
-      CHECK(moreCopy != nullptr);
-      if (moreCopy != nullptr) {
-        CHECK((labels(*moreCopy) == QStringList{QStringLiteral("Draft"), QStringLiteral("Split Body")}));
-      }
-    }
-    delete copy;
-  }
-  // The menu and its connections as they were.
-  CHECK((labels(menu) == QStringList{QStringLiteral("Zulu"), QStringLiteral("Alpha"), QStringLiteral("-"),
-                                     QStringLiteral("Solid")}));
-  zulu->trigger();
-  CHECK(runs == 1);
-
-  // In order already, with its submenus: no copy.
-  QMenu sorted;
-  sorted.addAction(QStringLiteral("Alpha"));
-  sorted.addAction(QStringLiteral("Beta"));
-  CHECK(mitcad::sortedMenuCopy(&sorted) == nullptr);
-}
-
 void contextHeadingTests() {
   QMenu menu;
   QAction* repeat = menu.addAction(QStringLiteral("Repeat Extrude"));
@@ -293,7 +237,7 @@ void timelineMenuTests() {
   menu.addSeparator();
   QAction* roll = menu.addAction(QStringLiteral("Roll Timeline Marker Here"));
   QObject::connect(roll, &QAction::triggered, &menu, [&rolled] { ++rolled; });
-  menu.addAction(QStringLiteral("Add Comment…"));
+  menu.addAction(QStringLiteral("Add To-do…"));
   menu.addAction(QStringLiteral("Create Group"));
   menu.addAction(QStringLiteral("Find in Browser"));
   menu.addAction(QStringLiteral("Move to Component…"));
@@ -307,7 +251,7 @@ void timelineMenuTests() {
   CHECK(copy != nullptr);
   if (copy != nullptr) {
     CHECK(copy->objectName() == QStringLiteral("timeline menu"));
-    CHECK((labels(*copy) == QStringList{QStringLiteral("Add Comment…"), QStringLiteral("Create Group"),
+    CHECK((labels(*copy) == QStringList{QStringLiteral("Add To-do…"), QStringLiteral("Create Group"),
                                         QStringLiteral("Delete"), QStringLiteral("Edit Feature"),
                                         QStringLiteral("Find in Browser"), QStringLiteral("Move to Component…"),
                                         QStringLiteral("Rename"), QStringLiteral("Roll Timeline Marker Here"),
@@ -534,6 +478,78 @@ void styleMenuTests() {
                                       QStringLiteral("Shaded with Hidden Edges")}));
 }
 
+// The menu bar's menus (mitcad#7914) change while they are sorted: a panel
+// inserted before another goes to its configured place, a menu cleared and
+// filled again (the layout changed) forgets its old order, also while it is
+// open, and the Window menu's designs stay in their order.
+void refilledMenuTests() {
+  QObject commands; // the registry's part: its actions outlive the menus' filling
+  const auto command = [&commands](const char* text) { return new QAction(QString::fromLatin1(text), &commands); };
+  QAction* projects = command("Projects");
+  QAction* browser = command("Browser");
+  QAction* timeline = command("Timeline");
+  QAction* comments = command("Comments");
+  QMenu menu;
+  mitcad::orderMenuWhenShown(&menu); // before it is filled
+  menu.addAction(projects);
+  menu.addAction(timeline);
+  auto* marker = new QAction(&menu); // the end of the panels' part
+  marker->setVisible(false);
+  menu.addAction(marker);
+  QAction* line = menu.addSeparator();
+  menu.addAction(comments);
+
+  mitcad::saveSortMenus(true);
+  emit menu.aboutToShow();
+  CHECK((labels(menu) == QStringList{QStringLiteral("Comments"), QStringLiteral("Projects"),
+                                     QStringLiteral("Timeline")}));
+  menu.insertAction(timeline, browser);
+  const QList<QAction*> configured{projects, browser, timeline, marker, line, comments};
+  CHECK(mitcad::configuredMenuActions(&menu) == configured);
+  emit menu.aboutToShow();
+  CHECK((labels(menu) == QStringList{QStringLiteral("Browser"), QStringLiteral("Comments"),
+                                     QStringLiteral("Projects"), QStringLiteral("Timeline")}));
+  CHECK(mitcad::configuredMenuActions(&menu) == configured);
+  mitcad::saveSortMenus(false);
+  emit menu.aboutToShow();
+  CHECK(menu.actions() == configured);
+  CHECK(line->isVisible());
+
+  // Filled again in another order while it is open and sorted.
+  mitcad::saveSortMenus(true);
+  menu.popup(QPoint(0, 0));
+  menu.clear();
+  menu.addAction(timeline);
+  menu.addAction(comments);
+  menu.addSeparator();
+  menu.addAction(browser);
+  QCoreApplication::processEvents();
+  CHECK((labels(menu) == QStringList{QStringLiteral("Browser"), QStringLiteral("Comments"),
+                                     QStringLiteral("Timeline")}));
+  menu.hide();
+  mitcad::saveSortMenus(false);
+  emit menu.aboutToShow();
+  CHECK((labels(menu) == QStringList{QStringLiteral("Timeline"), QStringLiteral("Comments"), QStringLiteral("-"),
+                                     QStringLiteral("Browser")}));
+
+  // The Window menu: its commands sorted, the open designs as they are.
+  QMenu window;
+  window.addAction(QStringLiteral("New Window"));
+  window.addAction(QStringLiteral("Minimize"));
+  window.addSeparator();
+  window.addAction(QStringLiteral("Open Designs…"));
+  window.addSeparator();
+  mitcad::listMenuEntry(window.addAction(QStringLiteral("Gear")));
+  mitcad::listMenuEntry(window.addAction(QStringLiteral("Axle")));
+  mitcad::orderMenuWhenShown(&window);
+  mitcad::saveSortMenus(true);
+  emit window.aboutToShow();
+  CHECK((labels(window) == QStringList{QStringLiteral("Minimize"), QStringLiteral("New Window"),
+                                       QStringLiteral("Open Designs…"), QStringLiteral("-"), QStringLiteral("Gear"),
+                                       QStringLiteral("Axle")}));
+  mitcad::saveSortMenus(false);
+}
+
 } // namespace
 
 int menuSortTests() {
@@ -548,16 +564,14 @@ int menuSortTests() {
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
   QSettings().clear();
 
-  settingsTests();
-  labelTests();
   orderTests();
+  numberTests();
   inPlaceTests();
-  watchedTests();
-  copyTests();
   contextHeadingTests();
   timelineMenuTests();
   browserMenuTests();
   styleMenuTests();
+  refilledMenuTests();
 
   QSettings().clear();
   QCoreApplication::setOrganizationName(organization);

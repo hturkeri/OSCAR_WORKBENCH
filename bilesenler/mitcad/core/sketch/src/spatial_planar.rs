@@ -4,8 +4,9 @@
 //! - [`PlanarRecords`]: what a 3D sketch converted from a planar one keeps
 //!   of the planar sketch that 3D sketches have no own form for, so that it
 //!   converts without refusals and back again: its plane of another
-//!   component, its placement on the plane, its patterns and offsets, the
-//!   texts that follow text parameters, the inactive constraints and
+//!   component, its origin and its placement on the plane, its patterns and
+//!   offsets, the texts and numbers of texts that follow parameters, the
+//!   inactive constraints and
 //!   dimensions, its linked projections of a face, section curves and
 //!   chains of edges, the curves derived offsets compute, and the planar
 //!   flags (reference, centre line, the sketch's own axes, the places of
@@ -13,7 +14,7 @@
 //!   the planar sketch: the patterns' and offsets' bindings are in-plane
 //!   rows of the solve ([`crate::spatial::SpatialSketchDef::build_with`]),
 //!   the kept projections follow their sources at the evaluation, the
-//!   placement moves the frame.
+//!   origin and the placement move the frame.
 //! - [`planar_view`]: what lies in the sketch plane (`|z|` at most
 //!   [`PLANE_TOLERANCE`]) as a planar sketch with its solved geometry, from
 //!   which the model finds the profile regions of a 3D sketch: its closed
@@ -37,17 +38,20 @@ use crate::ids::EntityUid;
 use crate::kernel::Curve3;
 use crate::occurrence::OccurrenceLink;
 use crate::offset::SketchOffset;
-use crate::parameters::ParamId;
+use crate::origin::SketchOrigin;
+use crate::parameters::{ParamId, Parameters};
 use crate::pattern::{Binding, SketchPattern};
 use crate::placement::SketchPlacement;
+use crate::polygon_segments::SegmentTo;
 use crate::profile::SketchFrame;
 use crate::project::{self, Projected};
 use crate::solve::Solved;
 use crate::spatial::{
     SolvedCurve, SpatialAxis, SpatialConstraintKind, SpatialCurve, SpatialCurveKind,
     SpatialCurvePoint, SpatialDimensionKind, SpatialPlaneRef, SpatialReferenceCurve,
-    SpatialSketchDef, SpatialSketchOutput, SpatialSource,
+    SpatialSketchDef, SpatialSketchOutput, SpatialSource, SpatialText,
 };
+use crate::text_numbers::TextNumber;
 use crate::topo::TopoName;
 use crate::{
     Constraint, ConstraintKind, ConstraintUid, Dimension, DimensionKind, Entity, EntityIndex,
@@ -55,6 +59,7 @@ use crate::{
 };
 // Refusals in words, the ids for agents (mitcad#1644).
 use mitcad_model_base::notice::{said_after, said_at};
+use mitcad_solver::SPATIAL_MIN_SEGMENT;
 
 /// How far from the sketch plane (local `z`) a point or a curve may be and
 /// still lie in it, millimetres: the project's geometric baseline.
@@ -99,6 +104,15 @@ pub struct PlanarRecords<P = ParamId> {
     /// Texts whose text is a text parameter's value (mitcad#664).
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub text_values: Vec<TextValue<P>>,
+    /// Texts' heights, places, angles and spacings that follow parameters
+    /// (mitcad#4328, kept since mitcad#6467).
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub text_numbers: Vec<TextNumber<P>>,
+    /// The origin chosen on the plane (mitcad#3204, kept since
+    /// mitcad#6467): the support's frame moved there before the own frame
+    /// and the placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Box<SketchOrigin>>,
     /// Linked projections whose entities follow their sources in the plane
     /// as a whole (a face's edges, section curves, a chain of edges, a
     /// source as an earlier feature left it); their entities are geometry
@@ -114,6 +128,10 @@ pub struct PlanarRecords<P = ParamId> {
     pub inactive: Vec<InactiveRelation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<DimensionLabel>,
+    /// The imported sketch's planar profiles use projections of included
+    /// reference geometry even when it also carries its true height.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub project_reference_profiles: bool,
     /// Projected entities of the planar sketch (its reference flag).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<Ref>,
@@ -146,10 +164,13 @@ impl<P> Default for PlanarRecords<P> {
             patterns: Vec::new(),
             offsets: Vec::new(),
             text_values: Vec::new(),
+            text_numbers: Vec::new(),
+            origin: None,
             projections: Vec::new(),
             derived: Vec::new(),
             inactive: Vec::new(),
             labels: Vec::new(),
+            project_reference_profiles: false,
             references: Vec::new(),
             construction_references: Vec::new(),
             centerlines: Vec::new(),
@@ -167,10 +188,13 @@ impl<P> PlanarRecords<P> {
             && self.patterns.is_empty()
             && self.offsets.is_empty()
             && self.text_values.is_empty()
+            && self.text_numbers.is_empty()
+            && self.origin.is_none()
             && self.projections.is_empty()
             && self.derived.is_empty()
             && self.inactive.is_empty()
             && self.labels.is_empty()
+            && !self.project_reference_profiles
             && self.references.is_empty()
             && self.construction_references.is_empty()
             && self.centerlines.is_empty()
@@ -178,6 +202,50 @@ impl<P> PlanarRecords<P> {
             && self.y_axis.is_empty()
     }
 
+    /// Gives `f` each value with its slot, in the order of
+    /// [`PlanarRecords::map_params`], without copying the records. Every
+    /// field is named, as in
+    /// [`SketchDef::visit_params`](crate::def::SketchDef::visit_params).
+    pub fn visit_params(&self, f: &mut dyn FnMut(&str, &P)) {
+        let PlanarRecords {
+            plane_link: _,
+            placement,
+            patterns,
+            offsets,
+            text_values,
+            text_numbers,
+            origin: _,
+            projections: _,
+            derived: _,
+            inactive: _,
+            labels: _,
+            project_reference_profiles: _,
+            references: _,
+            construction_references: _,
+            centerlines: _,
+            x_axis: _,
+            y_axis: _,
+        } = self;
+        if let Some(p) = placement {
+            p.visit_value(f);
+        }
+        for p in patterns {
+            for (slot, value) in p.slots().iter().zip(p.values()) {
+                f(slot, value);
+            }
+        }
+        for o in offsets {
+            f(&o.slot(), &o.distance);
+        }
+        for v in text_values {
+            f(&v.slot(), &v.value);
+        }
+        for n in text_numbers {
+            f(&n.slot(), &n.value);
+        }
+    }
+
+    // A value added here is added to `visit_params` too.
     pub fn map_params<Q, E>(
         &self,
         f: &mut dyn FnMut(&str, &P) -> Result<Q, E>,
@@ -203,10 +271,17 @@ impl<P> PlanarRecords<P> {
                 .iter()
                 .map(|v| v.map_value(f))
                 .collect::<Result<_, _>>()?,
+            text_numbers: self
+                .text_numbers
+                .iter()
+                .map(|n| n.map_value(f))
+                .collect::<Result<_, _>>()?,
+            origin: self.origin.clone(),
             projections: self.projections.clone(),
             derived: self.derived.clone(),
             inactive: self.inactive.clone(),
             labels: self.labels.clone(),
+            project_reference_profiles: self.project_reference_profiles,
             references: self.references.clone(),
             construction_references: self.construction_references.clone(),
             centerlines: self.centerlines.clone(),
@@ -473,6 +548,30 @@ impl<P: Clone> SpatialSketchDef<P> {
 }
 
 impl SpatialSketchDef {
+    /// Its texts as they are now (mitcad#6467): those that follow
+    /// parameters with the texts and numbers `params` has, as the
+    /// evaluation lays them out; the definition keeps the ones of the last
+    /// edit.
+    pub fn texts_now(&self, params: &Parameters) -> Vec<SpatialText> {
+        self.texts
+            .iter()
+            .map(|t| {
+                let mut now = t.clone();
+                now.planar =
+                    crate::text_numbers::with_numbers(&self.planar.text_numbers, &t.planar, params);
+                let value = self
+                    .planar
+                    .text_values
+                    .iter()
+                    .find(|v| v.text == t.planar.id);
+                if let Some(text) = value.and_then(|v| params.text(v.value)) {
+                    now.planar.text = text.to_owned();
+                }
+                now
+            })
+            .collect()
+    }
+
     /// The in-plane bindings of the kept patterns (each copy bound to its
     /// original by the pattern's transform) and offsets (their tangent
     /// corners and the helpers that hold them), with the relations the
@@ -816,6 +915,8 @@ fn flatten<P: Clone>(
             patterns: records.patterns.clone(),
             offsets: records.offsets.clone(),
             text_values: records.text_values.clone(),
+            text_numbers: records.text_numbers.clone(),
+            origin: records.origin.clone(),
             placement: records.placement.clone(),
             projections: records.projections.clone(),
             ..SketchDef::default()
@@ -828,6 +929,23 @@ fn flatten<P: Clone>(
         notes: Vec::new(),
         reference_curves: Vec::new(),
     };
+    // Mirrors and patterns of the 3D sketch (mitcad#4707) bind in space:
+    // their copies stay as the sketch's own geometry, no longer bound.
+    if strict {
+        for pattern in &def.patterns {
+            flat.dropped.push(pattern.id);
+            flat.notes.push(crate::said(
+                "the copies of a mirror or pattern stay where they are, no longer bound to \
+                 their originals",
+                // The id names the pattern; its kind is no value
+                // (mitcad#5071).
+                format!(
+                    "{}: its copies stay where they are, no longer bound to their originals",
+                    pattern.id
+                ),
+            ));
+        }
+    }
 
     // Points.
     let mut in_plane: BTreeSet<EntityUid> = BTreeSet::new();
@@ -863,6 +981,22 @@ fn flatten<P: Clone>(
     let mut references: BTreeMap<EntityUid, Curve2> = BTreeMap::new();
     for c in &def.curves {
         let name = format!("c{}", c.id.0);
+        // A projected reference can split a region on the support plane
+        // while its source also provides a point or path in space.
+        if !strict
+            && def.planar.project_reference_profiles
+            && def.planar.references.contains(&Ref::Curve(c.id))
+            && !def
+                .planar
+                .construction_references
+                .contains(&Ref::Curve(c.id))
+            && let Some(curve) = output.local_curve(c.id)
+            && !curve_in_plane(&curve)
+            && let Some(projection) = planar_curve(&curve)
+        {
+            flat.reference_curves.push((c.id, projection));
+            continue;
+        }
         if let SpatialCurveKind::Reference { .. } = c.kind {
             let geometry = output.references.get(&c.id).and_then(reference_curve3);
             match geometry {
@@ -1255,6 +1389,44 @@ fn flatten<P: Clone>(
                     continue;
                 }
             },
+            // Control polygon segments (mitcad#4706): the planar sketch's
+            // own segment relations.
+            SpatialConstraintKind::SegmentAlign { segment, axis, .. } => match axis {
+                SpatialAxis::X => ConstraintKind::SegmentHorizontal { segment: *segment },
+                SpatialAxis::Y => ConstraintKind::SegmentVertical { segment: *segment },
+                SpatialAxis::Z => {
+                    off_plane(
+                        &mut flat,
+                        "an alignment keeps a control polygon segment along the sketch's normal",
+                        format!("{} keeps {segment} along z", c.id),
+                    );
+                    continue;
+                }
+            },
+            SpatialConstraintKind::SegmentParallel { segment, to }
+            | SpatialConstraintKind::SegmentPerpendicular { segment, to }
+            | SpatialConstraintKind::SegmentEqual { segment, to } => {
+                if let SegmentTo::Curve(curve) = to
+                    && !lines(def, &[*curve])
+                {
+                    flat.dropped.push(c.id);
+                    continue;
+                }
+                let (segment, to) = (*segment, *to);
+                match &c.kind {
+                    SpatialConstraintKind::SegmentParallel { .. } => {
+                        ConstraintKind::SegmentParallel { segment, to }
+                    }
+                    SpatialConstraintKind::SegmentPerpendicular { .. } => {
+                        ConstraintKind::SegmentPerpendicular { segment, to }
+                    }
+                    _ => ConstraintKind::SegmentEqual { segment, to },
+                }
+            }
+            SpatialConstraintKind::SegmentAlignAlong { .. } => {
+                flat.dropped.push(c.id);
+                continue;
+            }
             SpatialConstraintKind::PointOn { point, curve } => ConstraintKind::Coincident {
                 point: Ref::Point(*point),
                 entity: Ref::Curve(*curve),
@@ -1406,16 +1578,52 @@ fn flatten<P: Clone>(
         }
         let kind = match &d.kind {
             SpatialDimensionKind::Length { line } => DimensionKind::Length { line: *line },
+            // Control polygon segments (mitcad#4706).
+            SpatialDimensionKind::SegmentLength { segment } => {
+                DimensionKind::SegmentLength { segment: *segment }
+            }
+            SpatialDimensionKind::SegmentAngle { segment, to } => {
+                if let SegmentTo::Curve(curve) = to
+                    && !lines(def, &[*curve])
+                {
+                    flat.dropped.push(d.id);
+                    continue;
+                }
+                DimensionKind::SegmentAngle {
+                    segment: *segment,
+                    to: *to,
+                    reverse: false,
+                }
+            }
+            // A planar distance between the point and the line's end, which is
+            // longer than nothing (mitcad#8106).
+            SpatialDimensionKind::Extension { line, end, point } => {
+                let long = def
+                    .measure(&d.kind)
+                    .is_some_and(|v| v > SPATIAL_MIN_SEGMENT);
+                match def.curve(*line).and_then(|c| c.as_line()) {
+                    Some(ends) if long => DimensionKind::Distance {
+                        a: Ref::Point(*point),
+                        b: Ref::Point(ends[end.index()]),
+                    },
+                    _ => {
+                        flat.dropped.push(d.id);
+                        continue;
+                    }
+                }
+            }
             SpatialDimensionKind::Offset { a, b, axis } => match axis {
                 SpatialAxis::X => DimensionKind::HorizontalDistance {
-                    a: *a,
-                    b: *b,
+                    a: Ref::Point(*a),
+                    b: Ref::Point(*b),
                     signed: true,
+                    reversed: false,
                 },
                 SpatialAxis::Y => DimensionKind::VerticalDistance {
-                    a: *a,
-                    b: *b,
+                    a: Ref::Point(*a),
+                    b: Ref::Point(*b),
                     signed: true,
+                    reversed: false,
                 },
                 SpatialAxis::Z => {
                     flat.dropped.push(d.id);

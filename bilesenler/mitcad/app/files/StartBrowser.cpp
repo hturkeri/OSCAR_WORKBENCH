@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "StartBrowser.hpp"
 
+#include <algorithm>
+
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
+
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad::start {
 namespace {
@@ -94,7 +98,10 @@ void saveRow(const Row& row) {
 QString viewKey() { return QStringLiteral("start/browseView"); }
 
 View loadView() {
-  return QSettings().value(viewKey()).toString() == QLatin1String("tree") ? View::Tree : View::Cards;
+  const QSettings settings;
+  return !settings.contains(viewKey()) || settings.value(viewKey()).toString() == QLatin1String("tree")
+             ? View::Tree
+             : View::Cards;
 }
 
 void saveView(View view) { QSettings().setValue(viewKey(), viewWord(view)); }
@@ -117,7 +124,7 @@ QString treeLine(const ProjectRow& project, const QString& projectKey, const QSt
     keys << placeKey(projectKey, path);
   }
   return QStringLiteral("Start page tree: %1 (current %2)")
-      .arg(keys.join(QStringLiteral(" | ")), placeKey(projectKey, folder));
+      .arg(logname::file(keys).join(QStringLiteral(" | ")), logname::file(placeKey(projectKey, folder)));
 }
 
 Row shownRow(const Row& row, const QVector<ProjectRow>& projects) {
@@ -178,18 +185,37 @@ Card projectCard(const BrowserEntry& entry, const QStringList& pinned) {
   card.type = recent::typeText(entry.path);
   card.location = locationText(entry);
   card.key = entry.key();
+  card.inProject = true;
+  card.projectRoot = entry.root;
+  card.projectPath = entry.path;
+  if (entry.kind == BrowserEntry::Kind::File) {
+    card.kind = Card::Kind::File;
+    card.when = entry.file.modified;
+    return card; // only designs are pinned
+  }
   card.when = entry.design.modified.isValid()   ? entry.design.modified
               : entry.design.versionTime > 0 ? QDateTime::fromSecsSinceEpoch(entry.design.versionTime)
                                              : QDateTime();
   card.pinned = holdsPath(pinned, card.path);
-  card.inProject = true;
   return card;
 }
 
-QVector<Card> placeCards(const QVector<BrowserEntry>& entries, const QStringList& pinned) {
+Card folderCard(const ProjectRow& project, const QString& projectKey, const QString& folder) {
+  Card card;
+  card.kind = Card::Kind::Folder;
+  card.path = cleaned(QDir(project.root).filePath(folder));
+  card.name = lastPart(folder);
+  card.key = placeKey(projectKey, folder);
+  card.inProject = true;
+  card.projectRoot = project.root;
+  card.projectPath = folder;
+  return card;
+}
+
+QVector<Card> placeCards(const QVector<BrowserEntry>& entries, const QStringList& pinned, bool withFiles) {
   QVector<Card> cards;
   for (const BrowserEntry& entry : entries) {
-    if (entry.kind == BrowserEntry::Kind::Design) {
+    if (entry.kind == BrowserEntry::Kind::Design || (withFiles && entry.kind == BrowserEntry::Kind::File)) {
       cards << projectCard(entry, pinned);
     }
   }
@@ -210,7 +236,7 @@ void findLocally(Card* card) {
   if (card == nullptr || card->missing || card->path.isEmpty()) {
     return;
   }
-  if (card->preview.isEmpty()) {
+  if (card->preview.isEmpty() && card->kind == Card::Kind::Design) {
     const QString preview = recent::designPreviewPath(card->path);
     if (!preview.isEmpty() && QFileInfo(preview).isFile()) {
       card->preview = preview;
@@ -263,14 +289,25 @@ QString projectsLine(const QVector<ProjectRow>& projects) {
 QString placeLine(const QString& placeKey, const QVector<BrowserEntry>& entries) {
   int folders = 0;
   int designs = 0;
+  int files = 0;
   for (const BrowserEntry& entry : entries) {
-    if (entry.kind == BrowserEntry::Kind::Folder) {
+    switch (entry.kind) {
+    case BrowserEntry::Kind::Folder:
       ++folders;
-    } else {
+      break;
+    case BrowserEntry::Kind::Design:
       ++designs;
+      break;
+    case BrowserEntry::Kind::File:
+      ++files;
+      break;
     }
   }
-  return QStringLiteral("Start page place: %1 (%2 folders, %3 designs)").arg(placeKey).arg(folders).arg(designs);
+  return QStringLiteral("Start page place: %1 (%2 folders, %3 designs%4)")
+      .arg(logname::file(placeKey))
+      .arg(folders)
+      .arg(designs)
+      .arg(files > 0 ? QStringLiteral(", %1 files").arg(files) : QString());
 }
 
 QString searchLine(const QVector<Card>& cards) {
@@ -280,9 +317,106 @@ QString searchLine(const QVector<Card>& cards) {
   }
   QString line = QStringLiteral("Start page search results: %1").arg(cards.size());
   if (!keys.isEmpty()) {
-    line += QStringLiteral(" (%1)").arg(keys.join(QStringLiteral(" | ")));
+    line += QStringLiteral(" (%1)").arg(logname::file(keys).join(QStringLiteral(" | ")));
   }
   return line;
+}
+
+namespace {
+const QString kDesignSuffix = QStringLiteral(".mitcad");
+} // namespace
+
+bool designEditable(const Card& card, const QVector<ProjectRow>& projects) {
+  if (!card.inProject || card.projectRoot.isEmpty() || card.projectPath.isEmpty()) {
+    return false;
+  }
+  const ProjectRow* project = findProject(projects, card.projectRoot);
+  return project != nullptr &&
+         (project->kind == ProjectRow::Kind::Local || project->kind == ProjectRow::Kind::Cloud);
+}
+
+QString designBaseName(const Card& card) {
+  QString name = lastPart(card.projectPath.isEmpty() ? card.path : card.projectPath);
+  if (name.endsWith(kDesignSuffix, Qt::CaseInsensitive)) {
+    name.chop(kDesignSuffix.size());
+  }
+  return name;
+}
+
+QString renamedDesignPath(const Card& card, const QString& typed) {
+  QString name = typed.trimmed();
+  if (name.endsWith(kDesignSuffix, Qt::CaseInsensitive)) {
+    name.chop(kDesignSuffix.size());
+    name = name.trimmed();
+  }
+  static const QString forbidden = QStringLiteral("/\\<>:\"|?*");
+  bool bad = name.isEmpty() || name.startsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char('.'));
+  for (const QChar c : name) {
+    bad = bad || forbidden.contains(c) || c.category() == QChar::Other_Control;
+  }
+  if (bad || card.projectPath.isEmpty()) {
+    return {};
+  }
+  const QString folder = card.projectPath.section(QLatin1Char('/'), 0, -2);
+  return folder.isEmpty() ? name + kDesignSuffix : folder + QLatin1Char('/') + name + kDesignSuffix;
+}
+
+QString movedPath(const Card& card, const QString& root, const QString& folder, const QVector<ProjectRow>& projects) {
+  if (!designEditable(card, projects) || !samePath(card.projectRoot, root) ||
+      !placeExists(projects, {card.projectRoot, folder})) {
+    return {};
+  }
+  const ProjectRow* project = findProject(projects, card.projectRoot);
+  const auto here = [&card](const auto& row) { return row.path == card.projectPath; };
+  bool listed = false;
+  switch (card.kind) {
+  case Card::Kind::Design:
+    listed = std::any_of(project->designs.cbegin(), project->designs.cend(), here);
+    break;
+  case Card::Kind::File:
+    listed = std::any_of(project->files.cbegin(), project->files.cend(), here);
+    break;
+  case Card::Kind::Folder:
+    listed = allFolders(*project).contains(card.projectPath);
+    break;
+  }
+  if (!listed || !movesInto(card.projectPath, card.kind == Card::Kind::Folder, folder)) {
+    return {};
+  }
+  return joinPath(folder, lastPart(card.projectPath));
+}
+
+bool foldersEditable(const QString& root, const QVector<ProjectRow>& projects) {
+  if (root.isEmpty()) {
+    return false;
+  }
+  const ProjectRow* project = findProject(projects, root);
+  return project != nullptr &&
+         (project->kind == ProjectRow::Kind::Local || project->kind == ProjectRow::Kind::Cloud);
+}
+
+QString newFolderPath(const QString& parent, const QString& typed) {
+  const QString name = typed.trimmed();
+  static const QString forbidden = QStringLiteral("/\\<>:\"|?*");
+  bool bad = name.isEmpty() || name.startsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char('.'));
+  for (const QChar c : name) {
+    bad = bad || forbidden.contains(c) || c.category() == QChar::Other_Control;
+  }
+  if (bad) {
+    return {};
+  }
+  return parent.isEmpty() ? name : parent + QLatin1Char('/') + name;
+}
+
+QString designFolder(const Card& card) {
+  if (card.missing || card.path.isEmpty()) {
+    return {};
+  }
+  const QFileInfo info(card.path);
+  if (!info.isAbsolute() || !info.isFile()) {
+    return {};
+  }
+  return cleaned(info.absolutePath());
 }
 
 } // namespace mitcad::start

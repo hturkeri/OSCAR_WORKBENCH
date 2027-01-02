@@ -11,17 +11,26 @@
 //! names is counted so ([`Document::unplaced_counted`]): on the first
 //! plate the first piece prints as many times as there are such pieces,
 //! the others not on their own, as an item with a count would.
+//!
+//! **Print orientation.** The pieces and connector parts are made as the
+//! body lies on the bed by its print orientation (mitcad#2942); each that
+//! has none of its own takes the body's as a direction
+//! ([`bed_piece_down`]), so the plates and the exports lay them so too, and
+//! a linked design's pieces the same (mitcad#7674).
 
 use std::collections::BTreeMap;
 
-use super::{DocState, Document};
+use super::print_bed::print_orientation_after;
+use super::{DocState, Document, PrintOrientation};
 use crate::features::FeatureDef;
-use crate::features::split_for_bed::{CONNECTOR_BASE, COPY_TOLERANCE};
+use crate::features::cut_walls::CutWalls;
+use crate::features::split_for_bed::{CONNECTOR_BASE, COPY_TOLERANCE, face_down};
 use crate::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
 use crate::kernel::Kernel;
 use crate::print_keys;
 use crate::print_profile::{PROFILE_KEY, ProfileKind, from_property};
 use crate::properties::{PropertyOwner, PropertyValue};
+use crate::recompute::Recomputed;
 
 /// A placement on no plate, with the bodies it stands for besides itself
 /// (alike pieces printed as its copies).
@@ -101,6 +110,45 @@ pub(super) fn part_name(
     } else {
         format!("{body} piece {}", uid.index + 1)
     })
+}
+
+/// The print orientation a piece or connector part of a Split for the print
+/// bed takes from the body it split when it has none of its own
+/// (mitcad#2942, [`print_orientation_after`]): the body's direction down, or
+/// its print bed face's outward normal in the body as it was before the
+/// split, as a direction; so the plates and the exports lay the pieces as the
+/// split laid the body. It is the direction at the split, before what moved
+/// the piece since (mitcad#7673), with whether no move turns it. None for
+/// another body, or when the split body has none or its face is not found.
+/// `state`, evaluated to `result`, and `count`: as there.
+pub(super) fn bed_piece_down<K: Kernel>(
+    kernel: &K,
+    state: &DocState,
+    result: &Recomputed<K::Shape>,
+    count: usize,
+    piece: BodyUid,
+) -> Option<([f64; 3], bool)> {
+    let position = state.position(piece.feature)?;
+    let FeatureDef::SplitForBed(def) = &state.features[position].def else {
+        return None;
+    };
+    if def.body.feature == piece.feature {
+        return None; // never its own piece: a body made before it
+    }
+    let split = result
+        .results
+        .iter()
+        .take(count)
+        .position(|r| r.uid == piece.feature);
+    let before = split.unwrap_or(count);
+    match print_orientation_after(kernel, state, result, before, def.body)? {
+        (PrintOrientation::Down(down), lies) => Some((down, lies)),
+        (PrintOrientation::Face(face), _) => {
+            let shape = result.body_before(position, def.body)?;
+            let walls = CutWalls::of(Some(&result.sheets)).on(def.body);
+            Some((face_down(kernel, shape, walls, &face)?, false))
+        }
+    }
 }
 
 impl<K: Kernel> Document<K> {

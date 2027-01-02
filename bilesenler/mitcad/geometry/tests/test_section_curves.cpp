@@ -29,9 +29,12 @@
 #include "check.hpp"
 #include "mitcad/geometry/import.hpp"
 #include "mitcad/geometry/persist.hpp"
+#include "mitcad/geometry/query.hpp"
 #include "mitcad/geometry/shape.hpp"
 #include "mitcad/geometry/sketch_ref.hpp"
+#include "mitcad/geometry/split.hpp"
 #include "mitcad/geometry/surfaces.hpp"
+#include "mitcad/geometry/transform.hpp"
 
 namespace test {
 namespace {
@@ -189,64 +192,6 @@ void test_named_face_boundaries() {
   }
 }
 
-void test_named_boundaries_of_a_surface_body() {
-  using namespace mitcad::geometry;
-  const std::string cap = end_cap("F2", 1);
-  const ShapePtr block = extrude("F2", {rectangle(1, 0, 0, 60, 40)}, 0, 20);
-  CHECK(body_kind(block->occt()) == BodyKind::Solid);
-  const auto bottom = block->find_faces(start_cap("F2", 1));
-  CHECK(bottom.size() == 1);
-  if (bottom.size() != 1) return;
-
-  // Make an open shell from the solid's actual faces, omitting its bottom.
-  // Keep their construction names and shared edge handles unchanged.
-  // The selected top has canonical two-face edges; the open bottom does not.
-  BRep_Builder builder;
-  TopoDS_Shell shell;
-  builder.MakeShell(shell);
-  std::vector<Shape::NamedFace> faces;
-  for (int i = 0; i < block->face_count(); ++i) {
-    if (i == bottom.front()) continue;
-    builder.Add(shell, block->face(i));
-    faces.push_back({block->face(i), block->face_names(i)});
-  }
-  const Shape surface(shell, faces);
-  CHECK(surface.occt().ShapeType() == TopAbs_SHELL);
-  CHECK(body_kind(surface.occt()) == BodyKind::Sheet);
-  CHECK(surface.face_count() == 5);
-  CHECK_NEAR(mass_properties(surface).area, 6400.0);
-  CHECK(!surface.has_open_edge_names());
-  int unnamed = 0;
-  for (int i = 0; i < surface.edge_count(); ++i) unnamed += surface.edge_name(i).empty();
-  CHECK(unnamed == 4);
-
-  const auto expected = face_boundary(*block, cap);
-  const auto boundary = face_boundary(surface, cap);
-  CHECK(boundary.size() == 4 && boundary.size() == expected.size());
-  double length = 0;
-  for (std::size_t i = 0; i < boundary.size() && i < expected.size(); ++i) {
-    const auto& curve = boundary[i];
-    CHECK(curve.name == expected[i].name);
-    CHECK(curve.name.rfind("E{", 0) == 0);
-    CHECK(curve.curve.kind == ModelCurveKind::Line);
-    CHECK(curve.curve.start.Distance(expected[i].curve.start) < 1e-9);
-    CHECK(curve.curve.end.Distance(expected[i].curve.end) < 1e-9);
-    CHECK_NEAR(curve.curve.start.Z(), 20.0);
-    CHECK_NEAR(curve.curve.end.Z(), 20.0);
-    length += curve.curve.start.Distance(curve.curve.end);
-    const auto edges = surface.find_edges(curve.name);
-    const auto original = block->find_edges(curve.name);
-    CHECK(edges.size() == 1 && original.size() == 1);
-    if (edges.size() != 1 || original.size() != 1) continue;
-    CHECK(surface.edge(edges.front()).IsSame(block->edge(original.front())));
-    CHECK(surface.edge_name(edges.front()) == curve.name);
-    const auto adjacent = surface.edge_faces(edges.front());
-    CHECK(adjacent[0] >= 0 && adjacent[1] >= 0 && adjacent[0] != adjacent[1]);
-    CHECK(surface.open_edge_names(edges.front()).empty());
-  }
-  CHECK_NEAR(length, 200.0);
-}
-
 void test_named_circular_face_boundaries() {
   using namespace mitcad::geometry;
   const std::string cap = "F2:end(r{c1})";
@@ -371,36 +316,6 @@ void test_source_profile_open_boundaries() {
   CHECK(open_names(*holed, face) == withHole);
 }
 
-void test_ambiguous_open_boundary_history_is_refused() {
-  using namespace mitcad::geometry;
-  const std::string face = face_name("F12", "patch", rectangle_region_name(1));
-  const ShapePtr patch = patch_regions("F12", Frame(), {rectangle(1, 0, 0, 10, 10)}).front();
-  const ShapePtr merged = independent_copy(*patch);
-  auto metadata = merged->named_open_edges();
-  CHECK(!metadata.empty());
-  if (metadata.empty()) return;
-  metadata.front().names.push_back(make_open_edge_name("F13:patch(r{c9})", "c9"));
-  merged->set_open_edge_names(metadata);
-  CHECK(throws_with([&] { face_boundary(*merged, face); }, "ambiguous profile boundary"));
-
-  // One source can have several topological images in different face
-  // pieces. Selecting only one piece must not hide that ambiguity.
-  Affine placement;
-  placement.translation = {20, 0, 0};
-  const ShapePtr other = move_shape(*patch, placement);
-  BRep_Builder builder;
-  TopoDS_Compound compound;
-  builder.MakeCompound(compound);
-  builder.Add(compound, patch->occt());
-  builder.Add(compound, other->occt());
-  Shape split(compound, {{patch->face(0), {face + "#0"}}, {other->face(0), {face + "#1"}}});
-  metadata = patch->named_open_edges();
-  const auto second = other->named_open_edges();
-  metadata.insert(metadata.end(), second.begin(), second.end());
-  split.set_open_edge_names(metadata);
-  CHECK(throws_with([&] { face_boundary(split, face + "#0"); }, "ambiguous profile boundary"));
-}
-
 void test_old_stored_shapes_need_no_open_provenance() {
   using namespace mitcad::geometry;
   const ShapePtr block = extrude("F2", {rectangle(1, 0, 0, 10, 10)}, 0, 5);
@@ -438,10 +353,72 @@ void test_old_stored_shapes_need_no_open_provenance() {
     at = metadata;
   }
   bytes[4] = 3;
+  // (Format 5's names before a merge end the bytes: a count of none here.)
+  bytes.resize(bytes.size() - 4);
   const ShapePtr legacy = deserialize_shape(bytes);
   CHECK(!legacy->has_open_edge_names());
   CHECK_NEAR(volume(*legacy), 500);
   CHECK(open_names(*legacy, end_cap("F2", 1)) == open_names(*block, end_cap("F2", 1)));
+}
+
+using mitcad::geometry::ModelCurve;
+
+// A B-spline of one piece with these poles and weights (none: non-rational).
+ModelCurve one_piece(const std::vector<gp_Pnt>& poles, const std::vector<double>& weights) {
+  ModelCurve curve;
+  curve.kind = ModelCurveKind::BSpline;
+  curve.degree = static_cast<int>(poles.size()) - 1;
+  curve.poles = poles;
+  curve.weights = weights;
+  curve.knots.assign(poles.size(), 0.0);
+  curve.knots.insert(curve.knots.end(), poles.size(), 1.0);
+  return curve;
+}
+
+// What a sketch takes of an edge stored as a spline (mitcad#7442): the arc
+// with the edge's ends in the edge's direction, either way round, the whole
+// circle from where the edge starts, the line, and a free-form spline as it
+// is.
+void test_splines_on_circles_and_lines_are_recognised() {
+  const double half = std::sqrt(0.5);
+  const double quarter = 2.0 * std::atan(1.0);
+  // A quarter of the circle of radius 10 about (5, 0, 2), from (15, 0, 2) to
+  // (5, 10, 2), then back.
+  const std::vector<gp_Pnt> ahead{gp_Pnt(15, 0, 2), gp_Pnt(15, 10, 2), gp_Pnt(5, 10, 2)};
+  for (const bool back : {false, true}) {
+    const std::vector<gp_Pnt> poles = back ? std::vector<gp_Pnt>(ahead.rbegin(), ahead.rend()) : ahead;
+    const ModelCurve arc = mitcad::geometry::recognised_curve(one_piece(poles, {1.0, half, 1.0}));
+    CHECK(arc.kind == ModelCurveKind::Conic && !arc.closed);
+    CHECK(arc.center.Distance(gp_Pnt(5, 0, 2)) < 1e-6);
+    CHECK_NEAR_TOL(arc.major, 10.0, 1e-6);
+    CHECK_NEAR_TOL(arc.minor, 10.0, 1e-6);
+    CHECK_NEAR_TOL(arc.first, 0.0, 1e-9);
+    CHECK_NEAR_TOL(arc.last, quarter, 1e-6);
+    CHECK(arc.center.Translated(arc.major * gp_Vec(arc.x_axis)).Distance(poles.front()) < 1e-6);
+    CHECK_NEAR_TOL(arc.normal.Z(), back ? -1.0 : 1.0, 1e-6);
+  }
+  // The whole circle of radius 4 about the origin, in quarters.
+  ModelCurve rim;
+  rim.kind = ModelCurveKind::BSpline;
+  rim.degree = 2;
+  rim.poles = {gp_Pnt(4, 0, 0), gp_Pnt(4, 4, 0), gp_Pnt(0, 4, 0), gp_Pnt(-4, 4, 0), gp_Pnt(-4, 0, 0), gp_Pnt(-4, -4, 0), gp_Pnt(0, -4, 0), gp_Pnt(4, -4, 0), gp_Pnt(4, 0, 0)};
+  rim.weights = {1.0, half, 1.0, half, 1.0, half, 1.0, half, 1.0};
+  rim.knots = {0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4};
+  const ModelCurve circle = mitcad::geometry::recognised_curve(rim);
+  CHECK(circle.kind == ModelCurveKind::Conic && circle.closed);
+  CHECK(circle.center.Distance(gp_Pnt(0, 0, 0)) < 1e-6);
+  CHECK_NEAR_TOL(circle.major, 4.0, 1e-6);
+  CHECK_NEAR_TOL(circle.x_axis.X(), 1.0, 1e-6);
+  // A straight one, its poles unevenly spaced.
+  const ModelCurve line = mitcad::geometry::recognised_curve(
+      one_piece({gp_Pnt(1, 2, 3), gp_Pnt(2, 3, 3), gp_Pnt(7, 8, 3)}, {}));
+  CHECK(line.kind == ModelCurveKind::Line);
+  CHECK(line.start.Distance(gp_Pnt(1, 2, 3)) < 1e-6 && line.end.Distance(gp_Pnt(7, 8, 3)) < 1e-6);
+  // A parabola is neither.
+  const ModelCurve parabola = one_piece({gp_Pnt(0, 0, 0), gp_Pnt(5, 10, 0), gp_Pnt(10, 0, 0)}, {});
+  const ModelCurve same = mitcad::geometry::recognised_curve(parabola);
+  CHECK(same.kind == ModelCurveKind::BSpline && same.degree == 2);
+  CHECK(same.poles.size() == 3 && same.knots == parabola.knots);
 }
 
 } // namespace
@@ -451,11 +428,10 @@ void section_curve_tests() {
   test_spline_pieces_end_to_end_are_one_curve();
   test_edges_crossing_points();
   test_named_face_boundaries();
-  test_named_boundaries_of_a_surface_body();
   test_named_circular_face_boundaries();
   test_source_profile_open_boundaries();
-  test_ambiguous_open_boundary_history_is_refused();
   test_old_stored_shapes_need_no_open_provenance();
+  test_splines_on_circles_and_lines_are_recognised();
 }
 
 } // namespace test

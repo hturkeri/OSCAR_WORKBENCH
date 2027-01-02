@@ -6,6 +6,7 @@
 // body, and surface bodies made solid by a wall. None changes its inputs.
 // Lengths are millimetres.
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -52,11 +53,21 @@ struct OpenBoundaryEdges {
 };
 std::vector<OpenBoundaryEdges> open_boundary_edges(const Shape& body);
 
+// The same boundaries, looked up by edge: worked out the first time and kept
+// with the body (Shape::kept_openings, mitcad#8048).
+struct OpenBoundaryIndex {
+  std::vector<OpenBoundaryEdges> boundaries;
+  // For each edge of the body the index of its boundary, -1 for an edge that
+  // is not free.
+  std::vector<int> of_edge;
+  // For each boundary its place among those along the same faces.
+  std::vector<int> among_same_faces;
+};
+std::shared_ptr<const OpenBoundaryIndex> open_boundary_index(const Shape& body);
+
 // How a patch meets the face beside an edge of its loop: through the edge,
-// tangent to the face, or tangent and of the same curvature. G3 (the
-// curvature across the edge also changes as the face's) is for Match
-// Surface and Blend Surface alone; every other operation refuses it.
-enum class Continuity { G0, G1, G2, G3 };
+// tangent to the face, or tangent and of the same curvature.
+enum class Continuity { G0, G1, G2 };
 
 // The loop a patch fills: edge references of the body (every edge each
 // resolves to) and free edges of its openings (mitcad#1955: single free
@@ -101,7 +112,17 @@ ShapePtr stitch(const std::vector<const Shape*>& shapes, double tolerance);
 //   <feature>:front(<face>)  the side the face's normal points to
 //   <feature>:back(<face>)   the other side
 //   <feature>:wall(<face>)   along the face's free edges ("#k" when several)
-// Throws when the wall does not close up into a solid.
+// Throws when the wall does not close up into a solid. Refused in words
+// (placed_error, the face painted; mitcad#5488): a thickness that closes a
+// face (nothing of its far side is left, its width said where it is
+// planar), a solid reaching far past the sheet (a face left untrimmed), a wall
+// past a face's center of curvature on that side (mitcad#8090), a symmetric
+// wall that does not hold the sheet or whose two sides cross (mitcad#8125).
 ShapePtr thicken(const std::string& feature, const Shape& sheet, double thickness, bool symmetric);
+// The named faces of a surface body as a sheet of their own, the body's other
+// faces left out (mitcad#8192): the faces keep their names and orientations
+// and share the edges they share in the body; an edge to a face left out is
+// a free edge of the sheet. Throws when the body has no face of a name.
+ShapePtr faces_sheet(const Shape& body, const std::vector<std::string>& faces);
 
 } // namespace mitcad::geometry

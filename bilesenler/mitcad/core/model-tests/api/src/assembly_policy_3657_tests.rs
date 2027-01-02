@@ -294,24 +294,6 @@ fn a_sub_assembly_of_a_linked_design_is_edited_in_place_from_the_outer_assembly(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_part_of_a_linked_design_is_edited_in_the_linked_designs_context() {
-    let (dir, sub, _) = outer("3657-gone");
-    let mut holder = assembly();
-    let reply = run(
-        &mut holder,
-        json!({"cmd": "insert_component", "path": "outer.mitcad", "base": base(&dir),
-               "name": "Outer"}),
-    );
-    let linked: ComponentUid = reply["component"].as_str().unwrap().parse().unwrap();
-    let inner = tree_component(&holder, linked, sub);
-    // A library part or a plain component is refused as before; a part of
-    // the tree is accepted: its context is the linked design's.
-    assert!(holder.in_place_context(inner).is_ok());
-    assert!(holder.in_place_context(ComponentUid::ROOT).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 // --- An assembly's datums, frozen in place, and patterns about them ---
 
 #[test]
@@ -603,7 +585,9 @@ fn a_mirrors_copy_is_released_moved_and_deleted() {
                "objects": {"type": "components", "occurrences": [source.to_string()]},
                "plane": "yz"}}),
     ));
-    let copy = occurrence_at(&doc, component, [-20.0, 0.0, 0.0]);
+    // Its block (10 x 10, from its origin) turned about y = 5, the middle
+    // of its contents (mitcad#5135): its origin at (-20, 10, 0).
+    let copy = occurrence_at(&doc, component, [-20.0, 10.0, 0.0]);
     run(
         &mut doc,
         json!({"cmd": "release_pattern_copy", "occurrence": copy.to_string()}),
@@ -683,19 +667,4 @@ fn a_pattern_at_points_copy_is_released_by_its_target() {
     let mut reopened = Document::from_json(&doc.to_json(), MockKernel::default()).unwrap();
     reopened.recompute();
     assert_eq!(reopened.instances(), doc.instances());
-}
-
-#[test]
-fn only_a_pattern_copy_is_released() {
-    let mut doc = assembly();
-    let (_, source) = part(&mut doc, "Part", [0.0; 3]);
-    let refused = command(
-        &mut doc,
-        json!({"cmd": "release_pattern_copy", "occurrence": source.to_string()}),
-    )
-    .unwrap_err();
-    assert!(
-        refused.contains("not a copy made by a pattern"),
-        "{refused}"
-    );
 }

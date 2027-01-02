@@ -42,7 +42,8 @@ pub struct FlatPatternDef {
     pub stationary: PanelId,
     #[serde(default)]
     pub x_axis: FlatXAxis,
-    /// The material side the 2D drawing looks at; `back` mirrors it.
+    /// The material side the 2D drawing looks at, from outside the sheet
+    /// ([`Self::seen_side`]); the other side mirrors it.
     #[serde(default = "front")]
     pub reference_side: SheetReferenceSide,
     /// The view shows the developed solid in place of the folded body
@@ -55,12 +56,73 @@ pub struct FlatPatternDef {
     /// ([`super::bend_order::numbered`]). Not part of the evaluation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bend_order: Vec<BendId>,
+    /// The frame looks at the blank from the side `reference_side` names
+    /// (mitcad#4967): from outside the sheet at that material surface,
+    /// whichever way the fixed panel's material lies from its front. False
+    /// for a Flat Pattern saved before it, which keeps the frame it had
+    /// (the fixed panel's front frame, on the back surface with its x axis
+    /// reversed for `back`): a panel whose material lies along its front
+    /// frame's normal, as a Face's does, was seen from its other side.
+    /// Editing the Flat Pattern ([`Self::keeps_frame`]) sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seen_side: bool,
+    /// The face picked as the Fixed Face of a sheet whose one panel its
+    /// feature builds itself (mitcad#5792: a Lofted Flange's, a Contour
+    /// Roll's): the blank lies in the plane touching that face where its
+    /// centroid's nearest point is (a lofted flange's flat facet itself),
+    /// so that the face stays where it is. None, or a face the body no
+    /// longer has: the chart's own frame (the plane touching it at its
+    /// first ruling, or where the roll's blank starts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<String>,
+}
+
+impl FlatPatternDef {
+    /// Whether a `set_flat_pattern` that gives these settings keeps the
+    /// item's frame (mitcad#4967): only one that changes none of them (a
+    /// display choice, Show Flat Pattern). Any other edit gives the frame
+    /// that looks from the Seen From side ([`Self::seen_side`]).
+    pub fn keeps_frame(
+        stationary: Option<PanelId>,
+        x_axis: Option<FlatXAxis>,
+        reference_side: Option<SheetReferenceSide>,
+    ) -> bool {
+        stationary.is_none() && x_axis.is_none() && reference_side.is_none()
+    }
+}
+
+/// Whether a Flat Pattern's drawing mirrors its fixed panel's chart
+/// (mitcad#4967): its frame's x axis reversed, so that the frame looks at
+/// the blank from the side `def` names. The side's surface is seen from
+/// outside the sheet: the front from against the material direction
+/// (`front_to_back_sign` along the front frame's normal), the back from
+/// along it. A Flat Pattern saved before (`seen_side` false) mirrors for
+/// the back only, as it always did.
+fn mirrors_chart(def: &FlatPatternDef, parity: MaterialParity) -> bool {
+    let back = def.reference_side == SheetReferenceSide::Back;
+    if !def.seen_side {
+        return back;
+    }
+    // The eye along the front frame's normal: the front's for a material
+    // lying against the normal, the back's for one lying along it.
+    let eye_along_normal = back == (parity == MaterialParity::Positive);
+    !eye_along_normal
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FlatLine {
     pub start: [f64; 2],
     pub end: [f64; 2],
+}
+
+/// A Tear bend relief's slit (mitcad#4052, `flat_tears`) as one cut line:
+/// from the middle of its mouth on the outline to the middle of its bottom,
+/// in flat coordinates, and its length.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FlatTear {
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    pub length: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -80,6 +142,16 @@ pub struct FlatBend {
     /// developed strip, clipped to its material; empty for other bends.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub slits: Vec<FlatLine>,
+    /// The crease of a fold along a curved line (mitcad#6787): its lines
+    /// and arcs on the material, in place of centre lines (it is no
+    /// press-brake bend: the bend order and the bend table leave it out);
+    /// empty for other bends.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub crease: Vec<SegmentGeometry>,
+    /// Its centre line is a curve drawn as short lines, in order along it
+    /// (mitcad#6670: a Swept Flange's bend along a path that turns).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub curved: bool,
 }
 
 /// A bead on the Flat Pattern (mitcad#2645): the blank stays flat, and the
@@ -126,8 +198,9 @@ pub struct FlatPattern<S> {
     pub sheet_version: String,
     pub def: FlatPatternDef,
     pub thickness: f64,
-    /// The flat 2D frame in the body's coordinates: the fixed panel's
-    /// reference surface.
+    /// The flat 2D frame in the body's coordinates: on the fixed panel's
+    /// surface the pattern is seen from, its normal towards the eye (outside
+    /// the sheet, mitcad#4967; [`FlatPatternDef::seen_side`]).
     pub frame: SketchFrame,
     /// Closed outer contours, each followed by its holes, in flat coordinates.
     pub regions: Vec<MaterialRegion>,
@@ -141,6 +214,13 @@ pub struct FlatPattern<S> {
     pub beads: Vec<FlatBead>,
     /// The sheet's punched forms (mitcad#3121), drawn on their own layer.
     pub forms: Vec<FlatForm>,
+    /// Its Tear bend reliefs' slits (mitcad#4052), each one cut line; the
+    /// outline keeps their notches.
+    pub tears: Vec<FlatTear>,
+    /// Its bends' tangent lines as a drawing's Tangent Edges draw them
+    /// (mitcad#5719, [`FlatPattern::drawn_tangents`]): on the material,
+    /// each once.
+    pub tangent_lines: Vec<FlatLine>,
     pub domains: Vec<FlatDomain>,
     /// The developed configuration the outline came from.
     pub developed: SheetState,
@@ -277,7 +357,6 @@ fn current<S>(
     body: BodyUid,
     words: &FeatureWords<'_>,
 ) -> Result<(SheetState, f64, String), FlatFailure> {
-    let name = words.name;
     // In words for a person, the body's id for agents (mitcad#1639).
     let unavailable =
         |shown: &str, detail: String| FlatFailure::told("unavailable", shown.to_owned(), detail);
@@ -301,6 +380,19 @@ fn current<S>(
             "sheet state does not match current geometry",
         ));
     }
+    usable(state, result.sheet_rules.get(&state.value.rules), words)
+}
+
+/// A sheet state current with its geometry, as a Flat Pattern develops
+/// it: valid, with its sheet rules as they were when it was made (`rules`,
+/// those its rules feature has now) and charts of this algorithm; its
+/// thickness and its version.
+fn usable(
+    state: &crate::recompute::Versioned<SheetState>,
+    rules: Option<&crate::recompute::Versioned<crate::features::sheet::SheetRulesDef<f64>>>,
+    words: &FeatureWords<'_>,
+) -> Result<(SheetState, f64, String), FlatFailure> {
+    let name = words.name;
     let status = state.value.status();
     if status != "valid" {
         return Err(FlatFailure {
@@ -323,9 +415,7 @@ fn current<S>(
             details: Vec::new(),
         });
     }
-    let rules = result
-        .sheet_rules
-        .get(&state.value.rules)
+    let rules = rules
         .filter(|r| format!("{:032x}", r.version) == state.value.rules_version)
         .ok_or_else(|| {
             FlatFailure::new(
@@ -400,8 +490,123 @@ pub(crate) fn evaluate<K: Kernel>(
     def: &FlatPatternDef,
     words: &FeatureWords<'_>,
 ) -> Result<FlatPattern<K::Shape>, FlatFailure> {
-    let name = words.name;
     let (state, thickness, sheet_version) = current(result, body, words)?;
+    let picked = picked_point(kernel, result, body, def);
+    develop(
+        kernel,
+        body,
+        state,
+        thickness,
+        sheet_version,
+        def,
+        picked,
+        words,
+    )
+}
+
+/// What a folding of the body starts from beside its Flat Pattern
+/// (mitcad#6759, [`super::folding`]): its sheet as it is folded at the
+/// marker, its thickness, and where the Fixed Face of `def` lies.
+pub(crate) fn folded_sheet<K: Kernel>(
+    kernel: &K,
+    result: &Recomputed<K::Shape>,
+    body: BodyUid,
+    def: &FlatPatternDef,
+    words: &FeatureWords<'_>,
+) -> Result<(SheetState, f64, Option<[f64; 3]>), FlatFailure> {
+    let (state, thickness, _) = current(result, body, words)?;
+    Ok((state, thickness, picked_point(kernel, result, body, def)))
+}
+
+/// Where the Fixed Face of `def` lies (mitcad#5792): the point of the face
+/// nearest its centroid, on the body at the marker. None without a face,
+/// or for a face the body no longer has (the chart's own frame is taken).
+fn picked_point<K: Kernel>(
+    kernel: &K,
+    result: &Recomputed<K::Shape>,
+    body: BodyUid,
+    def: &FlatPatternDef,
+) -> Option<[f64; 3]> {
+    let name: crate::topo::FaceName = def.face.as_deref()?.parse().ok()?;
+    let shape = &result.bodies.get(&body)?.value;
+    let centroid = kernel.face_centroid(shape, &name).ok()?;
+    kernel
+        .face_point_normal(shape, &name, centroid)
+        .ok()
+        .map(|at| at.point)
+}
+
+/// The settings a new Flat Pattern item of a sheet gets: its first panel
+/// fixed, that panel's x axis, seen from the front; None for a sheet
+/// without a panel.
+pub(crate) fn new_settings(state: &SheetState) -> Option<FlatPatternDef> {
+    let stationary = state
+        .charts
+        .iter()
+        .filter_map(|p| match p.domain {
+            SheetDomainRef::Panel(id) => Some(id),
+            SheetDomainRef::Bend(_) => None,
+        })
+        .min()?;
+    Some(FlatPatternDef {
+        stationary,
+        x_axis: FlatXAxis::PanelX,
+        reference_side: SheetReferenceSide::Front,
+        shown: false,
+        bend_order: Vec::new(),
+        seen_side: true,
+        face: None,
+    })
+}
+
+/// The Flat Pattern of a body's sheet as a feature at its place in the
+/// timeline reads it (mitcad#5629: a Measured Parameter of its boundary):
+/// `state` the sheet there, current with the body's geometry, and `rules`
+/// its sheet rules there; developed with the settings a new Flat Pattern
+/// item gets ([`new_settings`]). The blank's lengths and areas are the
+/// same with any settings: another fixed panel, x axis or side moves or
+/// mirrors the blank, which keeps its sizes.
+pub(crate) fn evaluate_state<K: Kernel>(
+    kernel: &K,
+    body: BodyUid,
+    state: &crate::recompute::Versioned<SheetState>,
+    rules: Option<&crate::recompute::Versioned<crate::features::sheet::SheetRulesDef<f64>>>,
+    words: &FeatureWords<'_>,
+) -> Result<FlatPattern<K::Shape>, FlatFailure> {
+    let (state, thickness, sheet_version) = usable(state, rules, words)?;
+    let def = new_settings(&state).ok_or_else(|| {
+        FlatFailure::told(
+            "invalid",
+            "this sheet has no panel".to_owned(),
+            format!("sheet {body} has no panel"),
+        )
+    })?;
+    develop(
+        kernel,
+        body,
+        state,
+        thickness,
+        sheet_version,
+        &def,
+        None,
+        words,
+    )
+}
+
+/// Develops a valid sheet state (`sheet_version` its version) with `def`,
+/// its Fixed Face where `picked` is (mitcad#5792, [`picked_point`]).
+#[allow(clippy::too_many_arguments)]
+fn develop<K: Kernel>(
+    kernel: &K,
+    body: BodyUid,
+    state: SheetState,
+    thickness: f64,
+    sheet_version: String,
+    def: &FlatPatternDef,
+    picked: Option<[f64; 3]>,
+    words: &FeatureWords<'_>,
+) -> Result<FlatPattern<K::Shape>, FlatFailure> {
+    let name = words.name;
     let def = &settled(&state, def);
     let invalid = |m: String| FlatFailure::named("invalid", &m, name);
     overlay_refusal(&state, words)?;
@@ -420,9 +625,14 @@ pub(crate) fn evaluate<K: Kernel>(
     let mut developed = state.clone();
     // A curved panel's chart is its development already: laid in the
     // plane touching it (mitcad#2435).
-    // A Lofted Flange's chart likewise (mitcad#2512).
-    let curved_or_lofted = super::folded::curved::developed(&state, def.stationary, thickness)
-        .or_else(|| super::folded::lofted::developed(&state, def.stationary, thickness));
+    // A Lofted Flange's chart likewise (mitcad#2512). Either laid in the
+    // plane touching the face picked as the Fixed Face (mitcad#5792).
+    let curved_or_lofted =
+        super::folded::curved::developed(&state, def.stationary, thickness, picked)
+            .or_else(|| super::folded::lofted::developed(&state, def.stationary, thickness, picked))
+            // A sheet with a Swept Flange, the flange laid flat beside the
+            // face it is formed from (mitcad#6670).
+            .or_else(|| super::folded::swept::developed(&state, def.stationary, thickness, picked));
     let fixed_embedding = match curved_or_lofted {
         Some(result) => {
             developed = result.map_err(invalid)?;
@@ -447,10 +657,17 @@ pub(crate) fn evaluate<K: Kernel>(
         x_axis: [-1.0, 0.0],
         y_axis: [0.0, 1.0],
     };
-    let view = |map: Isometry2| match def.reference_side {
-        SheetReferenceSide::Front => map,
-        SheetReferenceSide::Back => then(map, mirror),
+    // Seen from the side the settings name (mitcad#4967): the fixed
+    // panel's chart mirrored where its front frame looks from the other
+    // side.
+    let parity = match &fixed_embedding {
+        SheetEmbedding::Plane {
+            front_to_back_sign, ..
+        } => *front_to_back_sign,
+        _ => MaterialParity::Positive,
     };
+    let mirrored = mirrors_chart(def, parity);
+    let view = |map: Isometry2| if mirrored { then(map, mirror) } else { map };
     let mut domains = Vec::new();
     for patch in &developed.charts {
         // One plane and one front side: anything else is not a flat pattern.
@@ -545,10 +762,13 @@ pub(crate) fn evaluate<K: Kernel>(
     for region in &outline {
         area += region_area(region).map_err(invalid)?;
     }
-    let regions = match def.reference_side {
-        SheetReferenceSide::Front => outline,
-        SheetReferenceSide::Back => super::folded::mapped_regions(&outline, mirror),
+    let regions = if mirrored {
+        super::folded::mapped_regions(&outline, mirror)
+    } else {
+        outline
     };
+    // Each Tear's slit as one cut line (mitcad#4052).
+    let tears = super::flat_tears::tears(&regions);
     let mut bends = Vec::new();
     for b in &state.bends {
         let record = bend_record(&state, b.id, thickness).map_err(invalid)?;
@@ -601,6 +821,41 @@ pub(crate) fn evaluate<K: Kernel>(
                 }
                 None => Vec::new(),
             },
+            crease: Vec::new(),
+            curved: false,
+        });
+    }
+    // The crease of a fold along a curved line (mitcad#6787), sharp: no
+    // material is taken up in it.
+    let mut creases: Vec<(PanelId, SegmentGeometry)> = Vec::new();
+    if let Some(crease) = super::folded::creased::crease(&state) {
+        let (panel, e, lines) = crease.map_err(invalid)?;
+        let map = view(front_maps[&SheetDomainRef::Panel(panel)]);
+        let lines: Vec<SegmentGeometry> = lines
+            .iter()
+            .map(|g| super::bead::mapped_geometry(g, map))
+            .collect();
+        creases.extend(lines.iter().map(|g| (panel, g.clone())));
+        let inside_front = e.angle < 0.0;
+        bends.push(FlatBend {
+            bend: BendId {
+                feature: e.fold,
+                slot: 0,
+            },
+            angle: e.angle,
+            radius: 0.0,
+            k_factor: 0.0,
+            allowance: 0.0,
+            direction: if inside_front == (def.reference_side == SheetReferenceSide::Front) {
+                "up"
+            } else {
+                "down"
+            },
+            centerlines: Vec::new(),
+            tangents: Vec::new(),
+            slits: Vec::new(),
+            crease: lines,
+            curved: false,
         });
     }
     // A Lofted Flange's folds between facets are its bend lines, the lines
@@ -655,12 +910,17 @@ pub(crate) fn evaluate<K: Kernel>(
                     })
                     .collect(),
                 slits: Vec::new(),
+                crease: Vec::new(),
+                curved: false,
             });
             slot += 1;
         }
     }
     // A Contour Roll's arcs are bends across its blank, from the roll's
     // start to its end (mitcad#3126): each at the K-factor from its inside.
+    // Their tangent lines divide the roll's faces of the developed solid
+    // (mitcad#5719), by its panel.
+    let mut rolled_tangents: Vec<(PanelId, FlatLine)> = Vec::new();
     for patch in &state.charts {
         let SheetEmbedding::Rolled(rolled) = &patch.embedding else {
             continue;
@@ -703,9 +963,69 @@ pub(crate) fn evaluate<K: Kernel>(
                 centerlines: vec![across((piece.from + piece.to) / 2.0)],
                 tangents: vec![across(piece.from), across(piece.to)],
                 slits: Vec::new(),
+                crease: Vec::new(),
+                curved: false,
             });
+            rolled_tangents.extend([(panel, across(piece.from)), (panel, across(piece.to))]);
             slot += 1;
         }
+        // Along a path (mitcad#5243): each arc of the path rolls the whole
+        // section, a bend across the blank from its one edge to the other
+        // at the roll's start and end: its inside radius the section's
+        // least distance from the arc's axis, its K-factor the neutral
+        // radius's place across the section; its inside the side the
+        // section faces the axis with in the middle of the blank.
+        let width = rolled.width();
+        let down = |x: f64| FlatLine {
+            start: map.point([x, 0.0]),
+            end: map.point([x, width]),
+        };
+        let back = rolled.back_normal(width / 2.0).unwrap_or([0.0, 0.0]);
+        for run in rolled.path.iter().filter(|r| r.turn != 0.0) {
+            let depth = run.outside - run.inside;
+            // The axis lies to the path's left (+a) on a left turn: the
+            // front faces it where the back turns away from it.
+            let inside_front = back[0] * run.turn.signum() < 0.0;
+            bends.push(FlatBend {
+                bend: BendId {
+                    feature: panel.feature,
+                    slot,
+                },
+                angle: if inside_front {
+                    -run.turn.abs()
+                } else {
+                    run.turn.abs()
+                },
+                radius: run.inside,
+                k_factor: if depth > 0.0 {
+                    (run.neutral_radius - run.inside) / depth
+                } else {
+                    0.0
+                },
+                allowance: run.to - run.from,
+                direction: if inside_front == (def.reference_side == SheetReferenceSide::Front) {
+                    "up"
+                } else {
+                    "down"
+                },
+                centerlines: vec![down((run.from + run.to) / 2.0)],
+                tangents: vec![down(run.from), down(run.to)],
+                slits: Vec::new(),
+                crease: Vec::new(),
+                curved: false,
+            });
+            rolled_tangents.extend([(panel, down(run.from)), (panel, down(run.to))]);
+            slot += 1;
+        }
+    }
+    // A Swept Flange's bends, along it and across it (mitcad#6670), formed
+    // or laid flat by an Unfold.
+    for (panel, swept) in super::folded::swept::flanges(&state) {
+        let map = view(front_maps[&SheetDomainRef::Panel(panel)]);
+        bends.extend(
+            super::folded::swept::flat_bends(panel, swept, map, def.reference_side, &regions)
+                .map_err(invalid)?,
+        );
     }
     // Beads as forms on the flat blank (mitcad#2645).
     let mut beads = Vec::new();
@@ -860,19 +1180,50 @@ pub(crate) fn evaluate<K: Kernel>(
     else {
         unreachable!("checked by the development");
     };
-    let frame = match def.reference_side {
-        SheetReferenceSide::Front => front_frame,
+    // On the surface seen, its x axis reversed where the chart is mirrored
+    // (mitcad#4967): its normal towards the eye.
+    let origin = match def.reference_side {
+        SheetReferenceSide::Front => front_frame.origin,
         SheetReferenceSide::Back => {
             let back = front_frame
                 .normal()
                 .map(|n| n * front_to_back_sign.sign() * thickness);
-            SketchFrame {
-                origin: std::array::from_fn(|i| front_frame.origin[i] + back[i]),
-                x_axis: front_frame.x_axis.map(|v| -v),
-                y_axis: front_frame.y_axis,
-            }
+            std::array::from_fn(|i| front_frame.origin[i] + back[i])
         }
     };
+    let frame = SketchFrame {
+        origin,
+        x_axis: if mirrored {
+            front_frame.x_axis.map(|v| -v)
+        } else {
+            front_frame.x_axis
+        },
+        y_axis: front_frame.y_axis,
+    };
+    // A Contour Roll's straight and bent regions as faces of their own
+    // (mitcad#5719), as the charts of a sheet's bends make them.
+    let solid = split_at_tangents(
+        kernel,
+        body,
+        solid,
+        &frame,
+        thickness,
+        &regions,
+        &rolled_tangents,
+    )
+    .map_err(invalid)?;
+    // A curved fold's crease divides the blank's faces too (mitcad#6787), so
+    // that the flat sheet shows it.
+    // The other surface lies the thickness into the material from the one
+    // seen, whichever way the frame's normal points.
+    let into = front_to_back_sign.sign()
+        * match def.reference_side {
+            SheetReferenceSide::Front => thickness,
+            SheetReferenceSide::Back => -thickness,
+        };
+    let behind = front_frame.normal().map(|n| n * into);
+    let solid = split_at_creases(kernel, body, solid, &frame, behind, &creases).map_err(invalid)?;
+    let tangent_lines = drawn_tangents(&regions, &bends);
     Ok(FlatPattern {
         body,
         sheet_version,
@@ -886,6 +1237,8 @@ pub(crate) fn evaluate<K: Kernel>(
         facet_lines,
         beads,
         forms,
+        tears,
+        tangent_lines,
         domains: domains
             .into_iter()
             .map(|d| FlatDomain {
@@ -933,6 +1286,7 @@ impl<S> FlatPattern<S> {
             "facet_lines": self.facet_lines,
             "beads": self.beads,
             "forms": self.forms,
+            "tears": self.tears,
             "domains": self.domains,
             "diagnostics": [],
         });
@@ -945,8 +1299,13 @@ impl<S> FlatPattern<S> {
     }
 
     /// How a pattern laid flat by triangulation differs from its faces, with
-    /// its fold lines in flat coordinates (mitcad#2442); None for others.
+    /// its fold lines in flat coordinates (mitcad#2442), or what the turns of
+    /// a Swept Flange stretch and shrink ("method": "area", mitcad#6670);
+    /// None for a pattern that is an exact development.
     pub fn approximation(&self) -> Option<Value> {
+        if let Some(formed) = super::folded::swept::approximation(&self.developed) {
+            return Some(formed);
+        }
         let to_flat = self
             .domains
             .iter()
@@ -1010,6 +1369,107 @@ impl<S> FlatPattern<S> {
         }
         Err("the point is not on the sheet's material".into())
     }
+
+    /// The body point of a flat position on the front surface of a wall or
+    /// a bend the caller knows it is on (the Manufacturing Check,
+    /// mitcad#7292: many points, each looked up once by its own outlines);
+    /// None for a pattern laid flat by triangulation.
+    pub fn front_point(
+        &self,
+        current: &SheetState,
+        domain: SheetDomainRef,
+        flat: [f64; 2],
+    ) -> Option<[f64; 3]> {
+        if self.developed.approximation.is_some() {
+            return None;
+        }
+        let placed = self.domains.iter().find(|d| d.domain == domain)?;
+        let patch = current.charts.iter().find(|p| p.domain == domain)?;
+        let uv = inverse(placed.to_flat).point(flat);
+        Some(chart_point(&patch.embedding, uv, 0.0, self.thickness))
+    }
+}
+
+impl<S> FlatPattern<S> {
+    /// Where a straight piece of the folded body, `from` to `to` (a
+    /// cosmetic thread's axis), lies on the developed solid (mitcad#5757):
+    /// carried with the planar panel whose material it crosses, as that
+    /// panel is laid out flat, in the body's coordinates (where the
+    /// developed solid is shown). The points `ring` from the axis where it
+    /// crosses the panel's middle (a tapped hole's material around its
+    /// thread) must all lie on that panel's material. None where no planar
+    /// panel takes the piece: one on a bend or across a panel's edge, one
+    /// along the sheet, or a pattern laid flat by triangulation, which has
+    /// no exact place for its points (mitcad#2442).
+    pub fn placed_axis(
+        &self,
+        current: &SheetState,
+        from: [f64; 3],
+        to: [f64; 3],
+        ring: f64,
+    ) -> Option<([f64; 3], [f64; 3])> {
+        use mitcad_vec3::{add, cross, scale, sub, unit};
+        if self.developed.approximation.is_some() || ring.is_nan() || ring <= 0.0 {
+            return None;
+        }
+        let t = self.thickness;
+        let axis = unit(sub(to, from))?;
+        // Two directions square to the axis, for the ring's points.
+        let helper = if axis[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let u = unit(cross(axis, helper))?;
+        let v = cross(axis, u);
+        for patch in &current.charts {
+            if !matches!(patch.domain, SheetDomainRef::Panel(_))
+                || !matches!(patch.embedding, SheetEmbedding::Plane { .. })
+            {
+                continue;
+            }
+            let Some(developed) = self
+                .developed
+                .charts
+                .iter()
+                .find(|p| p.domain == patch.domain)
+                .filter(|p| matches!(p.embedding, SheetEmbedding::Plane { .. }))
+            else {
+                continue;
+            };
+            let (Some((_, d0)), Some((_, d1))) = (
+                chart_coordinates(&patch.embedding, from, t),
+                chart_coordinates(&patch.embedding, to, t),
+            ) else {
+                continue;
+            };
+            // The piece crosses the panel's thickness, not along it.
+            let (low, high) = (d0.min(d1), d0.max(d1));
+            if high < -TOLERANCE || low > t + TOLERANCE || high - low <= TOLERANCE {
+                continue;
+            }
+            let middle = (low.max(0.0) + high.min(t)) / 2.0;
+            let centre = add(from, scale(sub(to, from), (middle - d0) / (d1 - d0)));
+            let on_panel = (0..8).all(|k| {
+                let angle = f64::from(k) * std::f64::consts::TAU / 8.0;
+                let p = add(
+                    centre,
+                    add(scale(u, ring * angle.cos()), scale(v, ring * angle.sin())),
+                );
+                chart_coordinates(&patch.embedding, p, t)
+                    .is_some_and(|(uv, _)| developed.regions.iter().any(|r| contains(r, uv)))
+            });
+            if !on_panel {
+                continue;
+            }
+            let carry = |p: [f64; 3]| {
+                chart_coordinates(&patch.embedding, p, t)
+                    .map(|(uv, depth)| chart_point(&developed.embedding, uv, depth, t))
+            };
+            return Some((carry(from)?, carry(to)?));
+        }
+        None
+    }
 }
 
 /// Point membership of a region, from dense samples of its exact curves.
@@ -1046,6 +1506,286 @@ pub(crate) fn contains(region: &MaterialRegion, p: [f64; 2]) -> bool {
     inside
 }
 
+/// How far to each side of a tangent line its material is looked for
+/// (mitcad#5719): well above the 1e-7 within which [`contains`] counts a
+/// point of the outline as material, well below any feature of a blank.
+const TANGENT_SIDE: f64 = 1e-5;
+
+/// Pieces of lines shorter than this (mm) are no lines of a drawing.
+const TANGENT_PIECE: f64 = 1e-6;
+
+impl<S> FlatPattern<S> {
+    /// Its bends' tangent lines as a drawing's Tangent Edges show them
+    /// (mitcad#5719), in flat coordinates ([`drawn_tangents`], worked out
+    /// once with the pattern).
+    pub fn drawn_tangents(&self) -> &[FlatLine] {
+        &self.tangent_lines
+    }
+}
+
+/// The bends' tangent lines a drawing shows (mitcad#5719): of every bend
+/// that has a strip (not a kerf bend, whose slits stand in for it, nor a
+/// sharp one of no allowance), only where material lies on both sides of
+/// them ([`interior_lines`]), each once.
+fn drawn_tangents(regions: &[MaterialRegion], bends: &[FlatBend]) -> Vec<FlatLine> {
+    interior_lines(
+        regions,
+        bends
+            .iter()
+            .filter(|b| b.slits.is_empty() && b.allowance > TANGENT_PIECE)
+            .flat_map(|b| &b.tangents),
+    )
+}
+
+/// The lines where they run inside the material of `regions` (mitcad#5719):
+/// each cut where it crosses an outline or a hole, a piece kept where there
+/// is material on both its sides ([`TANGENT_SIDE`] away), so that no piece
+/// runs over a cut-out or along the outline (a relief's bottom); each piece
+/// once (two bends meeting at one tangent line, two arcs of a path one after
+/// the other).
+pub(crate) fn interior_lines<'a>(
+    regions: &[MaterialRegion],
+    lines: impl IntoIterator<Item = &'a FlatLine>,
+) -> Vec<FlatLine> {
+    let same = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) <= TANGENT_PIECE;
+    let mut out: Vec<FlatLine> = Vec::new();
+    for line in lines {
+        for piece in on_material(regions, line) {
+            let known = out.iter().any(|o| {
+                (same(o.start, piece.start) && same(o.end, piece.end))
+                    || (same(o.start, piece.end) && same(o.end, piece.start))
+            });
+            if !known {
+                out.push(piece);
+            }
+        }
+    }
+    out
+}
+
+/// The pieces of one line inside the material ([`interior_lines`]).
+fn on_material(regions: &[MaterialRegion], line: &FlatLine) -> Vec<FlatLine> {
+    let (a, b) = (line.start, line.end);
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let length = d[0].hypot(d[1]);
+    if length <= TANGENT_PIECE {
+        return Vec::new();
+    }
+    let across = [-d[1] / length, d[0] / length];
+    // Where the line crosses the outlines (their exact curves sampled as
+    // `contains` samples them), as fractions of it.
+    let mut cuts = vec![0.0, 1.0];
+    for edge in regions.iter().flat_map(|r| &r.loops).flat_map(|l| &l.edges) {
+        let Ok(support) = edge.curve.support() else {
+            continue;
+        };
+        let n = if matches!(edge.curve.geometry, SegmentGeometry::Line { .. }) {
+            1
+        } else {
+            256
+        };
+        let (t0, t1) = (edge.curve.range.first, edge.curve.range.last);
+        let at = |i: u32| support.point(t0 + (t1 - t0) * f64::from(i) / f64::from(n));
+        for i in 0..n {
+            let (p, q) = (at(i), at(i + 1));
+            let e = [q[0] - p[0], q[1] - p[1]];
+            let det = d[0] * -e[1] + e[0] * d[1];
+            if det.abs() <= 1e-12 * length * e[0].hypot(e[1]).max(1e-12) {
+                continue;
+            }
+            let w = [p[0] - a[0], p[1] - a[1]];
+            let t = (w[0] * -e[1] + e[0] * w[1]) / det;
+            let s = (d[0] * w[1] - d[1] * w[0]) / det;
+            if (-1e-12..=1.0 + 1e-12).contains(&t) && (-1e-9..=1.0 + 1e-9).contains(&s) {
+                cuts.push(t.clamp(0.0, 1.0));
+            }
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    let point = |t: f64| [a[0] + t * d[0], a[1] + t * d[1]];
+    let inside = |p: [f64; 2]| regions.iter().any(|r| contains(r, p));
+    let mut out: Vec<FlatLine> = Vec::new();
+    let mut open: Option<f64> = None;
+    let mut last = 0.0;
+    for pair in cuts.windows(2) {
+        let (t0, t1) = (pair[0], pair[1]);
+        if (t1 - t0) * length <= TANGENT_PIECE {
+            continue;
+        }
+        let m = point((t0 + t1) / 2.0);
+        let side = |sign: f64| {
+            [
+                m[0] + sign * TANGENT_SIDE * across[0],
+                m[1] + sign * TANGENT_SIDE * across[1],
+            ]
+        };
+        if inside(side(1.0)) && inside(side(-1.0)) {
+            // A piece running on from the last one is one line with it.
+            if open.is_none() || (t0 - last) * length > TANGENT_PIECE {
+                if let Some(from) = open {
+                    out.push(FlatLine {
+                        start: point(from),
+                        end: point(last),
+                    });
+                }
+                open = Some(t0);
+            }
+            last = t1;
+        }
+    }
+    if let Some(from) = open {
+        out.push(FlatLine {
+            start: point(from),
+            end: point(last),
+        });
+    }
+    out
+}
+
+/// The developed solid with the faces of each Contour Roll's panel divided
+/// at its bends' tangent lines (mitcad#5719): its straight and bent regions
+/// faces of their own (`#k` pieces of the panel's front and back), as the
+/// charts of a sheet's bends make them; the solid's shape is the same.
+/// `tangents` are in flat coordinates, which `frame` places on the surface
+/// the pattern is seen from; the other surface lies the thickness behind
+/// it. Only the lines inside the material divide ([`interior_lines`]).
+fn split_at_tangents<K: Kernel>(
+    kernel: &K,
+    body: BodyUid,
+    solid: K::Shape,
+    frame: &SketchFrame,
+    thickness: f64,
+    regions: &[MaterialRegion],
+    tangents: &[(PanelId, FlatLine)],
+) -> Result<K::Shape, String> {
+    let mut panels: Vec<PanelId> = tangents.iter().map(|(p, _)| *p).collect();
+    panels.sort();
+    panels.dedup();
+    let (x, y) = (frame.x_axis, frame.y_axis);
+    let n = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    let size = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if size <= 0.0 {
+        return Err("the Flat Pattern has no frame".into());
+    }
+    // The other surface: behind the one seen, away from the eye.
+    let behind = n.map(|v| -v / size * thickness);
+    let place = |p: [f64; 2], depth: f64| -> [f64; 3] {
+        std::array::from_fn(|i| frame.origin[i] + p[0] * x[i] + p[1] * y[i] + depth * behind[i])
+    };
+    let mut solid = solid;
+    for panel in panels {
+        let lines = interior_lines(
+            regions,
+            tangents.iter().filter(|(p, _)| *p == panel).map(|(_, l)| l),
+        );
+        if lines.is_empty() {
+            continue;
+        }
+        let mut chains = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            for (side, depth) in [("seen", 0.0), ("behind", 1.0)] {
+                chains.push(vec![crate::sweeps::PathCurve {
+                    name: format!("tangent {i} {side}"),
+                    curve: crate::kernel::Curve3::Line {
+                        start: place(line.start, depth),
+                        end: place(line.end, depth),
+                    },
+                }]);
+            }
+        }
+        let faces = ["sheet_front", "sheet_back"]
+            .iter()
+            .map(|role| {
+                format!("{}:{role}({})", panel.feature, panel.slot)
+                    .parse::<crate::topo::FaceName>()
+                    .map_err(|e| format!("the faces of the rolled blank: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        solid = kernel
+            .split_faces_along_curves(body.feature, &solid, &faces, &chains, false)
+            .map_err(|e| {
+                format!(
+                    "the rolled blank's faces could not be divided at its bends: {}",
+                    crate::notice::user_message(&e.to_string())
+                )
+            })?;
+    }
+    Ok(solid)
+}
+
+/// The developed solid with its panel's faces divided along the crease of a
+/// fold along a curved line (mitcad#6787), `creases` in flat coordinates, as
+/// [`split_at_tangents`] divides a roll's; `behind` leads from the surface
+/// seen to the other one.
+fn split_at_creases<K: Kernel>(
+    kernel: &K,
+    body: BodyUid,
+    solid: K::Shape,
+    frame: &SketchFrame,
+    behind: [f64; 3],
+    creases: &[(PanelId, SegmentGeometry)],
+) -> Result<K::Shape, String> {
+    use crate::kernel::Curve3;
+    let Some((panel, _)) = creases.first() else {
+        return Ok(solid);
+    };
+    let normal = frame.normal();
+    let mut chains = Vec::new();
+    for (i, (_, piece)) in creases.iter().enumerate() {
+        for (side, depth) in [("seen", 0.0), ("behind", 1.0)] {
+            let place = |p: [f64; 2]| -> [f64; 3] {
+                let at = frame.point(p);
+                std::array::from_fn(|k| at[k] + depth * behind[k])
+            };
+            let curve = match piece {
+                SegmentGeometry::Line { start, end } => Curve3::Line {
+                    start: place(*start),
+                    end: place(*end),
+                },
+                SegmentGeometry::Arc {
+                    center,
+                    radius,
+                    start_angle,
+                    end_angle,
+                } => Curve3::Conic {
+                    center: place(*center),
+                    normal,
+                    x_axis: frame.x_axis,
+                    major: *radius,
+                    minor: *radius,
+                    start: *start_angle,
+                    end: *end_angle,
+                    closed: false,
+                },
+                _ => return Err("the crease has a curve that is no line or arc".into()),
+            };
+            chains.push(vec![crate::sweeps::PathCurve {
+                name: format!("crease {i} {side}"),
+                curve,
+            }]);
+        }
+    }
+    let faces = ["sheet_front", "sheet_back"].map(|role| {
+        crate::topo::FaceName::new(
+            panel.feature,
+            role,
+            Some(crate::topo::RoleKey::Index(panel.slot)),
+        )
+    });
+    kernel
+        .split_faces_along_curves(body.feature, &solid, &faces, &chains, false)
+        .map_err(|e| {
+            format!(
+                "the flat sheet's faces could not be divided at its crease: {}",
+                crate::notice::user_message(&e.to_string())
+            )
+        })
+}
+
 fn segment_distance(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
     use crate::sketch::geometry as g;
     let d = g::sub(b, a);
@@ -1073,3 +1813,7 @@ pub(crate) fn failure_json(body: BodyUid, failure: &FlatFailure) -> Value {
     }
     value
 }
+
+#[cfg(test)]
+#[path = "flat_tests.rs"]
+mod tests;

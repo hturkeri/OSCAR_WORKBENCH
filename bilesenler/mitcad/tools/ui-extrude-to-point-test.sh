@@ -14,10 +14,10 @@
 # the new body ends on the plane through the point parallel to XY: 35 mm
 # long, 7000 mm3.
 # Then the same in a component (mitcad#1599), through the shared driver
-# script tools/ui-scripts/extrude-to-point-component.mitcad-ui (also
-# app.ui-windows-extrude-to-point): editing an extrusion up to a sketch
-# point, a hole down to one and an extrusion from a sketch line keeps the
-# loaded object, previews and is not refused as another occurrence's.
+# script tools/ui-scripts/extrude-to-point-component.mitcad-ui: editing an
+# extrusion up to a sketch point, a hole down to one and an extrusion from a
+# sketch line keeps the loaded object, previews and is not refused as another
+# occurrence's.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-extrude-to-point-test.sh
@@ -28,7 +28,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-extrude-to-point.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-extrude-to-point.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 R='r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}'
 
@@ -51,7 +51,7 @@ ui_step "fit (F6)"                         ui_key F6
 echo "--- Extrude the rectangle up to the point of the sketch on XZ"
 ui_step "extrude (E)"                      ui_key e
 ui_expect_log "Extrude Profiles: 1 profile [profile $R of F1]" "the rectangle taken"
-ui_step "To Object"                        ui_choose "Panel Extrude input extent" 1
+ui_step "To Object"                        ui_click_logged "Panel Extrude input extent=to_object"
 ui_expect_log "Extrude: Extent = To Object" "to object chosen"
 ui_expect_log "Sketch entity F2/p1 at" "the point of the other sketch is pickable"
 ui_mark
@@ -67,7 +67,6 @@ ui_stop_app
 echo "--- Edited in a component: the loaded point and line where the profiles are (mitcad#1599)"
 "$CLI" run "$HERE/ui-scripts/extrude-to-point-component.json" --save "$WORK/component.mitcad" \
   > "$WORK/cli-component.log" 2>&1 || { cat "$WORK/cli-component.log"; ui_fail "mitcad-cli (component)"; }
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$HERE/ui-scripts/extrude-to-point-component.mitcad-ui
 ui_start_app --ui=qt --no-mcp --open "$WORK/component.mitcad"
 for _ in $(seq 1 900); do

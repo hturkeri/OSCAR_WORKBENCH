@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Queries of mount frames and of placing a part by one (mitcad#525;
-//! `commands.md`, "Mount frames"): the frames of an occurrence's part, a
+//! `reference/linked-designs.md`, "Mount frames"): the frames of an occurrence's part, a
 //! placement's preview and its shape. Placing is `insert_component` with
 //! `mount` (`components.rs`).
 
@@ -18,7 +18,10 @@ use mitcad_model::features::{OccurrencePath, ValueInput};
 use mitcad_model::internal::joints::{find_path_from, frame_parts, path_component};
 use mitcad_model::kernel::Kernel;
 use mitcad_model::transform::Transform;
-use mitcad_model::{Document, Inserted, MountInput, MountOptions, MountPlan, MountSource};
+use mitcad_model::{
+    Document, Inserted, MountInput, MountOptions, MountPlan, MountSource, MountThread,
+    MountThreadSide, PlacedLook,
+};
 
 /// `mount_frames`: the frames of an occurrence's part (a path from the
 /// active component; empty: the active component's own).
@@ -31,7 +34,10 @@ pub(crate) struct MountFramesQuery {
 
 /// `mount_preview`: `insert_component`'s fields; `parameters` and `config`
 /// configure the part as the insert would; `link`, `name`, `transform` and
-/// `show_origins` are taken and not used.
+/// `show_origins` are taken and not used; `modeled_threads`: its threads
+/// modeled as the insert would have them, and how many stay cosmetic
+/// (mitcad#7715); `looks`: what its bodies show too; `sizes`: which frames'
+/// size a hole can choose; `properties`: its volume too.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MountPreviewQuery {
@@ -60,6 +66,45 @@ pub(crate) struct MountPreviewQuery {
     #[serde(default)]
     #[allow(dead_code)]
     show_origins: Option<bool>,
+    /// Also what each body of the part shows once placed (mitcad#6717).
+    #[serde(default)]
+    looks: bool,
+    /// Also the frames whose size a hole can choose (mitcad#6920).
+    #[serde(default)]
+    sizes: bool,
+    /// Modeled Threads (mitcad#6716) as the insert makes them.
+    #[serde(default)]
+    modeled_threads: bool,
+    /// Also the volume of its bodies (mitcad#7715).
+    #[serde(default)]
+    properties: bool,
+}
+
+/// Refuses Modeled Threads for a design file (`library` false): it is a
+/// choice of library components.
+pub(crate) fn check_threads_of_library(modeled: bool, library: bool) -> Result<(), ApiError> {
+    if modeled && !library {
+        return Err(ApiError(
+            "`modeled_threads` is a choice of library components: the threads of a design file \
+             are changed in the file"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// An answer's `cosmetic_threads` (mitcad#7715): how many threads of a
+/// component stay cosmetic though Modeled Threads is on, and in
+/// `cosmetic_threads_message` what a person reads when any do. Neither is
+/// there while the choice is off (`count` None).
+pub(crate) fn tell_cosmetic_threads(value: &mut Value, count: Option<usize>) {
+    let Some(count) = count else {
+        return;
+    };
+    value["cosmetic_threads"] = json!(count);
+    if let Some(text) = mitcad_model::modeled_threads::kept_text(count) {
+        value["cosmetic_threads_message"] = json!(text);
+    }
 }
 
 fn frame_json(frame: &Transform) -> Value {
@@ -68,7 +113,8 @@ fn frame_json(frame: &Transform) -> Value {
 }
 
 /// A mount as the answers give it: `name`, `kind`, `joint` and a grid's
-/// or foot's `pitch`, `cells`, `footprint`, `height`, the numbers its
+/// or foot's `pitch`, `cells`, `footprint`, `height`, a threaded end's
+/// `thread` (mitcad#6756), the numbers its
 /// values give with the design's parameters now (mitcad#2691,
 /// mitcad#2949), a grid's `system` and a foot's `systems`, their names
 /// (mitcad#3997).
@@ -93,13 +139,66 @@ pub(crate) fn spec_json(spec: &MountSpec) -> Value {
     if spec.systems.is_some() {
         value["systems"] = json!(spec.system_names());
     }
+    // A hole's diameter (mitcad#4345).
+    if let Some(diameter) = spec.diameter_mm() {
+        value["diameter"] = json!(diameter);
+    }
+    // A threaded end (mitcad#6756).
+    if let Some(thread) = &spec.thread {
+        value["thread"] = thread_json(thread);
+    }
+    // A ring's or a key's groove (mitcad#6397).
+    if let Some(groove) = &spec.groove {
+        value["groove"] = json!(groove);
+    }
+    // A pipe end (mitcad#7161).
+    if let Some(port) = &spec.port {
+        value["port"] = json!(port);
+    }
+    value
+}
+
+/// A connection point's threaded end (mitcad#6756): its `side`, its size
+/// where it is known (`designation` and `standard`, or `major_diameter` and
+/// `pitch` of a size of no table), the usable `length`, its `shoulder` or
+/// `rim` along the frame's z, and its `gap` when it gives one.
+fn thread_json(thread: &MountThread) -> Value {
+    let mut value = json!({"side": thread.side.as_str(), "length": thread.length_mm()});
+    if let Some(designation) = thread.designation_name() {
+        value["designation"] = json!(designation);
+    }
+    let nominal = thread.nominal();
+    if let Some(standard) = thread.standard.or(nominal.as_ref().map(|n| n.basis)) {
+        value["standard"] = json!(standard);
+    }
+    if let Some(nominal) = &nominal {
+        value["major_diameter"] = json!(nominal.major);
+        value["pitch"] = json!(nominal.pitch);
+        if nominal.starts > 1 {
+            value["starts"] = json!(nominal.starts);
+        }
+    }
+    if !thread.right_handed {
+        value["right_handed"] = json!(false);
+    }
+    if thread.through {
+        value["through"] = json!(true);
+    }
+    match thread.side {
+        MountThreadSide::Outside => value["shoulder"] = json!(thread.shoulder_mm()),
+        MountThreadSide::Inside => value["rim"] = json!(thread.rim_mm().unwrap_or(0.0)),
+    }
+    if let Some(gap) = thread.gap_mm() {
+        value["gap"] = json!(gap);
+    }
     value
 }
 
 /// A plan's fields: the part's frame, its kind and joint, the target, where
 /// the frame goes (`at`, in the design), the new occurrence's placement
 /// (rows, in the active component) and in the design (`world`), and a grid
-/// placement's cells.
+/// placement's cells; `frame_choice` why that frame, when it was MitCad's to
+/// choose.
 pub(crate) fn plan_fields<K: Kernel>(
     doc: &Document<K>,
     plan: &MountPlan,
@@ -118,6 +217,56 @@ pub(crate) fn plan_fields<K: Kernel>(
                "frame_override": plan.target.frame_override,
                "name": plan.target_name}),
     );
+    // The hole's (or shaft's) mount frame it goes on and its diameter
+    // (mitcad#6398).
+    if let Some(frame) = &plan.target_frame {
+        out["target"]["frame"] = json!(frame);
+    }
+    if let Some(diameter) = plan.target_diameter {
+        out["target"]["diameter"] = json!(diameter);
+    }
+    // Why this frame was taken, when the one that fits was asked for
+    // (mitcad#7310), with the thread or the diameter there that chose it and,
+    // when it is not what was picked, the place: the hole's rim in a collar.
+    if let Some(chosen) = &plan.chosen {
+        let mut why = json!({"by": chosen.by.as_str()});
+        if let Some(thread) = &chosen.thread {
+            why["thread"] = json!(thread);
+        }
+        if let Some(diameter) = chosen.diameter {
+            why["diameter"] = json!(diameter);
+        }
+        if let Some(place) = &chosen.place {
+            why["place"] = json!(place);
+        }
+        out.insert("frame_choice".to_owned(), why);
+    }
+    // Its threaded end in the target's (mitcad#6756).
+    if let Some(seat) = &plan.seat {
+        out.insert("threads".to_owned(), super::joints::seat_json(seat));
+    }
+    // The size the hole chose, by its thread or its diameter: the row and
+    // the options set, and which hole; or why it chose none.
+    if let Some(problem) = &plan.size_problem {
+        out.insert("size_problem".to_owned(), json!(problem));
+    }
+    if let Some(size) = &plan.size {
+        let options: Map<String, Value> = size
+            .options
+            .iter()
+            .map(|(name, text)| (name.clone(), json!(text)))
+            .collect();
+        let mut chosen = json!({"by": size.by.as_str(), "hole": size.hole,
+                                "diameter": size.diameter, "config": size.config,
+                                "options": options});
+        if let Some(thread) = &size.thread {
+            chosen["thread"] = json!(thread);
+        }
+        if let Some(from) = &size.from {
+            chosen["from"] = json!({"occurrence": from.occurrence, "name": from.name});
+        }
+        out.insert("size".to_owned(), chosen);
+    }
     out.insert("at".to_owned(), frame_json(&host.after(&plan.at)));
     out.insert("placement".to_owned(), json!(matrix_rows(&plan.placement)));
     out.insert(
@@ -151,6 +300,14 @@ pub(crate) fn plan_fields<K: Kernel>(
         None => Value::Null,
     };
     out.insert("edge".to_owned(), edge);
+    // The shaft groove a ring or a key goes into (mitcad#6397): its feature
+    // and the size and length the part's options follow.
+    let groove = match &plan.groove {
+        Some(g) => json!({"feature": g.feature, "name": g.name,
+                          "standard": g.standard, "size": g.size, "length": g.length}),
+        None => Value::Null,
+    };
+    out.insert("groove".to_owned(), groove);
     out
 }
 
@@ -180,7 +337,8 @@ pub(crate) fn inserted_json<K: Kernel>(doc: &Document<K>, inserted: &Inserted) -
         "joint_name": inserted.joint.and_then(|j| doc.feature(j)).map(|f| f.name.clone()),
     });
     if let Some(plan) = &inserted.plan {
-        value["mount"] = Value::Object(plan_fields(doc, plan, &doc.host_world()));
+        let host = doc.host_world_on(&plan.target.occurrence.0);
+        value["mount"] = Value::Object(plan_fields(doc, plan, &host));
     }
     // Inserted with options (mitcad#801).
     if doc.component_options(inserted.component).is_some() {
@@ -220,6 +378,33 @@ pub(crate) fn inserted_json<K: Kernel>(doc: &Document<K>, inserted: &Inserted) -
     value
 }
 
+/// `mount_preview`'s `looks` (mitcad#6717): per body its `appearance` (null:
+/// the default look) and its painted `faces`, each appearance with the
+/// faces' places among the body's faces, and its own `grain` direction when
+/// it has one (mitcad#7659).
+fn looks_json<K: Kernel>(doc: &Document<K>, looks: &[PlacedLook]) -> Value {
+    looks
+        .iter()
+        .map(|look| {
+            let faces: Vec<Value> = look
+                .faces
+                .iter()
+                .map(|(a, faces)| {
+                    json!({"appearance": doc.placed_appearance_json(a), "faces": faces})
+                })
+                .collect();
+            let mut value = json!({
+                "appearance": look.appearance.as_ref().map(|a| doc.placed_appearance_json(a)),
+                "faces": faces,
+            });
+            if let Some(grain) = look.grain {
+                value["grain"] = json!(grain);
+            }
+            value
+        })
+        .collect()
+}
+
 /// What a preview reads: a library part or a file (with the folder of a
 /// relative path), and the placement.
 struct PreviewParts {
@@ -229,6 +414,7 @@ struct PreviewParts {
     mount: Option<MountInput>,
     parameters: Option<BTreeMap<String, ValueInput>>,
     config: Option<String>,
+    modeled_threads: bool,
 }
 
 impl PreviewParts {
@@ -258,6 +444,7 @@ impl PreviewParts {
 
 impl MountPreviewQuery {
     fn parts(self) -> Result<PreviewParts, ApiError> {
+        check_threads_of_library(self.modeled_threads, self.library.is_some())?;
         let (part, path) = match (self.path, self.library) {
             (Some(path), None) => (None, path),
             (None, Some(library)) => (Some(library.part()), String::new()),
@@ -274,6 +461,7 @@ impl MountPreviewQuery {
             mount: self.mount,
             parameters: self.parameters,
             config: self.config,
+            modeled_threads: self.modeled_threads,
         })
     }
 }
@@ -309,9 +497,13 @@ impl<K: Kernel> MountsCrateOps<K> for Document<K> {
             ))
         })?;
         let component = path_component(a, host, &path).map_err(ApiError)?;
-        let world = self.host_world().after(&self.path_transform(&path));
+        // Seen from the root, so that every flexible occurrence on the way
+        // has what it moves where its joints stand now (mitcad#7891).
+        let mut seen = self.host_path();
+        seen.extend(path.iter().copied());
+        let world = self.path_transform(&seen);
         let frames: Vec<Value> = self
-            .frames_under(component)
+            .frames_in(&seen, component)
             .iter()
             .map(|f| {
                 let mut full = path.clone();
@@ -329,8 +521,17 @@ impl<K: Kernel> MountsCrateOps<K> for Document<K> {
     }
 
     fn mount_preview_json(&self, query: MountPreviewQuery) -> Result<Value, ApiError> {
+        let with_looks = query.looks;
+        let with_sizes = query.sizes;
+        let with_properties = query.properties;
         let parts = query.parts()?;
-        let preview = self.mount_preview(parts.source(), parts.options(), parts.mount.as_ref())?;
+        let preview = self.mount_preview(
+            parts.source(),
+            parts.options(),
+            parts.mount.as_ref(),
+            with_looks,
+            parts.modeled_threads,
+        )?;
         let frames: Vec<Value> = preview
             .frames
             .iter()
@@ -341,6 +542,41 @@ impl<K: Kernel> MountsCrateOps<K> for Document<K> {
             })
             .collect();
         let mut value = json!({"name": preview.name, "frames": frames, "problems": []});
+        if with_looks {
+            value["looks"] = looks_json(self, &preview.looks);
+        }
+        tell_cosmetic_threads(&mut value, preview.cosmetic_threads);
+        // Its bodies as they are placed; the volume is the same anywhere.
+        if with_properties {
+            let shapes = self.mount_preview_shapes(
+                parts.source(),
+                parts.options(),
+                parts.mount.as_ref(),
+                parts.modeled_threads,
+            )?;
+            let mut volume = 0.0;
+            for shape in &shapes {
+                volume += self
+                    .kernel()
+                    .mass_properties(shape)
+                    .map_err(|e| ApiError(e.to_string()))?
+                    .volume;
+            }
+            value["volume"] = json!(volume);
+        }
+        // The frames whose size a hole can choose (mitcad#6920), by its
+        // thread too or by its diameter alone, and the options that set it.
+        if with_sizes {
+            let sized: Map<String, Value> = self
+                .sized_frames(parts.source(), parts.options())?
+                .into_iter()
+                .map(|sized| {
+                    let how = json!({"by": sized.by.as_str(), "options": sized.options});
+                    (sized.frame, how)
+                })
+                .collect();
+            value["sizes"] = Value::Object(sized);
+        }
         // A foot aimed at a grid (mitcad#3997): its cells for Place
         // Component to draw, fitting or not, in the design.
         if let Some(zones) = &preview.zones {
@@ -371,8 +607,12 @@ impl<K: Kernel> MountsCrateOps<K> for Document<K> {
         let query: MountPreviewQuery = super::parse(Value::Object(fields), "mount_preview")?;
         let parts = query.parts()?;
         // Without `mount`: where the insert drops it, at the origin.
-        let mut shapes =
-            self.mount_preview_shapes(parts.source(), parts.options(), parts.mount.as_ref())?;
+        let mut shapes = self.mount_preview_shapes(
+            parts.source(),
+            parts.options(),
+            parts.mount.as_ref(),
+            parts.modeled_threads,
+        )?;
         Ok(match shapes.len() {
             0 => None,
             1 => shapes.pop(),

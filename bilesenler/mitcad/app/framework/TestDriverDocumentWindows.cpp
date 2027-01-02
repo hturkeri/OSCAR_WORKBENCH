@@ -67,6 +67,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QScrollArea>
+#include <QSet>
 #include <QSettings>
 #include <QShortcut>
 #include <QStyleHints>
@@ -101,6 +102,7 @@
 #include "../sketch/SketchTool.hpp"
 #include "../browser/TimelineWidget.hpp"
 #include "GlassCard.hpp"
+#include "MenuBarReveal.hpp"
 #include "Ribbon.hpp"
 #include "TestSync.hpp"
 #include "HangWatchdog.hpp"
@@ -152,6 +154,7 @@ const TestDriver::StepSpec kStepSpecs[] = {
     // it in its title and has none (mitcad#2095).
     {"expect-system-menu-item", 1, 2, TestDriver::kIdle},
 #endif
+    {"expect-window-key", 3, 3, TestDriver::kIdle},
     {"expect-document-windows", 1, 1, TestDriver::kIdle},
     {"expect-document-window-gone", 1, 1, TestDriver::kIdle},
     {"expect-document-window-active", 1, 1, TestDriver::kIdle},
@@ -166,8 +169,17 @@ const TestDriver::StepSpec kStepSpecs[] = {
     // macOS: the system's own full screen toggled as Control+Command+F and
     // the green button toggle it (mitcad#3150).
     {"system-full-screen", 0, 0, TestDriver::kInputOfMain},
+    // Settings over the full-screen design (mitcad#7289).
+    {"system-menu", 1, 1, TestDriver::kInputOfMain},
+    {"watch-active-space", 0, 0, TestDriver::kIdle},
+    {"expect-settings-placed", 1, 1, TestDriver::kIdle},
     // The close button of this test's Qt document window (mitcad#3341).
     {"window-close", 0, 0, TestDriver::kInputOfMain},
+    // A captured design closed as its tab's × closes it, without input to
+    // any window (mitcad#4641: closed while a design list is open;
+    // mitcad#6498: while a dialog of its own blocks it, as Exit in another
+    // window closes it).
+    {"close-document", 1, 1, TestDriver::kIdle},
 };
 
 } // namespace
@@ -221,6 +233,46 @@ void TestDriver::runDocumentWindowStep(const QString& name, const QStringList& a
       m_waitDetail = error;
       return dispatched;
     }, 6, QStringLiteral("the owned document's system Window menu could not dispatch '%1'").arg(a.at(0)));
+  } else if (name == QLatin1String("expect-window-key")) {
+    int key = 0;
+    Qt::KeyboardModifiers modifiers;
+    QString text;
+    QString error;
+    if (!parseKeySpec(a.at(0), key, modifiers, text, error)) { fail(line, error); return; }
+    const QRegularExpression entries(a.at(2));
+    if (!entries.isValid()) {
+      fail(line, QStringLiteral("bad regular expression '%1': %2").arg(a.at(2), entries.errorString())); return;
+    }
+    const QKeySequence wanted(QKeyCombination(modifiers, static_cast<Qt::Key>(key)));
+    const QPointer<MainWindow> window = qobject_cast<MainWindow*>(mainWindow);
+    whenReady([this, window, wanted, entries, object = a.at(1)] {
+      const QMenu* menu = window ? window->menuBar()->findChild<QMenu*>(object) : nullptr;
+      if (menu == nullptr) {
+        m_waitDetail = QStringLiteral("no such menu");
+        return false;
+      }
+      // Every shown action of the design window with the key, once each: the
+      // window's own, its menus' and its other widgets'.
+      QSet<QAction*> found;
+      QList<QWidget*> widgets = window->findChildren<QWidget*>();
+      widgets.prepend(window.data());
+      for (const QWidget* widget : std::as_const(widgets)) {
+        const QList<QAction*> actions = widget->actions();
+        for (QAction* action : actions) {
+          if (action->isVisible() && action->shortcuts().contains(wanted)) found.insert(action);
+        }
+      }
+      const QString shown = menuEntries(*menu).join(QStringLiteral(" | "));
+      QAction* only = found.size() == 1 ? *found.cbegin() : nullptr;
+      const bool inMenu = only != nullptr && menu->actions().contains(only);
+      // With the menu bar hidden the key works only as the window's own.
+      const bool reached = only != nullptr && (!MenuBarReveal::instance().keepsHidden(window->menuBar()) ||
+                                               window->actions().contains(only));
+      m_waitDetail = QStringLiteral("%1 shown actions with the key, in the menu: %2, the window's: %3, the menu: %4")
+                         .arg(QString::number(found.size()), inMenu ? QStringLiteral("yes") : QStringLiteral("no"),
+                              reached ? QStringLiteral("yes") : QStringLiteral("no"), shown);
+      return inMenu && reached && entries.match(shown).hasMatch();
+    }, 5, QStringLiteral("%1 is not the key of exactly one shown action, the one now in %2").arg(a.at(0), a.at(1)));
   } else if (name == QLatin1String("expect-document-windows")) {
     bool valid = false;
     const int expected = a.at(0).toInt(&valid);
@@ -357,6 +409,25 @@ void TestDriver::runDocumentWindowStep(const QString& name, const QStringList& a
         fail(line, error.isEmpty() ? QStringLiteral("system-full-screen requires a main window") : error);
       }
     });
+  } else if (name == QLatin1String("system-menu")) {
+    queue([this, title = a.at(0), line] {
+      QString error;
+      if (!mac::chooseSystemMenuItem(title, error)) fail(line, error);
+    });
+  } else if (name == QLatin1String("watch-active-space")) {
+    mac::followActiveSpace(this, [] { qInfo().noquote() << QStringLiteral("TestDriver: the active Space changed"); });
+  } else if (name == QLatin1String("expect-settings-placed")) {
+    const QString where = a.at(0);
+    if (where != QLatin1String("over") && where != QLatin1String("ordinary")) {
+      fail(line, QStringLiteral("expect-settings-placed over|ordinary")); return;
+    }
+    if (m_dialog.isNull()) {
+      fail(line, QStringLiteral("expect-settings-placed checks the window that focus-dialog chose")); return;
+    }
+    const QPointer<QWidget> settings = m_dialog;
+    whenReady([this, settings, over = where == QLatin1String("over")] {
+      return settings && m_main && mac::settingsPlaced(settings.data(), m_main.data(), over, m_waitDetail);
+    }, 5, QStringLiteral("the window is not placed with the design as '%1'").arg(where));
   } else if (name == QLatin1String("window-close")) {
     // What the title bar's close button does to the Qt window: its close
     // event (a document frame's closes the designs it holds). Queued as
@@ -368,6 +439,22 @@ void TestDriver::runDocumentWindowStep(const QString& name, const QStringList& a
       QWidget* top = m_main->window();
       qDebug().noquote() << QStringLiteral("TestDriver: closing the window %1").arg(QString::fromLatin1(top->metaObject()->className()));
       top->close();
+    });
+  } else if (name == QLatin1String("close-document")) {
+    // The design closed as its tab's × or Ctrl+W closes it
+    // (WindowManager::closeDesign), but with no click or key to any window:
+    // a close that comes while a design list is open and holds the input
+    // (mitcad#4641). Queued as input, so that it also runs in a menu's loop.
+    const QPointer<MainWindow> captured = qobject_cast<MainWindow*>(m_documentWindows.value(a.at(0)).data());
+    WindowManager* manager = WindowManager::instance();
+    if (!captured || !manager || !manager->windows().contains(captured.data())) {
+      fail(line, QStringLiteral("document window '%1' is not open").arg(a.at(0))); return;
+    }
+    queue([this, captured, capture = a.at(0), line] {
+      WindowManager* closing = WindowManager::instance();
+      if (!captured || !closing) { fail(line, QStringLiteral("document window '%1' closed before its close").arg(capture)); return; }
+      qDebug().noquote() << QStringLiteral("TestDriver: closing the design %1").arg(capture);
+      closing->closeDesign(captured.data());
     });
   }
 }

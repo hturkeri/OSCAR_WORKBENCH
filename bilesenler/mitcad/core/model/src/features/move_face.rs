@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 
 use super::face_refs::{add_faces, check_faces, kernel_error, require_faces};
 use super::mapping::map_params;
-use super::moves::MoveSpec;
+use super::moves::{MoveSpec, Moving};
 use super::reference::{Across, ExtentObject, LINE_ANGLE};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    OccurrencePath, References,
 };
 use crate::datum::SurfaceGeometry;
 use crate::ids::BodyUid;
@@ -48,6 +49,11 @@ pub struct MoveFaceDef<P = ParamId> {
     /// stop follows an upstream edit of the object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_object: Option<Box<ExtentObject>>,
+    /// The occurrence of the feature's component the move is seen at, when
+    /// that is not its first one, as a `move`'s
+    /// ([`super::moves::MoveDef::context`], mitcad#6481).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<OccurrencePath>,
 }
 
 impl<P> MoveFaceDef<P> {
@@ -60,6 +66,7 @@ impl<P> MoveFaceDef<P> {
             faces: clone,
             transform: map,
             to_object: clone,
+            context: clone,
         }
     }
 }
@@ -90,6 +97,14 @@ impl FeatureInfo for MoveFaceDef {
         }
         self.transform.check(ctx)
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body]).making_own_bodies()
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for MoveFaceDef {
@@ -97,7 +112,9 @@ impl<K: Kernel> Evaluate<K> for MoveFaceDef {
         let given = match &self.to_object {
             Some(_) => None,
             None => {
-                let motion = self.transform.resolve(ctx, None)?;
+                let motion = self
+                    .transform
+                    .resolve(ctx, self.context.as_ref(), Moving::Faces)?;
                 if !motion.is_rigid() {
                     return Err("the faces' motion must be a rotation and a translation".to_owned());
                 }
@@ -148,11 +165,21 @@ const AT_OBJECT: &str = "the faces already lie at the object, so they do not mov
 
 /// How far apart two parallel planes may lie and still be one level (mm),
 /// as the kernel lands a moved face on another's level.
-const LEVEL: f64 = 1e-6;
+pub(super) const LEVEL: f64 = 1e-6;
+
+/// Refusals of the geometry (`geometry/src/move_faces.cpp`) where the moved
+/// faces pass the body's other faces (mitcad#7151), listed as whole messages
+/// so that each is a template of the model's messages, as Offset Face's
+/// [`super::offset_face::GEOMETRY_REFUSALS`] (which has the one without a
+/// reason after it). A test checks that the geometry still says them.
+pub const GEOMETRY_REFUSALS: [&str; 2] = [
+    "moving the faces leaves no body",
+    "the neighboring faces cannot follow the moved faces: the moved faces would pass the far end of an edge beside them",
+];
 
 /// Whether two directions are parallel (either way), within
 /// [`LINE_ANGLE`].
-fn parallel(a: [f64; 3], b: [f64; 3]) -> bool {
+pub(super) fn parallel(a: [f64; 3], b: [f64; 3]) -> bool {
     match (unit(a), unit(b)) {
         (Some(a), Some(b)) => norm(cross(a, b)) <= LINE_ANGLE.sin(),
         _ => false,
@@ -251,4 +278,22 @@ fn body_stop<K: Kernel>(
     nearest
         .map(|ahead| start + ahead)
         .ok_or_else(|| NO_FACE_AHEAD.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GEOMETRY_REFUSALS;
+    use crate::test_support::joined_literals;
+
+    /// Each refusal listed is still the geometry's (mitcad#7151).
+    #[test]
+    fn the_listed_refusals_are_the_geometrys() {
+        let source = joined_literals(include_str!("../../../../geometry/src/move_faces.cpp"));
+        for refusal in GEOMETRY_REFUSALS {
+            assert!(
+                source.contains(refusal),
+                "the geometry no longer says \"{refusal}\""
+            );
+        }
+    }
 }

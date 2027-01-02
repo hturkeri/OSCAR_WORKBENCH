@@ -73,18 +73,18 @@ pub fn check(snapshot: &Value) -> Result<(), String> {
 }
 
 /// The spans of a JSON object's top-level members in `text`.
-struct Member {
+pub(super) struct Member {
     /// Where its key starts.
-    start: usize,
+    pub(super) start: usize,
     /// Where its value starts and ends.
-    value_start: usize,
-    end: usize,
-    key: String,
+    pub(super) value_start: usize,
+    pub(super) end: usize,
+    pub(super) key: String,
 }
 
 /// The top-level members of the JSON object `text` (a byte order mark and
 /// white space around it allowed); None when `text` is no JSON object.
-fn members(text: &str) -> Option<Vec<Member>> {
+pub(super) fn members(text: &str) -> Option<Vec<Member>> {
     let bytes = text.as_bytes();
     let mut at = if text.starts_with('\u{feff}') { 3 } else { 0 };
     let skip_space = |at: &mut usize| {
@@ -138,7 +138,7 @@ fn members(text: &str) -> Option<Vec<Member>> {
 }
 
 /// The end (one past the closing quote) of the JSON string at `at`.
-fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
+pub(super) fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
     if bytes.get(at) != Some(&b'"') {
         return None;
     }
@@ -317,19 +317,11 @@ pub fn keep_outside_project(path: &Path, text: &str) -> Result<Option<PathBuf>, 
     } = super::load_parts(text).map_err(|e| e.to_string())?;
     super::refuse_not_read(&unknown_fields, unreadable_cam.as_deref())
         .map_err(|e| e.to_string())?;
-    if super::has_references(&state) {
+    // Drawings' 2D drafting from the store too (mitcad#5929).
+    if super::needs_store(&state) {
         warnings.clear();
         super::resolve(&mut state, &project.store(), &mut warnings);
-        if super::has_references(&state) {
-            return Err(format!(
-                "the B-rep data it refers to cannot be read{}",
-                if warnings.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", warnings.join("; "))
-                }
-            ));
-        }
+        super::not_read_from_store(&state, &warnings)?;
     }
     let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
     if let Some(from) = absolute.parent() {

@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Point Cloud Deviation (mitcad#2240), the shared input script of
 # tools/ui-point-cloud-deviation-test.sh (Linux),
-# tools/ui-windows-point-cloud-deviation-test.ps1 (Windows) and
-# tools/ui-macos-point-cloud-deviation-test.sh (macOS), on
-# point-cloud-deviation.json saved as deviation-part.mitcad in the work
+# on point-cloud-deviation.json saved as deviation-part.mitcad in the work
 # folder: a block 20 x 20 x 10 mm from the origin (Body1), and scan.xyz the
 # runner writes there: 16 points 0.5 mm above the top face (outside the
-# material) and 16 points 0.3 mm above the bottom face (inside it). ASCII
-# only: the Windows runner copies it as ASCII.
+# material) and 16 points 0.3 mm above the bottom face (inside it). ASCII only:
+# the Windows runner copies it as ASCII.
 #   1. Insert > Point Cloud reads scan.xyz, chosen with Choose File... in
 #      the file dialog (mitcad#2474): the File field shows it at once, the
 #      panel's "Choose a point cloud file." goes and OK becomes available;
@@ -48,7 +46,7 @@ click-logged '^Panel Point Cloud action choose[.]0 at '
 focus-dialog '^Insert Point Cloud$'
 key ctrl+a
 type "${MITCAD_TEST_WORK}/scan.xyz"
-sleep 300
+expect-widget-property fileNameEdit text "${MITCAD_TEST_WORK}/scan.xyz"
 key Return
 focus-main
 wait-log '^Point Cloud file chosen: scan[.]xyz$' 20
@@ -72,7 +70,6 @@ wait-log '^Print overlay: .*deviation 32 point[(]s[)] #[0-9a-f]{6} #[0-9a-f]{6} 
 wait-log '^Point clouds drawn: none$' 30
 expect-ever 'marker Farthest 0[.]500 mm at [(]' 10
 wait-idle 60
-screenshot-view '${MITCAD_TEST_WORK}/point-cloud-deviation.png'
 
 # The tooltip at a measured point: its distance (mitcad#2265). The view
 # turned to the standard isometric one, so no two points share a place.
@@ -109,7 +106,6 @@ wait-log '^Inspect Point Cloud Deviation: PointCloud1 to \S+: 11 of 32 points, s
 wait-log '^Print overlay: .*deviation 11 point[(]s[)] #[0-9a-f]{6} #[0-9a-f]{6} #[0-9a-f]{6}; legend Point Cloud Deviation: .*#[0-9a-f]{6} Measured 11 of 32 points; the others dimmed' 30
 wait-log '^Point clouds drawn: PointCloud1 21 points not measured$' 30
 wait-idle 60
-screenshot-view '${MITCAD_TEST_WORK}/point-cloud-deviation-sampled.png'
 # Point 0 above the top and point 3, (4, 8) inside, are measured.
 mark
 tooltip-view-point 4,4,10.5

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "Theme.hpp"
 
+#include "ChromeStyle.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -9,11 +11,14 @@
 
 #include <QAbstractScrollArea>
 #include <QEvent>
+#include <QFont>
 #include <QObject>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSize>
 #include <QStyleHints>
 #include <QTimer>
+#include <QToolButton>
 #include <QVariant>
 #include <QWidget>
 
@@ -112,13 +117,7 @@ private:
     if (!m_format.contains(QLatin1String("%1"))) {
       return m_format;
     }
-    QPalette palette = QGuiApplication::palette();
-    for (const QWidget* up = m_widget->parentWidget(); up != nullptr; up = up->parentWidget()) {
-      if (up->palette().color(QPalette::Window).alpha() == 255) {
-        palette = up->palette();
-        break;
-      }
-    }
+    const QPalette palette = surfacePalette(m_widget->parentWidget());
     // A second role where it says %2 (mitcad#1152): a box's fill follows
     // the palette with its text, not only the text on the old fill.
     if (m_second.has_value() && m_format.contains(QLatin1String("%2"))) {
@@ -376,13 +375,37 @@ const std::vector<RoleEntry>& roleTable() {
       MITCAD_ROLE(CamStock, hex(0xb0aaa2), hex(0x8c877f), View, CamStock),
       MITCAD_ROLE(CamLeftThin, hex(0x4fb3bf), hex(0x6fd0db), View, CamLeftThin),
       MITCAD_ROLE(CamLeftThick, hex(0x5e35b1), hex(0x9575cd), View, CamLeftThick),
-      MITCAD_ROLE(CamGouge, hex(0xd81b60), hex(0xff5c8d), View, CamGouge),
-      // Draft Analysis' classes (mitcad#2166): blue towards the pull,
-      // raspberry where a face needs more draft, violet against the pull;
-      // none of the status hues, each far in hue from the others.
-      MITCAD_ROLE(DraftPositive, hex(0x2b8cbe), hex(0x74c0e8), View, DraftPositive),
-      MITCAD_ROLE(DraftUnder, hex(0xc2185b), hex(0xec6aa0), View, DraftUnder),
-      MITCAD_ROLE(DraftNegative, hex(0x7b5cc4), hex(0xb59cf0), View, DraftNegative),
+      MITCAD_ROLE(CamGouge, hex(0xb3123a), hex(0xd62d55), View, CamGouge),
+      // The stock compared with the part (mitcad#4262): teal still to cut
+      // (at least 30° in hue from the success's green, as Symmetry
+      // Check's teal), deep crimson a gouge (red is always trouble; 12° off
+      // the error badge's red, as the domain colours keep), blue over-cut
+      // within what was allowed, a pale grey not judged; within tolerance
+      // the stock's own material colour.
+      MITCAD_ROLE(CamCompareLeft, hex(0x26a69a), hex(0x4db6ac), View, CamCompareLeft),
+      MITCAD_ROLE(CamCompareOver, hex(0x7fb3e0), hex(0x6a9fcc), View, CamCompareOver),
+      MITCAD_ROLE(CamCompareGouge, hex(0xb3123a), hex(0xd62d55), View, CamCompareGouge),
+      MITCAD_ROLE(CamCompareNotJudged, hex(0xececec), hex(0x5a5a5a), View, CamCompareNotJudged),
+      // The stock in its Stock Material's colour (S6-4), lit as metal or
+      // plastic or wood by the overlay; greys and soft tans, none of the
+      // status hues.
+      MITCAD_ROLE(CamStockAluminium, hex(0xc9ccd0), hex(0xb4b8bd), View, CamStockAluminium),
+      MITCAD_ROLE(CamStockSteel, hex(0x8e9297), hex(0x7d8186), View, CamStockSteel),
+      MITCAD_ROLE(CamStockStainless, hex(0xa9afb6), hex(0x979ea6), View, CamStockStainless),
+      MITCAD_ROLE(CamStockPlastic, hex(0xe8e6e1), hex(0xd6d3cc), View, CamStockPlastic),
+      MITCAD_ROLE(CamStockWood, hex(0xc8a47a), hex(0xb08d64), View, CamStockWood),
+      MITCAD_ROLE(CamStockBrass, hex(0xc2ad80), hex(0xad9a72), View, CamStockBrass),
+      MITCAD_ROLE(CamStockCopper, hex(0xc07a52), hex(0xa86846), View, CamStockCopper),
+      // Draft Analysis' classes (mitcad#2166): apricot where a face needs
+      // more draft, blue towards the pull, violet against it; none of the
+      // status hues, each far in hue from the others. In steps of lightness
+      // (mitcad#6673: L* about 85, 74 and 65) that hold in the shade too,
+      // all lighter than the body's edges drawn over them. The same on
+      // either background: the edges outline them there, and the panel's
+      // swatches are the view's.
+      MITCAD_SAME(DraftPositive, hex(0x5fc0f5), View),
+      MITCAD_SAME(DraftUnder, hex(0xffcb90), View),
+      MITCAD_SAME(DraftNegative, hex(0xb08cee), View),
       // Point Cloud Deviation's diverging scale (mitcad#2240): blue inside
       // the material, a neutral grey within tolerance, magenta outside;
       // none of the status hues, the two ends far apart in hue.
@@ -431,13 +454,12 @@ const std::vector<RoleEntry>& roleTable() {
       MITCAD_ROLE(FormulaLine, hex(0xdde3ec), hex(0x23272e), Fill, Text),
       MITCAD_ROLE(FormulaBracket, hex(0xd3e2f7), hex(0x2b3b55), Fill, Text),
       // Continuity Analysis' classes (mitcad#2521): magenta where the faces
-      // do not touch, violet G0, blue G1, teal G2, leaf green G3, by the
-      // view's background; none of the status hues, each far in hue from the next.
+      // do not touch, violet G0, blue G1, teal G2, by the view's
+      // background; none of the status hues, each far in hue from the next.
       MITCAD_ROLE(ContinuityNone, hex(0xb5179e), hex(0xe27ad3), View, ContinuityNone),
       MITCAD_ROLE(ContinuityG0, hex(0x7b4fd0), hex(0xb398f2), View, ContinuityG0),
       MITCAD_ROLE(ContinuityG1, hex(0x2166ac), hex(0x6b9be0), View, ContinuityG1),
       MITCAD_ROLE(ContinuityG2, hex(0x00897b), hex(0x4dd0c0), View, ContinuityG2),
-      MITCAD_ROLE(ContinuityG3, hex(0x4f8a10), hex(0xa3d65c), View, ContinuityG3),
       // The uncut stock's outline (mitcad#2569): the stock's own warm grey,
       // darker on a light background and lighter on a dark one, at least
       // 3:1 on every view background and over two of the stock's
@@ -466,6 +488,12 @@ const std::vector<RoleEntry>& roleTable() {
       // (mitcad#2727, IconSizeStyle): the style's own (the window's colour
       // darkened) read about 1.1:1 on a dark window and 2:1 on a light one.
       MITCAD_ROLE(FieldBorder, hex(0x6b717a), hex(0x80858f), Indicator, FieldBorder),
+      // Simulation results (mitcad#1335): a continuous scale from blue
+      // (lowest) through teal to violet (highest), with its legend; none of
+      // the status hues, so a high stress never reads as an error.
+      MITCAD_ROLE(SimulationLow, hex(0x2b4fa8), hex(0x6f8fe0), View, SimulationLow),
+      MITCAD_ROLE(SimulationMid, hex(0x2aa7a7), hex(0x4fc9c9), View, SimulationMid),
+      MITCAD_ROLE(SimulationHigh, hex(0x8e24aa), hex(0xce6fdd), View, SimulationHigh),
       // The hidden edges drawn as a Solid Line (mitcad#3313): a muted
       // indigo, a hint of the body's blue-grey edges yet apart from them in
       // hue, at least 3:1 on the body's faces and the light view
@@ -503,6 +531,101 @@ const std::vector<RoleEntry>& roleTable() {
       MITCAD_SAME(CamToolHolder, hex(0x7d8590), View),
       MITCAD_SAME(CamToolSpindle, hex(0x5f6670), View),
       MITCAD_SAME(CamToolInsert, hex(0xd4a017), View),
+      // A simulation study's glyphs (mitcad#3881): the supports' symbols
+      // indigo, the loads' arrows and pressure hatching orange, a
+      // contact's sides cyan and purple; none of the status hues, apart
+      // from the results' scale, lighter on a dark view background.
+      MITCAD_ROLE(SimulationSupport, hex(0x3949ab), hex(0x8c9eff), View, SimulationSupport),
+      MITCAD_ROLE(SimulationLoad, hex(0xe8590c), hex(0xff9a5c), View, SimulationLoad),
+      MITCAD_ROLE(SimulationContactA, hex(0x00838f), hex(0x4dd0e1), View, SimulationContactA),
+      MITCAD_ROLE(SimulationContactB, hex(0x7b1fa2), hex(0xce93d8), View, SimulationContactB),
+      // A simulation study's beams and shells (mitcad#4809): a beam's line
+      // and a shell's mid-surface outline in a blue gray, apart from the
+      // glyphs' hues and the status hues; lighter on a dark view background.
+      MITCAD_ROLE(SimulationMember, hex(0x455a64), hex(0xb0bec5), View, SimulationMember),
+      // A hidden Browser row's name in the Docked layout (mitcad#4676): the
+      // dimmest grey (dark) and the lightest (light) of TextHidden's blue
+      // grey that keep 4.5:1 on the window, the panels, the raised controls
+      // and the Rows background's box under the pointer's tint (the text at
+      // 8% over the panel): about 2.4:1 (dark) and 2.9:1 (light) apart from
+      // Text, where TextHidden is 1.2:1 and 2.1:1. Not on the Floating card,
+      // whose see-through material keeps TextHidden, nor on the active
+      // component's tint, where the name keeps TextHidden too.
+      MITCAD_ROLE(TextHiddenDocked, hex(0x636870), hex(0x9398a0), Text, TextHiddenDocked),
+      // The machine's table in Simulate (FX1): a cast iron grey under the
+      // stock, its holes' rings dark on it.
+      MITCAD_SAME(CamTable, hex(0x9aa0a6), View),
+      MITCAD_SAME(CamTableHole, hex(0x2b2e32), View),
+      // What holds the stock (FX2): a blued steel, apart from the table's
+      // grey and from every stock material.
+      MITCAD_SAME(CamFixture, hex(0x8fabc8), View),
+      // The revealed body's edges behind its faces (mitcad#5425): HiddenEdgeSolid's
+      // indigo, deeper and more saturated, so that it keeps 3:1 also on the
+      // hovered face's tint in the default Hover color (HiddenEdgeSolid read
+      // 2.7:1 there); about 6.9:1 on the body's faces.
+      MITCAD_SAME(HoverHiddenEdge, hex(0x4436a0), View),
+      // Further command inputs (mitcad#5679): teal, brown, rose and navy.
+      MITCAD_ROLE(Input5, hex(0x007c83), hex(0x3eb9bf), View, Input5),
+      MITCAD_ROLE(Input6, hex(0x886345), hex(0xc7996e), View, Input6),
+      MITCAD_ROLE(Input7, hex(0xae3a77), hex(0xea86ac), View, Input7),
+      MITCAD_ROLE(Input8, hex(0x443c94), hex(0x9b95e7), View, Input8),
+      // Show Open Ends' hollow squares (mitcad#5753): the error ring's red
+      // values, at least 3:1 on the light and the dark view backgrounds; a
+      // recorded exception, told apart from an error by its shape.
+      MITCAD_ROLE(SketchOpenEnd, hex(0xd02020), hex(0xff5a5a), View, SketchOpenEnd),
+      // Show › Unconstrained's halo (mitcad#5804): teal, apart from the
+      // blues, the hover, the pick role and the status hues. Drawn see-
+      // through (sketchUnconstrainedHighlight), so the light value is deep:
+      // at least 3:1 as drawn on every view background preset (mitcad#6229).
+      MITCAD_ROLE(SketchUnconstrained, hex(0x005c5c), hex(0x3fd6d6), View, SketchUnconstrained),
+      // Surface Type Analysis' classes (mitcad#5960): azure planes, teal
+      // cylinders, olive cones, violet spheres, orchid tori, brown splines
+      // and a gray for the other surfaces; none of the status hues (each
+      // at least 30° from the success's green), the six hues at least 30°
+      // apart, of a middle lightness that reads on the light and the dark
+      // view backgrounds. The same on either background: the colors are
+      // baked into the drawn vertices; with the legend.
+      MITCAD_SAME(SurfaceTypePlanar, hex(0x4f8fd6), View),
+      MITCAD_SAME(SurfaceTypeCylindrical, hex(0x1aa39a), View),
+      MITCAD_SAME(SurfaceTypeConical, hex(0x8aa62a), View),
+      MITCAD_SAME(SurfaceTypeSpherical, hex(0x7e57d9), View),
+      MITCAD_SAME(SurfaceTypeToroidal, hex(0xc24fb0), View),
+      MITCAD_SAME(SurfaceTypeSpline, hex(0xa65f2c), View),
+      MITCAD_SAME(SurfaceTypeOther, hex(0x8e939a), View),
+      // A direction marker's strokes on the view (mitcad#6564), readable on
+      // each view background preset of its tone (unit test color_roles).
+      MITCAD_ROLE(ViewMarker, hex(0x2b3a4a), hex(0xe6ebf1), View, ViewMarker),
+      // Simulation results' other palettes (mitcad#6728), chosen in Results:
+      // the same on either background, as the legend's bar beside them.
+      // Traffic Palette, Thermal and Rainbow Palette use the status hues, a
+      // recorded exception: the colors are a scale the user chose, with its
+      // legend. Thermal and Purple to Yellow Palette grow lighter from end to
+      // end.
+      MITCAD_SAME(SimulationGreen, hex(0x2f9e44), View),
+      MITCAD_SAME(SimulationYellow, hex(0xf2cc2e), View),
+      MITCAD_SAME(SimulationOrange, hex(0xf08a24), View),
+      MITCAD_SAME(SimulationRed, hex(0xd42a2a), View),
+      MITCAD_SAME(SimulationThermal0, hex(0x1c1050), View),
+      MITCAD_SAME(SimulationThermal1, hex(0x7a1a8c), View),
+      MITCAD_SAME(SimulationThermal2, hex(0xd6404f), View),
+      MITCAD_SAME(SimulationThermal3, hex(0xf79a24), View),
+      MITCAD_SAME(SimulationThermal4, hex(0xfff2b3), View),
+      MITCAD_SAME(SimulationRainbow0, hex(0x2447d6), View),
+      MITCAD_SAME(SimulationRainbow1, hex(0x22c1dc), View),
+      MITCAD_SAME(SimulationRainbow2, hex(0x2fb344), View),
+      MITCAD_SAME(SimulationRainbow3, hex(0xf2d22e), View),
+      MITCAD_SAME(SimulationRainbow4, hex(0xd92b2b), View),
+      MITCAD_SAME(SimulationViridis0, hex(0x440154), View),
+      MITCAD_SAME(SimulationViridis1, hex(0x3b528b), View),
+      MITCAD_SAME(SimulationViridis2, hex(0x21918c), View),
+      MITCAD_SAME(SimulationViridis3, hex(0x5ec962), View),
+      MITCAD_SAME(SimulationViridis4, hex(0xfde725), View),
+      // Accessibility Analysis' classes (mitcad#2638): blue where a tool
+      // reaches a face, violet in part, raspberry where it does not; Draft
+      // Analysis' colors before mitcad#6673.
+      MITCAD_ROLE(AccessReached, hex(0x2b8cbe), hex(0x74c0e8), View, AccessReached),
+      MITCAD_ROLE(AccessPartly, hex(0x7b5cc4), hex(0xb59cf0), View, AccessPartly),
+      MITCAD_ROLE(AccessUnreached, hex(0xc2185b), hex(0xec6aa0), View, AccessUnreached),
   };
   return table;
 }
@@ -542,6 +665,15 @@ QColor themeColor(ColorRole role, const QPalette& palette) { return themeColor(r
 QColor themeColor(ColorRole role, bool dark) { return dark ? entry(role).dark : entry(role).light; }
 
 QColor viewColor(ColorRole role, bool darkBackground) { return themeColor(role, darkBackground); }
+
+QColor sketchUnconstrainedHighlight(bool darkBackground) {
+  QColor color = viewColor(ColorRole::SketchUnconstrained, darkBackground);
+  // The view blends in linear light (an sRGB frame buffer), where a dark
+  // color over a light view comes out much lighter than its values mixed
+  // as they are: the light tone needs more opacity.
+  color.setAlphaF(darkBackground ? 0.6f : 0.84f);
+  return color;
+}
 
 // The component color palettes (mitcad#3134). Each pre-made one's eight
 // colors are one hue and chroma (CIE LCh) at a lightness for light surfaces
@@ -687,9 +819,12 @@ std::vector<QColor> customComponentColors() {
   return colors;
 }
 
-QColor commandInputColor(int index) {
-  static const ColorRole inputs[] = {ColorRole::Input1, ColorRole::Input2, ColorRole::Input3, ColorRole::Input4};
-  return themeColor(inputs[((index % 4) + 4) % 4], false);
+QColor commandInputColor(int index, bool darkBackground) {
+  static constexpr ColorRole inputs[] = {ColorRole::Input1, ColorRole::Input2, ColorRole::Input3, ColorRole::Input4,
+                                        ColorRole::Input5, ColorRole::Input6, ColorRole::Input7, ColorRole::Input8};
+  static_assert(sizeof(inputs) / sizeof(inputs[0]) == kCommandInputPaletteSize);
+  const int count = kCommandInputPaletteSize;
+  return viewColor(inputs[(index % count + count) % count], darkBackground);
 }
 
 double contrastRatio(const QColor& a, const QColor& b) {
@@ -718,9 +853,23 @@ QColor readableHoverColor(const QColor& wanted, const QColor& resting, const QCo
   return shade;
 }
 
+QColor takenAwayOutline(const QColor& resting, bool darkBackground) {
+  const QColor red = viewColor(ColorRole::PreviewRemove, darkBackground);
+  return readableHoverColor(red, resting, red);
+}
+
 bool isDarkPalette(const QPalette& palette) { return palette.color(QPalette::Window).lightness() < 128; }
 
 bool isDarkTheme() { return isDarkPalette(QGuiApplication::palette()); }
+
+QPalette surfacePalette(const QWidget* widget) {
+  for (const QWidget* up = widget; up != nullptr; up = up->parentWidget()) {
+    if (up->palette().color(QPalette::Window).alpha() == 255) {
+      return up->palette();
+    }
+  }
+  return QGuiApplication::palette();
+}
 
 QPalette themePalette(bool dark) {
   const auto role = [dark](ColorRole r) { return themeColor(r, dark); };
@@ -795,6 +944,10 @@ QColor cardFillColor(const QPalette& palette) {
   return color;
 }
 
+ColorRole quietTextRole() {
+  return chromeStyle() == ChromeStyle::Floating ? ColorRole::TextHidden : ColorRole::TextSecondary;
+}
+
 QColor cardBorderColor(const QPalette& palette) {
   return isDarkPalette(palette) ? QColor(255, 255, 255, 31) : QColor(0, 0, 0, 26);
 }
@@ -825,6 +978,72 @@ void setRoleStyleSheet(QWidget* widget, ColorRole role, const QString& format) {
 
 void setRoleStyleSheet(QWidget* widget, ColorRole role, const QString& format, ColorRole second) {
   setThemedStyleSheet(widget, format, role, second);
+}
+
+namespace {
+
+// The roles that carry the accent (mitcad#5565).
+constexpr QPalette::ColorRole kAccentRoles[] = {QPalette::Highlight, QPalette::HighlightedText, QPalette::Accent};
+
+QString accentRoleName(QPalette::ColorRole role) {
+  switch (role) {
+  case QPalette::Highlight:
+    return QStringLiteral("Highlight");
+  case QPalette::HighlightedText:
+    return QStringLiteral("HighlightedText");
+  default:
+    return QStringLiteral("Accent");
+  }
+}
+
+} // namespace
+
+void setAccentHighlight(QPalette& palette) {
+  const QPalette own = themePalette(isDarkPalette(palette));
+  for (const QPalette::ColorGroup group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+    for (const QPalette::ColorRole role : kAccentRoles) {
+      palette.setColor(group, role, own.color(group, role));
+    }
+  }
+}
+
+QString accentHighlightProblem(const QPalette& palette) {
+  const QPalette own = themePalette(isDarkPalette(palette));
+  for (const QPalette::ColorGroup group : {QPalette::Active, QPalette::Inactive}) {
+    for (const QPalette::ColorRole role : kAccentRoles) {
+      const QColor seen = palette.color(group, role);
+      const QColor wanted = own.color(group, role);
+      if (seen.rgba() != wanted.rgba()) {
+        return QStringLiteral("%1 (%2) %3, not %4")
+            .arg(accentRoleName(role),
+                 group == QPalette::Active ? QStringLiteral("active") : QStringLiteral("inactive"),
+                 seen.name(QColor::HexArgb), wanted.name(QColor::HexArgb));
+      }
+    }
+  }
+  return QString();
+}
+
+void setSectionHeadingStyle(QToolButton* button) {
+  if (button == nullptr) {
+    return;
+  }
+  button->setAutoRaise(true);
+  button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  button->setIconSize(QSize(9, 9));
+  QFont font = button->font();
+  if (font.pointSizeF() > 0) {
+    font.setPointSizeF(font.pointSizeF() * 0.85);
+  } else if (font.pixelSize() > 0) {
+    font.setPixelSize(std::max(1, static_cast<int>(std::lround(font.pixelSize() * 0.85))));
+  }
+  font.setWeight(QFont::DemiBold);
+  button->setFont(font);
+  // The style draws a checked or hovered auto-raise tool button as a box:
+  // none here, in any state.
+  setRoleStyleSheet(button, quietTextRole(),
+                    QStringLiteral("QToolButton { color: %1; border: none; background: transparent; "
+                                   "padding: 2px 0px; }"));
 }
 
 } // namespace mitcad

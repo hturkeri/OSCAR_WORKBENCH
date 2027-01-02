@@ -123,102 +123,30 @@ int languageTests() {
     CHECK(chooseLanguage(QStringLiteral("pt-br"), {}, {}, englishSystem, portuguese).code == QStringLiteral("pt_BR"));
   }
 
-  const QStringList withJapanese{QStringLiteral("fi"), QStringLiteral("ja")};
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("ja-JP")}, withJapanese);
-  CHECK(choice.code == QStringLiteral("ja"));
-
-  const QStringList withCzech{QStringLiteral("fi"), QStringLiteral("cs")};
-  choice = chooseLanguage(QStringLiteral("cs_CZ"), {}, {}, englishSystem, withCzech);
-  CHECK(choice.code == QStringLiteral("cs") && choice.reason == QStringLiteral("--language"));
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("cs-CZ")}, withCzech);
-  CHECK(choice.code == QStringLiteral("cs") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-
-  const QStringList withKorean{QStringLiteral("fi"), QStringLiteral("ko")};
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("ko-KR")}, withKorean);
-  CHECK(choice.code == QStringLiteral("ko") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-  choice = chooseLanguage(QStringLiteral("ko_KR"), {}, {}, englishSystem, withKorean);
-  CHECK(choice.code == QStringLiteral("ko") && choice.reason == QStringLiteral("--language"));
-
-  const QStringList withDutch{QStringLiteral("fi"), QStringLiteral("nl")};
-  for (const char* locale : {"nl-NL", "nl-BE"}) {
+  // Every language whose code has no region, by the system's tag and by
+  // --language with a region, all the catalogues there at once.
+  const QStringList regionalLanguages =
+      QStringLiteral("fi ja cs ko nl sv da et tr vi bg el hr hu ro ga lv mt lt sk sl").split(QLatin1Char(' '));
+  for (const char* locale : {"ja-JP", "cs-CZ", "ko-KR", "nl-NL", "nl-BE", "sv-SE", "sv-FI", "da-DK",
+                             "et-EE", "tr-TR", "vi-VN", "bg-BG", "el-GR", "hr-HR", "hu-HU", "ro-RO",
+                             "ga-IE", "lv-LV", "mt-MT", "lt-LT", "sk-SK", "sl-SI"}) {
     const QString tag = QString::fromLatin1(locale);
-    choice = chooseLanguage({}, {}, {}, {tag}, withDutch);
-    CHECK(choice.code == QStringLiteral("nl") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-    choice = chooseLanguage(tag, {}, {}, englishSystem, withDutch);
-    CHECK(choice.code == QStringLiteral("nl") && choice.reason == QStringLiteral("--language"));
+    const auto automatic = chooseLanguage({}, {}, {}, {tag}, regionalLanguages);
+    const auto asked = chooseLanguage(tag, {}, {}, englishSystem, regionalLanguages);
+    if (automatic.code != tag.left(2) || !automatic.reason.startsWith(QStringLiteral("automatic: ")) ||
+        asked.code != tag.left(2) || asked.reason != QStringLiteral("--language")) {
+      std::fprintf(stderr, "language.cpp:%d: check failed: %s: the system's chose %s (%s), --language %s (%s)\n",
+                   __LINE__, locale, qPrintable(automatic.code), qPrintable(automatic.reason), qPrintable(asked.code),
+                   qPrintable(asked.reason));
+      ++failures;
+    }
   }
-
-  const QStringList withSwedish{QStringLiteral("fi"), QStringLiteral("sv")};
-  for (const char* locale : {"sv-SE", "sv-FI"}) {
-    const QString tag = QString::fromLatin1(locale);
-    choice = chooseLanguage({}, {}, {}, {tag}, withSwedish);
-    CHECK(choice.code == QStringLiteral("sv") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-    choice = chooseLanguage(tag, {}, {}, englishSystem, withSwedish);
-    CHECK(choice.code == QStringLiteral("sv") && choice.reason == QStringLiteral("--language"));
-  }
-
-  const QStringList withDanish{QStringLiteral("fi"), QStringLiteral("da")};
-  const QString danishTag = QStringLiteral("da-DK");
-  choice = chooseLanguage({}, {}, {}, {danishTag}, withDanish);
-  CHECK(choice.code == QStringLiteral("da") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-  choice = chooseLanguage(danishTag, {}, {}, englishSystem, withDanish);
-  CHECK(choice.code == QStringLiteral("da") && choice.reason == QStringLiteral("--language"));
-
-  const QStringList withEstonian{QStringLiteral("fi"), QStringLiteral("et")};
-  const QString estonianTag = QStringLiteral("et-EE");
-  choice = chooseLanguage({}, {}, {}, {estonianTag}, withEstonian);
-  CHECK(choice.code == QStringLiteral("et") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-  choice = chooseLanguage(estonianTag, {}, {}, englishSystem, withEstonian);
-  CHECK(choice.code == QStringLiteral("et") && choice.reason == QStringLiteral("--language"));
-
-  const QStringList regionalLanguages{QStringLiteral("bg"), QStringLiteral("el"), QStringLiteral("hr"),
-                                      QStringLiteral("hu"), QStringLiteral("ro")};
-  for (const char* locale : {"bg-BG", "el-GR", "hr-HR", "hu-HU", "ro-RO"}) {
-    const QString tag = QString::fromLatin1(locale);
-    choice = chooseLanguage({}, {}, {}, {tag}, regionalLanguages);
-    CHECK(choice.code == tag.left(2) && choice.reason.startsWith(QStringLiteral("automatic: ")));
-  }
-
-  const QStringList withIrish{QStringLiteral("fi"), QStringLiteral("ga")};
-  choice = chooseLanguage(QStringLiteral("ga_IE"), {}, {}, englishSystem, withIrish);
-  CHECK(choice.code == QStringLiteral("ga") && choice.reason == QStringLiteral("--language"));
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("ga-IE")}, withIrish);
-  CHECK(choice.code == QStringLiteral("ga") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-
-  const QStringList withLatvian{QStringLiteral("fi"), QStringLiteral("lv")};
-  choice = chooseLanguage(QStringLiteral("lv_LV"), {}, {}, englishSystem, withLatvian);
-  CHECK(choice.code == QStringLiteral("lv") && choice.reason == QStringLiteral("--language"));
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("lv-LV")}, withLatvian);
-  CHECK(choice.code == QStringLiteral("lv") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-
-  const QStringList withMaltese{QStringLiteral("fi"), QStringLiteral("mt")};
-  choice = chooseLanguage(QStringLiteral("mt_MT"), {}, {}, englishSystem, withMaltese);
-  CHECK(choice.code == QStringLiteral("mt") && choice.reason == QStringLiteral("--language"));
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("mt-MT")}, withMaltese);
-  CHECK(choice.code == QStringLiteral("mt") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-
-  const QStringList withLithuanian{QStringLiteral("fi"), QStringLiteral("lt")};
-  choice = chooseLanguage(QStringLiteral("lt_LT"), {}, {}, englishSystem, withLithuanian);
-  CHECK(choice.code == QStringLiteral("lt") && choice.reason == QStringLiteral("--language"));
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("lt-LT")}, withLithuanian);
-  CHECK(choice.code == QStringLiteral("lt") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-
-  const QStringList withSlovak{QStringLiteral("fi"), QStringLiteral("sk")};
-  choice = chooseLanguage(QStringLiteral("sk_SK"), {}, {}, englishSystem, withSlovak);
-  CHECK(choice.code == QStringLiteral("sk") && choice.reason == QStringLiteral("--language"));
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("sk-SK")}, withSlovak);
-  CHECK(choice.code == QStringLiteral("sk") && choice.reason.startsWith(QStringLiteral("automatic: ")));
-
-  const QStringList withSlovenian{QStringLiteral("fi"), QStringLiteral("sl")};
-  choice = chooseLanguage(QStringLiteral("sl_SI"), {}, {}, englishSystem, withSlovenian);
-  CHECK(choice.code == QStringLiteral("sl") && choice.reason == QStringLiteral("--language"));
-  choice = chooseLanguage({}, {}, {}, {QStringLiteral("sl-SI")}, withSlovenian);
-  CHECK(choice.code == QStringLiteral("sl") && choice.reason.startsWith(QStringLiteral("automatic: ")));
 
   checkGlyphs(QFontDatabase::Japanese, QStringLiteral("日本語ひらがなカタカナ"), "Japanese");
   checkGlyphs(QFontDatabase::SimplifiedChinese, QStringLiteral("简体中文拉伸草图俯视图"), "Simplified Chinese");
   checkGlyphs(QFontDatabase::Korean, QStringLiteral("한국어스케치도면"), "Korean");
   checkGlyphs(QFontDatabase::Cyrillic, QStringLiteral("БългарскиЧертежЩъ"), "Bulgarian");
+  checkGlyphs(QFontDatabase::Vietnamese, QStringLiteral("TiếngViệtĐùnđặctrưngữộẫẳỗỡ"), "Vietnamese");
   checkGlyphs(QFontDatabase::Greek, QStringLiteral("ΕλληνικάΣχέδιοΌψη"), "Greek");
 
   // A status line composed of the catalogue's own texts is in the
@@ -658,6 +586,71 @@ int languageTests() {
       CHECK(catalogue.translate("mitcad::BrowserPanel", text, nullptr, count) == QStringLiteral("%n annoteringar"));
     }
   }
+  // The orientation cube's faces (mitcad#4264, GitHub mitcad/Mitcad#1477):
+  // the face words, in capitals, of the languages whose faces read as
+  // 'return', stayed in English or were in mixed case, and in every
+  // catalogue a translation in capitals (or a script without case) that is
+  // not the English 'BACK' or 'TOP' unless the language uses that word.
+  {
+    const char* const sources[] = {"FRONT", "BACK", "LEFT", "RIGHT", "TOP", "BOTTOM"};
+    const struct {
+      const char* language;
+      QStringList faces;
+    } expected[] = {
+        {"sv", {QStringLiteral("FRAM"), QStringLiteral("BAK"), QStringLiteral("V\u00c4NSTER"),
+                QStringLiteral("H\u00d6GER"), QStringLiteral("\u00d6VER"), QStringLiteral("UNDER")}},
+        {"da", {QStringLiteral("FOR"), QStringLiteral("BAG"), QStringLiteral("VENSTRE"), QStringLiteral("HØJRE"),
+                QStringLiteral("TOP"), QStringLiteral("BUND")}},
+        {"et", {QStringLiteral("EES"), QStringLiteral("TAGA"), QStringLiteral("VASAK"), QStringLiteral("PAREM"),
+                QStringLiteral("ÜLAL"), QStringLiteral("ALL")}},
+        {"ga", {QStringLiteral("TOSACH"), QStringLiteral("CÚL"), QStringLiteral("CLÉ"), QStringLiteral("DEIS"),
+                QStringLiteral("BARR"), QStringLiteral("BUN")}},
+        {"lt", {QStringLiteral("PRIEKIS"), QStringLiteral("GALAS"), QStringLiteral("KAIRĖ"), QStringLiteral("DEŠINĖ"),
+                QStringLiteral("VIRŠUS"), QStringLiteral("APAČIA")}},
+        {"lv", {QStringLiteral("PRIEKŠA"), QStringLiteral("AIZMUGURE"), QStringLiteral("KREISĀ"),
+                QStringLiteral("LABĀ"), QStringLiteral("AUGŠA"), QStringLiteral("APAKŠA")}},
+        {"mt", {QStringLiteral("QUDDIEM"), QStringLiteral("WARA"), QStringLiteral("XELLUG"), QStringLiteral("LEMIN"),
+                QStringLiteral("FUQ"), QStringLiteral("ISFEL")}},
+        {"nl", {QStringLiteral("VOOR"), QStringLiteral("ACHTER"), QStringLiteral("LINKS"), QStringLiteral("RECHTS"),
+                QStringLiteral("BOVEN"), QStringLiteral("ONDER")}},
+        {"sk", {QStringLiteral("PREDNÁ"), QStringLiteral("ZADNÁ"), QStringLiteral("ĽAVÁ"), QStringLiteral("PRAVÁ"),
+                QStringLiteral("HORNÁ"), QStringLiteral("DOLNÁ")}},
+        {"sl", {QStringLiteral("SPREDAJ"), QStringLiteral("ZADAJ"), QStringLiteral("LEVO"), QStringLiteral("DESNO"),
+                QStringLiteral("ZGORAJ"), QStringLiteral("SPODAJ")}},
+    };
+    for (const auto& language : expected) {
+      QTranslator catalogue;
+      CHECK(catalogue.load(folder.filePath(QStringLiteral("mitcad_%1.qm").arg(QLatin1String(language.language)))));
+      for (int i = 0; i < 6; ++i) {
+        const QString shown = catalogue.translate("ViewCube", sources[i]);
+        if (shown != language.faces.at(i)) {
+          std::fprintf(stderr, "language.cpp: the %s face %s is '%s', not '%s'\n", language.language, sources[i],
+                       qPrintable(shown), qPrintable(language.faces.at(i)));
+          ++failures;
+        }
+      }
+    }
+    const QStringList files = folder.entryList({QStringLiteral("mitcad_*.qm")}, QDir::Files);
+    CHECK(files.size() > 1);
+    for (const QString& name : files) {
+      if (name == QStringLiteral("mitcad_en.qm")) {
+        continue; // English's plural forms only
+      }
+      QTranslator catalogue;
+      CHECK(catalogue.load(folder.filePath(name)));
+      for (const char* source : sources) {
+        const QString shown = catalogue.translate("ViewCube", source);
+        // Danish says TOP too.
+        const bool danishTop = name == QStringLiteral("mitcad_da.qm") && QLatin1String(source) == QLatin1String("TOP");
+        const bool englishWord = shown == QLatin1String(source) && !danishTop;
+        if (shown.isEmpty() || shown != shown.toUpper() || englishWord) {
+          std::fprintf(stderr, "language.cpp: %s: the face %s is '%s', not a face word in capitals\n",
+                       qPrintable(name), source, qPrintable(shown));
+          ++failures;
+        }
+      }
+    }
+  }
   // Slovak uses a separate plural form for the counts 2–4.
   {
     const QString file = folder.filePath(QStringLiteral("mitcad_sk.qm"));
@@ -684,6 +677,10 @@ int languageTests() {
     CHECK(!qt.translate("QFileDialog", "Files of type:").isEmpty() ||
           !qt.translate("QFileDialog", "Files of &type:").isEmpty());
     CHECK(qt.translate("QDialogButtonBox", "Cancel") == QStringLiteral("Zrušiť"));
+    // Qt's catalogue has no macOS application menu texts: qt_dialogs_sk.ts
+    // adds them (app.ui-macos-language-sk).
+    CHECK(qt.translate("MAC_APPLICATION_MENU", "Quit %1") == QStringLiteral("Ukončiť %1"));
+    CHECK(qt.translate("QCocoaMenuItem", "Select All") == QStringLiteral("Vybrať všetko"));
   }
   // Slovenian (mitcad#4063): the displayed name, Qt's four forms and native file dialogs.
   {
@@ -747,6 +744,44 @@ int languageTests() {
           !qt.translate("QFileDialog", "Files of &type:").isEmpty());
     const QString cancel = qt.translate("QPlatformTheme", "Cancel");
     CHECK(!cancel.isEmpty() && cancel != QStringLiteral("Cancel"));
+  }
+  // Turkish (mitcad#4513) uses one form for every count and ships Qt's own dialogs.
+  {
+    const QString file = folder.filePath(QStringLiteral("mitcad_tr.qm"));
+    CHECK(mitcad::catalogueText(file, "LanguageName", "English") == QStringLiteral("Türkçe"));
+    CHECK(mitcad::catalogueText(file, "QObject", "Extrude") == QStringLiteral("Ekstrüzyon"));
+    CHECK(mitcad::catalogueText(file, "ViewCube", "RIGHT") == QStringLiteral("SAĞ"));
+    CHECK(mitcad::catalogueText(file, "ViewCube", "TOP") == QStringLiteral("ÜST"));
+    QTranslator catalogue;
+    CHECK(catalogue.load(file));
+    for (const int count : {0, 1, 2, 17}) {
+      CHECK(catalogue.translate("mitcad::BrowserPanel", "%n point(s)", nullptr, count) == QStringLiteral("%n nokta"));
+    }
+    QTranslator qt;
+    CHECK(qt.load(folder.filePath(QStringLiteral("qtbase_tr.qm"))));
+    CHECK(qt.translate("QFileDialog", "File &name:") == QStringLiteral("Dosya a&dı:"));
+    CHECK(!qt.translate("QFileDialog", "Look in:").isEmpty());
+    CHECK(!qt.translate("QFileDialog", "Files of type:").isEmpty());
+  }
+  // Vietnamese (mitcad#5655) uses one form for every count. The pinned Qt
+  // has no Vietnamese catalogue: MitCad's supplement gives its dialogs.
+  {
+    const QString file = folder.filePath(QStringLiteral("mitcad_vi.qm"));
+    CHECK(mitcad::catalogueText(file, "LanguageName", "English") == QStringLiteral("Tiếng Việt"));
+    CHECK(mitcad::catalogueText(file, "QObject", "Extrude") == QStringLiteral("Đùn"));
+    CHECK(mitcad::catalogueText(file, "ViewCube", "RIGHT") == QStringLiteral("PHẢI"));
+    CHECK(mitcad::catalogueText(file, "ViewCube", "TOP") == QStringLiteral("TRÊN"));
+    QTranslator catalogue;
+    CHECK(catalogue.load(file));
+    for (const int count : {0, 1, 2, 17}) {
+      CHECK(catalogue.translate("mitcad::BrowserPanel", "%n point(s)", nullptr, count) == QStringLiteral("%n điểm"));
+    }
+    QTranslator qt;
+    CHECK(qt.load(folder.filePath(QStringLiteral("qtbase_vi.qm"))));
+    CHECK(!qt.translate("QFileDialog", "File &name:").isEmpty());
+    CHECK(!qt.translate("QFileDialog", "Look in:").isEmpty());
+    CHECK(!qt.translate("QFileDialog", "Files of type:").isEmpty());
+    CHECK(qt.translate("QPlatformTheme", "Cancel") == QStringLiteral("Hủy"));
   }
   // English's plural forms (mitcad#1756): a count says "1 degree of
   // freedom" and "17 degrees of freedom", never "degree(s)"; the other

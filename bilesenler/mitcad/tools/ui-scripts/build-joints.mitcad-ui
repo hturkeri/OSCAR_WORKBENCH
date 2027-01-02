@@ -21,9 +21,7 @@
 #      top end applies Far Side there at once (the choice stayed): one undo
 #      step, the middle profile 400 long, through the top one to its outer
 #      side.
-# Run by tools/ui-build-joints-test.sh (Linux),
-# tools/ui-windows-build-joints-test.ps1 (Windows) and
-# tools/ui-macos-build-joints-test.sh (macOS).
+# Run by tools/ui-build-joints-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 window-resize 1400 990
@@ -38,7 +36,7 @@ wait-log '^BUILD profile starts with ' 60
 wait-idle
 mark
 qt-choice input_profile_how 'Along sketch lines: a profile on each line'
-wait-log '^Message band: hint Profile: select lines[.]' 30
+wait-log '^Message band: hint Profile: select Lines[.]' 30
 wait-idle
 mark
 click-logged '^Panel Profile input lines_corners=butt at '

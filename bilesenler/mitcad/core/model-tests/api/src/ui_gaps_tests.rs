@@ -174,6 +174,10 @@ fn a_fillet_built_smaller_is_information() {
     assert_eq!(preview["status"], "ok");
     assert_eq!(preview["warnings"], json!([]));
     assert_eq!(preview["infos"], json!([INFO]));
+    assert_eq!(
+        preview["notices"],
+        json!([{"level": "info", "message": INFO}])
+    );
     command(&mut b.doc, json!({"cmd": "add_feature", "def": fillet}));
 
     // Not yellow in the timeline: the status stays `ok`, the level is

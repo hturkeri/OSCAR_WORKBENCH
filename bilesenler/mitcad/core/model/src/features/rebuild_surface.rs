@@ -1,58 +1,65 @@
 // SPDX-License-Identifier: MIT
-//! Rebuild Surface: a face of a surface body refitted with chosen degrees
-//! and patch counts. Raising degrees and splitting patches keeps the
-//! surface exactly; anything else is a least-squares fit whose largest
-//! distance from the face is told, and refused past `tolerance`. The
-//! borders are kept on request. The face keeps its trims and its name, the
-//! body its id ([`crate::surface_poles`]).
+//! Rebuild Surface (mitcad#6976; reference/sweeps-surfaces.md
+//! "rebuild_surface"): B-spline faces of a surface body fitted again within
+//! `tolerance`, with the fewest control points that do, or with a chosen
+//! `degree` and the spans `spans_u` and `spans_v`. Along its edges a face
+//! keeps what `continuity` says (its edges, its tangent plane, its
+//! curvature across them), so that it meets its neighbours as it did. Faces
+//! of other surface types stay as they are. Every face of the body when
+//! none is named; a rebuilt face must be bounded by its surface's parameter
+//! range alone. The body keeps its id and the faces their names. What
+//! became of each face goes to the result ([`super::Extras::rebuilt`]),
+//! which the preview reports to the panel.
 
 use serde::{Deserialize, Serialize};
 
-use super::face_refs::{add_faces, check_faces, kernel_error};
+use super::face_refs::{add_faces, check_faces, kernel_error, require_faces};
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo,
+    FeatureOutput, References,
 };
 use crate::ids::BodyUid;
-use crate::kernel::Kernel;
+use crate::kernel::{Kernel, RebuildSpans, RebuildSpec};
 use crate::parameters::ParamId;
-use crate::surface_poles::{BorderHold, NetFit};
+use crate::surfaces::PatchContinuity;
 use crate::topo::FaceName;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RebuildSurfaceDef<P = ParamId> {
-    /// The surface body whose face is refitted.
     pub body: BodyUid,
-    /// The face; none: the body's only face.
+    /// The faces; none: every face of the body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<FaceName>,
+    /// The farthest a rebuilt face may lie from the face it was (mm, more
+    /// than 0).
+    pub tolerance: P,
+    /// The degree both ways and the spans along U and V, all three; none of
+    /// them: the fewest control points within the tolerance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub face: Option<FaceName>,
-    /// The degrees and patch counts, none keeping the face's own.
+    pub degree: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub u_degree: Option<u32>,
+    pub spans_u: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub v_degree: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub u_patches: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub v_patches: Option<u32>,
-    /// What every edge of the face keeps, its trims too.
-    #[serde(default, skip_serializing_if = "is_free")]
-    pub borders: BorderHold,
-    /// The farthest the rebuilt face may lie from the face (mm, more than
-    /// 0); none: any distance.
-    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-    pub tolerance: Option<P>,
+    pub spans_v: Option<u32>,
+    /// What the faces keep along their edges.
+    #[serde(default = "tangent", skip_serializing_if = "is_tangent")]
+    pub continuity: PatchContinuity,
 }
 
-/// (Spelled out so that `P` needs no default of its own.)
-fn none<P>() -> Option<P> {
-    None
+fn tangent() -> PatchContinuity {
+    PatchContinuity::G1
 }
 
-fn is_free(hold: &BorderHold) -> bool {
-    *hold == BorderHold::Free
+fn is_tangent(value: &PatchContinuity) -> bool {
+    *value == PatchContinuity::G1
 }
+
+/// The degrees and the spans that can be chosen (as
+/// geometry/include/mitcad/geometry/rebuild_surface.hpp has them).
+const DEGREES: std::ops::RangeInclusive<u32> = 2..=7;
+const SPANS: std::ops::RangeInclusive<u32> = 1..=200;
 
 impl<P> RebuildSurfaceDef<P> {
     pub const TYPE: &'static str = "rebuild_surface";
@@ -61,23 +68,45 @@ impl<P> RebuildSurfaceDef<P> {
     map_params! {
         RebuildSurfaceDef {
             body: copy,
-            face: clone,
-            u_degree: copy,
-            v_degree: copy,
-            u_patches: copy,
-            v_patches: copy,
-            borders: copy,
-            tolerance: option,
+            faces: clone,
+            tolerance: param,
+            degree: copy,
+            spans_u: copy,
+            spans_v: copy,
+            continuity: copy,
         }
     }
 
-    pub fn fit(&self) -> NetFit {
-        NetFit {
-            u_degree: self.u_degree,
-            v_degree: self.v_degree,
-            u_patches: self.u_patches,
-            v_patches: self.v_patches,
+    /// The chosen degree and spans; None: automatic. Refused when only
+    /// some of them are given, or out of their ranges.
+    fn chosen(&self) -> Result<Option<RebuildSpans>, String> {
+        let (degree, u, v) = match (self.degree, self.spans_u, self.spans_v) {
+            (None, None, None) => return Ok(None),
+            (Some(degree), Some(u), Some(v)) => (degree, u, v),
+            _ => {
+                return Err(
+                    "a rebuilt surface has a degree and spans both ways, or none of them"
+                        .to_owned(),
+                );
+            }
+        };
+        if !DEGREES.contains(&degree) {
+            return Err(format!(
+                "the degree of a rebuilt surface is a whole number from {} to {}, got {degree}",
+                DEGREES.start(),
+                DEGREES.end()
+            ));
         }
+        for spans in [u, v] {
+            if !SPANS.contains(&spans) {
+                return Err(format!(
+                    "the spans of a rebuilt surface are a whole number from {} to {}, got {spans}",
+                    SPANS.start(),
+                    SPANS.end()
+                ));
+            }
+        }
+        Ok(Some(RebuildSpans { degree, u, v }))
     }
 }
 
@@ -85,89 +114,62 @@ impl FeatureInfo for RebuildSurfaceDef {
     fn references(&self) -> References {
         let mut references = References::default();
         references.body(self.body);
-        add_faces(&mut references, &self.face);
+        add_faces(&mut references, &self.faces);
         references
     }
 
     fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
         ctx.body(self.body)?;
-        if let Some(face) = &self.face {
-            check_faces(ctx, std::slice::from_ref(face), "face")?;
+        if !self.faces.is_empty() {
+            check_faces(ctx, &self.faces, "faces")?;
         }
-        self.fit().check()
+        self.chosen().map(|_| ())
     }
 
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
-        if let Some(tolerance) = self.tolerance.map(value)
-            && !(tolerance > 0.0 && tolerance.is_finite())
-        {
+        let tolerance = value(self.tolerance);
+        if !(tolerance > 0.0 && tolerance.is_finite()) {
             return Err(format!(
-                "the tolerance of the rebuilt face must be greater than zero, got {tolerance}"
+                "the rebuild tolerance must be greater than zero, got {tolerance}"
             ));
         }
         Ok(())
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 
 impl<K: Kernel> Evaluate<K> for RebuildSurfaceDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
-        let tolerance = match self.tolerance {
-            Some(tolerance) => Some(ctx.positive(tolerance)?),
-            None => None,
-        };
+        let tolerance = ctx.positive(self.tolerance)?;
         let shape = ctx.surface_body(self.body)?;
-        let face = match &self.face {
-            Some(face) => Some(ctx.face_on(self.body, &shape, face)?),
-            None => None,
+        let faces = if self.faces.is_empty() {
+            Vec::new()
+        } else {
+            require_faces(ctx, self.body, &shape, &self.faces)?
+        };
+        let spec = RebuildSpec {
+            tolerance,
+            chosen: self.chosen()?,
+            continuity: self.continuity,
         };
         let rebuilt = ctx
             .kernel
-            .rebuild_surface(&shape, face.as_ref(), self.fit(), self.borders, tolerance)
+            .rebuild_surface(&shape, &faces, &spec)
             .map_err(kernel_error)?;
-        let [u, v] = rebuilt.net;
-        ctx.inform(if rebuilt.exact && rebuilt.deviation > 0.0 {
-            // An offset face, say, is no net of control points itself.
-            format!(
-                "the face has {u} by {v} control points and lies at most {} mm from the face \
-                 as it was, which had to be turned into control points first",
-                distance(rebuilt.deviation)
-            )
-        } else if rebuilt.exact {
-            format!("the face is the same surface with {u} by {v} control points")
-        } else {
-            format!(
-                "the face has {u} by {v} control points and lies at most {} mm from the face \
-                 as it was",
-                distance(rebuilt.deviation)
-            )
-        });
         Ok(FeatureOutput {
             changes: vec![BodyChange::Set(self.body, rebuilt.shape)],
+            extras: Extras {
+                rebuilt: rebuilt.faces,
+                ..Extras::default()
+            },
             ..FeatureOutput::default()
         })
-    }
-}
-
-/// A distance (mm) with three figures.
-fn distance(value: f64) -> String {
-    if value < 1e-6 {
-        "0.000001".to_owned()
-    } else {
-        // Digits after the point for three figures, from the value's size.
-        let digits = (2.0 - value.log10().floor()).clamp(0.0, 9.0);
-        format!("{value:.*}", digits as usize)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::distance;
-
-    #[test]
-    fn distances_have_three_figures() {
-        assert_eq!(distance(0.012_345), "0.0123");
-        assert_eq!(distance(12.345), "12.3");
-        assert_eq!(distance(0.0), "0.000001");
-        assert_eq!(distance(1234.5), "1234");
     }
 }

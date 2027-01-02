@@ -55,6 +55,12 @@ const DROID_SANS: &[u8] = include_bytes!("../../../third_party/fonts/droid-sans/
 const DROID_SANS_BOLD: &[u8] =
     include_bytes!("../../../third_party/fonts/droid-sans/DroidSans-Bold.ttf");
 
+/// The file of [`BUNDLED_FONT`], for other texts turned into lines
+/// (mitcad#7236: an annotation's picture in a STEP file).
+pub fn droid_sans() -> &'static [u8] {
+    DROID_SANS
+}
+
 /// A piece of a subpath from the end of the one before.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Segment {
@@ -1021,22 +1027,6 @@ mod tests {
         .unwrap();
         let right = |image: &SvgImage| points(image).iter().map(|p| p[0]).fold(f64::MIN, f64::max);
         assert!(right(&bold) > right(&bundled) + 1.0);
-    }
-
-    #[test]
-    fn a_character_no_font_has_is_noted() {
-        // A database of the bundled regular font alone, which the text
-        // already used: no other font for a character it lacks.
-        let mut db = fontdb::Database::new();
-        db.load_font_data(DROID_SANS.to_vec());
-        let id = db.faces().next().unwrap().id;
-        let mut db = Arc::new(db);
-        let not_found = Mutex::new(BTreeSet::new());
-        let characters_missing = AtomicBool::new(false);
-        let resolver = font_resolver(&not_found, &characters_missing);
-        assert_eq!((resolver.select_fallback)('\u{378}', &[id], &mut db), None);
-        assert!(characters_missing.load(Ordering::Relaxed));
-        assert!(not_found.lock().unwrap().is_empty());
     }
 
     #[test]

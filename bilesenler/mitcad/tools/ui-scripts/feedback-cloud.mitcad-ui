@@ -16,7 +16,8 @@
 #   2. Help › Send Feedback… is Send Feedback to MitCad Cloud, every report
 #      kind open (mitcad#2725); the summary
 #      finds the similar public report, Me Too on it; the screenshot and
-#      the design included.
+#      the design included, the screenshot a picture pasted from the
+#      clipboard with Paste Image (mitcad#4354).
 #   3. The preview: masked as ever, Who Sees It preselected (text and
 #      diagnostics public, screenshot, logs and files private; the design
 #      private always, without a choice);
@@ -27,11 +28,12 @@
 #      Public, the team's reply.
 #   6. The answer to the team sent from My Reports: the report is New again
 #      with both replies.
+#   7. A file added to that report with Add Files… (mitcad#7096), without a
+#      text: sent with Send Answer, private (the wrapper looks at the
+#      stand-in's copy).
 # Screenshots of every step go to ${MITCAD_FEEDBACK_SHOTS} for the
 # reviewer of the journeys (a15-*, w37-*, w46-*).
-# Run by tools/ui-feedback-cloud-test.sh (Linux),
-# tools/ui-windows-feedback-cloud-test.ps1 (Windows) and
-# tools/ui-macos-feedback-cloud-test.sh (macOS).
+# Run by tools/ui-feedback-cloud-test.sh (Linux).
 wait-idle
 
 # 1. A design.
@@ -39,8 +41,8 @@ mark
 open-file ${MITCAD_FEEDBACK_DESIGN}
 wait-idle 120
 
-# 0. Without an account (mitcad-cloud#36): nothing reaches the service
-# before the first Send.
+# 0. Without an account (mitcad-cloud#36): the form reads the public
+# policy, and the first Send registers this computer.
 mark
 command help.send_feedback
 focus-dialog '^Send Feedback$'
@@ -131,6 +133,13 @@ wait-log '^Feedback Me Too taken: Fillet fails on a shelled body$' 30
 # Attach's toggle tiles by their names and object names (mitcad#2322).
 button '^Screenshot$' feedbackScreenshot
 wait-log '^Feedback screenshot [0-9]+x[0-9]+$'
+# A picture from the clipboard (mitcad#4354) in place of the window's: the
+# screenshot uploaded below.
+set-clipboard-image 320 200
+wait-log '^Feedback: Paste Image enabled$'
+button '^Paste Image$' feedbackPasteImage
+wait-log '^Feedback: picture pasted from the clipboard [(]320x200, the button[)]$'
+wait-log '^Feedback screenshot 320x200$'
 button '^The design$' feedbackDesign
 wait-log '^Feedback design on$'
 screenshot-dialog ${MITCAD_FEEDBACK_SHOTS}/a15-form-filled.png
@@ -140,7 +149,7 @@ mark
 # A button by its text as the driver reads it: no & and no closing "…".
 button '^Preview$'
 focus-dialog '^Review Report$' 30
-wait-log "^Feedback form: kind bug, summary 'Fillet preview flickers'"
+wait-log "^Feedback form: kind bug, summary 'Fillet preview flickers', .*, screenshot 320x200, design on"
 wait-log '^Report to MitCad Cloud as Ada Example: text public, diagnostics public, screenshot private, logs private, design private, files private$' 60
 wait-log '^Report section design: Bug-Fillet-preview-flickers-'
 wait-log '^Report visibility design: private \(always\)$'
@@ -193,6 +202,31 @@ wait-log '^My reports answer sent: Bug: Fillet preview flickers$' 30
 wait-log '^My reports row: Bug: Fillet preview flickers; New; Public; 2 replies$' 30
 wait-log "^My reports detail: Bug: Fillet preview flickers; New; Public; replies: Mia Example, MitCad's team: Thank you[.] Which version of the design shows it[?] [|] Ada Example: It is the bracket design[.]$" 30
 screenshot-dialog ${MITCAD_FEEDBACK_SHOTS}/w37-my-reports-answered.png
+
+# 7. A file for the report already sent (mitcad#7096).
+expect-ever '^My reports: the service takes files$'
+expect-ever '^My reports Add Files at '
+mark
+button '^Add Files$' myReportsAddFiles
+focus-dialog '^Add Files to the Report$'
+focus-widget fileNameEdit
+key ctrl+a
+type "${MITCAD_FEEDBACK_DESIGN}"
+key Return
+wait-log '^My reports files: 1$' 30
+focus-dialog '^My Reports$'
+expect-widget-property myReportsFilesNote visible true
+expect-widget-property myReportsSendAnswer enabled true
+screenshot-dialog ${MITCAD_FEEDBACK_SHOTS}/w37-my-reports-files.png
+mark
+button '^Send Answer$' myReportsSendAnswer
+wait-log '^My reports files sending: 1 files, [0-9]+ bytes$'
+wait-log '^My reports files sent$' 60
+wait-log '^My reports row: Bug: Fillet preview flickers; New; Public; 2 replies$' 30
+wait-log '^My reports detail: Bug: Fillet preview flickers; New; Public; replies: Mia Example' 30
+expect-widget-property myReportsSendAnswer enabled false
+expect-widget-property myReportsFilesNote visible false
+screenshot-dialog ${MITCAD_FEEDBACK_SHOTS}/w37-my-reports-files-sent.png
 button '^Close$'
 focus-dialog '^Send Feedback to MitCad Cloud$'
 button '^Cancel$'

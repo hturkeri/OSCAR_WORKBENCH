@@ -17,9 +17,6 @@
 #      (64 / 6 mm3 off).
 #   5. Saved, closed and opened again: both keep their corners and values,
 #      and Chamfer2 reopens with Three Distances, D1 to D3 as edited.
-# Run by tools/ui-vertex-chamfer-panel-test.sh (Linux, both layouts),
-# tools/ui-windows-vertex-chamfer-panel-test.ps1 (Windows) and
-# tools/ui-macos-vertex-chamfer-panel-test.sh (macOS).
 expect-ever 'View area'
 wait-idle
 command view.fit
@@ -165,7 +162,7 @@ command file.close
 wait-log '^Last design closed: Start page$' 30
 mark
 open-file '${MITCAD_TEST_WORK}/vertex-chamfer-panel.mitcad'
-wait-log '^Design shown again after the last design closed$' 30
+wait-log '^Design shown from the Start page$' 30
 wait-idle 60
 expect-model-text '{"query":"feature","uid":"F2"}' 'status' '^ok$'
 expect-model-text '{"query":"feature","uid":"F3"}' 'status' '^ok$'

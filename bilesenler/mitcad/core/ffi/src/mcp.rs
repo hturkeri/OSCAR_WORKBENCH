@@ -5,32 +5,74 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use mitcad_mcp::{Backend, LiveSession, TimelineMode, ToolResult, Vocabulary};
-use mitcad_model::{BlobStore, Sha256};
-use mitcad_model_api::DrawingApi;
+use mitcad_model::features::{Continuity, FilletSizeDef};
+use mitcad_model::kernel::Kernel;
+use mitcad_model::{BlobStore, FeatureDef, FeatureUid, Sha256};
 use mitcad_model_api::classes::{self, ApiClass};
 use serde_json::{Map, Value, json};
 
 use crate::Document;
-use crate::kernel::OcctKernel;
+use crate::Model;
+use crate::memory::OpeningDesign;
 
 // model_render's ray-traced picture (mitcad#1489).
 mod raytrace;
 // model_render's fast picture, headless and live (mitcad#1486, mitcad#1487).
 mod render;
-// Workspace-only, design-only print profile sources.
+// Workspace-only, design-only print profile sources; the preparation and
+// its folder rules are mitcad-mcp's (mitcad#4488).
 mod print_import;
+// model_export's plan (mitcad#689, mitcad#4333), with its tests in
+// mitcad-mcp (mitcad#4444).
+use mitcad_mcp::export_plan::export_plan;
+// model_import: a mesh or CAD file by path or inline (mitcad#4405).
+mod model_import;
+pub use model_import::{mcp_import_done, mcp_import_plan};
+// A live agent's print import from the folders for designs (mitcad#4404).
+pub(crate) use print_import::is_folder_print_import;
+// A URDF package's files checked before the first is written, a live
+// agent's against the folders for designs (mitcad#6158).
+pub(crate) use mitcad_mcp::package_export::is_folder_package_export;
+use mitcad_mcp::package_export::{is_package_export, take_package_folders};
+// The folders a server reads and writes in, with their tests in mitcad-mcp
+// (mitcad#4488).
+use mitcad_mcp::print_import::validate_live_print_import;
+use mitcad_mcp::workspace::{MAX_DOCUMENT_BYTES, Workspace, path_text, read_bounded};
 
 const MAX_DOCUMENTS: usize = 64;
-const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BLOB_BYTES: u64 = 256 * 1024 * 1024;
 /// The most edges or faces of a failed fillet or chamfer that MCP tries
 /// one at a time to say which fail (mitcad#1587).
 const MAX_ALONE: usize = 100;
+
+/// How long a `model_command` may have taken for a failed fillet's edges
+/// still to be tried one at a time (mitcad#7909): the command itself and
+/// the tries so far. A fillet that took this long to fail takes as long
+/// again for its edges, and the client waits for all of it.
+const ALONE_BUDGET: Duration = Duration::from_secs(5);
+
+/// The time of a request that tries a failed fillet's edges one at a time.
+struct AloneTime {
+    /// What the request had taken when the tries began.
+    before: Duration,
+    start: Instant,
+    /// Whether an edge was tried, in a preview that is there still.
+    previewed: bool,
+}
+
+impl AloneTime {
+    fn is_spent(&self) -> bool {
+        // (Longer on a slower machine's tests, as the kernel's own limit.)
+        let budget = ALONE_BUDGET * mitcad_model::abandon::test_time_scale();
+        self.before.saturating_add(self.start.elapsed()) >= budget
+    }
+}
 
 /// A pure edit plan: the UI retains consent, policy, backups and atomic writes.
 pub fn plan_codex_mcp_config(
@@ -154,7 +196,16 @@ pub fn new_live_mcp_session() -> Box<LiveMcpSession> {
             .iter()
             .map(|name| (*name).to_owned()),
     );
+    // A slicer's settings imported into the design from the folders for
+    // designs (mitcad#4404), as the headless server takes them from its
+    // workspace.
+    names.commands.extend(
+        ["import_print_profile", "import_slicer_presets"]
+            .iter()
+            .map(|name| (*name).to_owned()),
+    );
     names.commands.sort();
+    names.commands.dedup();
     names.queries.extend(
         mitcad_mcp::print_library::QUERIES
             .iter()
@@ -166,9 +217,13 @@ pub fn new_live_mcp_session() -> Box<LiveMcpSession> {
 
 /// The names MCP permits (mitcad#714), by their classes: what
 /// `model_reference` lists and an unknown name's error names.
+/// Without the unfinished features the program hides (mitcad#7998).
 fn vocabulary() -> &'static Vocabulary {
     static NAMES: OnceLock<Vocabulary> = OnceLock::new();
-    NAMES.get_or_init(|| {
+    static WITHOUT_HIDDEN: OnceLock<Vocabulary> = OnceLock::new();
+    let hides = mitcad_model::unfinished::hidden().next().is_some();
+    let names = if hides { &WITHOUT_HIDDEN } else { &NAMES };
+    names.get_or_init(|| {
         let owned = |names: &[&str]| -> Vec<String> {
             names.iter().map(|name| (*name).to_owned()).collect()
         };
@@ -236,6 +291,34 @@ impl LiveMcpSession {
             .unwrap_or_default())
     }
 
+    /// The working context (mitcad#4989): the `mitcad://ui-context`
+    /// resource, the tab and the sketch editing of the design the client
+    /// uses. The notification to send the client when it subscribed and the
+    /// context changed; empty otherwise.
+    pub fn set_mcp_ui_context(&mut self, state: &str) -> Result<String, crate::ApiError> {
+        let state = serde_json::from_str(state)
+            .map_err(|error| crate::ApiError(format!("invalid working context JSON: {error}")))?;
+        Ok(self
+            .0
+            .set_ui_context(state)
+            .map(|notification| notification.to_string())
+            .unwrap_or_default())
+    }
+
+    /// What may be disclosed of the open documents' AI assistant content
+    /// (mitcad#5776): `{"current", "documents"}`. The notifications to
+    /// send the client, one per line; empty when none.
+    pub fn set_mcp_disclosure(&mut self, state: &str) -> Result<String, crate::ApiError> {
+        let state: Value = serde_json::from_str(state)
+            .map_err(|error| crate::ApiError(format!("invalid disclosure JSON: {error}")))?;
+        let notifications = self.0.set_disclosure(&state).map_err(crate::ApiError)?;
+        Ok(notifications
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
     /// Preferences › AI Assistants › Agents may resolve comments (mitcad#1119).
     pub fn set_mcp_comment_policy(&mut self, may_resolve: bool) {
         self.0.set_may_resolve_comments(may_resolve);
@@ -284,9 +367,16 @@ pub fn validate_mcp_query(
             .map_err(crate::ApiError);
     }
     validate_query(&request).map_err(crate::ApiError)?;
+    // The first faces or edges of a body of many (mitcad#7465).
+    let mut request = request;
+    mitcad_mcp::long_lists::bound(&mut request);
     // The live documents read library parts with the process's resolver.
-    library_installed(&request, mitcad_model::library::link_resolver().as_deref())
-        .map_err(crate::ApiError)?;
+    library_installed(
+        &request,
+        mitcad_model::library::link_resolver().as_deref(),
+        None,
+    )
+    .map_err(crate::ApiError)?;
     Ok(request.to_string())
 }
 
@@ -322,6 +412,10 @@ fn validate_command_with(request: &Value, print_libraries: bool) -> Result<(), S
     }
     // The form of a command when its name is missing (mitcad#714).
     let kind = string(request, "cmd").map_err(|_| mitcad_mcp::missing_name(request, "cmd"))?;
+    // An unfinished feature's (mitcad#7998), while the program hides it.
+    if let Some(why) = mitcad_model_api::unfinished::refused_name(kind) {
+        return Err(why);
+    }
     if print_libraries && mitcad_mcp::print_library::command_uses(request) {
         return Ok(());
     }
@@ -343,9 +437,28 @@ fn validate_command_with(request: &Value, print_libraries: bool) -> Result<(), S
                 "command {kind} is not available through MCP: it would read the file {path}; use embedded image data, stored text outlines or an installed font instead"
             ));
         }
+        // A mesh or CAD file comes in through its own tool (mitcad#4405).
+        Some(ApiClass::FileIo) if kind == "import_file" => {
+            return Err("command import_file is not available through model_command: model_import reads a mesh or CAD file into the design, by path or as its bytes inline".to_owned());
+        }
         // A design file, not an installed library's component (mitcad#2691).
         Some(ApiClass::FileIo) if kind == "insert_component" => {
             return Err("command insert_component is not available through MCP with path, base, copy_into_project or parts: it would read a design file; insert a component of a library installed in MitCad with library ({\"id\", \"rev\", \"component\"}) instead".to_owned());
+        }
+        Some(ApiClass::FileIo) if kind == "replace_component" => {
+            return Err("command replace_component is not available through MCP with path or base: it would read a design file; replace with a component of a library installed in MitCad (library: {\"id\", \"rev\", \"component\"}) or with another component of the design (with) instead".to_owned());
+        }
+        // A part of neither the design nor an installed library
+        // (mitcad#7465).
+        Some(_)
+            if matches!(
+                kind,
+                "build_place" | "build_connect" | "build_panel" | "build_swap_fasteners"
+            ) =>
+        {
+            return Err(format!(
+                "command {kind} is not available through MCP with this part: give part.source, a source of the design, or part.library and part.component, a component of a library installed in MitCad"
+            ));
         }
         Some(class) => {
             return Err(format!(
@@ -354,7 +467,7 @@ fn validate_command_with(request: &Value, print_libraries: bool) -> Result<(), S
                 class.name()
             ));
         }
-        // With the commands MCP permits (mitcad#714).
+        // With the nearest commands MCP permits (mitcad#714).
         None => return Err(mitcad_mcp::unknown_command(kind, vocabulary())),
     }
     if matches!(kind, "add_feature" | "edit_feature") {
@@ -367,6 +480,10 @@ fn validate_command_with(request: &Value, print_libraries: bool) -> Result<(), S
                 "feature type {} is not available through MCP",
                 mitcad_mcp::echoed(feature)
             ));
+        }
+        // A type the API lacks, with the nearest ones (mitcad#7465).
+        if !vocabulary().features.iter().any(|known| known == feature) {
+            return Err(mitcad_mcp::unknown_feature_type(feature, vocabulary()));
         }
     }
     Ok(())
@@ -524,8 +641,15 @@ impl Document {
     /// each is tried on its own in a preview, and the failed feature's
     /// `error` says which fail and how many succeed, its entry lists them
     /// in `alone`. MCP only; the application's own error text is
-    /// unchanged. A result without such a feature comes back as it was.
-    pub fn mcp_diagnose_dressups(&mut self, result: &str) -> Result<String, crate::ApiError> {
+    /// unchanged. A result without such a feature comes back as it was, and
+    /// so does one whose tries were not all made (mitcad#7909): the geometry
+    /// kernel gave the fillet or an edge's try up at its time limit, or the
+    /// request, which had taken `spent_ms` before, spent [`ALONE_BUDGET`].
+    pub fn mcp_diagnose_dressups(
+        &mut self,
+        result: &str,
+        spent_ms: u64,
+    ) -> Result<String, crate::ApiError> {
         let mut value: Value = serde_json::from_str(result)
             .map_err(|error| crate::ApiError(format!("invalid MCP result JSON: {error}")))?;
         let failed: Vec<String> = value
@@ -534,18 +658,40 @@ impl Document {
             .into_iter()
             .flatten()
             .filter(|f| f["edited"] == true)
+            .filter(|f| {
+                !f["error"]
+                    .as_str()
+                    .is_some_and(mitcad_model::abandon::says_time_limit)
+            })
             .filter_map(|f| f["uid"].as_str().map(str::to_owned))
             .collect();
+        let mut time = AloneTime {
+            before: Duration::from_millis(spent_ms),
+            start: Instant::now(),
+            previewed: false,
+        };
         let mut found = Vec::new();
+        let mut refused = None;
         for uid in failed {
-            if let Some(alone) = self.dressup_alone(&uid)? {
-                found.push((uid, alone));
+            match self.dressup_alone(&uid, &mut time) {
+                Ok(Some(alone)) => found.push((uid, alone)),
+                Ok(None) => {}
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
             }
+        }
+        // (However the tries ended.)
+        if time.previewed {
+            self.clear_preview();
+        }
+        if let Some(error) = refused {
+            return Err(error);
         }
         if found.is_empty() {
             return Ok(result.to_owned());
         }
-        self.clear_preview();
         if let Some(entries) = value
             .pointer_mut("/result/failed_features")
             .and_then(Value::as_array_mut)
@@ -586,8 +732,18 @@ impl Document {
 
     /// Which edges (or faces) of a failed fillet or chamfer fail alone:
     /// `{"fail": [names], "succeed": count}`, or None for another feature,
-    /// one with fewer than two or more than [`MAX_ALONE`] of them.
-    fn dressup_alone(&mut self, uid: &str) -> Result<Option<Value>, crate::ApiError> {
+    /// one with fewer than two or more than [`MAX_ALONE`] of them, one that
+    /// is the same fillet with any one of them
+    /// ([`Self::same_fillet_of_any_edge`]), and one whose tries were not all
+    /// made in `time` or within the kernel's limit.
+    fn dressup_alone(
+        &mut self,
+        uid: &str,
+        time: &mut AloneTime,
+    ) -> Result<Option<Value>, crate::ApiError> {
+        if time.is_spent() {
+            return Ok(None);
+        }
         let feature: Value = serde_json::from_str(
             &self.query(&json!({"query": "feature", "uid": uid}).to_string())?,
         )
@@ -615,12 +771,15 @@ impl Document {
                 }
             }
         }
-        if items.len() < 2 || items.len() > MAX_ALONE {
+        if items.len() < 2 || items.len() > MAX_ALONE || self.same_fillet_of_any_edge(uid) {
             return Ok(None);
         }
         let mut fail = Vec::new();
         let mut succeed = 0u64;
         for (set, key, name) in &items {
+            if time.is_spent() {
+                return Ok(None);
+            }
             let mut alone = def.clone();
             for other in ["edges", "faces"] {
                 if let Some(object) = alone.as_object_mut() {
@@ -645,8 +804,17 @@ impl Document {
                     alone["sets"] = json!([one]);
                 }
             }
+            time.previewed = true;
             let preview =
                 self.preview(&json!({"cmd": "edit_feature", "uid": uid, "def": alone}).to_string());
+            // (Given up, not tried to its end.)
+            let gave_up = match &preview {
+                Ok(answer) => mitcad_model::abandon::says_time_limit(answer),
+                Err(error) => mitcad_model::abandon::says_time_limit(&error.to_string()),
+            };
+            if gave_up {
+                return Ok(None);
+            }
             let ok = preview
                 .ok()
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -658,6 +826,40 @@ impl Document {
             }
         }
         Ok(Some(json!({"fail": fail, "succeed": succeed})))
+    }
+
+    /// Whether each edge of the fillet `uid`, picked alone, asks for the
+    /// fillet that failed (mitcad#7909): one set of constant size whose
+    /// tangent chain takes them all from any of them, as the geometry
+    /// kernel's contour does. Trying them one at a time would build it again
+    /// for each and tell nothing. False where that cannot be told.
+    fn same_fillet_of_any_edge(&self, uid: &str) -> bool {
+        let Ok(uid) = uid.parse::<FeatureUid>() else {
+            return false;
+        };
+        let Some(FeatureDef::Fillet(def)) = self.0.feature(uid).map(|entry| &entry.def) else {
+            return false;
+        };
+        let [set] = def.sets.as_slice() else {
+            return false;
+        };
+        // (The other sizes and shapes follow the kernel's chain alone.)
+        let follows_chain = set.tangent_chain
+            && matches!(
+                set.size,
+                FilletSizeDef::Constant { .. } | FilletSizeDef::ChordLength { .. }
+            )
+            && set.continuity == Continuity::Tangent
+            && set.tangency_weight.is_none();
+        let edges_alone = set.faces.is_empty() && !set.all_edges && set.optional().is_empty();
+        follows_chain
+            && edges_alone
+            && self.0.body_before(uid, def.body).is_some_and(|body| {
+                self.0
+                    .kernel()
+                    .one_fillet_contour(body, &set.edges)
+                    .unwrap_or(false)
+            })
     }
 
     /// Audit the actual parsed model before any MCP-open recompute.
@@ -678,6 +880,9 @@ impl Document {
     /// run: with `print_libraries` (the live application's preference,
     /// mitcad#2224) the print libraries' commands and library forms run
     /// too, bound to the design's project folder `project` (empty: none).
+    /// `import_print_profile` and `import_slicer_presets` into the design
+    /// pass (mitcad#4404): the application adds its folders for designs
+    /// to them, from which alone they read (`Document::command`).
     pub fn validate_mcp_document_command(
         &self,
         request: &str,
@@ -686,6 +891,13 @@ impl Document {
     ) -> Result<String, crate::ApiError> {
         let request: Value = serde_json::from_str(request)
             .map_err(|error| crate::ApiError(format!("invalid MCP command JSON: {error}")))?;
+        if print_import::is_print_import(&request) {
+            validate_live_print_import(&request).map_err(crate::ApiError)?;
+            // It edits no feature: the design's stored fonts are checked as
+            // for a recompute, as the headless server checks them.
+            opened_document_validation(&self.0, &json!({"cmd": "recompute"}))?;
+            return Ok(request.to_string());
+        }
         validate_command_with(&request, print_libraries).map_err(crate::ApiError)?;
         if print_libraries && mitcad_mcp::print_library::command_uses(&request) {
             // It edits no feature: the design's stored fonts are checked as
@@ -700,25 +912,29 @@ impl Document {
     }
 }
 
-fn opened_document_validation(
-    document: &mitcad_model::Document<OcctKernel>,
-    request: &Value,
-) -> Result<(), crate::ApiError> {
+fn opened_document_validation(document: &Model, request: &Value) -> Result<(), crate::ApiError> {
     if classes::command_class_in(document, request) != Some(ApiClass::Model) {
         return Err(crate::ApiError("command is not available through MCP: it would read a stored font file; use an installed font or stored outlines".to_owned()));
     }
     // A library part is read only from the libraries on this computer
     // (mitcad#2691): MCP cannot fetch one.
-    library_installed(request, document.link_resolver().as_deref()).map_err(crate::ApiError)
+    library_installed(request, document.link_resolver().as_deref(), Some(document))
+        .map_err(crate::ApiError)
 }
 
 /// MCP's refusal of a library part that is not on this computer
-/// (mitcad#2691), the library as the client named it.
-fn not_installed(library: &str) -> String {
-    format!(
-        "the library {} is not installed: install it in MitCad first",
-        mitcad_mcp::echoed(library)
-    )
+/// (mitcad#2691), the library as the client named it; a subscriber
+/// library's names the subscription (`needs`) that getting it takes
+/// (mitcad#6093).
+fn not_installed(library: &str, needs: Option<&str>) -> String {
+    let library = mitcad_mcp::echoed(library);
+    match needs {
+        Some(needs) => format!(
+            "the library {library} is not installed: install it in MitCad first, which needs \
+             {needs}; the versions on this computer work without one"
+        ),
+        None => format!("the library {library} is not installed: install it in MitCad first"),
+    }
 }
 
 /// A library part a call reads is installed in `resolver`'s libraries
@@ -726,9 +942,13 @@ fn not_installed(library: &str) -> String {
 fn library_installed(
     request: &Value,
     resolver: Option<&dyn mitcad_model::LinkResolver>,
+    document: Option<&Model>,
 ) -> Result<(), String> {
     match classes::uninstalled_library(resolver, request) {
-        Some(library) => Err(not_installed(&library)),
+        Some(library) => Err(not_installed(
+            &library,
+            classes::subscription_needed(resolver, document, request),
+        )),
         None => Ok(()),
     }
 }
@@ -738,7 +958,11 @@ fn validate_query(request: &Value) -> Result<(), String> {
         return Err("MCP queries must be single JSON objects".to_owned());
     }
     let kind = string(request, "query").map_err(|_| mitcad_mcp::missing_name(request, "query"))?;
-    // A name the API lacks, with the queries MCP permits (mitcad#714).
+    // An unfinished feature's (mitcad#7998), while the program hides it.
+    if let Some(why) = mitcad_model_api::unfinished::refused_name(kind) {
+        return Err(why);
+    }
+    // A name the API lacks, with the nearest MCP permits (mitcad#714).
     if classes::query_class(kind).is_none() {
         return Err(mitcad_mcp::unknown_query(kind, vocabulary()));
     }
@@ -834,8 +1058,11 @@ impl CadBackend {
     fn open_solidcraft(&mut self, path: &Path) -> Result<ToolResult, String> {
         // Within the limit before the import reads it.
         read_bounded(path, MAX_DOCUMENT_BYTES).map_err(|e| e.to_string())?;
+        // A command the memory guard refuses here is the open's.
+        let _opening = OpeningDesign::begin();
         let mut document = crate::new_document();
         document
+            .0
             .import_solidcraft_command(json!({"path": path.to_string_lossy()}))
             .map_err(|e| e.to_string())?;
         let recomputed = parse_result(
@@ -862,8 +1089,8 @@ impl CadBackend {
         let bytes = read_bounded(&path, MAX_DOCUMENT_BYTES).map_err(|e| e.to_string())?;
         let text =
             String::from_utf8(bytes).map_err(|e| format!("design file is not UTF-8: {e}"))?;
-        // The model's ordinary load_design also reads per-user display
-        // state and finds projects above the workspace. Use only this
+        // The model's ordinary load_design also reads what the user
+        // isolated and finds projects above the workspace. Use only this
         // explicit, read-only store, never refresh links on opening.
         let project = self.workspace.project_for(&path)?;
         let model = match project {
@@ -877,9 +1104,9 @@ impl CadBackend {
                 for hash in mitcad_model::file::brep_references(&text).map_err(|e| e.to_string())? {
                     store.get(&hash).map_err(|e| e.to_string())?;
                 }
-                mitcad_model::Document::from_json_in(&text, &store, OcctKernel)
+                mitcad_ffi_commands::from_json_in(&text, &store)
             }
-            None => mitcad_model::Document::from_json(&text, OcctKernel),
+            None => mitcad_ffi_commands::from_json(&text),
         }
         .map_err(|e| e.to_string())?;
         // Apply the same evaluator audit to loaded files as to newly
@@ -893,7 +1120,10 @@ impl CadBackend {
                 ));
             }
         }
-        let mut document = Box::new(Document(model));
+        let mut document = Document::boxed(model);
+        // A refusal of the memory guard says that the open ran out of
+        // memory (mitcad#7468).
+        let _opening = OpeningDesign::begin();
         let recomputed = parse_result(
             &document
                 .command(r#"{"cmd":"recompute"}"#)
@@ -906,7 +1136,45 @@ impl CadBackend {
     }
 }
 
+impl CadBackend {
+    /// A document's AI assistant content as the headless server may
+    /// disclose it (mitcad#5776): the user's approvals on this computer
+    /// (`mitcad_mcp::agent_content::default_store_path`), read at each
+    /// answer, so that an approval or a revocation made meanwhile counts.
+    /// A design without a file approves nothing: its source lives only in
+    /// the application. Without a readable store nothing is approved.
+    fn headless_agent_content(
+        &self,
+        document: &str,
+    ) -> (Option<mitcad_mcp::Disclosure>, Option<Value>) {
+        use mitcad_mcp::agent_content::{self, ApprovalStore};
+        let Ok(opened) = self.document(document) else {
+            return (None, None);
+        };
+        let comments = query(&opened.document, "comments").ok();
+        let Some(path) = opened.path.as_deref() else {
+            return (None, comments);
+        };
+        let store = agent_content::default_store_path()
+            .and_then(|store| ApprovalStore::load(&store).ok())
+            .unwrap_or_default();
+        let project = self.workspace.project_for(path).ok().flatten();
+        let disclosure = crate::agent_content::file_disclosure(
+            &store,
+            document,
+            path,
+            project.as_deref(),
+            opened.document.0.design_instructions(),
+        );
+        (Some(disclosure), comments)
+    }
+}
+
 impl Backend for CadBackend {
+    fn agent_content(&mut self, document: &str) -> (Option<mitcad_mcp::Disclosure>, Option<Value>) {
+        self.headless_agent_content(document)
+    }
+
     fn vocabulary(&self) -> Vocabulary {
         let mut names = vocabulary().clone();
         names.commands.extend([
@@ -953,10 +1221,15 @@ impl Backend for CadBackend {
             }
             "model_query" => {
                 let id = string(arguments, "document")?;
-                let request = object(arguments, "query")?;
-                validate_query(request)?;
+                let mut request = object(arguments, "query")?.clone();
+                validate_query(&request)?;
+                mitcad_mcp::long_lists::bound(&mut request);
                 let opened = self.document(id)?;
-                library_installed(request, opened.document.0.link_resolver().as_deref())?;
+                library_installed(
+                    &request,
+                    opened.document.0.link_resolver().as_deref(),
+                    Some(&opened.document.0),
+                )?;
                 let result = opened
                     .document
                     .query(&request.to_string())
@@ -1001,7 +1274,7 @@ impl Backend for CadBackend {
                     .get_mut(id)
                     .ok_or_else(|| format!("no open document {id}"))?;
                 let mut refused_at = 0;
-                let mut prepare = |document: &mut mitcad_model::Document<OcctKernel>| {
+                let mut prepare = |document: &mut Model| {
                     let mut budget =
                         print_import::PreparationBudget::new(document.monitor().cloned());
                     let mut prepared = Vec::with_capacity(entries.len());
@@ -1060,6 +1333,7 @@ impl Backend for CadBackend {
                 self.require_writable()?;
                 let id = string(arguments, "document")?;
                 let overwrite = boolean(arguments, "overwrite", false)?;
+                let export = boolean(arguments, "export_on_save", false)?;
                 let path = self
                     .workspace
                     .write_path(string(arguments, "path")?, overwrite)?;
@@ -1071,14 +1345,27 @@ impl Backend for CadBackend {
                 {
                     return Err("document has unresolved B-rep references and cannot be saved as a single file".to_owned());
                 }
-                save_single(&path, &opened.document.to_json()).map_err(|e| e.to_string())?;
+                // The process's guard right before the file is replaced
+                // (mitcad-cli mcp: a design open in a running MitCad is
+                // left to the person there, mitcad#5703).
+                mitcad_model::file::check_design_write(&path)?;
+                // Over a design file, its parameters' numbers are not given
+                // again (mitcad#6878).
+                save_single(&path, &opened.document.0.to_json_over(&path))
+                    .map_err(|e| e.to_string())?;
                 opened
                     .document
                     .command(r#"{"cmd":"mark_saved"}"#)
                     .map_err(|e| e.to_string())?;
                 opened.path = Some(path.clone());
-                success(json!({"document": id, "path": path,
-                    "state": query(&opened.document, "document")?}))
+                let mut saved = json!({"document": id, "path": path,
+                    "state": query(&opened.document, "document")?});
+                if export {
+                    // The design is saved whatever becomes of its files.
+                    saved["exported"] = export_saved(&mut opened.document, &path, overwrite)
+                        .unwrap_or_else(|error| json!({"error": error}));
+                }
+                success(saved)
             }
             "model_export" => {
                 self.require_writable()?;
@@ -1114,12 +1401,38 @@ impl Backend for CadBackend {
                 let mut command = plan.command;
                 prepare_export(&opened.document, &mut command, &title, folder.as_deref())?;
                 if command["cmd"] == "export_drawing" {
+                    // A page of the Notebook on it that waits for the user's
+                    // review is not written to a file (mitcad#8137).
+                    if let Some(drawing) = command["drawing"].as_str() {
+                        let shown = crate::agent_content::answer(
+                            &opened.document,
+                            &json!({"query": "notebook_pieces", "drawing": drawing}),
+                        )?;
+                        let (disclosure, _) = self.headless_agent_content(id);
+                        if !mitcad_mcp::agent_content::all_approved(&shown, disclosure.as_ref()) {
+                            return Err(mitcad_mcp::agent_content::DRAWING_WITHHELD.to_owned());
+                        }
+                    }
+                    let result = mitcad_ffi_commands::export_drawing_checked(
+                        &opened.document.0,
+                        &command.to_string(),
+                        &|output| self.export_path(output, overwrite).map(|_| ()),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    return success(json!({"document": id, "path": path, "result": result}));
+                }
+                // A URDF package's files are known once the export has
+                // prepared them: each checked before the first is written
+                // (mitcad#6158).
+                if is_package_export(&command) {
+                    let workspace = &self.workspace;
+                    let opened = self
+                        .documents
+                        .get_mut(id)
+                        .ok_or_else(|| format!("no open document {id}"))?;
                     let result = opened
                         .document
-                        .0
-                        .export_drawing_checked(&command.to_string(), |output| {
-                            self.export_path(output, overwrite).map(|_| ())
-                        })
+                        .package_export(&command, workspace, overwrite)
                         .map_err(|e| e.to_string())?;
                     return success(json!({"document": id, "path": path, "result": result}));
                 }
@@ -1140,7 +1453,7 @@ impl Backend for CadBackend {
                 let mut command = json!({
                     "cmd": "insert_board",
                     "path": path_text(&path)?,
-                    "model_folders": [path_text(&self.workspace.root)?],
+                    "model_folders": [path_text(self.workspace.root())?],
                 });
                 for field in [
                     "holes",
@@ -1161,6 +1474,8 @@ impl Backend for CadBackend {
                     .map_err(|e| e.to_string())?;
                 success(json!({"document": id, "path": path, "result": parse_result(&result)?}))
             }
+            // A mesh or CAD file from the workspace or inline (mitcad#4405).
+            "model_import" => self.import(arguments),
             // The ray-traced picture (mitcad#1489), before the fast mode.
             "model_render" if raytrace::wanted(arguments) => self.raytrace(arguments),
             // A preview image (mitcad#1486): read-only, a file only when
@@ -1256,8 +1571,8 @@ fn undo_depth(document: &Document) -> Result<u64, String> {
         .unwrap_or_default())
 }
 
-/// Undoes the steps after `depth` (a refused array entry, mitcad#689);
-/// how many.
+/// Undoes the steps after `depth` (a refused array entry, mitcad#689),
+/// kept for no redo; how many.
 fn undo_to(document: &mut Document, depth: u64) -> Result<usize, String> {
     let mut undone = 0;
     loop {
@@ -1266,7 +1581,7 @@ fn undo_to(document: &mut Document, depth: u64) -> Result<usize, String> {
             return Ok(undone);
         }
         document
-            .command(r#"{"cmd":"undo"}"#)
+            .command(r#"{"cmd":"undo","keep_redo":false}"#)
             .map_err(|e| e.to_string())?;
         undone += 1;
         if undo_depth(document)? >= now {
@@ -1293,7 +1608,9 @@ fn refused_entry(id: &str, i: usize, error: &str, undone: usize) -> ToolResult {
 /// Runs a `model_command`'s commands in order (mitcad#689): an array
 /// stops at the first refused entry, whose earlier entries are undone, or
 /// after the first entry whose added or edited feature fails, and its steps
-/// become one undo step. The result holds the document by `mode`.
+/// become one undo step. Its entries that only set parameters are set with
+/// one rebuild where they can be (mitcad#7909,
+/// [`mitcad_mcp::parameter_run`]). The result holds the document by `mode`.
 fn run_commands(
     id: &str,
     document: &mut Document,
@@ -1303,6 +1620,7 @@ fn run_commands(
     mode: TimelineMode,
     hints: bool,
 ) -> Result<ToolResult, String> {
+    let began = Instant::now();
     let before = if mode.needs_before() {
         Some(command_snapshot(document, false, None)?)
     } else if hints {
@@ -1316,7 +1634,37 @@ fn run_commands(
     let mut stopped = None;
     // The entries as they ran, their references replaced (mitcad#1897).
     let mut resolved_entries: Vec<Value> = Vec::with_capacity(entries.len());
+    // The entries before this one were asked about as a run already.
+    let mut one_by_one = 0;
     for (i, entry) in entries.iter().enumerate() {
+        if i < results.len() {
+            continue; // set with the run before it
+        }
+        if array
+            && i >= one_by_one
+            && let Some((count, command)) = mitcad_mcp::parameter_run(entries, i)
+        {
+            let text = match document.command(&command.to_string()) {
+                Ok(text) => text,
+                Err(error) => {
+                    // (Stopped in the rebuild, which follows the last.)
+                    let undone = undo_to(document, depth)?;
+                    return Ok(refused_entry(id, i + count - 1, &error.to_string(), undone));
+                }
+            };
+            let answer = parse_result(&text)?;
+            if let Some(own) = mitcad_mcp::parameter_run_results(&answer) {
+                if mitcad_mcp::recomputed(&answer) {
+                    times.push(query(document, "recompute_times")?);
+                }
+                for k in i..i + count {
+                    resolved_entries.push(mitcad_mcp::resolve_entry(entries, k, &results)?);
+                }
+                results.extend(own);
+                continue;
+            }
+            one_by_one = i + count;
+        }
         // References to the results of the entries before it
         // (mitcad#1897), checked again as the command they make.
         let resolved = mitcad_mcp::resolve_entry(entries, i, &results).and_then(|resolved| {
@@ -1340,17 +1688,13 @@ fn run_commands(
         let ran = document
             .mcp_resolve_command(&resolved.to_string())
             .and_then(|command| match &prepared[i] {
-                Some(reader) => {
-                    use mitcad_model_api::PrintImportApi;
-                    document.guarded_model_action(|doc| {
-                        if let Some(reason) =
-                            doc.monitor().and_then(|monitor| monitor.cancel_reason())
-                        {
-                            return Err(crate::ApiError(reason));
-                        }
-                        doc.command_with_print_reader(&command, reader)
-                    })
-                }
+                Some(reader) => document.guarded_model_action(|doc| {
+                    if let Some(reason) = doc.monitor().and_then(|monitor| monitor.cancel_reason())
+                    {
+                        return Err(crate::ApiError(reason));
+                    }
+                    mitcad_ffi_commands::command_with_print_reader(doc, &command, reader)
+                }),
                 None => document.command(&command),
             })
             .map_err(|error| error.to_string());
@@ -1435,7 +1779,8 @@ fn run_commands(
     // An error only when a feature the (last) command added or edited
     // fails; the others are listed (mitcad#401).
     // Which edges of a failed fillet or chamfer fail alone (mitcad#1587).
-    if let Ok(text) = document.mcp_diagnose_dressups(&value.to_string())
+    let spent_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if let Ok(text) = document.mcp_diagnose_dressups(&value.to_string(), spent_ms)
         && let Ok(diagnosed) = serde_json::from_str(&text)
     {
         value = diagnosed;
@@ -1444,259 +1789,20 @@ fn run_commands(
     Ok(ToolResult { value, is_error })
 }
 
-/// A `model_export` call's model command writing to `path`, and the other
-/// files it writes (an OBJ's .mtl beside it); the same in the headless and
-/// the live server (mitcad#689). A drawing's further sheets are checked as
-/// the drawing names them.
-struct ExportPlan {
-    command: Value,
-    extra: Vec<PathBuf>,
-}
-
-fn export_plan(arguments: &Value, path: &Path) -> Result<ExportPlan, String> {
-    let format = string(arguments, "format")?;
-    if !matches!(
-        format,
-        "step" | "iges" | "brep" | "stl" | "obj" | "3mf" | "usdz" | "urdf" | "dxf" | "pdf" | "svg"
-    ) {
-        return Err(format!("unknown export format “{format}”"));
-    }
-    // A cut sheet kept in the design (mitcad#853): DXF or SVG of its parts'
-    // outlines, their names on the layer LABEL with labels.
-    if arguments.get("cut_sheet").is_some() {
-        if !matches!(format, "dxf" | "svg") {
-            return Err("a cut sheet is written as DXF or SVG".to_owned());
-        }
-        if let Some(key) = [
-            "drawing",
-            "sketch",
-            "flat_pattern",
-            "bodies",
-            "construction",
-            "points",
-        ]
-        .into_iter()
-        .chain(THREE_MF_FIELDS)
-        .chain(BED_FIELDS)
-        .chain(["occurrence", "refinement", "animation", "print_colors"])
-        .chain(URDF_FIELDS)
-        .find(|k| arguments.get(*k).is_some())
-        {
-            return Err(format!("cut_sheet does not take {key}"));
-        }
-        let cut_sheet = string(arguments, "cut_sheet")?;
-        let labels = match arguments.get("labels") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(labels)) => *labels,
-            Some(_) => return Err("labels must be true or false".to_owned()),
-        };
-        require_extension(path, format)?;
-        let text = path_text(path)?;
-        return Ok(ExportPlan {
-            command: json!({"cmd": "export_cut_sheet", "path": text, "drawing": cut_sheet,
-                            "labels": labels}),
-            extra: Vec::new(),
-        });
-    }
-    if arguments.get("labels").is_some() {
-        return Err("labels is only accepted with cut_sheet".to_owned());
-    }
-    // Drawings (mitcad#471): PDF and SVG, and DXF with drawing.
-    let drawing = match arguments.get("drawing") {
-        Some(options) => Some(
-            options
-                .as_object()
-                .ok_or_else(|| "drawing must be an object".to_owned())?
-                .clone(),
-        ),
-        None if matches!(format, "pdf" | "svg") => Some(Map::new()),
-        None => None,
-    };
-    if let Some(options) = &drawing {
-        if !matches!(format, "pdf" | "svg" | "dxf") {
-            return Err("drawing is only accepted for PDF, SVG or DXF export".to_owned());
-        }
-        if arguments.get("sketch").is_some() || arguments.get("flat_pattern").is_some() {
-            return Err("a drawing uses bodies, not sketch or flat_pattern".to_owned());
-        }
-        if let Some(key) = ["cmd", "path", "bodies", "format"]
-            .into_iter()
-            .find(|k| options.contains_key(*k))
-        {
-            return Err(format!("drawing must not hold {key}"));
-        }
-    }
-    // DXF: a sketch, or a sheet body's Flat Pattern (mitcad#210).
-    let (sketch, flat) = if format == "dxf" && drawing.is_none() {
-        if arguments.get("bodies").is_some() {
-            return Err("DXF export uses sketch or flat_pattern, not bodies".to_owned());
-        }
-        match (arguments.get("sketch"), arguments.get("flat_pattern")) {
-            (Some(_), None) => (Some(string(arguments, "sketch")?), None),
-            (None, Some(_)) => (None, Some(string(arguments, "flat_pattern")?)),
-            _ => {
-                return Err("DXF export needs either sketch or flat_pattern".to_owned());
-            }
-        }
-    } else if format == "iges" && arguments.get("sketch").is_some() {
-        // IGES: a sketch's curves as wire geometry (mitcad#3540).
-        if arguments.get("bodies").is_some() {
-            return Err("an IGES export of a sketch does not take bodies".to_owned());
-        }
-        if arguments.get("flat_pattern").is_some() {
-            return Err("flat_pattern is only accepted for DXF export".to_owned());
-        }
-        (Some(string(arguments, "sketch")?), None)
-    } else {
-        if arguments.get("sketch").is_some() || arguments.get("flat_pattern").is_some() {
-            return Err(
-                "sketch is only accepted for DXF and IGES export, flat_pattern for DXF".to_owned(),
-            );
-        }
-        (None, None)
-    };
-    // A sketch's construction geometry only when asked for (mitcad#1445).
-    let construction = match arguments.get("construction") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(construction)) => *construction,
-        Some(_) => return Err("construction must be true or false".to_owned()),
-    };
-    if construction && sketch.is_none() {
-        return Err("construction is only accepted with sketch".to_owned());
-    }
-    // A sketch's free-standing points unless left out (mitcad#1963).
-    let points = match arguments.get("points") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(points)) => *points,
-        Some(_) => return Err("points must be true or false".to_owned()),
-    };
-    if arguments.get("points").is_some_and(|p| !p.is_null()) && sketch.is_none() {
-        return Err("points is only accepted with sketch".to_owned());
-    }
-    // A 3MF's print plates, slicer and placements, and the print bed of a
-    // 3MF, STL or OBJ (mitcad#1490): passed on to `export` as given, which
-    // checks them and refuses what it does not take together (bodies with
-    // plates).
-    // A mesh's tolerances (mitcad#1569), checked by `export` as the CLI's
-    // and the application's are.
-    // A USDZ's animation (mitcad#1597), checked by `export`.
-    let given: Vec<&str> = THREE_MF_FIELDS
-        .into_iter()
-        .chain(BED_FIELDS)
-        .chain(["occurrence", "refinement", "animation", "print_colors"])
-        .chain(URDF_FIELDS)
-        .filter(|k| arguments.get(*k).is_some())
-        .collect();
-    if given.contains(&"refinement") && !matches!(format, "stl" | "obj" | "3mf" | "usdz" | "urdf") {
-        return Err(format!(
-            "refinement is for the mesh of an STL, OBJ, 3MF, USDZ or URDF export, not {format}"
-        ));
-    }
-    // A URDF package's name and its joints' effort and velocity
-    // (mitcad#2100).
-    if let Some(key) = given.iter().copied().find(|k| URDF_FIELDS.contains(k))
-        && format != "urdf"
-    {
-        return Err(format!("{key} is for URDF export (format urdf)"));
-    }
-    if given.contains(&"animation") && format != "usdz" {
-        return Err(format!(
-            "animation is for USDZ export (format usdz), not {format}: time-sampled placements \
-             of the occurrences and bodies"
-        ));
-    }
-    // Print colours by height (mitcad#1596): a USDZ's.
-    if given.contains(&"print_colors") && format != "usdz" {
-        return Err(format!(
-            "print_colors is for a USDZ export, not {format}: a 3MF for a slicer gets the \
-             filament changes themselves with dialect"
-        ));
-    }
-    let body_export = drawing.is_none() && sketch.is_none() && flat.is_none();
-    if let Some(key) = given.iter().copied().find(|k| THREE_MF_FIELDS.contains(k))
-        && format != "3mf"
-    {
-        return Err(format!(
-            "{key} is for 3MF export (format 3mf): the print plates, a slicer's settings and the \
-             placements picked go into 3MF files"
-        ));
-    }
-    if let Some(key) = given.iter().copied().find(|k| BED_FIELDS.contains(k))
-        && !matches!(format, "3mf" | "stl" | "obj")
-    {
-        return Err(format!(
-            "{key} is for the print bed of a 3MF, STL or OBJ export"
-        ));
-    }
-    if let Some(key) = given.first()
-        && !body_export
-    {
-        return Err(format!(
-            "{key} is for an export of the bodies, not of a drawing, sketch or Flat Pattern"
-        ));
-    }
-    let bodies = arguments.get("bodies");
-    if let Some(bodies) = bodies
-        && !bodies
-            .as_array()
-            .is_some_and(|items| items.iter().all(Value::is_string))
-    {
-        return Err("bodies must be an array of strings".to_owned());
-    }
-    let text = path_text(path)?;
-    let mut extra = Vec::new();
-    let mut command = if let Some(options) = drawing {
-        require_extension(path, format)?;
-        let mut command = Value::Object(options);
-        command["cmd"] = json!("export_drawing");
-        command["path"] = json!(text);
-        command
-    } else if let Some(sketch) = sketch {
-        // A sketch to IGES (mitcad#3540): .igs or .iges.
-        if format == "dxf" || require_extension(path, "igs").is_err() {
-            require_extension(path, format)?;
-        }
-        json!({"cmd": "export_sketch", "path": text, "sketch": sketch,
-               "construction": construction, "points": points})
-    } else if let Some(body) = flat {
-        require_extension(path, "dxf")?;
-        json!({"cmd": "export_flat_pattern_dxf", "path": text, "body": body})
-    } else {
-        if format == "obj" {
-            // OCCT also writes <name>.mtl beside an OBJ.
-            require_extension(path, "obj")?;
-            extra.push(path.with_extension("mtl"));
-        }
-        json!({"cmd": "export", "path": text, "format": format})
-    };
-    if let Some(bodies) = bodies {
-        command["bodies"] = bodies.clone();
-    }
-    for key in given {
-        command[key] = arguments[key].clone();
-    }
-    Ok(ExportPlan { command, extra })
-}
-
-/// The `export` fields of a 3MF that `model_export` passes on
-/// (mitcad#1490): the design's print plates, the slicer whose settings go
-/// with the bodies and the placements picked.
-const THREE_MF_FIELDS: [&str; 5] = ["plates", "plate", "dialect", "occurrences", "whole"];
-
-/// The `export` fields of a URDF package that `model_export` passes on
-/// (mitcad#2100).
-const URDF_FIELDS: [&str; 3] = ["package", "effort", "velocity"];
-
-/// The package folder a URDF export writes beside `path` (mitcad#2100):
-/// an existing one only with `overwrite`; nothing to check for other
-/// formats.
+/// The package folder a URDF export writes beside `path` (mitcad#2100), in
+/// both servers (mitcad#6147): an existing one only with `overwrite`;
+/// nothing to check for other formats, nor for a name that is no package's
+/// (`../arm`), which the export refuses in words before it writes.
 fn urdf_folder(arguments: &Value, path: &Path, overwrite: bool) -> Result<(), String> {
     if arguments.get("format").and_then(Value::as_str) != Some("urdf") {
         return Ok(());
     }
     let package = match arguments.get("package").and_then(Value::as_str) {
+        Some(package) if !mitcad_model_commands::exchange::urdf::is_package_name(package) => {
+            return Ok(());
+        }
         Some(package) => package.to_owned(),
-        None => mitcad_model::exchange::urdf::package_name(
+        None => mitcad_model_commands::exchange::urdf::package_name(
             path.file_stem().and_then(|s| s.to_str()).unwrap_or("robot"),
         ),
     };
@@ -1709,16 +1815,22 @@ fn urdf_folder(arguments: &Value, path: &Path, overwrite: bool) -> Result<(), St
     Ok(())
 }
 
-/// The `export` fields of the print bed (3MF, STL and OBJ) that
-/// `model_export` passes on (mitcad#1490, mitcad#1491).
-const BED_FIELDS: [&str; 6] = [
-    "on_bed",
-    "center",
-    "drop",
-    "auto_orient",
-    "bed_face",
-    "spacing",
-];
+/// The files of Export on Save (mitcad#7241) for a design just saved at
+/// `path` by an agent that asked for them. They go into the design's own
+/// folder or one inside it, and so stay in the workspace: no project and no
+/// folder of this computer is given, and a folder kept in a design never
+/// leads outside. Existing files only with `overwrite`, as `model_export`'s.
+fn export_saved(document: &mut Document, path: &Path, overwrite: bool) -> Result<Value, String> {
+    if geometry_failed(&snapshot(document)?) {
+        return Err("document has failed features; inspect and fix them before export".to_owned());
+    }
+    let command = json!({"cmd": "write_export_on_save", "design": path_text(path)?,
+                         "replace": overwrite});
+    let result = document
+        .command(&command.to_string())
+        .map_err(|e| e.to_string())?;
+    parse_result(&result)
+}
 
 /// The files a 3MF export of the design's print plates writes beside its
 /// path (mitcad#1490): one per plate that prints something with `"plates":
@@ -1765,6 +1877,20 @@ fn prepare_export(
             }
         }
     }
+    // The print appearances' height images (mitcad#6169): embedded
+    // ones only.
+    if command["cmd"] == "export" && command["print_textures"] == true {
+        for appearance in document.0.custom_appearances() {
+            if let Some(texture) = &appearance.texture
+                && texture
+                    .displacement
+                    .as_ref()
+                    .is_some_and(|map| map.data.is_none())
+            {
+                return Err("print_textures through MCP requires embedded height images; external image files are not read".to_owned());
+            }
+        }
+    }
     if geometry_failed(&snapshot(document)?) {
         return Err("document has failed features; inspect and fix them before export".to_owned());
     }
@@ -1789,6 +1915,9 @@ impl Document {
         let arguments: Value = serde_json::from_str(arguments)
             .map_err(|error| crate::ApiError(format!("invalid MCP export JSON: {error}")))?;
         let plan = export_plan(&arguments, Path::new(path)).map_err(crate::ApiError)?;
+        // A URDF package's folder beside the path, as headless (mitcad#6147).
+        let overwrite = boolean(&arguments, "overwrite", false).map_err(crate::ApiError)?;
+        urdf_folder(&arguments, Path::new(path), overwrite).map_err(crate::ApiError)?;
         let mut command = plan.command;
         let folder = (!design_folder.is_empty()).then_some(design_folder);
         prepare_export(self, &mut command, title, folder).map_err(crate::ApiError)?;
@@ -1806,6 +1935,33 @@ impl Document {
         Ok(json!({"command": command, "outputs": outputs, "drawing": drawing}).to_string())
     }
 
+    /// Writes a URDF package (mitcad#6158) whose every file `workspace`
+    /// takes, existing ones only with `overwrite`; nothing is written when
+    /// one is refused. Under the memory guard of a command.
+    fn package_export(
+        &mut self,
+        command: &Value,
+        workspace: &Workspace,
+        overwrite: bool,
+    ) -> Result<Value, crate::ApiError> {
+        self.guarded_model_action(|document| {
+            mitcad_ffi_commands::export_urdf_checked(document, &command.to_string(), &|output| {
+                workspace.check_package_file(Path::new(output), overwrite)
+            })
+        })
+    }
+
+    /// A live agent's URDF package (mitcad#6158): the application's export
+    /// job, with its folders for designs and `overwrite` in the command.
+    pub(crate) fn folder_package_export(
+        &mut self,
+        mut command: Value,
+    ) -> Result<String, crate::ApiError> {
+        let (workspace, overwrite) = take_package_folders(&mut command).map_err(crate::ApiError)?;
+        self.package_export(&command, &workspace, overwrite)
+            .map(|result| result.to_string())
+    }
+
     /// Writes a live drawing export's files (mitcad#689): each, the further
     /// sheets too, must be a new file beside the first, whose folder the
     /// application checked, or with `overwrite` an existing regular file
@@ -1821,28 +1977,26 @@ impl Document {
             .as_str()
             .ok_or_else(|| crate::ApiError("the drawing has no path".to_owned()))?;
         let folder = Path::new(first).parent().map(Path::to_path_buf);
-        let result = self
-            .0
-            .export_drawing_checked(command, |output| {
-                let output = Path::new(output);
-                if output.parent().map(Path::to_path_buf) != folder {
-                    return Err(format!("{} is not beside {first}", output.display()));
+        let result = mitcad_ffi_commands::export_drawing_checked(&self.0, command, &|output| {
+            let output = Path::new(output);
+            if output.parent().map(Path::to_path_buf) != folder {
+                return Err(format!("{} is not beside {first}", output.display()));
+            }
+            match fs::symlink_metadata(output) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("cannot inspect {}: {e}", output.display())),
+                // A link is never followed out of the folder.
+                Ok(metadata) if !metadata.file_type().is_file() => {
+                    Err(format!("{} is not a regular file", output.display()))
                 }
-                match fs::symlink_metadata(output) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                    Err(e) => Err(format!("cannot inspect {}: {e}", output.display())),
-                    // A link is never followed out of the folder.
-                    Ok(metadata) if !metadata.file_type().is_file() => {
-                        Err(format!("{} is not a regular file", output.display()))
-                    }
-                    Ok(_) if overwrite => Ok(()),
-                    Ok(_) => Err(format!(
-                        "{} already exists: pass overwrite: true to replace it",
-                        output.display()
-                    )),
-                }
-            })
-            .map_err(|e| crate::ApiError(e.to_string()))?;
+                Ok(_) if overwrite => Ok(()),
+                Ok(_) => Err(format!(
+                    "{} already exists: pass overwrite: true to replace it",
+                    output.display()
+                )),
+            }
+        })
+        .map_err(|e| crate::ApiError(e.to_string()))?;
         Ok(result.to_string())
     }
 
@@ -1968,6 +2122,29 @@ pub fn mcp_recomputed(result: &str) -> bool {
     serde_json::from_str::<Value>(result).is_ok_and(|result| mitcad_mcp::recomputed(&result))
 }
 
+/// The live command array's entries from `from` on that only set
+/// parameters (mitcad#7909): `{"count", "command"}`, the command that sets
+/// them with one rebuild, or `{}`.
+pub fn mcp_parameter_run(entries: &str, from: usize) -> Result<String, crate::ApiError> {
+    let entries: Vec<Value> = serde_json::from_str(entries)
+        .map_err(|error| crate::ApiError(format!("invalid MCP command array JSON: {error}")))?;
+    let entries: Vec<&Value> = entries.iter().collect();
+    Ok(match mitcad_mcp::parameter_run(&entries, from) {
+        Some((count, command)) => json!({"count": count, "command": command}),
+        None => json!({}),
+    }
+    .to_string())
+}
+
+/// Those entries' own results from the model's `answer` to that command, a
+/// JSON array; empty where they have to run one by one.
+pub fn mcp_parameter_run_results(answer: &str) -> Result<String, crate::ApiError> {
+    let answer: Value = serde_json::from_str(answer)
+        .map_err(|error| crate::ApiError(format!("invalid MCP result JSON: {error}")))?;
+    let results = mitcad_mcp::parameter_run_results(&answer).unwrap_or_default();
+    Ok(Value::Array(results).to_string())
+}
+
 /// Live MCP's references between array entries (mitcad#1897): why the
 /// names and references of the commands `entries` (a JSON array) refuse
 /// them before any runs, as `{"entry", "error"}`, or `{}`.
@@ -2059,115 +2236,9 @@ fn geometry_failed(value: &Value) -> bool {
         })
 }
 
-struct Workspace {
-    root: PathBuf,
-}
-
-impl Workspace {
-    fn new(path: &str) -> Result<Self, String> {
-        let root = fs::canonicalize(path).map_err(|e| format!("cannot open workspace: {e}"))?;
-        path_text(&root)?;
-        if !root.is_dir() {
-            return Err("workspace must be an existing directory".to_owned());
-        }
-        Ok(Self { root })
-    }
-
-    fn candidate(&self, path: &str) -> Result<PathBuf, String> {
-        let path = Path::new(path);
-        if path.as_os_str().is_empty()
-            || path.components().any(|c| matches!(c, Component::ParentDir))
-        {
-            return Err("paths must be nonempty and cannot contain '..'".to_owned());
-        }
-        Ok(if path.is_absolute() {
-            path.to_owned()
-        } else {
-            self.root.join(path)
-        })
-    }
-
-    fn confined(&self, path: PathBuf) -> Result<PathBuf, String> {
-        path_text(&path)?;
-        if path.starts_with(&self.root) {
-            Ok(path)
-        } else {
-            Err("path leaves the MCP workspace".to_owned())
-        }
-    }
-
-    fn read_path(&self, path: &str) -> Result<PathBuf, String> {
-        let path = self.candidate(path)?;
-        let path = self.confined(
-            fs::canonicalize(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?,
-        )?;
-        if !path.is_file() {
-            return Err("input must be a regular file".to_owned());
-        }
-        Ok(path)
-    }
-
-    fn write_path(&self, path: &str, overwrite: bool) -> Result<PathBuf, String> {
-        let candidate = self.candidate(path)?;
-        let name = candidate
-            .file_name()
-            .ok_or_else(|| "output must have a file name".to_owned())?;
-        let parent = candidate
-            .parent()
-            .ok_or_else(|| "output must have a parent directory".to_owned())?;
-        let parent = self.confined(
-            fs::canonicalize(parent).map_err(|e| format!("output directory must exist: {e}"))?,
-        )?;
-        if !parent.is_dir() {
-            return Err("output parent must be a directory".to_owned());
-        }
-        let path = parent.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {
-                // Canonicalize even if overwrite is refused, so dangling
-                // symlinks cannot be mistaken for absent output files.
-                let resolved = self.confined(
-                    fs::canonicalize(&path).map_err(|e| format!("cannot resolve output: {e}"))?,
-                )?;
-                if !resolved.is_file() {
-                    return Err("output must be a regular file".to_owned());
-                }
-                if !overwrite {
-                    return Err(
-                        "output already exists; document_save requires overwrite: true".to_owned(),
-                    );
-                }
-                Ok(resolved)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(path),
-            Err(e) => Err(format!("cannot inspect output: {e}")),
-        }
-    }
-
-    fn project_for(&self, file: &Path) -> Result<Option<PathBuf>, String> {
-        let mut parent = file.parent();
-        while let Some(directory) = parent {
-            if !directory.starts_with(&self.root) {
-                break;
-            }
-            let marker = directory.join(mitcad_model::file::PROJECT_MARKER);
-            match fs::symlink_metadata(&marker) {
-                Ok(_) => {
-                    self.read_path(path_text(&marker)?)?;
-                    return Ok(Some(directory.to_owned()));
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("cannot inspect project marker: {e}")),
-            }
-            if directory == self.root {
-                break;
-            }
-            parent = directory.parent();
-        }
-        Ok(None)
-    }
-}
-
+/// A project's B-rep store as a design opened from the workspace reads it:
+/// read-only, each file through the workspace's rules
+/// (`mitcad_mcp::workspace`, mitcad#4488).
 struct ConfinedStore<'a> {
     workspace: &'a Workspace,
     project: PathBuf,
@@ -2199,22 +2270,6 @@ impl BlobStore for ConfinedStore<'_> {
             "the MCP project store is read-only",
         ))
     }
-}
-
-fn read_bounded(path: &Path, maximum: u64) -> io::Result<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    if file.metadata()?.len() > maximum {
-        return Err(io::Error::other(format!(
-            "{} exceeds the MCP file size limit",
-            path.display()
-        )));
-    }
-    let mut bytes = Vec::new();
-    file.take(maximum + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > maximum {
-        return Err(io::Error::other("file exceeds the MCP file size limit"));
-    }
-    Ok(bytes)
 }
 
 fn save_single(path: &Path, text: &str) -> io::Result<()> {
@@ -2262,11 +2317,6 @@ fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(temporary);
     }
     written
-}
-
-fn path_text(path: &Path) -> Result<&str, String> {
-    path.to_str()
-        .ok_or_else(|| "MCP paths must be valid UTF-8".to_owned())
 }
 
 fn require_extension(path: &Path, expected: &str) -> Result<(), String> {

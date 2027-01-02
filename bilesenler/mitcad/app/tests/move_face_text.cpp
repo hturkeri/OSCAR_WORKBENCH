@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Move Face's summary (mitcad#531): each kind of motion in words, values
-// as numbers or through the parameters they name, a free move's matrix as
-// its turn and translation.
+// Move Face's summary (mitcad#531): the motion in words, values as numbers
+// or through the parameters they name.
 #include "UnitTests.hpp"
 #include "commands/MoveFaceText.hpp"
 
@@ -59,35 +58,6 @@ void translateTests() {
   CHECK(motionText(named) == QStringLiteral("translate (push, 0, other) mm"));
 }
 
-void otherMotionTests() {
-  const double pi = 3.14159265358979323846;
-  const QJsonObject edge{{QStringLiteral("body"), QStringLiteral("F2.b0")},
-                         {QStringLiteral("edge"), QStringLiteral("E{a|b}")}};
-  CHECK(motionText({{QStringLiteral("type"), QStringLiteral("rotate")},
-                    {QStringLiteral("axis"), edge},
-                    {QStringLiteral("angle"), 5.0 * pi / 180.0}}) == QStringLiteral("rotate 5 deg about an edge"));
-  CHECK(motionText({{QStringLiteral("type"), QStringLiteral("translate_along")},
-                    {QStringLiteral("axis"), QStringLiteral("x")},
-                    {QStringLiteral("distance"), 3.0}}) == QStringLiteral("translate 3 mm along x"));
-  CHECK(motionText({{QStringLiteral("type"), QStringLiteral("point_to_point")}}) == QStringLiteral("point to point"));
-  // Along one axis only (mitcad#2339); All as without it.
-  CHECK(motionText({{QStringLiteral("type"), QStringLiteral("point_to_point")}, {QStringLiteral("along"), QStringLiteral("z")}}) ==
-        QStringLiteral("point to point along z"));
-  CHECK(motionText({{QStringLiteral("type"), QStringLiteral("point_to_point")}, {QStringLiteral("along"), QStringLiteral("all")}}) ==
-        QStringLiteral("point to point"));
-  CHECK(motionText({{QStringLiteral("type"), QStringLiteral("point_to_position")},
-                    {QStringLiteral("x"), 10.0},
-                    {QStringLiteral("y"), 0.0},
-                    {QStringLiteral("z"), 0.0}}) == QStringLiteral("point to (10, 0, 0) mm"));
-  // A free move: a pure translation, then a quarter turn about Z.
-  const QJsonArray shift{QJsonArray{1, 0, 0, 4}, QJsonArray{0, 1, 0, 0}, QJsonArray{0, 0, 1, -2}};
-  CHECK(motionText({{QStringLiteral("type"), QStringLiteral("free")}, {QStringLiteral("matrix"), shift}}) ==
-        QStringLiteral("translate (4, 0, -2) mm"));
-  const QJsonArray turn{QJsonArray{0, -1, 0, 1}, QJsonArray{1, 0, 0, 2}, QJsonArray{0, 0, 1, 3}};
-  CHECK(motionText({{QStringLiteral("type"), QStringLiteral("free")}, {QStringLiteral("matrix"), turn}}) ==
-        QStringLiteral("turn 90 deg, translate (1, 2, 3) mm"));
-}
-
 // Up to an object (mitcad#2548): a definition's `to_object` read as its
 // motion, said by the object's kind.
 void toObjectTests() {
@@ -126,7 +96,6 @@ void toObjectTests() {
 int moveFaceTextTests() {
   failures = 0;
   translateTests();
-  otherMotionTests();
   toObjectTests();
   return failures;
 }

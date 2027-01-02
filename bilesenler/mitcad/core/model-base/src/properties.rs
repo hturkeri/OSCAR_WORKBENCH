@@ -54,6 +54,10 @@ pub const BOM_SET: &str = "Bill of Materials";
 /// The key of a component's BOM Structure in [`BOM_SET`].
 pub const BOM_STRUCTURE_KEY: &str = "BOM Structure";
 
+/// The key of a component's Manufacturing Method in [`BOM_SET`]
+/// (mitcad#7292): the user's choice; Automatic, worked out, is not stored.
+pub const MANUFACTURING_METHOD_KEY: &str = "Manufacturing Method";
+
 /// What a property belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PropertyOwner {
@@ -228,6 +232,10 @@ pub enum Source {
     /// its footprints' reference, value and properties, which follow the
     /// file when it is read again.
     Pcb,
+    /// A linked design's (mitcad#4504): its component's stored properties
+    /// on the component that links it, which follow the design when it is
+    /// read again.
+    Linked,
 }
 
 impl Source {
@@ -242,6 +250,7 @@ impl Source {
             Self::Computed => "computed",
             Self::ThreeMf => "3mf",
             Self::Pcb => "pcb",
+            Self::Linked => "linked",
         }
     }
 
@@ -256,6 +265,7 @@ impl Source {
             Self::Computed,
             Self::ThreeMf,
             Self::Pcb,
+            Self::Linked,
         ]
         .into_iter()
         .find(|s| s.as_str() == name)
@@ -335,6 +345,38 @@ impl PropertyValue {
             (_, value) => return Err(wrong(&value)),
         })
     }
+
+    /// The value as a stored property of type `base` keeps it
+    /// ([`PropertyValue::conform`]), or why it does not fit; a number or
+    /// quantity may also be exactly one parameter reference
+    /// (`{param:Length}`, mitcad#5434, [`parameter_reference`]), kept as
+    /// written and filled in where it is read.
+    pub fn conform_stored(self, base: BaseType) -> Result<Self, String> {
+        match self {
+            Self::Text(t) if takes_own_decimals(base) && parameter_reference(&t).is_some() => {
+                Ok(Self::Text(t))
+            }
+            value => value.conform(base),
+        }
+    }
+}
+
+/// The parameter a value written as exactly one parameter reference names
+/// (mitcad#5434): `{param:Length}` (the prefix in any case, spaces around
+/// the reference and the name left out) gives `Length`; none for any
+/// other text, a text with more than the reference among them.
+pub fn parameter_reference(text: &str) -> Option<&str> {
+    const PREFIX: &str = "param:";
+    let inner = text.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
+    if inner.contains(['{', '}']) {
+        return None;
+    }
+    let prefix = inner.get(..PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(PREFIX) {
+        return None;
+    }
+    let name = inner[PREFIX.len()..].trim();
+    (!name.is_empty()).then_some(name)
 }
 
 /// A unit of mass: its symbols and its size in kg.
@@ -607,16 +649,111 @@ pub fn format_value_with_decimals(
     label: Option<&str>,
     decimals: Option<u8>,
 ) -> String {
+    format_value_fixed(
+        base,
+        value,
+        unit,
+        label,
+        decimals.filter(|_| is_physical_quantity(base)),
+    )
+}
+
+/// Whether a property of a type may have decimals of its own
+/// (mitcad#4791): a plain number or a quantity (length, area, volume,
+/// mass, angle), and own types based on them.
+pub fn takes_own_decimals(base: BaseType) -> bool {
+    base == BaseType::Number || base.is_quantity()
+}
+
+/// The decimals a value of type `base` is shown with (mitcad#4791): the
+/// property's `own` decimals when its type takes them, else the design's
+/// decimals of physical quantities (`design`) for a mass, area or volume,
+/// else none (the automatic text of [`format_value`]).
+pub fn shown_decimals(base: BaseType, own: Option<u8>, design: Option<u8>) -> Option<u8> {
+    own.filter(|_| takes_own_decimals(base))
+        .or_else(|| design.filter(|_| is_physical_quantity(base)))
+}
+
+/// Whether a stored property of a type may have decimals of its own: a
+/// number or a quantity ([`takes_own_decimals`], mitcad#4791), or a text
+/// (mitcad#5675), whose decimals are those of the numbers its
+/// `{param:Name}` references fill in.
+pub fn has_own_decimals(base: BaseType) -> bool {
+    takes_own_decimals(base) || base == BaseType::Text
+}
+
+/// The decimals a stored property of type `base` is shown with
+/// (mitcad#5675): its `own` decimals, else the design's Decimals
+/// (`design`), for every type that has decimals of its own
+/// ([`has_own_decimals`]): a number, a length or an angle on Automatic
+/// follows the design's Decimals as a mass, an area or a volume does; a
+/// text's are those of the numbers its parameter references fill in.
+/// None: the automatic text. Values worked out take [`shown_decimals`].
+pub fn stored_decimals(base: BaseType, own: Option<u8>, design: Option<u8>) -> Option<u8> {
+    if has_own_decimals(base) {
+        own.or(design)
+    } else {
+        None
+    }
+}
+
+/// A value as [`format_value`] writes it, except a number of a number or
+/// quantity type with exactly `decimals` decimals when they are given
+/// (mitcad#4791): a quantity rounded in the unit it is shown in, a plain
+/// number with its label. Text, whole numbers, yes/no and `decimals` None
+/// read as [`format_value`] gives them.
+pub fn format_value_fixed(
+    base: BaseType,
+    value: &PropertyValue,
+    unit: Option<DisplayUnit>,
+    label: Option<&str>,
+    decimals: Option<u8>,
+) -> String {
     match (value, unit, decimals) {
-        (PropertyValue::Number(n), Some(unit), Some(decimals)) if is_physical_quantity(base) => {
+        (PropertyValue::Number(n), Some(unit), Some(decimals)) if base.is_quantity() => {
             format!(
                 "{} {}",
                 fixed_decimals(unit.from_canonical(*n), usize::from(decimals)),
                 unit.symbol()
             )
         }
+        (PropertyValue::Number(n), _, Some(decimals)) if base == BaseType::Number => {
+            let number = fixed_decimals(*n, usize::from(decimals));
+            match label.filter(|l| !l.is_empty()) {
+                Some(label) => format!("{number} {label}"),
+                None => number,
+            }
+        }
         _ => format_value(base, value, unit, label),
     }
+}
+
+/// A text that starts with a number as MitCad writes it (`1234567.25 kg`,
+/// `-1234,5`, `98765`) with the digits of that number's whole part grouped
+/// by three with `mark` (mitcad#4791): `1,234,567.25 kg` with a comma.
+/// Only the leading number is grouped, and only from 1000 up; its
+/// decimals, its unit and a text that does not start with a number stay
+/// as they are.
+pub fn group_thousands(text: &str, mark: char) -> String {
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits < 4 {
+        return text.to_owned();
+    }
+    let (whole, tail) = rest.split_at(digits);
+    let mut out = String::with_capacity(text.len() + digits / 3 * mark.len_utf8());
+    out.push_str(sign);
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && (digits - i) % 3 == 0 {
+            out.push(mark);
+        }
+        out.push(digit);
+    }
+    out.push_str(tail);
+    out
 }
 
 /// A type the design defines: a name, a standard type under it, optional
@@ -727,6 +864,11 @@ pub struct Property {
     /// A plain number's unit label (`W`, `kN/m2`): shown, not converted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// The decimals a number or quantity is shown with (0 to
+    /// [`MAX_PHYSICAL_DECIMALS`], mitcad#4791), over the design's; none
+    /// for the design's or the automatic text. Absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u8>,
 }
 
 impl Property {
@@ -739,6 +881,7 @@ impl Property {
             source,
             imported: None,
             unit: None,
+            decimals: None,
         }
     }
 
@@ -964,13 +1107,16 @@ impl PropertyStore {
                     if property.source == Source::Computed {
                         return Err(error("computed values are not stored".to_owned()));
                     }
-                    property.value = property.value.clone().conform(base).map_err(error)?;
+                    property.value = property.value.clone().conform_stored(base).map_err(error)?;
                     property.imported = property
                         .imported
                         .take()
                         .map(|v| v.conform(base))
                         .transpose()
                         .map_err(error)?;
+                    if let Some(decimals) = property.decimals {
+                        check_own_decimals(base, decimals).map_err(error)?;
+                    }
                     properties.push(property);
                 }
                 group.properties = properties;
@@ -994,6 +1140,25 @@ pub fn check_set_name(name: &str) -> Result<(), String> {
     if same_name(name, COMPUTED_SET) {
         return Err(format!(
             "the set {COMPUTED_SET} holds computed values, which are not stored"
+        ));
+    }
+    Ok(())
+}
+
+/// Why a property of type `base` cannot have `decimals` of its own
+/// (mitcad#4791), if it cannot: only numbers, quantities and texts
+/// ([`has_own_decimals`], mitcad#5675) have them, 0
+/// to [`MAX_PHYSICAL_DECIMALS`].
+pub fn check_own_decimals(base: BaseType, decimals: u8) -> Result<(), String> {
+    if !has_own_decimals(base) {
+        return Err(format!(
+            "only numbers, quantities and texts have decimals of their own, not a {} value",
+            base.as_str()
+        ));
+    }
+    if decimals > MAX_PHYSICAL_DECIMALS {
+        return Err(format!(
+            "a property is shown with 0 to {MAX_PHYSICAL_DECIMALS} decimals, not {decimals}"
         ));
     }
     Ok(())
@@ -1170,29 +1335,88 @@ mod physical_decimals_tests {
         );
         assert_eq!(grams, "1236.5 g");
     }
+}
+
+#[cfg(test)]
+mod own_decimals_4791_tests {
+    use super::*;
 
     #[test]
-    fn text_and_other_types_keep_their_text() {
-        let weighed = PropertyValue::Text("1.236482 kg (weighed)".to_owned());
+    fn a_stored_value_on_automatic_follows_the_designs_decimals_5675() {
+        // Its own decimals win; on Automatic the design's, for a length,
+        // an angle and a plain number as for a mass.
+        assert_eq!(stored_decimals(BaseType::Length, Some(1), Some(3)), Some(1));
+        assert_eq!(stored_decimals(BaseType::Length, None, Some(3)), Some(3));
+        assert_eq!(stored_decimals(BaseType::Angle, None, Some(0)), Some(0));
+        assert_eq!(stored_decimals(BaseType::Number, None, Some(2)), Some(2));
+        assert_eq!(stored_decimals(BaseType::Mass, None, Some(3)), Some(3));
+        // The design's Automatic: the automatic text.
+        assert_eq!(stored_decimals(BaseType::Length, None, None), None);
+        // A text's decimals are its parameter references'.
+        assert!(has_own_decimals(BaseType::Text));
+        assert!(check_own_decimals(BaseType::Text, 2).is_ok());
+        assert_eq!(stored_decimals(BaseType::Text, None, Some(3)), Some(3));
+        assert_eq!(stored_decimals(BaseType::Text, Some(2), Some(3)), Some(2));
+        // Whole numbers, yes/no and dates never.
+        for base in [BaseType::Integer, BaseType::Boolean, BaseType::Date] {
+            assert_eq!(stored_decimals(base, Some(2), Some(3)), None);
+        }
+    }
+
+    #[test]
+    fn thousands_are_grouped_in_the_leading_number_only() {
+        assert_eq!(group_thousands("1234.500 kg", ','), "1,234.500 kg");
+        assert_eq!(group_thousands("1234,500 kg", '.'), "1.234,500 kg");
+        assert_eq!(group_thousands("1234567", ','), "1,234,567");
         assert_eq!(
-            format_value_with_decimals(BaseType::Mass, &weighed, None, None, Some(2)),
-            "1.236482 kg (weighed)"
+            group_thousands("-1234567.125 mm^2", ','),
+            "-1,234,567.125 mm^2"
         );
-        let length = format_value_with_decimals(
-            BaseType::Length,
-            &PropertyValue::Number(12.3456),
-            Some(DisplayUnit::Geometric(Unit::MM)),
-            None,
-            Some(1),
+        assert_eq!(group_thousands("123456.7891 mm", ','), "123,456.7891 mm");
+        // Below 1000, and text that starts with no number, as they are.
+        assert_eq!(group_thousands("999.999 kg", ','), "999.999 kg");
+        assert_eq!(group_thousands("-999", ','), "-999");
+        assert_eq!(group_thousands("about 1234", ','), "about 1234");
+        assert_eq!(group_thousands("", ','), "");
+    }
+
+    #[test]
+    fn older_files_have_no_decimals_and_bad_ones_are_refused() {
+        let property: Property =
+            serde_json::from_value(json!({"key": "L", "type": "length", "value": 12.5})).unwrap();
+        assert_eq!(property.decimals, None);
+        assert!(
+            serde_json::to_value(&property)
+                .unwrap()
+                .get("decimals")
+                .is_none()
         );
+        let owner = |decimals: Value, ty: &str, value: Value| OwnerProperties {
+            owner: PropertyOwner::Component(ComponentUid::ROOT),
+            sets: vec![PropertyGroup {
+                name: "Sizes".to_owned(),
+                properties: vec![
+                    serde_json::from_value(
+                        json!({"key": "L", "type": ty, "value": value, "decimals": decimals}),
+                    )
+                    .unwrap(),
+                ],
+            }],
+        };
+        let read = |decimals: Value, ty: &str, value: Value| {
+            PropertyStore::from_file(Vec::new(), vec![owner(decimals, ty, value)])
+        };
+        let store = read(json!(1), "length", json!(12.5)).unwrap();
         assert_eq!(
-            length,
-            format_value(
-                BaseType::Length,
-                &PropertyValue::Number(12.3456),
-                Some(DisplayUnit::Geometric(Unit::MM)),
-                None
-            )
+            store
+                .get(PropertyOwner::Component(ComponentUid::ROOT), "Sizes", "L")
+                .unwrap()
+                .decimals,
+            Some(1)
         );
+        assert!(read(json!(7), "length", json!(12.5)).is_err());
+        // A whole number's value fits its type; its decimals do not.
+        assert!(read(Value::Null, "integer", json!(12)).is_ok());
+        assert!(read(json!(1), "integer", json!(12)).is_err());
     }
 }

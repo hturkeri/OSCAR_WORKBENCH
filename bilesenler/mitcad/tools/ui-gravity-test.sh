@@ -5,24 +5,22 @@
 # check-all sources: app/browser/BrowserController.cpp app/browser/DocumentSnapshot.cpp app/framework/DocumentSession.cpp
 # check-all sources: core/model-api/src/gravity.rs core/model/src/gravity.rs core/model/src/document/gravity.rs
 # check-all sources: core/model-api/src/flex_hang.rs core/model/src/document/flex_hang.rs core/model-base/src/flex_drape.rs
-# check-all sources: core/ffi/src/kernel/flex_drape.rs core/cpp/bridge/flex_drape.cpp geometry/src/flex_drape.cpp
+# check-all sources: core/ffi-kernel/src/kernel/flex_drape.rs core/cpp/bridge/flex_drape.cpp geometry/src/flex_drape.cpp
 # check-all sources: tools/ui-scripts/gravity.mitcad-ui tools/ui-scripts/gravity.json tools/cli
 # check-all sources: app/flex/FlexRope.cpp app/flex/FlexEdit.cpp core/model/src/features/flex.rs
 # Let It Hang and its panel's direction of gravity (mitcad#1713) through
 # the real UI, the shared input script tools/ui-scripts/gravity.mitcad-ui
-# (also run by tools/ui-windows-gravity-test.ps1 and
-# tools/ui-macos-gravity-test.sh) on a design that mitcad-cli makes
-# (tools/ui-scripts/gravity.json: a plate, a step on it, a plank above the
-# step's edge and a hose over them, no direction of gravity), in the
-# Docked and in the Floating layout: Let It Hang from the hose's context
-# menu asks for a direction; the plate's top face picked, the hose falls
-# from its ends, its middle onto the plank where it rests lying on it; its
-# middle node pinned and let go; the damping changed; dragged by its middle
-# and let go; OK keeps its shape with the direction as one undo step, Undo
-# takes both back; from the ribbon again, the length longer and its end
-# let go, Esc puts it back and takes the direction back; once more, Clear
-# Gravity in the panel, a face again, Esc. The marker only while the
-# panel is open; no row of gravity in the browser.
+# on a design that mitcad-cli makes (tools/ui-scripts/gravity.json: a plate, a
+# step on it, a plank above the step's edge and a hose over them, no direction
+# of gravity), in the Docked and in the Floating layout: Let It Hang from the
+# hose's context menu asks for a direction; the plate's top face picked, the
+# hose falls from its ends, its middle onto the plank where it rests lying on
+# it; its middle node pinned and let go; the damping changed; dragged by its
+# middle and let go; Drop Again, and it falls once more; OK keeps its shape
+# with the direction as one undo step, Undo takes both back; from the ribbon
+# again, the length longer and its end let go, Esc puts it back and takes the
+# direction back; once more, Clear Gravity in the panel, a face again, Esc. The
+# marker only while the panel is open; no row of gravity in the browser.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-gravity-test.sh
@@ -32,9 +30,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-gravity.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-gravity.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/gravity.mitcad-ui
 ui_start_display
 
@@ -58,6 +56,7 @@ check_rest() {
 }
 
 for chrome in docked floating; do
+  ui_layout_pass "$chrome" || continue
   echo "--- Let It Hang in the $chrome layout"
   "$cli" run "$here/ui-scripts/gravity.json" --save "$work/gravity-$chrome.mitcad" || exit 1
   ui_start_app --ui=qt --no-mcp "--chrome=$chrome" --open "$work/gravity-$chrome.mitcad"
@@ -78,6 +77,7 @@ for chrome in docked floating; do
   ui_expect_log 'Hang damping 0.800' "the damping changed in the panel ($chrome)"
   ui_expect_log 'Hang drag of F4 started at ' "a press on the hose grabbed it ($chrome)"
   ui_expect_log 'Hang drag of F4 released after ' "the release let it settle ($chrome)"
+  ui_expect_log 'Hang dropped again F4: ' "Drop Again put the hose back on its route ($chrome)"
   ui_expect_log 'Hang locked F4: nodes n1,' "OK kept its shape ($chrome)"
   ui_expect_log 'Let It Hang: its steps merged into Edit Flex1' "the direction and the shape are one undo step ($chrome)"
   check_rest "$chrome"

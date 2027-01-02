@@ -16,13 +16,16 @@
 //     Material and Process Note; each previews, dimmed, the annotation its
 //     Add makes (mitcad#1097);
 //   - Export Face as DXF… (Laser): a body's outline seen along a planar
-//     face (export_face_dxf), also in the face's context menu;
+//     face or the face's own outline (its Outline, mitcad#5281), or a
+//     cylindrical or conical face laid flat at its own size
+//     (export_face_dxf, mitcad#4131), also in the face's context menu;
 //   - the selected body's card on the Make tab (print/MakeBodyCard.hpp):
 //     its material (Send to Slicer's Material Picker, mitcad#1411) and
 //     print settings, edited there;
 //   - the Browser's markers on the Make tab: the bodies whose material or
 //     print settings differ from their component's (make_differences).
 #include "MainWindow.hpp"
+#include "framework/Diagnostics.hpp"
 #include "framework/ModelMessages.hpp"
 
 #include <algorithm>
@@ -31,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <QAction>
 #include <QCoreApplication>
@@ -40,6 +44,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QKeySequence>
 #include <QStringList>
 #include <QTimer>
 #include <QVector>
@@ -47,14 +52,22 @@
 
 #include "browser/BrowserController.hpp"
 #include "browser/BrowserPanel.hpp"
+#include "commands/CommandSupport.hpp"
 #include "drawings/NestFlatPatternsDialog.hpp"
 #include "framework/Command.hpp"
 #include "framework/CommandRegistry.hpp"
 #include "framework/DialogFolders.hpp"
 #include "framework/Dialogs.hpp"
+#include "framework/Json.hpp"
+#include "framework/KeyNames.hpp"
 #include "framework/Ribbon.hpp"
 #include "framework/TestSync.hpp"
+#include "framework/UserText.hpp"
+#include "mcp/LogNames.hpp"
+#include "mitcad/geometry/shape.hpp"
+#include "mitcad/geometry/sheet_develop.hpp"
 #include "print/MakeBodyCard.hpp"
+#include "saw/SawTools.hpp"
 #include "print/MaterialMenuChoices.hpp"
 #include "print/MaterialsDialog.hpp"
 #include "print/PrintKeys.hpp"
@@ -63,14 +76,23 @@
 #include "print/PrintValuePicker.hpp"
 #include "print/ProfilePickerRows.hpp"
 #include "print/SlicerMaterialRows.hpp"
+#include "sketch/TextCommands.hpp"
 #include "view/AnnotationDialogs.hpp"
 #include "view/HitPoints.hpp"
+
+// The labels of this file's fixed choices for the catalogues: the panel
+// looks them up in the context Choice (mitcad#2737). Export Face as DXF's
+// Outline (mitcad#5281).
+[[maybe_unused]] static const char* const kMainWindowMakeChoiceNames[] = {
+    QT_TRANSLATE_NOOP("Choice", "Body along the face"),
+    QT_TRANSLATE_NOOP("Choice", "This face only"),
+};
 
 namespace mitcad {
 namespace {
 
 // The Make workspace (Ribbon::workspaceOfTab): its tabs, one per
-// manufacturing method (3D Print, Laser, CNC; the owner, 18.11.2026).
+// manufacturing method (3D Print, Laser, Saw, CNC; the owner, 18.11.2026).
 const QString kMake = QStringLiteral("MAKE");
 bool makeTabShown(const Ribbon* ribbon) { return Ribbon::workspaceOfTab(ribbon->currentTab()) == kMake; }
 
@@ -90,11 +112,45 @@ void logMakeCardPlaces(MakeBodyCard* card, int delay, const std::function<void()
       return;
     }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
-    for (const QString& line : card->places()) {
-      qDebug().noquote() << line;
+    if (uiPlacesLogged()) {
+      for (const QString& line : card->places()) {
+        qDebug().noquote() << line;
+      }
     }
     then();
   });
+}
+
+// Gives a value's field the keyboard once the card's rows are shown and laid
+// out and the window is active again after the dialog, so that a list it
+// opens (mitcad#7719) stands at its field and is not closed as the window
+// takes the focus; then `then`. The window is asked to be active as the
+// dialog goes: where nothing else hands the keyboard back (no window
+// manager), the field had it only once the 2 s of tries were over
+// (mitcad#7870). The UI tests' sync waits for the rows, not for the
+// activation: a test gives the window the focus after its sync.
+void focusMakeCardValue(MakeBodyCard* card, const QString& key, const std::function<void()>& then, int tries = 40) {
+  const bool first = tries == 40;
+  auto* timer = new QTimer(card);
+  timer->setSingleShot(true);
+  QObject::connect(timer, &QTimer::timeout, card, [card, key, then, tries, first, timer] {
+    timer->deleteLater();
+    if (first && !card->isActiveWindow()) {
+      card->window()->activateWindow();
+      TestInputTime::activated(card->window());
+    }
+    if ((!card->rowsShown() || !card->isActiveWindow()) && tries > 0) {
+      focusMakeCardValue(card, key, then, tries - 1);
+      return;
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    if (card->focusValue(key)) {
+      qDebug().noquote() << QStringLiteral("Make card value %1 focused").arg(key);
+    }
+    then();
+  });
+  TestSync::watch(timer, [card, first] { return first || !card->rowsShown() || card->isActiveWindow(); });
+  timer->start(first ? 0 : 50);
 }
 
 // The body a selection stands for on the Make tab: one body, or one face,
@@ -162,7 +218,8 @@ void MainWindow::registerAnnotateCommands() {
     inputs.insert(QStringLiteral("a"), state.items(QStringLiteral("a")));
     QJsonObject pick;
     QJsonValue at;
-    if (!notePick(inputs, pick, at) || (feature && !markablePick(inputs))) {
+    // Only a note goes onto sketch geometry (mitcad#5780).
+    if (!notePick(inputs, pick, at, kind == QLatin1String("note")) || (feature && !markablePick(inputs))) {
       return Built::failure(why, QStringLiteral("a"));
     }
     return Built::of(annotationCommand(state, kind, extra));
@@ -176,8 +233,11 @@ void MainWindow::registerAnnotateCommands() {
                tr("Keeps the distance, angle, radius or diameter of one or two picks as a dimension"),
                {QStringLiteral("dimension"), QStringLiteral("distance"), QStringLiteral("measure"),
                 QStringLiteral("keep"), QStringLiteral("diameter"), QStringLiteral("radius")});
-  dimension.inputs = {selectionInput(QStringLiteral("a"), tr("Selection 1"), picks, 1, 1),
-                      selectionInput(QStringLiteral("b"), tr("Selection 2"), picks, 0, 1)};
+  dimension.inputs = {
+      selectionInput(QStringLiteral("a"), tr("Selection 1"), picks, 1, 1)
+          .withTooltip(tr("A face, edge, vertex or construction item; alone, a round face gives its diameter")),
+      selectionInput(QStringLiteral("b"), tr("Selection 2"), picks, 0, 1)
+          .withTooltip(tr("The second pick: the distance, offset or angle between the two; empty: the first alone"))};
   dimension.build = [](const CommandState& state, const CommandContext&) {
     QString why;
     const QJsonObject command = annotationCommand(state, QStringLiteral("dimension"), QJsonObject(), &why);
@@ -191,22 +251,52 @@ void MainWindow::registerAnnotateCommands() {
   };
   m_registry->add(dimension);
 
-  // Note: a text on a leader to the pick.
+  // Add Annotation… (mitcad#5780, was Note): a text on a leader to the
+  // pick, which may also be a sketch's curve or point, construction
+  // geometry too; the annotation it adds is a note, its Kind in the
+  // Annotations window. Under its icon Add (mitcad#5919): a word of its
+  // own name, the Annotate group's name completing it, as Filters in the
+  // Select group; Annotation would read as the Annotations window's
+  // Annotations beside it, and Annotate is the group's name, no word of
+  // the command's.
+  // Its Text is a box of several lines (mitcad#6044, GitHub
+  // mitcad/Mitcad#1868), as Edit Text's: Enter starts a new line,
+  // Ctrl+Enter (Cmd+Enter on macOS) or Add adds the note. The lines go to
+  // the model with `\n` between them, as Edit Annotation's Text sends them
+  // (sketch::textWithLineBreaks: `\r\n`, a lone `\r` and the Unicode line
+  // and paragraph separators as `\n`); only the text's ends are trimmed.
   const auto noteText = [](const CommandState& state) {
-    return QJsonObject{{QStringLiteral("text"), state.text(QStringLiteral("text")).trimmed()}};
+    return QJsonObject{
+        {QStringLiteral("text"), sketch::textWithLineBreaks(state.text(QStringLiteral("text"))).trimmed()}};
   };
-  CommandDef note = annotate("make.note", tr("Note"), "drawing-note",
-                             tr("Adds a note with an arrow to the face, edge or vertex picked"),
-                             {QStringLiteral("note"), QStringLiteral("leader"), QStringLiteral("text")});
-  note.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"), picks | SelectKind::Body, 1, 1)),
-                 textInput(QStringLiteral("text"), tr("Text"))};
+  CommandDef note = annotate("make.note", tr("Add Annotation…"), "drawing-note",
+                             tr("Adds a note with an arrow to the face, edge, vertex or sketch geometry picked"),
+                             {QStringLiteral("note"), QStringLiteral("add note"), QStringLiteral("leader"),
+                              QStringLiteral("text"), QStringLiteral("add annotation")});
+  note.shortLabel = QCoreApplication::translate("RibbonLabel", "Add");
+  note.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"),
+                                            picks | SelectKind::Body | SelectKind::SketchCurve | SelectKind::SketchPoint,
+                                            1, 1)
+                                 .withTooltip(tr("The face, edge, vertex or sketch curve or point the note's arrow "
+                                                 "points at, or a body where clicked"))),
+                 textInput(QStringLiteral("text"), tr("Text"))
+                     .withMultiLine()
+                     .withTooltip(tr("What the note says, at the end of its leader; Enter starts a new line, "
+                                     "%1 adds the note")
+                                      .arg(nativeKeyText(Qt::CTRL | Qt::Key_Return)))};
+  // Also over an open sketch, 2D or 3D, which stays open (mitcad#5780):
+  // the idle sketch's context menu starts it on the curve or point
+  // selected; its Add is a step inside the sketch's range.
+  note.inSketch = true;
+  note.inSketch3d = true;
   // A blank or whitespace-only Text is input still to come, not a failure
   // (mitcad#2796): the panel asks for it as a hint, previews nothing and
   // keeps Add off; the pick stays. A pick that cannot carry a leader is
   // said first.
   note.build = [leaderPick, noteText](const CommandState& state, const CommandContext&) {
     Built built = leaderPick(state, false,
-                             tr("Pick where the note points: a face, edge or vertex, or a body where clicked."),
+                             tr("Pick where the note points: a face, edge or vertex, a sketch's curve or point, "
+                                "or a body where clicked."),
                              QStringLiteral("note"), noteText(state));
     if (built.error.isEmpty() && state.text(QStringLiteral("text")).trimmed().isEmpty()) {
       return Built::asking(tr("Type the note's text."), QStringLiteral("text"));
@@ -235,7 +325,8 @@ void MainWindow::registerAnnotateCommands() {
   CommandDef datum = annotate("make.datum_label", tr("Datum Label"), "drawing-datum",
                               tr("Adds a datum label on the face, edge, axis or plane picked"),
                               {QStringLiteral("datum"), QStringLiteral("gd&t"), QStringLiteral("letter")});
-  datum.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"), features, 1, 1)),
+  datum.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"), features, 1, 1)
+                                  .withTooltip(tr("The face, edge, axis or plane the datum label marks"))),
                   textInput(QStringLiteral("letter"), tr("Letter"))
                       .withTooltip(tr("Empty: the next free letter"))};
   datum.build = [leaderPick, datumLetter](const CommandState& state, const CommandContext&) {
@@ -255,7 +346,8 @@ void MainWindow::registerAnnotateCommands() {
                               {QStringLiteral("frame"), QStringLiteral("gd&t"), QStringLiteral("tolerance"),
                                QStringLiteral("flatness"), QStringLiteral("position")});
   frame.inputs = {
-      leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"), features, 1, 1)),
+      leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"), features, 1, 1)
+                      .withTooltip(tr("The face or edge the frame's arrow points at"))),
       noteInput(
           QStringLiteral("tolerance"),
           [frameChosen](const CommandState&) {
@@ -301,7 +393,8 @@ void MainWindow::registerAnnotateCommands() {
                                 {QStringLiteral("hole"), QStringLiteral("callout"), QStringLiteral("thread"),
                                  QStringLiteral("counterbore")});
   callout.inputs = {
-      leaderInput(selectionInput(QStringLiteral("a"), tr("Hole"), SelectKind::Face | SelectKind::Edge, 1, 1))};
+      leaderInput(selectionInput(QStringLiteral("a"), tr("Hole"), SelectKind::Face | SelectKind::Edge, 1, 1)
+                      .withTooltip(tr("The hole's round face or edge; the callout is written from the hole")))};
   callout.build = [leaderPick](const CommandState& state, const CommandContext&) {
     return leaderPick(state, true, tr("Pick the hole: its round face or edge."), QStringLiteral("hole_callout"),
                       QJsonObject());
@@ -316,7 +409,9 @@ void MainWindow::registerAnnotateCommands() {
   CommandDef material = annotate("make.material_note", tr("Material Note"), "material",
                                  tr("Adds a note of the body's material, which follows it"),
                                  {QStringLiteral("material"), QStringLiteral("note"), QStringLiteral("material note")});
-  material.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Body"), onBodies, 1, 1))};
+  material.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Body"), onBodies, 1, 1)
+                                     .withTooltip(tr("The body whose material the note shows: the body, "
+                                                     "or a face, edge or vertex of it")))};
   material.build = [leaderPick](const CommandState& state, const CommandContext&) {
     return leaderPick(state, false, tr("Pick the body: a face, edge or vertex of it, or the body where clicked."),
                       QStringLiteral("material"), QJsonObject());
@@ -330,7 +425,8 @@ void MainWindow::registerAnnotateCommands() {
                                 tr("Adds a note of the body's printer, process and own print settings"),
                                 {QStringLiteral("process"), QStringLiteral("print settings"), QStringLiteral("printer"),
                                  QStringLiteral("note"), QStringLiteral("3d print")});
-  process.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Body"), onBodies, 1, 1))};
+  process.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Body"), onBodies, 1, 1)
+                                    .withTooltip(tr("The body whose printer and print settings the note shows")))};
   process.build = [leaderPick](const CommandState& state, const CommandContext&) {
     return leaderPick(state, false, tr("Pick the body: a face, edge or vertex of it, or the body where clicked."),
                       QStringLiteral("process_note"), QJsonObject());
@@ -354,8 +450,9 @@ bool MainWindow::addAnnotationFrom(const CommandState& state, const QString& kin
     return false;
   }
   command.insert(QStringLiteral("view"), annotationView());
+  // A note is added by Add Annotation… (mitcad#5780).
   const QString label = kind == QLatin1String("dimension")      ? tr("Add Dimension")
-                        : kind == QLatin1String("note")         ? tr("Add Note")
+                        : kind == QLatin1String("note")         ? tr("Add Annotation")
                         : kind == QLatin1String("datum")        ? tr("Add Datum Label")
                         : kind == QLatin1String("frame")        ? tr("Add Feature Control Frame")
                         : kind == QLatin1String("hole_callout") ? tr("Add Hole Callout")
@@ -367,10 +464,28 @@ bool MainWindow::addAnnotationFrom(const CommandState& state, const QString& kin
   if (!runAnnotationCommand(command, label)) {
     m_measurementKept = false;
     showHint(mitcad::modelMessage(lastError()));
-    qDebug().noquote() << QStringLiteral("Annotation %1 not added: %2").arg(kind, lastError());
+    qDebug().noquote() << QStringLiteral("Annotation %1 not added: %2").arg(kind, logname::text(lastError()));
     return false;
   }
   return true;
+}
+
+void MainWindow::annotateSketchItem(const SelectionItem& item) {
+  const CommandDef* def = m_registry->find(QStringLiteral("make.note"));
+  if (def == nullptr || m_mode != Mode::Sketch ||
+      (item.kind != SelectKind::SketchCurve && item.kind != SelectKind::SketchPoint)) {
+    return;
+  }
+  if (!isAvailable(*def)) {
+    showHint(unavailableReason(*def));
+    return;
+  }
+  // The panel takes the item selected as its pick (its point where it was
+  // right-clicked) and runs over the sketch, which stays open
+  // (runsInOpenSketch).
+  qDebug().noquote() << QStringLiteral("Add Annotation in sketch %1 on %2").arg(editingSketchUid(), item.logDescription());
+  setSelection({item});
+  trigger(def->id);
 }
 
 void MainWindow::registerMakeCommands() {
@@ -380,47 +495,82 @@ void MainWindow::registerMakeCommands() {
   m_registry->alias(QStringLiteral("make.assign_material"), QStringLiteral("solid.material"));
 
   // Export Face as DXF… (Laser): the selected planar face's body seen
-  // along it, its outline written for a laser, waterjet or plasma cutter.
-  // With a planar face selected it writes at once; otherwise its panel
-  // opens with a Face input that takes a planar face (mitcad#1963), and
-  // OK writes it.
+  // along it, its outline written for a laser, waterjet or plasma cutter,
+  // or the face's own outline with its holes (Outline: This face only,
+  // mitcad#5281); a cylindrical or conical face laid flat at its own size
+  // (mitcad#4131). With such a curved face selected it writes at once; a
+  // selected planar face opens the panel with it in Face and Outline at
+  // Body along the face, each run (mitcad#5281); with nothing taken the
+  // panel opens with a Face input that takes one (mitcad#1963), and OK
+  // writes it. An oblique cone's face is taken too (mitcad#4205: the model
+  // lays it flat); a face curved two ways is refused on hover, in words.
   const QString faceInput = QStringLiteral("face");
+  const QString outlineInput = QStringLiteral("outline");
   CommandDef face;
   face.id = QStringLiteral("make.export_face_dxf");
   face.name = tr("Export Face as DXF…");
   face.icon = QStringLiteral("export-dxf");
-  face.tooltip = tr("Writes the body's outline seen along the selected planar face as DXF");
-  face.keywords = {QStringLiteral("dxf"), QStringLiteral("laser"), QStringLiteral("waterjet"), QStringLiteral("plasma"),
-                   QStringLiteral("cut"), QStringLiteral("outline"), QStringLiteral("face"), QStringLiteral("export")};
+  face.tooltip = tr("Writes a flat face, the body's outline along it or a round face laid flat as DXF");
+  face.keywords = {QStringLiteral("dxf"),     QStringLiteral("laser"),   QStringLiteral("waterjet"),
+                   QStringLiteral("plasma"),  QStringLiteral("cut"),     QStringLiteral("outline"),
+                   QStringLiteral("face"),    QStringLiteral("export"),  QStringLiteral("cylinder"),
+                   QStringLiteral("cone"),    QStringLiteral("unroll"),  QStringLiteral("develop")};
   face.okLabel = tr("Export");
-  face.inputs = {selectionInput(faceInput, tr("Face"), SelectKind::Face, 1, 1)
-                     .withTooltip(tr("The planar face whose body's outline is written, seen along the face"))
-                     .withAccepts([](const SelectionItem& item) { return item.geometry == QStringLiteral("plane"); })
-                     .withoutMeshes()
-                     .withRefusedHint([](const SelectionItem&, const CommandState&) {
-                       return tr("Pick a planar face of a body.");
-                     })};
+  // Whether the Face input holds a planar face, whose Outline is chosen.
+  const auto flatFacePicked = [faceInput](const CommandState& state) {
+    const Selection picked = state.items(faceInput);
+    return !picked.isEmpty() && picked.first().geometry == QStringLiteral("plane");
+  };
+  face.inputs = {
+      selectionInput(faceInput, tr("Face"), SelectKind::Face, 1, 1)
+          .withTooltip(tr("A flat face: the body's outline along it or the face alone; a cylinder or cone: laid flat"))
+          .withAccepts([this](const SelectionItem& item) { return exportsAsDxf(item); })
+          .withoutMeshes()
+          .withRefusedHint(
+              [this](const SelectionItem& item, const CommandState&) { return faceDxfRefusal(item); }),
+      // Shown for a planar face only; Body along the face at each start
+      // (not remembered), as cut sheets and Drawing Pack write it.
+      choiceInput(outlineInput, tr("Outline"),
+                  {{QStringLiteral("body"), QStringLiteral("Body along the face")},
+                   {QStringLiteral("face"), QStringLiteral("This face only")}},
+                  QStringLiteral("body"))
+          .withTooltip(tr("Body along the face: the whole body seen square on to the face; This face only: its own "
+                          "edges"))
+          .withVisible(flatFacePicked)};
   face.runsAtOnce = [this] {
-    if (m_selection.size() == 1 && m_selection.first().kind == SelectKind::Face &&
-        m_selection.first().geometry == QStringLiteral("plane")) {
+    if (m_selection.size() == 1 && exportsAsDxf(m_selection.first())) {
       const SelectionItem picked = m_selection.first();
+      // A planar face: the panel opens with it, for its Outline
+      // (mitcad#5281); from the face's context menu too.
+      if (picked.geometry == QStringLiteral("plane")) {
+        qDebug().noquote() << QStringLiteral("Export Face as DXF: a planar face selected, the panel opens with it");
+        return false;
+      }
       exportFaceDxf(picked);
       return true;
     }
-    // The panel instead of a hint in the status bar alone (mitcad#1963).
+    // The panel instead of a hint in the status bar alone (mitcad#1963);
+    // the line UI tests read since then, also when a face of another kind
+    // is selected.
     qDebug().noquote() << QStringLiteral("Export Face as DXF: no planar face selected, the panel opens");
     return false;
   };
   face.build = [faceInput](const CommandState& state, const CommandContext&) {
     if (state.items(faceInput).isEmpty()) {
-      return Built::asking(tr("Pick a planar face of a body: its outline seen along the face is written as DXF."),
+      return Built::asking(tr("Pick a face of a body: a flat face writes the body's outline seen along it or the "
+                              "face alone, as Outline says; a cylindrical or conical face is laid flat at its own "
+                              "size."),
                            faceInput);
     }
     return Built::of(QJsonObject());
   };
-  face.accept = [this, faceInput](const CommandState& state, const CommandContext&) {
+  face.accept = [this, faceInput, outlineInput, flatFacePicked](const CommandState& state, const CommandContext&) {
     const Selection picked = state.items(faceInput);
-    return !picked.isEmpty() && exportFaceDxf(picked.first());
+    if (picked.isEmpty()) {
+      return false;
+    }
+    const bool alone = flatFacePicked(state) && state.choice(outlineInput) == QStringLiteral("face");
+    return exportFaceDxf(picked.first(), alone);
   };
   m_registry->add(face);
 
@@ -440,6 +590,72 @@ void MainWindow::registerMakeCommands() {
   nest.mode = CommandDef::Mode::Model;
   nest.run = [this] { nestFlatPatterns(); };
   m_registry->add(nest);
+
+  // Wing Parts… (mitcad#7785, files/MainWindowWingParts.cpp).
+  m_registry->add(wingPartsCommand());
+
+  // Convert Solids to Sheet Parts… (Saw and Laser) and Saw Plan… (Saw),
+  // app/command-notes/saw-plan.md.
+  CommandDef convert;
+  convert.id = QStringLiteral("make.convert_sheet_parts");
+  convert.name = tr("Convert Solids to Sheet Parts…");
+  convert.icon = QStringLiteral("solids-to-sheet-parts");
+  convert.tooltip = tr("Finds the design's solids that are plates and makes them sheet parts");
+  convert.keywords = {QStringLiteral("plate"),       QStringLiteral("panel"),   QStringLiteral("plywood"),
+                      QStringLiteral("board"),       QStringLiteral("detect"),  QStringLiteral("recognize"),
+                      QStringLiteral("sheet metal"), QStringLiteral("convert"), QStringLiteral("cut list")};
+  convert.kind = CommandDef::Kind::Action;
+  convert.mode = CommandDef::Mode::Model;
+  convert.run = [this] { convertSolidsToSheetParts(); };
+  m_registry->add(convert);
+
+  CommandDef sawPlan;
+  sawPlan.id = QStringLiteral("make.saw_plan");
+  sawPlan.name = tr("Saw Plan…");
+  sawPlan.icon = QStringLiteral("saw-plan");
+  sawPlan.tooltip = tr("Lays sheet parts out for straight cuts on the fewest sheets, with the steps");
+  sawPlan.keywords = {QStringLiteral("circular saw"), QStringLiteral("table saw"),  QStringLiteral("panel saw"),
+                      QStringLiteral("cutting plan"), QStringLiteral("cut list"),   QStringLiteral("nesting"),
+                      QStringLiteral("plywood"),      QStringLiteral("guillotine"), QStringLiteral("sheet")};
+  sawPlan.kind = CommandDef::Kind::Action;
+  sawPlan.mode = CommandDef::Mode::Model;
+  sawPlan.run = [this] { newSawPlan(); };
+  m_registry->add(sawPlan);
+}
+
+void MainWindow::hoverSheetPartBodies(const QStringList& bodies) {
+  QJsonArray places;
+  for (const QString& body : bodies) {
+    places.append(QJsonObject{{QStringLiteral("kind"), QStringLiteral("body")},
+                              {QStringLiteral("body"), body},
+                              {QStringLiteral("occurrence"), bodyOccurrence(body)}});
+  }
+  hoverNoticePlaces(QStringLiteral("sheet parts"), places, {});
+}
+
+void MainWindow::convertSolidsToSheetParts() {
+  if (m_mode != Mode::Idle || !canChangeModel()) {
+    showError(changeBlockedReason());
+    return;
+  }
+  QStringList selected;
+  for (const QJsonValue& body : selectedModelBodies()) {
+    selected << (body.isObject() ? body.toObject().value(QStringLiteral("body")).toString() : body.toString());
+  }
+  static_cast<void>(
+      saw::convertSolids(this, *this, selected, [this](const QStringList& bodies) { hoverSheetPartBodies(bodies); }));
+}
+
+void MainWindow::newSawPlan() {
+  if (m_mode != Mode::Idle || !canChangeModel()) {
+    showError(changeBlockedReason());
+    return;
+  }
+  const QString uid = saw::editPlan(this, *this, QString(),
+                                    [this](const QStringList& bodies) { hoverSheetPartBodies(bodies); });
+  if (!uid.isEmpty()) {
+    openDrawing(uid);
+  }
 }
 
 void MainWindow::nestFlatPatterns() {
@@ -449,23 +665,26 @@ void MainWindow::nestFlatPatterns() {
   }
   QJsonArray rows;
   QList<drawings::NestCutSheet> cutSheets;
+  QList<sheetstock::Offcut> offcuts;
+  QStringList before; // the cut sheets there are
   try {
     rows = queryObject({{QStringLiteral("query"), QStringLiteral("sheet_metal_list")}})
                .value(QStringLiteral("rows"))
                .toArray();
     for (const QJsonValue& value : queryArray(QStringLiteral("drawings"))) {
       const QJsonObject drawing = value.toObject();
-      if (drawing.value(QStringLiteral("kind")).toString() != QStringLiteral("cut_sheet")) {
+      if (drawing.value(QStringLiteral("kind")).toString() != QStringLiteral("cut_sheet") ||
+          drawing.value(QStringLiteral("saw_plan")).toBool()) {
         continue;
       }
       const QString uid = drawing.value(QStringLiteral("drawing")).toVariant().toString();
-      const QJsonObject cut = queryObject({{QStringLiteral("query"), QStringLiteral("drawing")},
-                                           {QStringLiteral("drawing"), uid},
-                                           {QStringLiteral("geometry"), false}});
+      before << uid;
       cutSheets.append({uid, drawing.value(QStringLiteral("name")).toString(),
-                        cut.value(QStringLiteral("width")).toDouble(), cut.value(QStringLiteral("height")).toDouble(),
-                        cut.value(QStringLiteral("kerf")).toDouble()});
+                        queryObject({{QStringLiteral("query"), QStringLiteral("cut_sheet")},
+                                     {QStringLiteral("drawing"), uid},
+                                     {QStringLiteral("geometry"), false}})});
     }
+    offcuts = sheetstock::offcutsOf(queryArray(QStringLiteral("profiles")));
   } catch (const std::exception& e) {
     showError(mitcad::modelMessage(QString::fromUtf8(e.what())));
     return;
@@ -478,66 +697,147 @@ void MainWindow::nestFlatPatterns() {
   for (const QJsonValue& body : selectedModelBodies()) {
     selected << (body.isObject() ? body.toObject().value(QStringLiteral("body")).toString() : body.toString());
   }
-  const std::optional<drawings::NestChoice> choice = drawings::askNestFlatPatterns(this, rows, cutSheets, selected);
+  const std::optional<drawings::NestChoice> choice =
+      drawings::askNestFlatPatterns(this, rows, cutSheets, selected, offcuts, lengthUnit());
   if (!choice) {
     return;
   }
-  QString uid = choice->cutSheet;
-  if (uid.isEmpty()) {
-    QJsonObject result;
-    if (!runCommand({{QStringLiteral("cmd"), QStringLiteral("add_cut_sheet")},
-                     {QStringLiteral("flat"), true},
-                     {QStringLiteral("nest"), true},
-                     {QStringLiteral("width"), choice->width},
-                     {QStringLiteral("height"), choice->height},
-                     {QStringLiteral("gap"), choice->gap},
-                     {QStringLiteral("kerf"), choice->kerf},
-                     {QStringLiteral("bodies"), choice->bodies}},
-                    &result)) {
-      showError(mitcad::modelMessage(m_lastError));
-      return;
+  // Both ways one undo step with the further sheets the parts go on to; a
+  // nesting too large for a moment's work shows its progress and Cancel.
+  const auto with = [](QJsonObject command, const QJsonObject& fields) {
+    for (auto it = fields.begin(); it != fields.end(); ++it) {
+      command.insert(it.key(), it.value());
     }
+    return command;
+  };
+  QString uid = choice->cutSheet;
+  bool nested = false;
+  if (uid.isEmpty()) {
+    QJsonObject sheet = choice->sheet;
+    if (sheet.value(QStringLiteral("offcut")).isNull()) {
+      sheet.remove(QStringLiteral("offcut"));
+    }
+    QJsonObject result;
+    nested = runCommand(with(with({{QStringLiteral("cmd"), QStringLiteral("add_cut_sheet")},
+                                   {QStringLiteral("flat"), true},
+                                   {QStringLiteral("nest"), true},
+                                   {QStringLiteral("bodies"), choice->bodies}},
+                                  sheet),
+                             choice->nesting),
+                        &result);
     uid = result.value(QStringLiteral("drawing")).toVariant().toString();
   } else {
-    // The material and kerf, the parts added and every part nested again:
-    // one undo step.
-    const QJsonArray commands{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("edit_cut_sheet")},
-                                          {QStringLiteral("drawing"), uid},
-                                          {QStringLiteral("width"), choice->width},
-                                          {QStringLiteral("height"), choice->height},
-                                          {QStringLiteral("kerf"), choice->kerf}},
-                              QJsonObject{{QStringLiteral("cmd"), QStringLiteral("add_cut_sheet_parts")},
-                                          {QStringLiteral("drawing"), uid},
-                                          {QStringLiteral("flat"), true},
-                                          {QStringLiteral("bodies"), choice->bodies}},
-                              QJsonObject{{QStringLiteral("cmd"), QStringLiteral("nest_cut_sheet")},
-                                          {QStringLiteral("drawing"), uid},
-                                          {QStringLiteral("gap"), choice->gap}}};
-    if (!runCommands(commands, tr("Nest Flat Patterns"))) {
-      showError(mitcad::modelMessage(m_lastError));
-      return;
-    }
+    // The sheet's fields, the parts added and every part nested again.
+    nested = runCommands(QJsonArray{with({{QStringLiteral("cmd"), QStringLiteral("edit_cut_sheet")},
+                                          {QStringLiteral("drawing"), uid}},
+                                         choice->sheet),
+                                    QJsonObject{{QStringLiteral("cmd"), QStringLiteral("add_cut_sheet_parts")},
+                                                {QStringLiteral("drawing"), uid},
+                                                {QStringLiteral("flat"), true},
+                                                {QStringLiteral("bodies"), choice->bodies}},
+                                    with({{QStringLiteral("cmd"), QStringLiteral("nest_cut_sheet")},
+                                          {QStringLiteral("drawing"), uid}},
+                                         choice->nesting)},
+                         tr("Nest Flat Patterns"));
   }
-  QJsonObject sheet;
+  if (!nested) {
+    if (!m_lastCancelled) {
+      showError(mitcad::modelMessage(m_lastError));
+    }
+    return;
+  }
+  // The sheets the parts lie on: the one asked for and those made for the
+  // rest.
+  QJsonArray sheets;
+  QStringList names;
+  int warnings = 0;
   try {
-    sheet = queryObject({{QStringLiteral("query"), QStringLiteral("cut_sheet")},
-                         {QStringLiteral("drawing"), uid},
-                         {QStringLiteral("geometry"), false}});
+    for (const QJsonValue& value : queryArray(QStringLiteral("drawings"))) {
+      const QJsonObject drawing = value.toObject();
+      const QString id = drawing.value(QStringLiteral("drawing")).toVariant().toString();
+      if (drawing.value(QStringLiteral("kind")).toString() != QStringLiteral("cut_sheet") ||
+          drawing.value(QStringLiteral("saw_plan")).toBool() || (id != uid && before.contains(id))) {
+        continue;
+      }
+      const QJsonObject sheet = queryObject({{QStringLiteral("query"), QStringLiteral("cut_sheet")},
+                                             {QStringLiteral("drawing"), id},
+                                             {QStringLiteral("geometry"), false}});
+      sheets.append(sheet);
+      names << sheet.value(QStringLiteral("name")).toString(id);
+      warnings += static_cast<int>(sheet.value(QStringLiteral("warnings")).toArray().size());
+    }
   } catch (const std::exception&) {
   }
-  const QString name = sheet.value(QStringLiteral("name")).toString(uid);
-  const int warnings = static_cast<int>(sheet.value(QStringLiteral("warnings")).toArray().size());
   qInfo().noquote() << QStringLiteral("Nest Flat Patterns: %1 part(s) on %2, %3 warning(s)")
                            .arg(choice->count)
-                           .arg(name)
+                           .arg(names.join(QStringLiteral(", ")))
                            .arg(warnings);
   openDrawing(uid);
   if (warnings == 0) {
-    showHint(tr("%n Flat Pattern(s) nested on %1.", nullptr, choice->count).arg(name));
+    showHint(tr("%1 nested on %2: %3.")
+                 .arg(tr("%n Flat Pattern(s)", nullptr, choice->count),
+                      tr("%n cut sheet(s)", nullptr, static_cast<int>(sheets.size())), sheetstock::sheetsUsed(sheets)));
   }
 }
 
-bool MainWindow::exportFaceDxf(const SelectionItem& face) {
+// A planar face, its body's outline seen along it, or a cylindrical or
+// conical one, laid flat at its own size (mitcad#4131); and a face of
+// another stored surface the model lays flat by its own test: an oblique
+// (eccentric) cone (mitcad#2491), such as a loft's side between circles
+// off one axis, which the pick names another kind (mitcad#4205).
+bool MainWindow::exportsAsDxf(const SelectionItem& item) const {
+  if (item.kind != SelectKind::Face) {
+    return false;
+  }
+  if (item.geometry == QStringLiteral("plane") || item.geometry == QStringLiteral("cylinder") ||
+      item.geometry == QStringLiteral("cone")) {
+    return true;
+  }
+  if (item.geometry != QStringLiteral("other")) {
+    return false; // a sphere, a torus, a mesh's triangles
+  }
+  const std::shared_ptr<geometry::Shape> shape = bodyShape(item.owner);
+  if (!shape) {
+    return false;
+  }
+  // Every piece of the name, as the model develops them.
+  const std::vector<int> pieces = shape->find_faces(item.name.toStdString());
+  return !pieces.empty() &&
+         std::all_of(pieces.begin(), pieces.end(), [&](int i) { return geometry::develops_flat(shape->face(i)); });
+}
+
+QString MainWindow::faceDxfRefusal(const SelectionItem& item) const {
+  bool twoWays = item.geometry == QStringLiteral("sphere") || item.geometry == QStringLiteral("torus");
+  bool curved = false;
+  if (item.geometry == QStringLiteral("other")) {
+    // The model's measure (BENDS_TWO_WAYS in core/model-api's
+    // cut_sheets.rs): the Gaussian curvature times the square of the
+    // face's size above 1e-6, which a sphere's face has near 10. Below it
+    // the face bends one way only, but not on a cylinder or a cone (a
+    // spline's extrusion), which the model does not lay flat either.
+    if (const std::shared_ptr<geometry::Shape> shape = bodyShape(item.owner)) {
+      try {
+        const geometry::FaceBending bending = geometry::face_bending(*shape, item.name.toStdString());
+        twoWays = bending.gaussian * bending.size * bending.size > 1e-6;
+        curved = !twoWays;
+      } catch (const std::exception& e) {
+        qDebug().noquote() << QStringLiteral("Export Face as DXF: the bending of face %1 of %2 not read: %3")
+                                  .arg(item.name, item.owner, logname::text(QString::fromUtf8(e.what())));
+      }
+    }
+  }
+  if (twoWays) {
+    return tr("This face is curved two ways and cannot be laid flat: pick a flat, cylindrical or conical face of "
+              "a body.");
+  }
+  if (curved) {
+    return tr("This face is curved, but not as a cylinder or a cone is, so it cannot be laid flat: pick a flat, "
+              "cylindrical or conical face of a body.");
+  }
+  return tr("Pick a flat, cylindrical or conical face of a body.");
+}
+
+bool MainWindow::exportFaceDxf(const SelectionItem& face, bool faceOnly) {
   const QString body = face.owner;
   const QString faceName = face.name;
   const QString occurrence = face.occurrence;
@@ -558,22 +858,50 @@ bool MainWindow::exportFaceDxf(const SelectionItem& face) {
   if (!occurrence.isEmpty()) {
     command.insert(QStringLiteral("occurrence"), occurrence);
   }
+  // This face only (mitcad#5281); Body along the face is the model's
+  // default and sent as before, as `mitcad-cli pack` sends it.
+  if (faceOnly) {
+    command.insert(QStringLiteral("outline"), QStringLiteral("face"));
+  }
+  // The command as sent (mitcad#4263): compared with what `mitcad-cli
+  // pack` sends for the same face (pack.rs, item_command).
+  qDebug().noquote() << QStringLiteral("Export Face as DXF command: %1").arg(QString::fromUtf8(compactJson(command)));
   QJsonObject result;
   if (!runCommand(command, &result)) {
     sheetWarning(this, tr("Export Face as DXF"), tr("Could not export:\n%1").arg(m_lastError));
-    qInfo().noquote() << QStringLiteral("Export of the face of %1 refused: %2").arg(name, m_lastError);
+    qInfo().noquote() << QStringLiteral("Export of the face of %1 refused: %2").arg(name, logname::text(m_lastError));
+    // A face that cannot be laid flat (mitcad#4131): the message paints
+    // the face while the pointer is over it (mitcad#3273).
+    const QJsonArray places = userPlaces(m_lastModelError);
+    if (!places.isEmpty()) {
+      showPlacedStatus(m_lastError, NoticeLevel::Error, places);
+    }
     return false;
   }
   const QString written = result.value(QStringLiteral("units")).toString(unit);
-  qInfo().noquote()
-      << QStringLiteral("Exported %1: dxf outline of %2 along %3, %4 outer and %5 inner loops, %6 x %7 mm, in %8")
-             .arg(path, name, faceName)
-             .arg(result.value(QStringLiteral("outer")).toInt())
-             .arg(result.value(QStringLiteral("inner")).toInt())
-             .arg(result.value(QStringLiteral("width")).toDouble())
-             .arg(result.value(QStringLiteral("height")).toDouble())
-             .arg(written);
-  showHint(tr("Exported the outline of %1 to %2 (in %3).").arg(name, QDir::toNativeSeparators(path), written));
+  // A cylindrical or conical face laid flat at its own size (mitcad#4131).
+  const bool laidFlat = result.value(QStringLiteral("laid_flat")).toBool();
+  // The face's own outline (mitcad#5281), as the model wrote it.
+  const bool alone = !laidFlat && result.value(QStringLiteral("outline")).toString() == QStringLiteral("face");
+  const QString what = laidFlat ? QStringLiteral("dxf face %1 of %2 laid flat").arg(faceName, name)
+                       : alone  ? QStringLiteral("dxf face %1 of %2 alone").arg(faceName, name)
+                                : QStringLiteral("dxf outline of %1 along %2").arg(name, faceName);
+  qInfo().noquote() << QStringLiteral("Exported %1: %2, %3 outer and %4 inner loops, %5 x %6 mm, in %7")
+                           .arg(path, what)
+                           .arg(result.value(QStringLiteral("outer")).toInt())
+                           .arg(result.value(QStringLiteral("inner")).toInt())
+                           .arg(result.value(QStringLiteral("width")).toDouble())
+                           .arg(result.value(QStringLiteral("height")).toDouble())
+                           .arg(written);
+  if (laidFlat) {
+    showHint(tr("Exported the face of %1 laid flat to %2 (in %3).").arg(name, QDir::toNativeSeparators(path), written));
+  } else if (alone) {
+    showHint(tr("Exported only the selected face of %1 to %2 (in %3).")
+                 .arg(name, QDir::toNativeSeparators(path), written));
+  } else {
+    showHint(tr("Exported the outline of %1 seen along the face to %2 (in %3).")
+                 .arg(name, QDir::toNativeSeparators(path), written));
+  }
   return true;
 }
 
@@ -581,18 +909,18 @@ MakeBodyCard* MainWindow::createMakeCard() {
   auto* card = new MakeBodyCard;
   // The model commands rebuild the card: after its own signal.
   connect(card, &MakeBodyCard::materialChosen, this, [this](const QString& key) {
-    QTimer::singleShot(0, this, [this, key] { setMakeCardMaterial(key); });
+    afterEventWhenReadable(*this, this, [this, key] { setMakeCardMaterial(key); });
   });
   connect(card, &MakeBodyCard::materialsRequested, this,
-          [this] { QTimer::singleShot(0, this, [this] { openMakeCardMaterials(); }); });
+          [this] { afterEventWhenReadable(*this, this, [this] { openMakeCardMaterials(); }); });
   connect(card, &MakeBodyCard::printerChosen, this, [this](const QString& key) {
-    QTimer::singleShot(0, this, [this, key] { setMakeCardProfile(QStringLiteral("printer"), key); });
+    afterEventWhenReadable(*this, this, [this, key] { setMakeCardProfile(QStringLiteral("printer"), key); });
   });
   connect(card, &MakeBodyCard::processChosen, this, [this](const QString& key) {
-    QTimer::singleShot(0, this, [this, key] { setMakeCardProfile(QStringLiteral("process"), key); });
+    afterEventWhenReadable(*this, this, [this, key] { setMakeCardProfile(QStringLiteral("process"), key); });
   });
   connect(card, &MakeBodyCard::managerRequested, this, [this](const QString& kind, const QString& key) {
-    QTimer::singleShot(0, this, [this, kind, key] {
+    afterEventWhenReadable(*this, this, [this, kind, key] {
       // The Printers or Processes manager on the one chosen (its key names
       // its place), as Send to Slicer's last rows; on none selected for
       // Slicer default. The choice stays.
@@ -601,23 +929,26 @@ MakeBodyCard* MainWindow::createMakeCard() {
       m_controller->openProfiles(kind, key.contains(QLatin1Char('/')) ? key : QString());
     });
   });
-  connect(card, &MakeBodyCard::valueEdited, this, [this](const QString& set, const QString& key, const QString& typed) {
-    QTimer::singleShot(0, this, [this, set, key, typed] { setMakeCardValue(set, key, typed); });
+  connect(card, &MakeBodyCard::valueEdited, this, [this](const QString& set, const QString& key, const QJsonValue& value) {
+    afterEventWhenReadable(*this, this, [this, set, key, value] { setMakeCardValue(set, key, value, false); });
   });
   connect(card, &MakeBodyCard::addValueRequested, this,
-          [this] { QTimer::singleShot(0, this, [this] { addMakeCardValue(); }); });
+          [this] { afterEventWhenReadable(*this, this, [this] { addMakeCardValue(); }); });
   connect(card, &MakeBodyCard::valueRemoved, this, [this](const QString& set, const QString& key, const QString& name) {
-    QTimer::singleShot(0, this, [this, set, key, name] { removeMakeCardValue(set, key, name); });
+    afterEventWhenReadable(*this, this, [this, set, key, name] { removeMakeCardValue(set, key, name); });
   });
   // Send to Slicer (mitcad#1377), greyed where the command is.
   connect(card, &MakeBodyCard::sendRequested, this,
-          [this] { QTimer::singleShot(0, this, [this] { sendMakeCardToSlicer(); }); });
+          [this] { afterEventWhenReadable(*this, this, [this] { sendMakeCardToSlicer(); }); });
   // On the bed and Lay Flat (mitcad#2910).
   connect(card, &MakeBodyCard::orientationChosen, this, [this](const QString& side) {
-    QTimer::singleShot(0, this, [this, side] { setMakeCardOrientation(side); });
+    afterEventWhenReadable(*this, this, [this, side] { setMakeCardOrientation(side); });
   });
   connect(card, &MakeBodyCard::layFlatRequested, this,
-          [this] { QTimer::singleShot(0, this, [this] { layMakeCardFlat(); }); });
+          [this] { afterEventWhenReadable(*this, this, [this] { layMakeCardFlat(); }); });
+  // The print appearance's row (mitcad#6169).
+  connect(card, &MakeBodyCard::printAppearanceRequested, this,
+          [this] { afterEventWhenReadable(*this, this, [this] { editMakeCardPrintAppearance(); }); });
   if (QAction* send = m_registry->action(QStringLiteral("make.print3d"))) {
     card->setSendEnabled(send->isEnabled());
     connect(send, &QAction::changed, card, [card, send] { card->setSendEnabled(send->isEnabled()); });
@@ -647,6 +978,27 @@ void MainWindow::sendMakeCardToSlicer() {
   trigger(id);
 }
 
+void MainWindow::editMakeCardPrintAppearance() {
+  QString body;
+  QString occurrence;
+  if (m_mode != Mode::Idle || !selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  if (modelBusy()) {
+    whenIdle(this, [this] { editMakeCardPrintAppearance(); });
+    return;
+  }
+  const QString id = QStringLiteral("make.print_appearance");
+  const CommandDef* def = m_registry->find(id);
+  if (def == nullptr || !isAvailable(*def)) {
+    return;
+  }
+  qInfo().noquote() << QStringLiteral("Make card print appearance: %1").arg(bodyName(body));
+  // The tool's faces start from the selection: the card's body.
+  setSelection({SelectionItem{SelectKind::Body, body, QString(), QString(), occurrence}});
+  trigger(id);
+}
+
 void MainWindow::setMakeCardOrientation(const QString& side) {
   QString body;
   QString occurrence;
@@ -670,7 +1022,7 @@ void MainWindow::setMakeCardOrientation(const QString& side) {
     qInfo().noquote() << QStringLiteral("Make card on the bed: %1 (%2)").arg(shown, bodyName(body));
   } else {
     showError(tr("On the bed: %1").arg(mitcad::modelMessage(lastError())));
-    qInfo().noquote() << QStringLiteral("Make card on the bed: %1 refused: %2").arg(shown, lastError());
+    qInfo().noquote() << QStringLiteral("Make card on the bed: %1 refused: %2").arg(shown, logname::text(lastError()));
   }
   updateMakeCard();
 }
@@ -699,7 +1051,8 @@ void MainWindow::layMakeCardFlat() {
     qInfo().noquote() << QStringLiteral("Make card lay flat: %1 (%2)").arg(face.name, bodyName(body));
   } else {
     showError(tr("Lay Flat: %1").arg(mitcad::modelMessage(lastError())));
-    qInfo().noquote() << QStringLiteral("Make card lay flat: %1 refused: %2").arg(face.name, lastError());
+    qInfo().noquote() << QStringLiteral("Make card lay flat: %1 refused: %2")
+                             .arg(face.name, logname::text(lastError()));
   }
   updateMakeCard();
 }
@@ -752,7 +1105,7 @@ void MainWindow::setMakeCardMaterial(const QString& key) {
         << QStringLiteral("Material %1 set for 1 body(ies), appearance %2").arg(id, assignment.appearance);
   } else {
     showError(tr("Material: %1").arg(mitcad::modelMessage(lastError())));
-    qInfo().noquote() << QStringLiteral("Make card material refused: %1").arg(lastError());
+    qInfo().noquote() << QStringLiteral("Make card material refused: %1").arg(logname::text(lastError()));
   }
   updateMakeCard();
 }
@@ -799,55 +1152,56 @@ void MainWindow::setMakeCardProfile(const QString& kind, const QString& key) {
     qInfo().noquote() << QStringLiteral("Make card %1 set: %2").arg(plain, name);
   } else {
     showError(tr("%1: %2").arg(plain, mitcad::modelMessage(lastError())));
-    qInfo().noquote() << QStringLiteral("Make card %1: %2 refused: %3").arg(plain, name, lastError());
+    qInfo().noquote() << QStringLiteral("Make card %1: %2 refused: %3").arg(plain, name, logname::text(lastError()));
   }
   updateMakeCard();
 }
 
-void MainWindow::setMakeCardProperty(const QString& set, const QString& key, const QJsonValue& value,
-                                     const QString& plain, const QString& shown) {
+bool MainWindow::setMakeCardValue(const QString& set, const QString& key, const QJsonValue& value, bool added) {
   QString body;
   QString occurrence;
-  if (!selectedBody(m_selection, &body, &occurrence)) {
-    return;
+  if (!selectedBody(m_selection, &body, &occurrence) || m_makeCard == nullptr) {
+    return false;
   }
+  const PrintKeyTable& keys = m_makeCard->keys();
+  const PrintKey* printKey = keys.find(key);
+  const QString plain = printKey != nullptr ? printKey->name : key;
+  const QString shown = printKey != nullptr ? printValueText(*printKey, value) : value.toVariant().toString();
   // On the body itself, whichever level gave the value shown: one undo
   // step.
-  if (runModelCommand({{QStringLiteral("cmd"), QStringLiteral("set_property")},
+  const auto command = [&body, &set](const QString& name, const QJsonValue& to) {
+    return QJsonObject{{QStringLiteral("cmd"), QStringLiteral("set_property")},
                        {QStringLiteral("owner"), body},
-                       {QStringLiteral("set"), set},
-                       {QStringLiteral("key"), key},
-                       {QStringLiteral("value"), value}})) {
-    qInfo().noquote() << QStringLiteral("Make card %1 set: %2").arg(plain, shown);
+                       {QStringLiteral("set"), set == QLatin1String("printer") ? QStringLiteral("Print Printer")
+                                                                              : QStringLiteral("Print Process")},
+                       {QStringLiteral("key"), name},
+                       {QStringLiteral("value"), to}};
+  };
+  // 100 % infill in a pattern that does not work at it brings the stand-in
+  // in the same step (mitcad#7719), set first: the pair is never set.
+  const PrintKey* pattern = keys.fullInfillPattern();
+  const QJsonValue before = m_makeCard->data().pattern;
+  const QJsonValue standIn =
+      pattern != nullptr ? fullInfillStandIn(*pattern, key, value, before, m_makeCard->data().dialect)
+                         : QJsonValue(QJsonValue::Undefined);
+  const bool done = standIn.isUndefined()
+                        ? runModelCommand(command(key, value))
+                        : runModelCommands({command(pattern->key, standIn), command(key, value)}, tr("Set %1").arg(plain));
+  if (done) {
+    qInfo().noquote() << QStringLiteral("Make card %1 %2: %3")
+                             .arg(plain, added ? QStringLiteral("added") : QStringLiteral("set"), shown);
   } else {
     showError(tr("%1: %2").arg(plain, mitcad::modelMessage(lastError())));
-    qInfo().noquote() << QStringLiteral("Make card %1: %2 refused: %3").arg(plain, shown, lastError());
+    qInfo().noquote() << QStringLiteral("Make card %1: %2 refused: %3").arg(plain, shown, logname::text(lastError()));
+    m_makeCard->reset(); // the value the body still has
   }
   updateMakeCard();
-}
-
-void MainWindow::setMakeCardValue(const QString& set, const QString& key, const QString& typed) {
-  PrintKeyTable keys;
-  try {
-    keys = PrintKeyTable(query({{QStringLiteral("query"), QStringLiteral("print_keys")}}).toObject());
-  } catch (const std::exception& e) {
-    showError(mitcad::modelMessage(e.what()));
-    return;
+  if (done && !standIn.isUndefined()) {
+    qInfo().noquote() << QStringLiteral("Make card %1 set with it: %2")
+                             .arg(pattern->name, printValueText(*pattern, standIn));
+    showStatus(fullInfillNote(*pattern, before), NoticeLevel::Information);
   }
-  const PrintKey* printKey = keys.find(key);
-  if (printKey == nullptr) {
-    return;
-  }
-  QString error;
-  const QJsonValue value = printValueOf(*printKey, typed, &error);
-  if (!error.isEmpty() || value.isNull()) {
-    showError(tr("%1: %2").arg(printKey->name, error.isEmpty() ? tr("type a value") : error));
-    qInfo().noquote() << QStringLiteral("Make card %1: %2 refused: %3").arg(printKey->name, typed, error);
-    updateMakeCard();
-    return;
-  }
-  setMakeCardProperty(set == QLatin1String("printer") ? QStringLiteral("Print Printer") : QStringLiteral("Print Process"),
-                      key, value, printKey->name, typed);
+  return done;
 }
 
 void MainWindow::addMakeCardValue() {
@@ -883,47 +1237,39 @@ void MainWindow::addMakeCardValue() {
   const QString name = bodyName(body);
   auto* picker = new PrintValuePicker(name, choices, this);
   picker->setAttribute(Qt::WA_DeleteOnClose);
-  connect(picker, &QDialog::accepted, this, [this, picker, body, name] {
+  connect(picker, &QDialog::accepted, this, [this, picker, body] {
     const PrintValueChoice* chosen = picker->chosen();
     if (chosen == nullptr) {
       return;
     }
     const PrintValueChoice choice = *chosen;
     qDebug().noquote() << QStringLiteral("Add print value chose %1").arg(choice.key);
-    QTimer::singleShot(0, this, [this, choice, body, name] {
+    QTimer::singleShot(0, this, [this, choice, body] {
       QString selected;
       QString selectedOccurrence;
       if (!selectedBody(m_selection, &selected, &selectedOccurrence) || selected != body || m_makeCard == nullptr) {
         return; // the selection moved on meanwhile
       }
       if (choice.value.isUndefined()) {
-        // Nothing to start from (the slicer's default): a row to type it
-        // in, set when typed.
-        m_makeCard->addPending(
-            MakeCardValue{choice.set, choice.key, choice.name, QString(), QStringLiteral("body"), name});
+        // Nothing to start from (the slicer's default): a row to type or
+        // choose it in, set then. The pattern of 100 % infill has its row
+        // already (mitcad#7719).
+        if (!m_makeCard->shows(choice.key)) {
+          MakeCardValue pending;
+          pending.set = choice.set;
+          pending.key = choice.key;
+          pending.name = choice.name;
+          m_makeCard->addPending(pending);
+        }
         qInfo().noquote() << QStringLiteral("Make card %1 added: no value yet").arg(choice.name);
-      } else if (runModelCommand({{QStringLiteral("cmd"), QStringLiteral("set_property")},
-                                  {QStringLiteral("owner"), body},
-                                  {QStringLiteral("set"), choice.set == QLatin1String("printer")
-                                                              ? QStringLiteral("Print Printer")
-                                                              : QStringLiteral("Print Process")},
-                                  {QStringLiteral("key"), choice.key},
-                                  {QStringLiteral("value"), choice.value}})) {
-        // At the value it prints with now: one undo step.
-        qInfo().noquote() << QStringLiteral("Make card %1 added: %2").arg(choice.name, choice.text);
-        updateMakeCard();
-      } else {
-        showError(tr("%1: %2").arg(choice.name, mitcad::modelMessage(lastError())));
-        qInfo().noquote() << QStringLiteral("Make card %1: adding refused: %2").arg(choice.name, lastError());
-        updateMakeCard();
-        return;
+      } else if (!setMakeCardValue(choice.set, choice.key, choice.value, true)) {
+        return; // at the value it prints with now: one undo step
       }
-      if (m_makeCard->focusValue(choice.key)) {
-        qDebug().noquote() << QStringLiteral("Make card value %1 focused").arg(choice.key);
-      }
-      // Where its fields are now (UI tests): the pending row changes no
-      // summary, which logs them otherwise.
-      logMakeCardPlaces(m_makeCard, 300, [this] { logSelectionCardSections(); });
+      focusMakeCardValue(m_makeCard, choice.key, [this] {
+        // Where its fields are now (UI tests): the pending row changes no
+        // summary, which logs them otherwise.
+        logMakeCardPlaces(m_makeCard, 300, [this] { logSelectionCardSections(); });
+      });
     });
   });
   // A sheet on the window, the AppKit frontend's too (mitcad#1353).
@@ -946,7 +1292,7 @@ void MainWindow::removeMakeCardValue(const QString& set, const QString& key, con
     qInfo().noquote() << QStringLiteral("Make card %1 removed").arg(name);
   } else {
     showError(tr("%1: %2").arg(name, mitcad::modelMessage(lastError())));
-    qInfo().noquote() << QStringLiteral("Make card %1: removing refused: %2").arg(name, lastError());
+    qInfo().noquote() << QStringLiteral("Make card %1: removing refused: %2").arg(name, logname::text(lastError()));
   }
   updateMakeCard();
 }
@@ -974,6 +1320,7 @@ void MainWindow::updateMakeCard() {
   }
   MakeCardData card;
   card.body = bodyName(body);
+  card.dialect = designDialect();
   // How it lies on the bed (mitcad#2910): its print orientation, and the
   // planar face of it selected, which Lay Flat lays it on.
   {
@@ -985,6 +1332,9 @@ void MainWindow::updateMakeCard() {
       card.down = shownBody.printDown;
     }
     card.orientationError = card.orientation.isEmpty() ? QString() : shownBody.printBedError;
+    if (shownBody.printDepth > 0.0) {
+      card.printDepth = cmd::lengthText(shownBody.printDepth, *this); // mitcad#6169
+    }
     const SelectionItem& item = m_selection.first();
     if (item.kind == SelectKind::Face && item.geometry == QLatin1String("plane")) {
       card.selectedFace = item.name;
@@ -1048,12 +1398,26 @@ void MainWindow::updateMakeCard() {
     }
     card.printers = profilePickerRows(printerItems, QStringLiteral("printer"));
     card.processes = profilePickerRows(processItems, QStringLiteral("process"), bodyPrinter);
-    // The values that differ from the profiles: those set on a level.
+    if (m_makeCard->keys().isEmpty()) {
+      m_makeCard->setKeys(
+          PrintKeyTable(query({{QStringLiteral("query"), QStringLiteral("print_keys")}}).toObject()));
+    }
+    // The values that differ from the profiles: those set on a level; and
+    // what the body prints its sparse infill with, whatever gives it
+    // (mitcad#7719).
+    const PrintKey* pattern = m_makeCard->keys().fullInfillPattern();
+    QJsonObject patternEntry;
     for (const char* layer : {"printer", "process"}) {
       const QJsonArray values =
           settings.value(QLatin1String(layer)).toObject().value(QStringLiteral("values")).toArray();
       for (const QJsonValue& value : values) {
         const QJsonObject entry = value.toObject();
+        if (pattern != nullptr && text(entry, "key") == pattern->key) {
+          patternEntry = entry;
+          card.pattern = entry.value(QStringLiteral("value"));
+        } else if (pattern != nullptr && text(entry, "key") == pattern->fullInfill.density) {
+          card.density = entry.value(QStringLiteral("value"));
+        }
         if (text(entry, "from") != QLatin1String("property")) {
           continue;
         }
@@ -1064,11 +1428,37 @@ void MainWindow::updateMakeCard() {
         row.text = text(entry, "text");
         row.level = text(entry, "level");
         row.owner = text(entry, "owner_name");
+        row.value = entry.value(QStringLiteral("value"));
         card.values.append(row);
       }
     }
+    card.fullZone = hasFullInfillZone(settings);
+    // At 100 % the pattern has its row wherever it comes from, after the
+    // density's (else last).
+    if (pattern != nullptr && pattern->fullInfillLimits(card.dialect) &&
+        (isFullInfill(card.density) || card.fullZone) &&
+        std::none_of(card.values.cbegin(), card.values.cend(),
+                     [pattern](const MakeCardValue& value) { return value.key == pattern->key; })) {
+      MakeCardValue row;
+      row.set = pattern->set;
+      row.key = pattern->key;
+      row.name = pattern->name;
+      row.value = card.pattern;
+      row.text = patternEntry.isEmpty() ? tr("Slicer default") : text(patternEntry, "text");
+      row.fullInfill = true;
+      if (text(patternEntry, "from") == QLatin1String("plate")) {
+        row.level = QStringLiteral("plate");
+        row.owner = text(patternEntry, "owner_name");
+      } else {
+        row.profile = text(patternEntry, "profile_name");
+      }
+      const auto density = std::find_if(card.values.cbegin(), card.values.cend(), [pattern](const MakeCardValue& value) {
+        return value.key == pattern->fullInfill.density;
+      });
+      card.values.insert(density == card.values.cend() ? density : density + 1, row);
+    }
   } catch (const std::exception& e) {
-    qDebug().noquote() << QStringLiteral("Make card: %1").arg(QString::fromUtf8(e.what()));
+    qDebug().noquote() << QStringLiteral("Make card: %1").arg(logname::text(QString::fromUtf8(e.what())));
     return;
   }
   m_makeCard->setData(card);
@@ -1118,7 +1508,7 @@ void MainWindow::updateMakeMarkers() {
         markers.insert(text(body, "body"), what.join(QLatin1Char('\n')));
       }
     } catch (const std::exception& e) {
-      qDebug().noquote() << QStringLiteral("Browser Make markers: %1").arg(QString::fromUtf8(e.what()));
+      qDebug().noquote() << QStringLiteral("Browser Make markers: %1").arg(logname::text(QString::fromUtf8(e.what())));
       return;
     }
   }

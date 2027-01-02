@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use mitcad_model::Document;
 use mitcad_model::exchange::{
-    ExportFormat, ExportOptions, ExportPlacement, FaceColor, FaceLabel, ImportBody, ReadOptions,
+    ExportFormat, ExportOptions, ExportPlacement, FaceColor, ImportBody, ReadOptions,
 };
 use mitcad_model::ids::{BodyUid, FeatureUid};
 use mitcad_model::testing::{MockKernel, MockShape};
@@ -47,7 +47,6 @@ fn colored_block() -> ImportBody<MockShape> {
                 color: RED,
             },
         ],
-        face_names: Vec::new(),
     }
 }
 
@@ -115,49 +114,6 @@ fn faces_of_their_own_color_get_appearances_in_the_import_step() {
     assert!(doc.undo().is_some());
     assert!(doc.bodies().is_empty());
     assert!(doc.custom_appearances().is_empty());
-}
-
-#[test]
-fn a_file_without_face_colors_imports_as_before() {
-    let mut doc = Document::new(MockKernel::default());
-    let plain = ImportBody {
-        face_colors: Vec::new(),
-        ..colored_block()
-    };
-    read(&doc, "/models/plain.step", vec![plain]);
-    let imported = doc
-        .import_file("/models/plain.step", &ReadOptions::default(), None)
-        .unwrap();
-    assert!(imported.warnings.is_empty());
-    let body = BodyUid::new(imported.feature.uid, 0);
-    assert!(doc.face_appearances(body).is_empty());
-    // The body's colour alone: its appearance (mitcad#2423).
-    assert_eq!(doc.custom_appearances().len(), 1);
-    assert_eq!(
-        body_look(&doc, body),
-        Some(("Imported color 204 204 204".to_owned(), GREY))
-    );
-    assert_eq!(doc.undo_depth(), 1);
-}
-
-#[test]
-fn faces_the_body_does_not_have_are_counted_in_a_warning() {
-    let mut doc = Document::new(MockKernel::default());
-    let mut block = colored_block();
-    block.face_colors.push(FaceColor {
-        face: 9,
-        color: GREEN,
-    });
-    read(&doc, "/models/short.step", vec![block]);
-    let imported = doc
-        .import_file("/models/short.step", &ReadOptions::default(), None)
-        .unwrap();
-    assert_eq!(imported.warnings.len(), 1, "{:?}", imported.warnings);
-    assert!(imported.warnings[0].starts_with("Block: 1 faces"));
-    assert_eq!(
-        painted(&doc, BodyUid::new(imported.feature.uid, 0)).len(),
-        3
-    );
 }
 
 #[test]
@@ -248,47 +204,4 @@ fn face_appearances_are_written_as_face_colors_and_read_back() {
     // The faces' two colours and the body's grey (mitcad#2423), used again.
     assert_eq!(doc.custom_appearances().len(), 3);
     assert_eq!(body_look(&doc, again_body), body_look(&doc, body));
-}
-
-/// The names a STEP file gives its faces become selection sets, in the
-/// import's undo step; a file that names every face apart gives none.
-#[test]
-fn the_files_face_names_become_selection_sets() {
-    let mut doc = Document::new(MockKernel::default());
-    let label = |face: usize, name: &str| FaceLabel {
-        face,
-        name: name.to_owned(),
-    };
-    let named = ImportBody {
-        face_colors: Vec::new(),
-        face_names: vec![label(0, "inlet"), label(2, "wall"), label(3, "wall")],
-        ..colored_block()
-    };
-    read(&doc, "/models/named.step", vec![named]);
-    let imported = doc
-        .import_file("/models/named.step", &ReadOptions::default(), None)
-        .unwrap();
-    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
-    let counts: Vec<(&str, usize)> = doc
-        .selection_sets()
-        .iter()
-        .map(|s| (s.name.as_str(), s.members.len()))
-        .collect();
-    assert_eq!(counts, [("inlet", 1), ("wall", 2)]);
-    assert_eq!(doc.undo_depth(), 1);
-    assert!(doc.undo().is_some());
-    assert!(doc.selection_sets().is_empty());
-
-    let numbered = ImportBody {
-        shape: MockShape::imported("block", 201),
-        face_colors: Vec::new(),
-        face_names: (0..201).map(|i| label(i, &format!("Face{i}"))).collect(),
-        ..colored_block()
-    };
-    read(&doc, "/models/numbered.step", vec![numbered]);
-    let imported = doc
-        .import_file("/models/numbered.step", &ReadOptions::default(), None)
-        .unwrap();
-    assert!(imported.warnings[0].contains("201 different names"));
-    assert!(doc.selection_sets().is_empty());
 }

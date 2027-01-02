@@ -8,18 +8,16 @@
 # check-all sources: tools/ui-scripts/derived-part-edit-profile.json tools/ui-scripts/derived-part-edit-library.json
 # check-all sources: app/commands/FilletCommands.cpp core/model-api/src/press_pull.rs
 # The edit panel of a derived part (mitcad#1812) through the real UI, the
-# shared input script tools/ui-scripts/derived-part-edit.mitcad-ui (also
-# run by tools/ui-windows-derived-part-edit-test.ps1 and
-# tools/ui-macos-derived-part-edit-test.sh), with a library of one
-# synthetic BUILD profile made here (mitcad-cli: a square bar with the
-# rows Small and Large; no supplier's files), fetched from a local git
+# shared input script tools/ui-scripts/derived-part-edit.mitcad-ui, with a
+# library of one synthetic BUILD profile made here (mitcad-cli: a square bar
+# with the rows Small and Large; no supplier's files), fetched from a local git
 # repository, and a design that places it: a double-click on the profile's
-# timeline cell opens Derived Component, its length and row are changed in
-# one undo step and Undo restores them; Press Pull on the profile's free
-# end offers Edit <part> Instead, which opens Derived Component at its
-# Length, and OK renames the part after its new length in the same undo
-# step (mitcad#2030); a double-click on a feature type without an edit
-# panel shows the plain message, not a failure.
+# timeline cell opens Derived Component, its length and row are changed in one
+# undo step and Undo restores them; Press Pull on the profile's free end offers
+# Edit <part> Instead, which opens Derived Component at its Length, and OK
+# renames the part after its new length in the same undo step (mitcad#2030); a
+# double-click on a feature type without an edit panel shows the plain message,
+# not a failure.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-derived-part-edit-test.sh
@@ -29,7 +27,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-derived-part-edit.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-derived-part-edit.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-profiles
@@ -51,7 +49,7 @@ sed "s|LIBRARY_URL|$lib|g" "$here/ui-scripts/derived-part-edit.json" > "$work/de
 "$cli" run "$work/design.json" --save "$work/derived-part-edit.mitcad" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design'; }
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/derived-part-edit.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$work/derived-part-edit.mitcad"

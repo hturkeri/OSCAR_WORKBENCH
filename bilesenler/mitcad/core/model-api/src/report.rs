@@ -54,9 +54,6 @@ impl<K: Kernel> ReportApi<K> for Document<K> {
                 item.entry.name,
                 item.entry.def.type_name()
             );
-            for info in self.infos(item.entry.uid) {
-                let _ = writeln!(text, "    info: {info}");
-            }
         }
         let bodies = self.bodies();
         let _ = writeln!(text, "Bodies: {}", bodies.len());
@@ -65,8 +62,8 @@ impl<K: Kernel> ReportApi<K> for Document<K> {
             let error =
                 |e: mitcad_model::kernel::KernelError| ApiError(format!("{}: {e}", body.name));
             let mass = kernel.mass_properties(body.shape).map_err(error)?;
-            let faces = kernel.faces(body.shape).map_err(error)?.len();
-            let edges = kernel.edges(body.shape).map_err(error)?.len();
+            let faces = kernel.face_count(body.shape).map_err(error)?;
+            let edges = kernel.edge_count(body.shape).map_err(error)?;
             let _ = writeln!(
                 text,
                 "  {} ({}): volume {:.3} mm3, area {:.3} mm2, {faces} faces, {edges} edges",
@@ -100,6 +97,7 @@ trait ReportLocal<K: Kernel> {
 impl<K: Kernel> ReportLocal<K> for Document<K> {
     fn assembly_report(&self, text: &mut String) -> Result<(), ApiError> {
         let a = self.assembly();
+        let live = self.live_assembly();
         let _ = writeln!(
             text,
             "Components: {} (active {})",
@@ -124,7 +122,7 @@ impl<K: Kernel> ReportLocal<K> for Document<K> {
                 c.uid,
                 c.name,
                 features(c.uid),
-                a.occurrences_of(c.uid).count()
+                live.occurrences_of(c.uid).count()
             );
         }
         let instances = self.instances();

@@ -87,12 +87,18 @@ endif()
 # Without the overlap rule the design would go to the exact algorithm (its
 # work count is far below the limit and it has no freeform faces), so a
 # quick result here shows the rule reached the reported case.
+# (A ';' in a trace note would split a line into list items, the result
+# left out of the item looked at: none are kept.)
+string(REPLACE ";" "," err "${err}")
 string(REGEX MATCHALL "drawing-trace: view total=[^\n]*" traces "${err}")
 if(traces STREQUAL "")
   message(FATAL_ERROR "no drawing-trace line for the view:\n${err}")
 endif()
-if(seconds GREATER_EQUAL 300)
-  message(FATAL_ERROR "export-drawing took ${seconds} s, not within the 300 s limit")
+# (Times a slower machine's time scale, mitcad#2683.)
+include("${CMAKE_CURRENT_LIST_DIR}/test-time-scale.cmake")
+test_time_scale_limit(limit_s 300 limit_text UNIT " s")
+if(seconds GREATER_EQUAL limit_s)
+  message(FATAL_ERROR "export-drawing took ${seconds} s, over its limit of ${limit_text}")
 endif()
 foreach(trace IN LISTS traces)
   message(STATUS "${trace}")

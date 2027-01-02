@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Options of inserted components in commands and queries (mitcad#801;
-//! `commands.md`, "Options of inserted components"): the answer of
+//! `reference/parameters.md`, "Options of inserted components"): the answer of
 //! `set_component_parameters`, the `configure` query of a component, and
 //! what `library_parts` and `parts_list` say of a component with options.
 
@@ -21,8 +21,9 @@ use mitcad_model::{Document, OptionsChanged};
 /// written, by option), `row` (its combination's row, or null),
 /// `designation`, `error` (the rule a bound value breaks, or why its
 /// source cannot be made; null), `options` (as the `configure` query
-/// gives them, its bound ones driven) and `warnings` (the warnings of its
-/// source's rules that apply to its values, mitcad#2691). None for
+/// gives them, its bound ones driven), `warnings` (the warnings of its
+/// source's rules that apply to its values, mitcad#2691), `threads` and
+/// `modeled_threads` (mitcad#6716). None for
 /// another component.
 pub(crate) fn options_json<K: Kernel>(doc: &Document<K>, component: ComponentUid) -> Option<Value> {
     let options = doc.component_options(component)?;
@@ -47,13 +48,18 @@ pub(crate) fn options_json<K: Kernel>(doc: &Document<K>, component: ComponentUid
         // Its variants (mitcad#2691): the components of its source in its
         // values but for those kept per occurrence.
         "variants": doc.component_variants(component),
+        // Whether it has threads, and its choice Modeled Threads (null
+        // where there is nothing to choose, mitcad#6716).
+        "threads": options.threads.any,
+        "modeled_threads": options.threads.choice_json(options.modeled_threads),
     }))
 }
 
 /// The answer of `set_component_parameters` and `set_occurrence_parameters`:
 /// the component, its part, the `moves` of its constants, `refused` (the
 /// rule a bound value breaks, or null) and its options and `warnings` as
-/// [`options_json`] gives them; with an occurrence (mitcad#2691) also
+/// [`options_json`] gives them; with its threads modeled how many stay
+/// cosmetic (`cosmetic_threads`, mitcad#7715); with an occurrence (mitcad#2691) also
 /// `occurrence`, `reused` (the component is one the design had in those
 /// values) and `removed` (the component it left, gone, or null).
 pub(crate) fn changed_json<K: Kernel>(doc: &Document<K>, changed: &OptionsChanged) -> Value {
@@ -73,6 +79,10 @@ pub(crate) fn changed_json<K: Kernel>(doc: &Document<K>, changed: &OptionsChange
         .as_ref()
         .map_or(Value::Null, BrokenRule::json);
     value["reused"] = json!(changed.reused);
+    if doc.state().has_modeled_threads(changed.component) {
+        let kept = doc.threads_left_cosmetic(changed.component);
+        super::mounts::tell_cosmetic_threads(&mut value, Some(kept));
+    }
     if let Some(occurrence) = changed.occurrence {
         value["occurrence"] = json!(occurrence);
         value["occurrence_name"] = json!(doc.assembly().occurrence_name(occurrence));
@@ -93,5 +103,10 @@ pub(crate) fn configure_json<K: Kernel>(
     let uid = doc.component_ref(component)?;
     let mut value = doc.component_configure_json_in(uid, parameters, config)?;
     value["component"] = json!(uid);
+    // Its threads that stay cosmetic, of the component as it is
+    // (mitcad#7715): not known of values that are only tried.
+    if parameters.is_empty() && config.is_none() {
+        super::mounts::tell_cosmetic_threads(&mut value, doc.cosmetic_threads(uid)?);
+    }
     Ok(value)
 }

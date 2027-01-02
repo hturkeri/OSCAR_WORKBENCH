@@ -22,15 +22,14 @@ namespace mitcad {
 
 class CommandContext;
 class CommandState;
+class CloudCommunity;
 class CommandRegistry;
 class DocumentHost;
 struct CommandDef;
 
-namespace forms {
-struct Cage;
-}
 namespace sketch {
 class SketchController;
+class Sketch3dController;
 }
 
 // The SOLID tab's CREATE group (U4), in menu order: Create Sketch (the
@@ -45,8 +44,10 @@ void registerCreateCommands(CommandRegistry& registry, const CommandContext& con
 // Delete Face; Combine, Split Body, Scale, Convert Mesh; Move/Copy, Align;
 // Dogbone, Mortise and Tenon; Material, Appearance. The main window adds
 // Edit Appearances to the last and Edit Parameters and Configurations as
-// the "parameters" section.
-void registerModifyCommands(CommandRegistry& registry, const CommandContext& context);
+// the "parameters" section. Flatten Board and Bend Again, which have no
+// panel, run through `host` on the board `selection` gives.
+void registerModifyCommands(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
+                            std::function<Selection()> selection);
 // CONSTRUCT: every construction plane, axis and point, in the sections
 // "planes", "axes" and "points" (mitcad#1778).
 void registerConstructCommands(CommandRegistry& registry, const CommandContext& context);
@@ -77,13 +78,17 @@ QStringList sketchConstraintCommands();
 void registerSheetMetalCommands(CommandRegistry& registry, const CommandContext& context,
                                 const CommandDef& editRules, const CommandDef& showFlat);
 
-// The BUILD tab (mitcad#375, BuildCommands.cpp): PROFILE (Profile, Panel,
-// Linear Component), TIMBER (Timber, Wall, Floor / Roof; mitcad#520), CONNECT
-// (Connector, Fasteners, Swap Fastener), MODIFY (Length, Ends, Flip, Rotate
-// 90 deg, Spacing Set, Timber Frame), OUTPUT (Cut List, Parts List). `host` runs their model
+// The BUILD tab (mitcad#375, BuildCommands.cpp): PLACE (Profile, Panel,
+// Casework, Linear Component, Gear Drive, Mount Component; mitcad#4609),
+// TIMBER (Timber, Wall, Floor / Roof; mitcad#520), CONNECT (Connector,
+// Fasteners, Wood Joint, Weld, Swap Fastener), MODIFY (Length, Ends, Flip, Rotate
+// 90 deg, Spacing Set, Timber Frame), OUTPUT (Cut List, Parts List), PIPING
+// (Piping; mitcad#7161). `host` runs their model
 // commands; the lists' dialogs open over `window` with the design's name.
+// `community`: the window's MitCad Cloud, for Piping's libraries.
 void registerBuildCommands(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
-                           QWidget* window, std::function<QString()> designName);
+                           QWidget* window, std::function<QString()> designName,
+                           std::function<CloudCommunity*()> community);
 
 // Derived Component (mitcad#1812, DerivedPartCommands.cpp): the edit panel
 // of a derived part (a BUILD part, a library part or a linked design
@@ -117,39 +122,10 @@ void registerAutoConstrainCommands(CommandRegistry& registry, sketch::SketchCont
 // SURFACE (mitcad#455, SurfaceCommands.cpp), in the menu's sections
 // (mitcad#1778): Surface Extrude, Surface Revolve, Surface Sweep, Surface
 // Loft; Patch, Ruled Surface, Boundary Surface, Blend Surface; Extend,
-// Trim, Untrim, Offset Surface; Match Surface, Fair Surface, Reverse
-// Normal; Stitch, Unstitch, Thicken.
+// Trim, Untrim, Offset Surface; Match Surface, Fair Surface, Rebuild
+// Surface (RebuildSurfaceCommand.cpp), Reverse Normal; Stitch, Unstitch,
+// Flatten (FlattenCommands.cpp), Thicken.
 void registerSurfaceCommands(CommandRegistry& registry, const CommandContext& context);
-
-// Edit Surface and Rebuild Surface (SurfacePoleCommands.cpp; app/COMMANDS.md
-// the same), after Fair Surface in the SURFACE tab's MODIFY group: a face's
-// control points moved, a face refitted with other degrees and patches;
-// with what the main window gives Edit Surface (MainWindowSurfacePoles.cpp).
-struct SurfacePoleHooks {
-  // Where the face is seen in the design; none: the root's.
-  std::function<std::optional<gp_Trsf>(const SelectionItem& face)> placement;
-  // The face's control net drawn and picked over the view, with the picks
-  // (FormCage.hpp's pickedText).
-  std::function<void(const SelectionItem& face, const forms::Cage& net, const QString& picked)> show;
-  // The panel ended: the net is no longer drawn.
-  std::function<void()> ended;
-};
-// Its id: the main window passes the view's picks to its hidden input
-// "picked" and a control point's drag to "drag"
-// (DocumentHost::chooseInCommand).
-inline const char* const kEditSurfaceCommand = "surface.edit_poles";
-void registerSurfacePoleCommands(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
-                                 const SurfacePoleHooks& hooks);
-
-// Variable Offset and Section Surface (SurfaceLawCommands.cpp;
-// app/COMMANDS.md "Laws, Variable Offset and Section Surface"), in the
-// SURFACE tab's CREATE group.
-void registerSurfaceLawCommands(CommandRegistry& registry, const CommandContext& context);
-// Face Blend (FaceBlendCommands.cpp), after Blend Surface in the SURFACE
-// tab's CREATE group, and Deform Body (DeformBodyCommands.cpp), after
-// Rebuild Surface in its MODIFY group (app/COMMANDS.md the same).
-void registerFaceBlendCommands(CommandRegistry& registry, const CommandContext& context);
-void registerDeformBodyCommands(CommandRegistry& registry, const CommandContext& context);
 
 // Redefine Sketch Plane (mitcad#787, SketchPlaneCommands.cpp): a sketch
 // moved to another plane or face and placed there, from the sketch's
@@ -172,10 +148,21 @@ struct FormEditHooks {
   std::function<std::optional<gp_Trsf>()> placement;
   // The cage drawn and picked over the view (the `form_cage` answer), the
   // picks (FormCage.hpp's pickedText), the kind a click picks ("faces",
-  // "edges", "vertices") and whether clicks pick at all.
-  std::function<void(const QJsonObject& cage, const QString& picked, const QString& kind, bool picking)> show;
+  // "edges", "vertices"), whether clicks pick at all, and whether the edit
+  // takes one edge alone (forms::takesOneEdge).
+  std::function<void(const QJsonObject& cage, const QString& picked, const QString& kind, bool picking, bool oneEdge)>
+      show;
   // The panel ended: the cage is no longer drawn.
   std::function<void()> ended;
+  // The panel's Display (mitcad#5525), as it starts and as it changes: Box
+  // leaves the Form's bodies out of the view and draws the cage as shaded
+  // faces; Smooth (false) draws the body and the cage's lines. A view
+  // setting only: no light bulb, no undo step.
+  std::function<void(bool box)> display;
+  // The panel says again what Apply would do, once the model is idle: Undo
+  // Last Edit and Undo All Edits changed the cage under its inputs
+  // (mitcad#7574).
+  std::function<void()> inspectAgain;
 };
 // Edit Form's id: the main window opens it for a Form feature
 // (MainWindow::editForm) and passes the view's picks to its hidden input
@@ -219,6 +206,9 @@ struct LetItHangHooks {
   std::function<QString(const QJsonObject&)> apply;
   // The Clear button: gravity.clear (the item put back first).
   std::function<void()> clear;
+  // The Drop Again button (mitcad#1952): the item back along its route,
+  // falling from there again.
+  std::function<void()> dropAgain;
   // OK: the shape kept; false when the model refused it (the panel stays).
   std::function<bool()> lock;
   // The panel opened (its undo depth noted) and ended, with whether OK
@@ -240,5 +230,39 @@ void registerSheetProcessCommands(CommandRegistry& registry, const CommandContex
 // reference on the sketch's plane traced into sketch curves, whole, in a
 // region, along a magnetic path or along a brushed corridor.
 void registerTraceImageCommands(CommandRegistry& registry, sketch::SketchController& controller);
+
+// Mirror, Rectangular Pattern and Circular Pattern in a 3D sketch
+// (mitcad#4707, Sketch3dPatternCommands.cpp): the panels the SKETCH tab's
+// Mirror and patterns open while a 3D sketch is edited (MainWindow::
+// sketch3dPatternCommand), kept out of the UI themselves (hiddenInUi).
+// `controller` gives the 3D sketch's controller, made after the commands.
+inline const char* const kSketch3dMirrorCommand = "sketch.mirror_3d";
+inline const char* const kSketch3dRectangularPatternCommand = "sketch.rectangular_pattern_3d";
+inline const char* const kSketch3dCircularPatternCommand = "sketch.circular_pattern_3d";
+void registerSketch3dPatternCommands(CommandRegistry& registry,
+                                     std::function<sketch::Sketch3dController*()> controller);
+
+// Airfoil and Edit Airfoil in sketches (mitcad#6184,
+// SketchAirfoilCommands.cpp): a section drawn from its values and kept as
+// one object.
+void registerSketchAirfoilCommands(CommandRegistry& registry, sketch::SketchController& controller);
+
+// Edit Pattern of a 3D sketch's Mirror or pattern (mitcad#5038, registered
+// with the panels above): the same panel with the pattern's stored inputs,
+// opened from the context menu of one of its originals or copies, and
+// `sketch3d.edit_pattern` on OK. sketch3dEditPatternCommand gives the
+// panel for a pattern's `type` (mirror, rectangular,
+// circular); null for another.
+inline const char* const kSketch3dEditMirrorCommand = "sketch.edit_mirror_3d";
+inline const char* const kSketch3dEditRectangularPatternCommand = "sketch.edit_rectangular_pattern_3d";
+inline const char* const kSketch3dEditCircularPatternCommand = "sketch.edit_circular_pattern_3d";
+const char* sketch3dEditPatternCommand(const QString& type);
+
+// Move/Copy in a 3D sketch (mitcad#6144, Sketch3dMoveCommand.cpp): the
+// panel the SKETCH tab's Move/Copy (M) opens while a 3D sketch is edited,
+// kept out of the UI itself as the 3D Mirror and patterns are.
+inline const char* const kSketch3dMoveCommand = "sketch.move_3d";
+void registerSketch3dMoveCommand(CommandRegistry& registry,
+                                 std::function<sketch::Sketch3dController*()> controller);
 
 } // namespace mitcad

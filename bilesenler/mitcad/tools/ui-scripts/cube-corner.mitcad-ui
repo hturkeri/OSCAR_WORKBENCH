@@ -7,6 +7,8 @@
 # it live: nested in the panel's upper right corner (the panel cut around
 # it, the command search left of it in the tab row) or below the rows (the
 # panel whole), and in either case not where the panel takes the mouse.
+# expect-clear-of-cube checks a card below the corner against the cube's
+# axis triad's letters too (mitcad#5669): the cards start below the triad.
 #   1. Compact view off (the default): below the rows at the view's upper
 #      right at every window size, the panel never cut: a wide window on
 #      the Assembly tab (few groups, room to spare), with the tall
@@ -14,7 +16,7 @@
 #      the Solid tab; a narrow window (820 px, the driver's least width)
 #      with the tall selection card (GitHub mitcad/Mitcad#916's second
 #      picture: the cube stays at the right edge).
-#   2. Compact view on (Preferences > Display), applied at once: the wide
+#   2. Compact view on (Preferences > Appearance), applied at once: the wide
 #      window on the Assembly tab nests the cube beside the tabs, the search
 #      moved left; the selection card and Box's Command card start below it;
 #      1280 x 720 on the Assembly tab nests too (no size limit); the narrow
@@ -28,9 +30,9 @@ command view.iso
 command view.fit
 wait-idle
 
-# The cube at 75 % (Preferences > Display).
+# The cube at 75 % (Preferences > 3D View).
 mark
-command tools.preferences.display
+command tools.preferences.view3d
 focus-dialog '^(Preferences|Settings)$'
 expect-widget-property preferencesCompactView checked false
 qt-choice preferencesCubeSize '75 %'
@@ -47,7 +49,6 @@ wait-log '^Ribbon tab shown: ASSEMBLY$'
 wait-idle
 expect-cube-corner below at-right
 expect-ever '^Floating cube corner: below the rows$'
-screenshot '${MITCAD_TEST_WORK}/cube-corner-default-wide.png'
 mark
 click-visible-face
 wait-log '^Selected: 1 face '
@@ -76,7 +77,6 @@ wait-log '^Ribbon tab shown: SOLID$'
 window-resize 1280 720
 wait-idle
 expect-cube-corner below at-right
-screenshot '${MITCAD_TEST_WORK}/cube-corner-default-1280.png'
 mark
 window-resize 820 900
 wait-idle
@@ -92,7 +92,6 @@ wait-log '^Selected: [0-9]+ faces '
 wait-idle
 expect-clear-of-cube commandDock
 expect-cube-corner below at-right
-screenshot '${MITCAD_TEST_WORK}/cube-corner-narrow-selection.png'
 focus-widget modelView
 key Escape
 wait-idle
@@ -105,7 +104,7 @@ wait-idle
 click-logged '^Ribbon tab ASSEMBLY at '
 wait-log '^Ribbon tab shown: ASSEMBLY$'
 wait-idle
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^(Preferences|Settings)$'
 focus-widget preferencesCompactView
 key Space
@@ -120,7 +119,6 @@ expect-cube-corner nested at-right
 expect-ever '^Floating cube corner: in ribbon at [0-9]+,[0-9]+ 143x143$'
 expect-ever '^Ribbon panel cut out: [0-9]+,[0-9]+ [0-9]+x[0-9]+$'
 expect-ever '^Ribbon search moved left: [0-9]+$'
-screenshot '${MITCAD_TEST_WORK}/cube-corner-compact-wide.png'
 mark
 click-visible-face
 wait-log '^Selected: 1 face '
@@ -130,7 +128,6 @@ wait-log '^Selected: [0-9]+ faces '
 wait-idle
 expect-clear-of-cube commandDock
 expect-cube-corner nested at-right
-screenshot '${MITCAD_TEST_WORK}/cube-corner-compact-selection.png'
 focus-widget modelView
 key Escape
 wait-idle
@@ -148,7 +145,6 @@ mark
 window-resize 1280 720
 wait-idle
 expect-cube-corner nested at-right
-screenshot '${MITCAD_TEST_WORK}/cube-corner-compact-1280.png'
 # Narrow on the Solid tab: the groups fill the panel; the cube below the
 # rows, the panel whole, the search back at the row's end. Wide again on
 # the Assembly tab: nested again.
@@ -168,7 +164,7 @@ expect-cube-corner nested at-right
 
 # 150 %: the larger corner nested in the wide window; back to 75 %.
 mark
-command tools.preferences.display
+command tools.preferences.view3d
 focus-dialog '^(Preferences|Settings)$'
 qt-choice preferencesCubeSize '150 %'
 wait-log '^Orientation cube corner 150 %: area 285, '
@@ -179,7 +175,7 @@ wait-idle
 expect-cube-corner nested at-right
 wait-log '^Floating cube corner: in ribbon at [0-9]+,[0-9]+ 285x285$'
 mark
-command tools.preferences.display
+command tools.preferences.view3d
 focus-dialog '^(Preferences|Settings)$'
 qt-choice preferencesCubeSize '75 %'
 wait-log '^Orientation cube corner 75 %: area 143, '
@@ -191,7 +187,7 @@ expect-cube-corner nested at-right
 
 # 3. Compact view off again: below the rows at once, the panel whole.
 mark
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^(Preferences|Settings)$'
 focus-widget preferencesCompactView
 key Space

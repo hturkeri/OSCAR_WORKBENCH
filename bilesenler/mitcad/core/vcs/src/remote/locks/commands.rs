@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The edit locks' JSON commands (`core/model-api/src/commands.md`, "Edit
+//! The edit locks' JSON commands (`core/model-api/src/reference/documents.md`, "Edit
 //! locks"), for the application's lock controller and `mitcad-cli lock`.
 //! Like the remote commands every answer has `error` and `log`: a failure
 //! of git or the network is an answer, not a failed command.
@@ -19,7 +19,7 @@ use super::{
 use crate::api::{optional, text};
 use crate::remote::commands::answer;
 use crate::remote::{Control, RemoteError};
-use crate::{MITCAD_VERSION, ProjectRepo, VcsError};
+use crate::{ProjectRepo, VcsError, mitcad_version};
 use mitcad_model::file::settings::{IDLE_MINUTES, POLL_SECONDS};
 
 fn invalid(message: impl Into<String>) -> VcsError {
@@ -363,7 +363,7 @@ impl ProjectRepo {
                 path: path.clone(),
                 owner: person.clone(),
                 session: me.session.clone(),
-                application_version: MITCAD_VERSION.to_owned(),
+                application_version: mitcad_version().to_owned(),
                 taken_at: now,
                 refreshed_at: now,
                 active_at: now,
@@ -684,7 +684,7 @@ impl ProjectRepo {
             path: path.clone(),
             owner: request.requester.clone(),
             session: request.session.clone(),
-            application_version: MITCAD_VERSION.to_owned(),
+            application_version: mitcad_version().to_owned(),
             taken_at: now,
             refreshed_at: now,
             active_at: now,
@@ -1068,6 +1068,8 @@ impl ProjectRepo {
             .into_iter()
             .map(|difference| difference.path)
             .filter(|path| crate::tree::brep_sha256(path).is_none())
+            // Nor the drawings' drafting chunk files (mitcad#4734).
+            .filter(|path| crate::tree::chunk_sha256(path).is_none())
             .collect())
     }
 }

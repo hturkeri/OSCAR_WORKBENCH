@@ -34,7 +34,6 @@
 #      pointer reaches the Timeline's tooltip on every platform): with
 #      Flex1's session open, Flex2's hover text leaves the session's types
 #      and end ports as it read them (mitcad#1971).
-# The Windows test is tools/ui-windows-flex-edit-test.ps1.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-flex-edit-test.sh
@@ -44,7 +43,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-flex-edit.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-flex-edit.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 FILE=$WORK/hose.mitcad
 
@@ -107,6 +106,14 @@ ui_expect_new "Flex add end at" "a + after the last node"
 wait_line "Flex insert after n1 at"
 echo "ok   an insert point between n1 and n2 once the preview's route is read"
 if since_mark | grep -qF "Sketch started"; then ui_fail "editing a Flex item opened a sketch"; fi
+# The fit came before the Command card, which now lies right of the "+"
+# at the end, where step 6 clicks (mitcad#5991): fit again into the room
+# the cards leave; the handles' places are logged again once it rests.
+ui_mark
+ui_step "fit beside the panel (F6)"      ui_key F6
+wait_line "Fit: "
+wait_line "Flex add end at "
+ui_wait_idle
 
 echo "--- 3. A node dragged: into the panel, no model command; Undo in the session"
 ui_mark
@@ -225,7 +232,7 @@ if grep -q "^OCCT view event failed:" "$UI_LOG"; then ui_fail "OCCT reported a f
 
 echo "--- 9. Another Flex item's hover text leaves the session's types and end ports"
 ui_stop_app
-export MITCAD_TEST_WORK=$WORK MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$WORK
 export MITCAD_TEST_INPUT=$ROOT/tools/ui-scripts/flex-edit-hover.mitcad-ui
 ui_start_app --ui=qt --no-mcp --open "$FILE"
 for _ in $(seq 1 600); do

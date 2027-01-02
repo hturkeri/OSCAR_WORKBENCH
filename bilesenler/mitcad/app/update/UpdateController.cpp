@@ -10,7 +10,6 @@
 #include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
-#include <QDesktopServices>
 #include <QFile>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -20,6 +19,8 @@
 #include <QUrl>
 #include <QtLogging>
 
+#include "../mcp/LogNames.hpp"
+#include "ReleaseNotesWindow.hpp"
 #include "UpdateOffer.hpp"
 #include "UpdateRow.hpp"
 #include "UpdateSettings.hpp"
@@ -27,6 +28,7 @@
 #include "framework/Dialogs.hpp"
 #include "framework/Json.hpp"
 #include "mitcad_bridge/update.h"
+#include "report/ReportCenter.hpp"
 
 namespace mitcad {
 namespace {
@@ -69,12 +71,14 @@ UpdateController& UpdateController::application() {
 
 UpdateController::UpdateController(QObject* parent)
     : QObject(parent), m_installation(Installation::detect()), m_row(new UpdateRow(this)) {
-  connect(m_row, &UpdateRow::releaseNotesClicked, this, [this] {
-    qInfo().noquote() << "Update: release notes at" << m_offer.notes;
-    QDesktopServices::openUrl(QUrl(m_offer.notes));
-  });
+  connect(m_row, &UpdateRow::releaseNotesClicked, this, &UpdateController::showReleaseNotes);
   connect(m_row, &UpdateRow::installClicked, this, &UpdateController::install);
+  connect(m_row, &UpdateRow::actionClicked, this, &UpdateController::onTrialAction);
   connect(m_row, &UpdateRow::skipClicked, this, [this] {
+    if (trial() && !fake()) {
+      skipTrial();
+      return;
+    }
     UpdateSettings settings = UpdateSettings::load();
     settings.skippedVersion = m_offer.version;
     settings.save();
@@ -97,11 +101,19 @@ UpdateController::UpdateController(QObject* parent)
   // A test's source never elevates an installation for all users
   // (mitcad#921).
   restrictToUserRights(m_installation, source.testSource, processHasAdministratorRights());
+  restrictTrialInstallation(m_installation, !source.trialChannel.isEmpty());
   m_client = new UpdateClient(source, this);
   connect(m_client, &UpdateClient::checked, this, &UpdateController::onChecked);
   connect(m_client, &UpdateClient::failed, this, &UpdateController::onFailed);
   connect(m_client, &UpdateClient::progress, this, &UpdateController::onProgress);
   connect(m_client, &UpdateClient::downloaded, this, &UpdateController::onDownloaded);
+  connect(m_client, &UpdateClient::releaseNotesRead, this, &UpdateController::onReleaseNotesRead);
+  connect(m_client, &UpdateClient::releaseNotesFailed, this, [this](const QString& message) {
+    qInfo().noquote() << QStringLiteral("Update: the release notes since %1 could not be read (%2); the release page "
+                                        "instead")
+                             .arg(m_client->source().currentVersion, message);
+    openReleasePage();
+  });
   m_fakeTimer = new QTimer(this);
   connect(m_fakeTimer, &QTimer::timeout, this, &UpdateController::fakeStep);
 }
@@ -119,7 +131,7 @@ void UpdateController::registerCommands(CommandRegistry& registry) {
   check.icon = QStringLiteral("update");
   check.kind = CommandDef::Kind::Action;
   check.mode = CommandDef::Mode::Any;
-  check.tooltip = tr("Asks whether a newer MitCad is out (Tools › Preferences: automatic checks)");
+  check.tooltip = tr("Asks whether a newer MitCad is out; Tools › Preferences has automatic checks");
   check.keywords = {QStringLiteral("update"), QStringLiteral("new version"), QStringLiteral("release"),
                     QStringLiteral("upgrade")};
   check.duringCommands = true;
@@ -219,6 +231,10 @@ void UpdateController::check(bool manual, std::optional<UpdateSettings::Channel>
     }
     return;
   }
+  if (trial() && !fake()) {
+    checkTrial(manual);
+    return;
+  }
   // Without a release key built in nothing could be verified
   // (docs/updates.md): no request then, whatever test key is set
   // (mitcad#921). The tests' fake offer verifies nothing.
@@ -257,6 +273,10 @@ void UpdateController::check(bool manual, std::optional<UpdateSettings::Channel>
 }
 
 void UpdateController::onChecked(const UpdateOffer& offer) {
+  if (trial() && !fake()) {
+    onTrialRelease(&offer);
+    return;
+  }
   m_state = State::Idle;
   m_offer = offer;
   UpdateSettings settings = UpdateSettings::load();
@@ -319,7 +339,66 @@ void UpdateController::offer(const UpdateOffer& offer) {
   m_row->showOffer(notice.html, notice.install, notice.skip);
 }
 
+void UpdateController::showReleaseNotes() {
+  if (trial() && !fake()) {
+    showTrialNotes();
+    return;
+  }
+  if (m_client->readingReleaseNotes()) {
+    qInfo() << "Update: the release notes are being read";
+    return;
+  }
+  m_notesPage = m_offer.notes;
+  m_notesParent = QApplication::activeWindow();
+  // The tests' fake offer makes no request; nor does a build whose checks
+  // the administrator turned off.
+  if (fake() || updatesDisabledByAdministrator() || m_offer.version.isEmpty()) {
+    openReleasePage();
+    return;
+  }
+  qInfo().noquote() << QStringLiteral("Update: reading the release notes since %1 up to %2")
+                           .arg(m_client->source().currentVersion, m_offer.version);
+  m_client->readReleaseNotes(m_offer.version);
+}
+
+void UpdateController::onReleaseNotesRead(const QString& json) {
+  const ReleaseNotesList list = releaseNotesFromJson(json);
+  if (list.releases.size() <= 1 && !list.more) {
+    // The next release alone (or none listed): its page, as before.
+    qInfo().noquote() << QStringLiteral("Update: %1 release(s) since %2 listed")
+                             .arg(list.releases.size())
+                             .arg(m_client->source().currentVersion);
+    openReleasePage();
+    return;
+  }
+  showNotesWindow(list, m_notesParent.data());
+}
+
+void UpdateController::showNotesWindow(const ReleaseNotesList& list, QWidget* parent) {
+  if (m_notesWindow) {
+    m_notesWindow->close();
+  }
+  const QString installed = m_client->source().currentVersion;
+  auto* window = new ReleaseNotesWindow(installed, list, [](const QUrl& url) { openExternalUrl(url); }, parent);
+  window->setAttribute(Qt::WA_DeleteOnClose);
+  m_notesWindow = window;
+  qInfo().noquote() << ReleaseNotesWindow::describe(installed, list);
+  showDialog(window);
+  window->raise();
+  window->activateWindow();
+}
+
+void UpdateController::openReleasePage() {
+  qInfo().noquote() << "Update: release notes at" << m_notesPage;
+  openExternalUrl(QUrl(m_notesPage));
+}
+
 void UpdateController::onFailed(const QString& message) {
+  if (trial() && !fake() && m_state == State::Checking) {
+    // The releases' part of a trial's check: the channel's answer stands.
+    onTrialRelease(nullptr);
+    return;
+  }
   const State state = m_state;
   m_state = State::Idle;
   if (state == State::Downloading) {
@@ -333,6 +412,10 @@ void UpdateController::onFailed(const QString& message) {
 
 void UpdateController::install() {
   if (m_state != State::Idle || !installable()) {
+    return;
+  }
+  if (trial() && !fake()) {
+    installTrial();
     return;
   }
   m_state = State::Downloading;
@@ -386,17 +469,24 @@ void UpdateController::fakeStep() {
 void UpdateController::cancelDownload() {
   m_fakeTimer->stop();
   m_client->cancel();
+  ++m_trialRun; // an answer of the trial's channel under way is dropped
   m_state = State::Idle;
 }
 
 void UpdateController::onDownloaded(const QString& path) {
   m_row->showProgress(tr("Verifying MitCad %1…").arg(m_offer.version), 0, 0);
   const UpdateSource& source = m_client->source();
+  const rust::Slice<const std::uint8_t> manifest(reinterpret_cast<const std::uint8_t*>(m_offer.manifest.constData()),
+                                                 static_cast<std::size_t>(m_offer.manifest.size()));
   try {
-    updates::update_verify_download(
-        rust::Slice<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(m_offer.manifest.constData()),
-                                        static_cast<std::size_t>(m_offer.manifest.size())),
-        rustStr(source.keys.toUtf8()), rustStr(source.platform.toUtf8()), rustStr(path.toUtf8()));
+    if (trial()) {
+      updates::trial_verify_download(manifest, rustStr(source.trialKeys.toUtf8()),
+                                     rustStr(source.trialChannel.toUtf8()), rustStr(source.platform.toUtf8()),
+                                     rustStr(path.toUtf8()));
+    } else {
+      updates::update_verify_download(manifest, rustStr(source.keys.toUtf8()), rustStr(source.platform.toUtf8()),
+                                      rustStr(path.toUtf8()));
+    }
   } catch (const std::exception& e) {
     QFile::remove(path);
     m_state = State::Idle;
@@ -482,7 +572,8 @@ bool UpdateController::mayCloseLastWindow(QWidget* window) {
       m_row->showMessage(tr("MitCad %1 installs when MitCad closes.").arg(m_offer.version));
     } else {
       QFile::remove(path);
-      qWarning().noquote() << QStringLiteral("Update: MitCad %1 not staged: %2").arg(m_offer.version, error);
+      qWarning().noquote() << QStringLiteral("Update: MitCad %1 not staged: %2")
+                                  .arg(m_offer.version, logname::text(error));
     }
   };
   switch (m_state) {
@@ -490,6 +581,7 @@ bool UpdateController::mayCloseLastWindow(QWidget* window) {
     return true;
   case State::Checking:
     m_client->cancel();
+    ++m_trialRun;
     m_state = State::Idle;
     return true;
   case State::Installing:

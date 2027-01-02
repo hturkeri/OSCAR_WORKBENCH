@@ -156,6 +156,20 @@ pub(crate) fn station(embedding: &SheetEmbedding, u: f64, thickness: f64) -> Sta
             let [origin, x, y, f] = r.tangent([u, 0.0]).unwrap_or([[f64::NAN; 3]; 4]);
             Station { origin, x, y, f }
         }
+        // A sheet folded along a curved line (mitcad#6787); NaN where no
+        // ruling reaches.
+        SheetEmbedding::Creased(e) => {
+            let [origin, x, y, f] = e.tangent([u, 0.0]).unwrap_or([[f64::NAN; 3]; 4]);
+            Station { origin, x, y, f }
+        }
+        // A Swept Flange (mitcad#6670): NaN off its blank.
+        SheetEmbedding::Swept(e) => {
+            let [origin, x, y, f] = super::swept_map::SweptMap::new(e)
+                .ok()
+                .and_then(|map| map.tangent([u, 0.0]))
+                .unwrap_or([[f64::NAN; 3]; 4]);
+            Station { origin, x, y, f }
+        }
     }
 }
 
@@ -181,6 +195,17 @@ pub(crate) fn chart_point(
     // A Contour Roll's chart (mitcad#3126): the profile turned.
     if let SheetEmbedding::Rolled(r) = embedding {
         return r.point(p, depth);
+    }
+    // A curved fold's (mitcad#6787): by the crease's rulings.
+    if let SheetEmbedding::Creased(e) = embedding {
+        return e.point(p, depth);
+    }
+    // A Swept Flange's (mitcad#6670): its blank formed.
+    if let SheetEmbedding::Swept(e) = embedding {
+        return super::swept_map::SweptMap::new(e)
+            .ok()
+            .and_then(|map| map.point(p, depth))
+            .unwrap_or([f64::NAN; 3]);
     }
     // On a cylinder, f is the signed radial direction: depth changes the radius.
     let s = station(embedding, p[0], thickness);
@@ -238,6 +263,9 @@ pub(crate) fn chart_coordinates(
         }
         // On a Contour Roll (mitcad#3126): about its axis, onto its profile.
         SheetEmbedding::Rolled(r) => r.coordinates(point),
+        SheetEmbedding::Creased(e) => e.coordinates(point),
+        // On a Swept Flange (mitcad#6670): laid back into its blank.
+        SheetEmbedding::Swept(e) => super::swept_map::SweptMap::new(e).ok()?.coordinates(point),
     }
 }
 
@@ -471,7 +499,7 @@ fn curved_edges(patch: &SheetPatch) -> Vec<&MaterialEdge> {
 /// on the front surface. No registered seam pairs them, being straight, but
 /// the sheet's construction fuses them into one material, so they develop
 /// together. Two edges meet where their ends and middles coincide.
-fn fused_seams(
+pub(crate) fn fused_seams(
     state: &SheetState,
     thickness: f64,
 ) -> Result<Vec<(SheetDomainRef, SheetDomainRef, V3)>, String> {
@@ -566,7 +594,9 @@ pub(crate) fn reconfigure(
             changing.insert(*id, (record, *open));
         }
     }
-    let fused = fused_seams(state, thickness)?;
+    let mut fused = fused_seams(state, thickness)?;
+    // A Swept Flange and the face it lies beside (mitcad#6670).
+    fused.extend(super::swept::links(state));
     let mut placements: BTreeMap<SheetDomainRef, Placement> = BTreeMap::new();
     placements.insert(fixed, Placement::Rigid(Transform::IDENTITY));
     let mut queue = VecDeque::from([fixed]);
@@ -926,39 +956,12 @@ pub(crate) fn check_overlaps<K: Kernel>(kernel: &K, state: &SheetState) -> Resul
                 if overlap(0) <= CLOSURE || overlap(1) <= CLOSURE {
                     continue;
                 }
-                let result = kernel
-                    .sheet_trim_domain(&SheetTrimSpec {
-                        operation: SheetTrimOperation::Intersection,
-                        domains: &[TrimDomain {
-                            domain: a.0,
-                            regions: a.1.clone(),
-                            to_operation: Isometry2::IDENTITY,
-                        }],
-                        tools: &b.1,
-                        seams: &[],
-                        tolerance: TOLERANCE,
-                    })
-                    .map_err(|e| e.to_string())?;
-                let mut common = 0.0;
-                for region in result.domains.iter().flat_map(|d| &d.regions) {
-                    let material = MaterialRegion {
-                        loops: region
-                            .loops
-                            .iter()
-                            .map(|l| MaterialLoop {
-                                edges: l
-                                    .edges
-                                    .iter()
-                                    .map(|e| MaterialEdge {
-                                        piece: generated(FeatureUid(0), e.token),
-                                        curve: e.curve.clone(),
-                                    })
-                                    .collect(),
-                            })
-                            .collect(),
-                    };
-                    common += region_area(&material)?;
-                }
+                let domain = TrimDomain {
+                    domain: a.0,
+                    regions: a.1.clone(),
+                    to_operation: Isometry2::IDENTITY,
+                };
+                let common = common_area(kernel, &domain, &b.1)?;
                 if common > 1e-6_f64.max(1e-9 * a.4.min(b.4)) {
                     return Err(format!(
                         "sheet self-overlap: {} and {} occupy the same material area ({common:.6} mm2)",
@@ -970,6 +973,44 @@ pub(crate) fn check_overlaps<K: Kernel>(kernel: &K, state: &SheetState) -> Resul
         }
     }
     Ok(())
+}
+
+/// The area `domain` and the regions `tools` have in common.
+pub(super) fn common_area<K: Kernel>(
+    kernel: &K,
+    domain: &TrimDomain,
+    tools: &[MaterialRegion],
+) -> Result<f64, String> {
+    let result = kernel
+        .sheet_trim_domain(&SheetTrimSpec {
+            operation: SheetTrimOperation::Intersection,
+            domains: std::slice::from_ref(domain),
+            tools,
+            seams: &[],
+            tolerance: TOLERANCE,
+        })
+        .map_err(|e| e.to_string())?;
+    let mut common = 0.0;
+    for region in result.domains.iter().flat_map(|d| &d.regions) {
+        let material = MaterialRegion {
+            loops: region
+                .loops
+                .iter()
+                .map(|l| MaterialLoop {
+                    edges: l
+                        .edges
+                        .iter()
+                        .map(|e| MaterialEdge {
+                            piece: generated(FeatureUid(0), e.token),
+                            curve: e.curve.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        common += region_area(&material)?;
+    }
+    Ok(common)
 }
 
 /// A curved panel laid flat by an Unfold with no bends (mitcad#3393): its
@@ -1000,7 +1041,15 @@ pub(crate) fn laid_flat(
             )
         })?;
     match &patch.embedding {
-        SheetEmbedding::Cylinder(_) | SheetEmbedding::Cone(_) => {}
+        // A Contour Roll's chart is its blank (mitcad#5719): laid flat whole
+        // as its Flat Pattern lays it, its arcs opened at their developed
+        // lengths.
+        SheetEmbedding::Cylinder(_)
+        | SheetEmbedding::Cone(_)
+        | SheetEmbedding::Rolled(_)
+        // A sheet folded along a curved line (mitcad#6787): its chart is
+        // the drawn blank.
+        | SheetEmbedding::Creased(_) => {}
         SheetEmbedding::Plane { .. } => {
             return Err(
                 "the fixed face is flat: select the bends to open; Unfold with no bends lays a \
@@ -1022,13 +1071,8 @@ pub(crate) fn laid_flat(
                     .into(),
             );
         }
-        SheetEmbedding::Rolled(_) => {
-            return Err(
-                "Unfold lays a cylindrical or conical face flat; a rolled profile is laid flat \
-                 only by the Flat Pattern"
-                    .into(),
-            );
-        }
+        // Laid flat with its sheet by its own Unfold (mitcad#6670).
+        SheetEmbedding::Swept(_) => return Err(super::swept::SWEPT_REFUSAL.into()),
     }
     if state.approximation.is_some() {
         return Err(
@@ -1045,7 +1089,7 @@ pub(crate) fn laid_flat(
         );
     }
     let folded = patch.embedding.clone();
-    let mut flat = super::curved::developed(state, panel, thickness)
+    let mut flat = super::curved::developed(state, panel, thickness, None)
         .ok_or("the fixed face is flat: select the bends to open")??;
     flat.opened_panels.push(OpenedPanel { panel, by, folded });
     Ok(flat)
@@ -1111,6 +1155,90 @@ pub(crate) fn folded_back(state: &SheetState, unfold: FeatureUid) -> Result<Shee
     Ok(out)
 }
 
+/// Why an Unfold or Refold of a Contour Roll's arcs refuses the roll while
+/// an Unfold lays it flat whole (mitcad#5722).
+const ROLL_FLAT: &str = "the contour roll lies flat: its arcs are opened or rolled back while it is \
+     rolled; refold the Unfold that laid it flat first";
+
+/// Whether an Unfold lays a Contour Roll of the sheet flat whole
+/// (mitcad#5719).
+fn rolled_flat(state: &SheetState) -> bool {
+    state
+        .opened_panels
+        .iter()
+        .any(|o| matches!(o.folded, SheetEmbedding::Rolled(_)))
+}
+
+/// The Refold of a Contour Roll `d.unfold` laid flat (mitcad#5719): the
+/// roll's body as it was just before the Unfold, and its rolled chart back.
+/// The kernel's sheet construction builds no rolled chart (the roll's
+/// feature builds its body), so the roll comes back as the Unfold took it:
+/// while it lay flat its sheet must not have changed (no cut, extension,
+/// flange or move), else the Refold is refused saying so.
+fn rolled_back<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    state: &SheetState,
+    d: &SheetRefoldDef,
+    rules: &SheetRulesDef<f64>,
+) -> Result<FeatureOutput<K::Shape>, String> {
+    let opened = state
+        .opened_panels
+        .iter()
+        .find(|o| o.by == d.unfold)
+        .cloned()
+        .ok_or("the Unfold has no contour roll of this sheet laid flat to fold back")?;
+    let laid = laid_by(ctx, d.unfold, d.body)
+        .ok_or("the contour roll as the Unfold laid it flat is not there any more")?;
+    let unchanged = laid.charts == state.charts
+        && laid.bends == state.bends
+        && laid.joins == state.joins
+        && laid.overlays == state.overlays;
+    if !unchanged {
+        return Err(
+            "the contour roll was changed while it lay flat (cut, extended, given a flange or \
+             moved): Refold folds a contour roll back only as the Unfold laid it flat; make the \
+             change before the Unfold or after the Refold"
+                .into(),
+        );
+    }
+    let shape = ctx
+        .body_before(d.unfold, d.body)
+        .ok_or("the contour roll as it was before the Unfold is not there any more")?;
+    let mut out = state.clone();
+    let domain = SheetDomainRef::Panel(opened.panel);
+    let patch = out
+        .charts
+        .iter_mut()
+        .find(|p| p.domain == domain)
+        .ok_or("the contour roll laid flat is no longer a face of this sheet")?;
+    patch.embedding = opened.folded;
+    out.opened_panels.retain(|o| o.by != d.unfold);
+    let mut output = FeatureOutput::default();
+    super::finish(&mut output, out, rules, shape)?;
+    Ok(output)
+}
+
+/// The sheet of `body` as the feature `by` set it, if it did; the read
+/// covers its result.
+pub(super) fn laid_by<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    by: FeatureUid,
+    body: BodyUid,
+) -> Option<SheetState> {
+    let history = ctx.env.history;
+    let result = history.iter().find(|r| r.uid == by)?;
+    let output = result.output.as_ref()?;
+    ctx.reads
+        .push(crate::recompute::Read::Output(by, Some(output.version)));
+    if !result.status.is_ok() {
+        return None;
+    }
+    match output.sheets.get(&body)? {
+        SheetChange::Set(laid) => Some(laid.clone()),
+        _ => None,
+    }
+}
+
 fn targets_of(bends: &[BendId], open: bool) -> BTreeMap<BendId, bool> {
     bends.iter().map(|b| (*b, open)).collect()
 }
@@ -1119,8 +1247,31 @@ pub(crate) fn unfold<K: Kernel>(
     d: &SheetUnfoldDef,
     ctx: &mut EvalContext<'_, K>,
 ) -> Result<FeatureOutput<K::Shape>, String> {
-    let (mut state, rules) = read(ctx, d.body)?;
+    // A Contour Roll of its own laid flat whole (mitcad#5719): the shared
+    // guard ([`super::read_rolled`]) still refuses a roll joined to a
+    // sheet's edge.
+    if super::roll::is_rolled(ctx, d.body) {
+        let (state, rules) = super::read_rolled(ctx, d.body)?;
+        super::overlay_refusal(ctx, &state, "sheet Unfold")?;
+        // Chosen arcs opened, the others rolled (mitcad#5722).
+        if !d.bends.is_empty() {
+            return super::roll_open::open(ctx, state, &rules, d);
+        }
+        let state = laid_flat(&state, d.stationary, ctx.uid, rules.thickness)?;
+        return publish(ctx, state, &rules, None);
+    }
+    // A Swept Flange laid flat with the picked bends (mitcad#6670).
+    if super::swept::is_swept(ctx, d.body) {
+        let (state, rules) = super::read_rolled(ctx, d.body)?;
+        super::overlay_refusal(ctx, &state, "sheet Unfold")?;
+        return super::swept::unfold(ctx, &state, &rules, d);
+    }
+    // (With a sheet folded along a curved line, mitcad#6787.)
+    let (mut state, rules) = super::creased::read_creased(ctx, d.body)?;
     super::overlay_refusal(ctx, &state, "sheet Unfold")?;
+    if !d.bends.is_empty() && rolled_flat(&state) {
+        return Err(ROLL_FLAT.into());
+    }
     // No bends: a curved panel laid flat (mitcad#3393).
     if d.bends.is_empty() {
         state = laid_flat(&state, d.stationary, ctx.uid, rules.thickness)?;
@@ -1151,6 +1302,7 @@ pub(crate) fn unfold<K: Kernel>(
         bend: *bend,
         by: ctx.uid,
         stationary: Some(d.stationary),
+        stationary_at: None,
     }));
     check_overlaps(ctx.kernel, &state)?;
     publish(ctx, state, &rules, None)
@@ -1160,10 +1312,20 @@ pub(crate) fn refold<K: Kernel>(
     d: &SheetRefoldDef,
     ctx: &mut EvalContext<'_, K>,
 ) -> Result<FeatureOutput<K::Shape>, String> {
-    let (mut state, rules) = read(ctx, d.body)?;
+    // Arcs of a Contour Roll rolled back (mitcad#5722).
+    if super::roll::is_rolled(ctx, d.body) {
+        let (state, rules) = super::read_rolled(ctx, d.body)?;
+        super::overlay_refusal(ctx, &state, "sheet Refold")?;
+        return super::roll_open::roll_back(ctx, state, &rules, d);
+    }
+    let (mut state, rules) = super::creased::read_creased(ctx, d.body)?;
     super::overlay_refusal(ctx, &state, "sheet Refold")?;
     // A curved panel the Unfold laid flat (mitcad#3393).
-    if state.opened_panels.iter().any(|o| o.by == d.unfold) {
+    if let Some(opened) = state.opened_panels.iter().find(|o| o.by == d.unfold) {
+        // A Swept Flange (mitcad#6670): the sheet as it was.
+        if matches!(opened.folded, SheetEmbedding::Swept(_)) {
+            return super::swept::refold(ctx, &state, &rules, d);
+        }
         if !d.bends.is_empty() {
             return Err(
                 "the Unfold laid a curved face flat and opened no bends: leave the bends empty to \
@@ -1171,8 +1333,16 @@ pub(crate) fn refold<K: Kernel>(
                     .into(),
             );
         }
+        // A Contour Roll (mitcad#5719): the rolled body as it was.
+        if matches!(opened.folded, SheetEmbedding::Rolled(_)) {
+            return rolled_back(ctx, &state, d, &rules);
+        }
         state = folded_back(&state, d.unfold)?;
         return publish(ctx, state, &rules, None);
+    }
+    // A Contour Roll's arcs while another Unfold lays it flat (mitcad#5722).
+    if rolled_flat(&state) {
+        return Err(ROLL_FLAT.into());
     }
     let owned: Vec<OpenedBend> = state
         .opened

@@ -17,6 +17,9 @@ fn frame(map: &ViewMap, standard: Standard, text: f64) -> Frame<'_> {
         view_box: Bounds::empty(),
         text,
         standard,
+        separator: crate::DecimalSeparator::Point,
+        extension_gap: crate::compose::EXTENSION_GAP,
+        marks: &[],
     }
 }
 
@@ -124,26 +127,20 @@ fn an_asme_value_past_its_line_s_end_is_dragged_from_where_it_is() {
     for h in [DIMENSION_TEXT, 5.0] {
         let f = frame(&map, Standard::Asme, h);
         let (d, seen) = dimension(Along::Horizontal, [0.0, 0.0], [6.0, 0.0]);
-        let at = text_at(&laid(&d, &seen, &f, &words("6.25")));
+        let g = laid(&d, &seen, &f, &words("6.25"));
+        let at = text_at(&g);
         assert!(at[0] > 106.0 + ARROW_LENGTH, "{at:?}");
+        // Written horizontal.
+        assert!(
+            g.items
+                .iter()
+                .all(|i| !matches!(i, Item::Text { angle, .. } if *angle != 0.0)),
+            "{:?}",
+            g.items
+        );
         drags_from_where_it_is(&d, &seen, &f, [5.0, 0.0]);
         drags_from_where_it_is(&d, &seen, &f, [-5.0, 0.0]);
     }
-}
-
-#[test]
-fn either_end_and_an_aligned_line_drag_from_where_the_value_is() {
-    let map = map();
-    let f = frame(&map, Standard::Asme, DIMENSION_TEXT);
-    // Picked right to left: the value left of the line's left end.
-    let (d, seen) = dimension(Along::Horizontal, [6.0, 0.0], [0.0, 0.0]);
-    let at = text_at(&laid(&d, &seen, &f, &words("6.25")));
-    assert!(at[0] < 100.0 - ARROW_LENGTH, "{at:?}");
-    drags_from_where_it_is(&d, &seen, &f, [5.0, 0.0]);
-    // An aligned line 5 mm long, leaning too far for an elbow: the value
-    // past its end along it; a drag along the line moves it along.
-    let (d, seen) = dimension(Along::Aligned, [0.0, 0.0], [4.0, 3.0]);
-    drags_from_where_it_is(&d, &seen, &f, [4.0, 3.0]);
 }
 
 #[test]

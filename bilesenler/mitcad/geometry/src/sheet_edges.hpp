@@ -5,12 +5,10 @@
 // defined in surface_offsets.cpp).
 
 #include <string>
-#include <utility>
 #include <vector>
 
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
-#include <TopoDS_Vertex.hxx>
 #include <gp_Dir.hxx>
 
 #include "mitcad/geometry/shape.hpp"
@@ -27,13 +25,5 @@ std::vector<int> sheet_edges(const Shape& body, const std::vector<std::string>& 
 // curve parameter t: in the face's tangent plane, square to the edge,
 // away from the face.
 gp_Dir across_edge(const TopoDS_Edge& edge, const TopoDS_Face& face, double t);
-
-// The edges in chains, each in order from an end (a closed one from any
-// edge), with the vertex each edge ends at as its chain runs; throws where
-// they branch.
-std::vector<std::vector<std::pair<int, TopoDS_Vertex>>> edge_chains(const Shape& body, const std::vector<int>& edges);
-
-// Ruled Surface with laws or on both sides (law_extension.cpp).
-ShapePtr law_extension(const Shape& body, const RuledSpec& spec);
 
 } // namespace mitcad::geometry::detail

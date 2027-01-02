@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! End caps (mitcad#2243; `commands.md`, "BUILD: profile assemblies", *End
+//! End caps (mitcad#2243; `reference/build.md`, "BUILD: profile assemblies", *End
 //! caps*): `build_end_cap` closes ends of profiles cut to length with
 //! plates made of their sections, each a BUILD part of its own (role
 //! `end_cap`, named `<member> End Cap`) whose body is an `end_cap` feature
@@ -107,7 +107,7 @@ pub struct CapInfo {
 }
 
 /// The values a command gives, in millimetres (the ratio as it is).
-struct Values {
+pub(crate) struct Values {
     thickness: f64,
     inset: Option<f64>,
     ratio: Option<f64>,
@@ -133,7 +133,7 @@ pub trait EndCapBuild<K: Kernel> {
 
 /// The planning's own methods of the document (mitcad#777: an extension
 /// trait, the document being the model's).
-trait EndCapCrateOps<K: Kernel> {
+pub(crate) trait EndCapCrateOps<K: Kernel> {
     fn cap_values(&self, input: &EndCapInput) -> Result<Values, ModelError>;
     fn end_cap_on(&self, member: ComponentUid, end: CapEnd) -> Option<ComponentUid>;
     fn on_end(&self, part: FeatureUid, end: CapEnd, except: Option<FeatureUid>) -> Option<String>;
@@ -283,7 +283,16 @@ impl<K: Kernel> EndCapCrateOps<K> for Document<K> {
             return Err(fail(
                 member,
                 format!(
-                    "end {} of {name} is mitered: an end cap goes on a square end (square it with Ends first)",
+                    "End {} of {name} is mitered: an end cap goes on a square end (square it with Ends first)",
+                    end.letter()
+                ),
+            ));
+        }
+        if crate::trim::is_trimmed(self.state(), part, end.is_b()) {
+            return Err(fail(
+                member,
+                format!(
+                    "End {} of {name} is trimmed to a face, which may cut it at an angle: an end cap goes on a square end (square it with Ends first)",
                     end.letter()
                 ),
             ));
@@ -296,8 +305,28 @@ impl<K: Kernel> EndCapCrateOps<K> for Document<K> {
             return Err(fail(
                 member,
                 format!(
-                    "{other} is placed on end {} of {name}: an end cap needs a free end",
+                    "{other} is placed on End {} of {name}: an end cap needs a free end",
                     end.letter()
+                ),
+            ));
+        }
+        // A coped end, or one with a frame plate (mitcad#7286).
+        if crate::cope::CopeBuild::cope_on(self, member, end).is_some() {
+            return Err(fail(
+                member,
+                format!(
+                    "End {} of {name} is coped: an end cap goes on a square end",
+                    end.letter()
+                ),
+            ));
+        }
+        if let Some(plate) = crate::frame_plate::plate_on_end(self, part, end) {
+            return Err(fail(
+                member,
+                format!(
+                    "End {} of {name} has a plate: {}",
+                    end.letter(),
+                    name_of(plate)
                 ),
             ));
         }
@@ -317,7 +346,7 @@ impl<K: Kernel> EndCapCrateOps<K> for Document<K> {
             values.ratio,
             values.chamfer,
         )
-        .map_err(|e| fail(member, format!("end {} of {name}: {e}", end.letter())))?;
+        .map_err(|e| fail(member, format!("End {} of {name}: {e}", end.letter())))?;
         // Inward: the member keeps something of its length.
         if direction == CapDirection::Inward
             && let Some((_, length)) = info.length
@@ -437,7 +466,7 @@ impl<K: Kernel> EndCapBuild<K> for Document<K> {
 
 /// Sets or clears an end's cut back of a derived part; returns the name
 /// of the parameter that holds it when set.
-fn set_cut_back(
+pub(crate) fn set_cut_back(
     state: &mut DocState,
     part: FeatureUid,
     end: CapEnd,
@@ -553,12 +582,18 @@ fn make_cap(
                     direction: None,
                     frame_override: None,
                 },
+                x_offset: None,
+                y_offset: None,
                 offset: None,
                 angle: None,
                 flip: true,
                 limits: BTreeMap::new(),
                 position: BTreeMap::new(),
                 start: BTreeMap::new(),
+                offset_from: Default::default(),
+                gap: None,
+                place: None,
+                aim: None,
             };
             let joint = add_feature(state, FeatureDef::Joint(joint), host)?;
             state.assembly.component_mut(cap).expect("made").build = Some(BuildRecord {
@@ -673,7 +708,7 @@ pub(crate) fn check_capped_ends<K: Kernel>(
     let name = doc.assembly().name(component);
     let refused = |end: CapEnd| {
         refuse(format!(
-            "end {} of {name} has an end cap: it goes on a square end (remove the cap first)",
+            "End {} of {name} has an end cap: it goes on a square end (remove the cap first)",
             end.letter()
         ))
     };

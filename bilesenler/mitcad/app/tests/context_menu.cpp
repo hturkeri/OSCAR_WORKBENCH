@@ -208,6 +208,15 @@ int contextMenuTests() {
   openings.withOpenings();
   CHECK(openings.accepts(edge) && openings.accepts(opening));
 
+  // A drafted line of a model space view (mitcad#6831): an edge of no body
+  // that says what the view's query named; an edge or an opening is none.
+  const QJsonObject segment{{QStringLiteral("entity"), QStringLiteral("2F")}, {QStringLiteral("segment"), 1}};
+  const SelectionItem drafted = draftedCurveItem(segment, QStringLiteral("line"));
+  CHECK(drafted.isValid() && drafted.kind == SelectKind::Edge && !isOpeningEdge(drafted) && edges.accepts(drafted));
+  CHECK(draftedCurveOf(drafted) == segment && drafted == draftedCurveItem(segment, QStringLiteral("line")));
+  CHECK(isDraftedCurve(drafted) && !isDraftedCurve(edge) && !isDraftedCurve(opening));
+  CHECK(draftedCurveOf(edge).isEmpty() && draftedCurveOf(opening).isEmpty());
+
   // A single free edge (mitcad#1955): the opening and a point on the edge;
   // taken by the same inputs, kept as its whole opening while their Whole
   // Opening is on, and back as the edge when it goes off.
@@ -242,6 +251,13 @@ int contextMenuTests() {
   CHECK(!path.takesWholeOpenings(state));
   state.setChecked(QStringLiteral("whole_opening"), true);
   CHECK(!path.takesWholeOpenings(state));
+
+  // As the measure query's selection takes it (mitcad#6374).
+  const QJsonObject measured = freeEdgeReference(freeEdge);
+  CHECK(measured.size() == 3 && measured.value(QStringLiteral("body")).toString() == QStringLiteral("F2.b0"));
+  CHECK(measured.value(QStringLiteral("opening")).toObject() == wall);
+  CHECK(measured.value(QStringLiteral("at")).toArray() == (QJsonArray{10.0, 0.0, 5.0}));
+  CHECK(freeEdgeReference(edge).isEmpty() && freeEdgeReference(opening).isEmpty());
   return failures;
 }
 MITCAD_UNIT_TEST(contextMenuTests);

@@ -31,12 +31,17 @@
 //!   sketch's evaluation) the curve's points are placed again from the
 //!   formulas with the parameters as they are, the same number of them;
 //!   an edit of the curve places as many as its tolerance needs.
+//! - **Units of its own** (mitcad#6908, [`ExpressionUnits`]): a curve
+//!   copied from another design keeps that design's default units, and
+//!   "the design's length unit" and "angle unit" above are then these.
 //! - **The record.** The sketch keeps the formulas beside the spline
 //!   ([`EquationCurve`], `SketchDef::equations`); the spline is an
 //!   ordinary fit point spline for everything else (profiles, offsets,
 //!   exports). A curve that is no longer a fit point spline (deleted,
 //!   trimmed, broken, a point inserted) loses its record and stays the
-//!   geometry it is.
+//!   geometry it is. So does one that goes into a sketch block
+//!   (`free_in_blocks`, mitcad#6907): the instance keeps its block's
+//!   shape.
 
 use std::collections::BTreeSet;
 
@@ -45,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use crate::edit::SketchEdit;
 use crate::expr::{
     AngleUnit, ColumnError, Dims, EvalContext, Expr, Lookup, ParameterTable, Quantity, TableColumn,
-    Unit, replace_references,
+    Unit, replace_references, replace_table_references,
 };
 use crate::geometry::{Curve2, Nurbs, dist};
 use crate::ids::EntityUid;
@@ -172,6 +177,54 @@ pub fn variable_value(value: f64, unit: VariableUnit, design: &EvalContext) -> Q
     }
 }
 
+/// The default units that the formulas and the range of an equation curve
+/// copied from another design are read in (mitcad#6908): that design's, as
+/// a copied parameter keeps them ([`crate::expr::ParamSpec`]'s
+/// `expression_context`). In files `{"length": "mm", "angle": "deg"}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "UnitSymbols", into = "UnitSymbols")]
+pub struct ExpressionUnits(pub EvalContext);
+
+/// [`ExpressionUnits`] as files and commands write them.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitSymbols {
+    length: String,
+    angle: String,
+}
+
+impl From<ExpressionUnits> for UnitSymbols {
+    fn from(units: ExpressionUnits) -> Self {
+        Self {
+            length: units.0.default_length_unit.symbol().to_owned(),
+            angle: units.0.default_angle_unit.symbol().to_owned(),
+        }
+    }
+}
+
+impl TryFrom<UnitSymbols> for ExpressionUnits {
+    type Error = String;
+
+    fn try_from(symbols: UnitSymbols) -> Result<Self, String> {
+        let read = |text: &str| Unit::parse(text).ok().map(|u| (u.length(), u.angle()));
+        let text = &symbols.length;
+        let Some((Some((length, 1)), None)) = read(text) else {
+            return Err(format!("“{text}” is not a length unit"));
+        };
+        let text = &symbols.angle;
+        let Some((None, Some((angle, 1)))) = read(text) else {
+            return Err(format!("“{text}” is not an angle unit"));
+        };
+        Ok(Self(EvalContext::new(length, angle)))
+    }
+}
+
+/// The default units a curve's formulas and range are read in, in a design
+/// whose own are `design`: the curve's own when it has them.
+pub fn curve_context(own: Option<ExpressionUnits>, design: EvalContext) -> EvalContext {
+    own.map_or(design, |units| units.0)
+}
+
 fn default_tolerance() -> f64 {
     DEFAULT_TOLERANCE
 }
@@ -202,6 +255,10 @@ pub struct EquationCurve {
     /// out), an angle or a length.
     #[serde(default, skip_serializing_if = "VariableUnit::is_plain")]
     pub variable_unit: VariableUnit,
+    /// The default units its formulas and range are read in, of a curve
+    /// copied from another design (mitcad#6908); none: the design's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression_units: Option<ExpressionUnits>,
 }
 
 impl EquationCurve {
@@ -319,6 +376,30 @@ impl EquationCurve {
         Ok(())
     }
 
+    /// Its formulas and the ends of its range, each with the variable that
+    /// hides a parameter of the same name there (none in the range).
+    pub fn expressions(&self) -> Vec<(&str, Option<&'static str>)> {
+        let variable = self.mode.variable();
+        self.formulas()
+            .into_iter()
+            .map(|(_, text)| (text, Some(variable)))
+            .chain([(self.start.as_str(), None), (self.end.as_str(), None)])
+            .collect()
+    }
+
+    /// Puts what `rewrite` gives for each of [`Self::expressions`] in its
+    /// place.
+    pub fn rewrite_expressions(&mut self, rewrite: &dyn Fn(&str, Option<&str>) -> String) {
+        let variable = self.mode.variable();
+        for field in self.mode.fields() {
+            let text = self.formula_mut(field);
+            *text = rewrite(text, Some(variable));
+        }
+        for text in [&mut self.start, &mut self.end] {
+            *text = rewrite(text, None);
+        }
+    }
+
     /// The parameters its formulas and range name (the variable is none).
     pub fn parameter_names(&self) -> BTreeSet<String> {
         let variable = self.mode.variable();
@@ -339,6 +420,24 @@ impl EquationCurve {
             }
         }
         names
+    }
+
+    /// The tables its formulas and range look values up in (mitcad#6696).
+    /// The variable stands for no table: `x.Length` is a column of the
+    /// table `x`.
+    pub fn table_names(&self) -> BTreeSet<String> {
+        self.formulas()
+            .into_iter()
+            .map(|(_, text)| text)
+            .chain([self.start.as_str(), self.end.as_str()])
+            .filter_map(|text| Expr::parse(text).ok())
+            .flat_map(|expr| {
+                expr.table_references()
+                    .into_iter()
+                    .map(|(table, _)| table.to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Rewrites the references to a renamed parameter; whether any
@@ -363,6 +462,33 @@ impl EquationCurve {
         rename(&mut self.start, false);
         rename(&mut self.end, false);
         changed
+    }
+
+    /// Whether `uses` holds for one of its formulas or an end of its range.
+    pub fn any_expression(&self, uses: &dyn Fn(&Expr) -> bool) -> bool {
+        self.formulas()
+            .into_iter()
+            .map(|(_, text)| text)
+            .chain([self.start.as_str(), self.end.as_str()])
+            .any(|text| Expr::parse(text).is_ok_and(|expr| uses(&expr)))
+    }
+
+    /// Rewrites the formulas' and the range's references to the renamed
+    /// table `table` (`column` None) or to its renamed column
+    /// (mitcad#6687). The variable stands for no table: `x.Length` is a
+    /// column of the table `x`.
+    pub fn rename_table(&mut self, table: &str, column: Option<&str>, new: &str) {
+        for text in [
+            &mut self.x,
+            &mut self.y,
+            &mut self.r,
+            &mut self.start,
+            &mut self.end,
+        ] {
+            if let Ok(expr) = Expr::parse(text) {
+                *text = replace_table_references(text, &expr, table, column, new);
+            }
+        }
     }
 }
 
@@ -444,18 +570,19 @@ struct Prepared<'a> {
     formulas: Vec<(&'static str, Expr)>,
     start: f64,
     end: f64,
-    /// Millimetres per unit of the design's length unit.
+    /// Millimetres per length unit of `design`.
     length_factor: f64,
-    /// The design's own context: its length and angle units.
+    /// The design's length and angle units, or the curve's own
+    /// ([`curve_context`]).
     design: EvalContext,
-    /// The formulas' context: the design's length unit, radians.
+    /// The formulas' context: that length unit, radians.
     context: EvalContext,
 }
 
 impl<'a> Prepared<'a> {
     fn new(curve: &EquationCurve, table: &'a ParameterTable) -> Result<Self, String> {
         curve.check_fields()?;
-        let design = table.context();
+        let design = curve_context(curve.expression_units, table.context());
         let context = formula_context(design);
         let length_factor = Unit::of_length(design.default_length_unit).to_canonical(1.0);
         let mut formulas = Vec::new();
@@ -795,6 +922,15 @@ pub fn used_parameters(def: &crate::def::SketchDef) -> BTreeSet<String> {
         .collect()
 }
 
+/// The tables a sketch's equation curves look values up in: what its
+/// evaluation reads beside the parameters (mitcad#6696).
+pub fn used_tables(def: &crate::def::SketchDef) -> BTreeSet<String> {
+    def.equations
+        .iter()
+        .flat_map(EquationCurve::table_names)
+        .collect()
+}
+
 /// The spline of a curve's record: its points and whether it is closed;
 /// None when the curve is gone or no longer a fit point spline.
 fn spline_of(entities: &[Entity], curve: EntityUid) -> Option<(Vec<EntityUid>, bool)> {
@@ -817,16 +953,49 @@ fn set_fixed_point(entities: &mut [Entity], id: EntityUid, at: [f64; 2]) {
     }
 }
 
+/// The equation curves of closed block instances made the block's plain
+/// splines (mitcad#6907): their records go and their points are free, as a
+/// copy's are. The instance binds the points to its block's shape, where
+/// formulas and fixed points would ask for a second one and hold it in
+/// place. An instance open for an edit in place keeps them until it closes.
+fn free_in_blocks(def: &mut crate::def::SketchDef) {
+    if def.equations.is_empty() || def.blocks.is_empty() {
+        return;
+    }
+    let held: BTreeSet<EntityUid> = def
+        .blocks
+        .iter()
+        .filter(|b| b.open.is_none())
+        .flat_map(|b| b.entities.values().map(|r| r.uid()))
+        .collect();
+    let (freed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut def.equations)
+        .into_iter()
+        .partition(|q| held.contains(&q.curve));
+    def.equations = kept;
+    for q in freed {
+        let points = spline_of(&def.entities, q.curve).map(|(points, _)| points);
+        for p in points.unwrap_or_default() {
+            if let Some(e) = def.entity_mut(p) {
+                e.fixed = false;
+            }
+        }
+    }
+}
+
 /// A sketch's equation curves placed again from their formulas with the
 /// parameters of `table`, the same number of points each, before a solve:
-/// the records whose curves are no longer fit point splines are dropped,
-/// and each curve's points are fixed where its formulas put them now. What
-/// a person is to know comes back as warnings: a curve that keeps its last
-/// shape because its formulas fail now (a parameter deleted, a value with
-/// no finite result), one that deviates from its formulas more than its
-/// tolerance with the points it has, a profile curve that crosses itself.
+/// the records whose curves are no longer fit point splines, or are in a
+/// block instance (`free_in_blocks`), are dropped, and each curve's points
+/// are fixed where its formulas put them now. What a person is to know
+/// comes back as warnings: a curve that keeps its last shape because its
+/// formulas fail now (a parameter deleted, a value with no finite result),
+/// one that deviates from its formulas more than its tolerance with the
+/// points it has, a profile curve that crosses itself.
 pub fn follow_formulas(def: &mut crate::def::SketchDef, table: &ParameterTable) -> Vec<String> {
     let mut warnings = Vec::new();
+    // First, so that a point shared with a curve that keeps its formulas is
+    // fixed again below.
+    free_in_blocks(def);
     let entities = &def.entities;
     def.equations
         .retain(|q| spline_of(entities, q.curve).is_some());
@@ -1024,6 +1193,7 @@ impl SketchEdit<'_> {
             end: String::new(),
             tolerance: DEFAULT_TOLERANCE,
             variable_unit: VariableUnit::Plain,
+            expression_units: None,
         };
         input.apply(&mut curve, self.params.context())?;
         let construction = input.construction.unwrap_or(false);
@@ -1060,7 +1230,9 @@ impl SketchEdit<'_> {
     /// many as its tolerance needs. The start point, and the end point of
     /// an open curve, keep their ids, so that geometry joined there stays
     /// joined; points it no longer needs are deleted with what holds them,
-    /// unless another curve uses them (they then stay, no longer fixed).
+    /// unless another curve uses them (they then stay, no longer fixed). A
+    /// curve with units of its own keeps them: the new formulas are read in
+    /// them too, as a copied parameter's new expression is.
     pub fn edit_equation_curve(
         &mut self,
         id: EntityUid,

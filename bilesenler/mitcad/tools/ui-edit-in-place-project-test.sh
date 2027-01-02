@@ -41,8 +41,14 @@ root=$(cd "$here/.." && pwd)
 
 command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2; exit 2; }
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
+# The project, its remote and its clones in the test's own temporary folder,
+# on the node that runs it (tools/testrun/README.md "Temporary folders"), not
+# in the build folder, which a node reaches over the network: MitCad flushes
+# each file it writes there, and with the file server busy a first
+# `project init` alone waited 6 to 9 s (mitcad#7437). Without a TMPDIR (a run
+# by hand) the build folder.
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-edit-in-place-project.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-edit-in-place-project.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
 mkdir -p "$HOME"
@@ -52,7 +58,7 @@ unset EMAIL GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EM
 unset MITCAD_LOCK_TIME_SCALE MITCAD_TEST_INPUT
 printf '[user]\n\tname = Ada Tester\n\temail = ada@example.invalid\n[init]\n\tdefaultBranch = main\n' \
   > "$GIT_CONFIG_GLOBAL"
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 
 # A failure shows the end of both instances' logs (ui_fail_begin and
 # ui_fail_end: also when it happens inside a subshell, mitcad#3688).

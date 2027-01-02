@@ -1,10 +1,13 @@
 # mitcad-model-build
 
-The BUILD tab's planning (mitcad#375; [commands.md](../model-api/src/commands.md),
+The BUILD tab's planning (mitcad#375; [reference/build.md](../model-api/src/reference/build.md),
 "BUILD: profile assemblies"): placing and editing parts, connectors,
 panels, timber members and their joinery, spacing sets, timber frames,
 fasteners, the junctions where profiles meet, end caps (`end_cap.rs`,
-mitcad#2243) and the cut list.
+mitcad#2243), the plates of steel frames (`frame_plate.rs`), ends coped to
+another tube (`cope.rs`) and all the welds of a frame (`frame_welds.rs`;
+all mitcad#7286), placed profiles made from another part in their places
+(`part_swap.rs`, mitcad#7465) and the cut list.
 
 The crate sits above `mitcad-model` and below `mitcad-model-api`
 (mitcad#777), so that an edit of BUILD planning recompiles only this crate
@@ -26,7 +29,11 @@ The document's BUILD methods are extension traits of
 block's methods form traits by their visibility: `<Block>Build` (public)
 and `<Block>CrateOps` (the crate's).
 
-The crate has no tests of its own: BUILD is tested through the JSON api in
+The crate has no test binary (`test = false`), so a `#[test]` in its
+`src/` never runs. BUILD is tested through the JSON api in
 `core/model-tests/build-frames` and `build-timber`, with the test library
 of synthetic parts in `core/model-tests/support`
-([README](../model-tests/README.md)).
+([README](../model-tests/README.md)). The tests of single functions are in
+`core/model-tests/build-timber/src/planning_tests/`, a file for each module
+here; a private function that one needs is `pub` in its private module and
+re-exported by `internal`.

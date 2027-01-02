@@ -31,6 +31,7 @@ void check(bool condition, const char* expression, int line) {
 int importItemProgressTests() {
   using mitcad::ImportItemProgress;
   using Line = ImportItemProgress::Line;
+  using mitcad::importRunNote;
 
   ImportItemProgress progress;
   CHECK(progress.text().isEmpty());
@@ -56,7 +57,8 @@ int importItemProgressTests() {
       QStringLiteral("import: [0.60] Sketch1: parametric in 0.10 s"),
       QStringLiteral("import: [0.60] item 2: Extrude1"),
       QStringLiteral("import: [0.60] item component: Base"),
-      QStringLiteral("import: [0.80] Extrude1: fallback in 0.20 s"),
+      // (Kept to be repaired, mitcad#7372: done as the others.)
+      QStringLiteral("import: [0.80] Extrude1: failed in 0.20 s"),
       // An item of the root component: no component named.
       QStringLiteral("import: [0.80] item 3: Plane1"),
       QStringLiteral("import: [0.90] Plane1: skipped in 0.00 s"),
@@ -82,6 +84,8 @@ int importItemProgressTests() {
   // Other lines are no item's.
   CHECK(progress.read(QStringLiteral("import: [1.00] part 2 of 7: Base plate.ipt")) == Line::Other);
   CHECK(progress.read(QStringLiteral("import-handed-over 3")) == Line::Other);
+  CHECK(progress.read(QStringLiteral("import-times import 5 ms (read 2), results written 1 ms, design written 1 ms")) ==
+        Line::Other);
   CHECK(progress.read(QStringLiteral("import: [1.00] memory: 1 GiB")) == Line::Other);
   CHECK(progress.done() == 6);
 
@@ -152,6 +156,25 @@ int importItemProgressTests() {
         QStringLiteral("Component 2 of 5: Base plate.ipt, item 4 of its timeline: Extrusion1"));
   part.startPart();
   CHECK(part.partText(3, 5, QStringLiteral("pin.ipt")) == QStringLiteral("Component 3 of 5: pin.ipt"));
+
+  // The import's tries and peak memory for the log (mitcad#6684): those of
+  // the design opened, no document's, and not a try's half-minute lines.
+  const QString file = QStringLiteral("Big (1).f3z");
+  const auto note = [&file](const char* line) { return importRunNote(QString::fromUtf8(line), file); };
+  CHECK(note("import: [528.83] Big (1).f3z: try 1 starts; memory 4.9 GiB of 20.0 GiB (the limit) (24 %)") ==
+        QStringLiteral("try 1 starts; memory 4.9 GiB of 20.0 GiB (the limit) (24 %)"));
+  CHECK(note("import: [600.00] Big (1).f3z: try 12 ended; memory 5.0 GiB of 20.0 GiB (25 %)") ==
+        QStringLiteral("try 12 ended; memory 5.0 GiB of 20.0 GiB (25 %)"));
+  CHECK(note("import: [1157.09] Big (1).f3z: try 1 made no progress for 90 s at timeline item 1004: given up; memory") ==
+        QStringLiteral("try 1 made no progress for 90 s at timeline item 1004: given up; memory"));
+  CHECK(note("import: [812.40] peak memory 9.5 GiB resident at [640.12] in Big (1).f3z: try 1 at timeline item 120") ==
+        QStringLiteral("peak memory 9.5 GiB resident at [640.12] in Big (1).f3z: try 1 at timeline item 120"));
+  CHECK(note("import: [558.80] Big (1).f3z: try 1 at timeline item 141, 90 steps, memory low 2 times; memory").isEmpty());
+  CHECK(note("import: [178.06] Bracket: try 1 starts; memory 8.5 GiB of 20.0 GiB (42 %)").isEmpty());
+  CHECK(note("import: [1.00] Big (1).f3z: reading the file; memory 30 MiB of 4.0 GiB (1 %)").isEmpty());
+  CHECK(note("import: 0 of 0 distinct bodies converted while reading").isEmpty());
+  CHECK(note("import: [0.30] item 2: peak memory plate").isEmpty());
+  CHECK(note("peak memory 1 GiB").isEmpty());
 
   return failures;
 }

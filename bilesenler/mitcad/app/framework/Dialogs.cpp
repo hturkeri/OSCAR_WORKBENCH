@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
 #include "Dialogs.hpp"
+#include "HangWatchdog.hpp"
 #include "MenuSort.hpp"
 #include "ModelMessages.hpp"
+#include "../agent/PrivateMark.hpp"
+#include "../mcp/LogRing.hpp"
 
+#include <optional>
 #include <utility>
 
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
 #include <QEvent>
@@ -34,7 +39,22 @@
 
 namespace mitcad {
 
+bool systemFileDialog(const QDialog* dialog) {
+#ifdef Q_OS_WIN
+  const auto* file = qobject_cast<const QFileDialog*>(dialog);
+  return file != nullptr && !file->testOption(QFileDialog::DontUseNativeDialog) &&
+         !QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+#else
+  Q_UNUSED(dialog);
+  return false;
+#endif
+}
+
 int execDialog(QDialog* dialog) {
+  std::optional<HangWatchdog::UiStep> step;
+  if (systemFileDialog(dialog)) {
+    step.emplace(QLatin1String(kSystemFileDialogStep));
+  }
 #ifdef MITCAD_MACOS_NATIVE_UI
   if (nativeDialogsActive()) {
     if (auto* file = qobject_cast<QFileDialog*>(dialog)) {
@@ -123,8 +143,13 @@ private:
     // The whole selection goes: a selection left behind would be written
     // into the name field as its bare file name while the field has no
     // focus, and the typed name is what the dialog takes when none is.
-    qInfo().noquote() << QStringLiteral("Typed name kept in %1: deselected %2")
-                             .arg(m_dialog->windowTitle(), stale.join(QStringLiteral(" | ")));
+    const QString kept = QStringLiteral("Typed name kept in %1: deselected ").arg(m_dialog->windowTitle());
+    const QString paths = stale.join(QStringLiteral(" | "));
+    if (agent::privateFromAgents(m_dialog)) {
+      mcp::logWithheld(kept, paths); // a comment's image (mitcad#6274)
+    } else {
+      qInfo().noquote() << kept + paths;
+    }
     selection->clearSelection();
   }
 
@@ -240,6 +265,56 @@ QList<QPointer<QMenu>>& shownMenus() {
 
 constexpr const char* kMenuReleased = "mitcadMenuReleased";
 
+using WidgetChain = QList<QPointer<QWidget>>;
+
+// The menus whose execMenu has not returned yet (mitcad#6568): of each the
+// widgets it was shown for, its parent up to the window, as they were when
+// it opened (releaseMenusOf takes the menu off them).
+QList<const WidgetChain*>& runningMenus() {
+  static QList<const WidgetChain*> running;
+  return running;
+}
+
+// The closed windows that wait for those menus (deleteAfterMenus).
+WidgetChain& waitingWindows() {
+  static WidgetChain windows;
+  return windows;
+}
+
+// Whether `window` or a widget in it, a window of its own included, is one
+// a running menu was shown for.
+bool heldByMenu(const QWidget* window) {
+  for (const WidgetChain* chain : std::as_const(runningMenus())) {
+    for (const QPointer<QWidget>& shownFor : *chain) {
+      for (const QWidget* up = shownFor.data(); up != nullptr; up = up->parentWidget()) {
+        if (up == window) return true;
+      }
+    }
+  }
+  return false;
+}
+
+// One execMenu, from before its menu opens until it returns.
+class RunningMenu {
+public:
+  explicit RunningMenu(const QMenu* menu) {
+    for (QWidget* up = menu->parentWidget(); up != nullptr; up = up->parentWidget()) m_chain.append(up);
+    runningMenus().append(&m_chain);
+  }
+  ~RunningMenu() {
+    runningMenus().removeOne(&m_chain);
+    const WidgetChain waiting = std::exchange(waitingWindows(), WidgetChain());
+    for (const QPointer<QWidget>& window : waiting) {
+      if (window) deleteAfterMenus(window.data());
+    }
+  }
+  RunningMenu(const RunningMenu&) = delete;
+  RunningMenu& operator=(const RunningMenu&) = delete;
+
+private:
+  WidgetChain m_chain;
+};
+
 QAction* presentMenu(QMenu* menu, const QPoint& position) {
 #ifdef MITCAD_MACOS_NATIVE_UI
   if (nativeDialogsActive()) {
@@ -258,6 +333,7 @@ QAction* presentMenu(QMenu* menu, const QPoint& position) {
 
 QAction* execMenu(QMenu* menu, const QPoint& position) {
   if (menu == nullptr) return nullptr;
+  const RunningMenu running(menu);
   const QPointer<QMenu> shown = menu;
   menu->setProperty(kMenuReleased, QVariant());
   shownMenus().append(shown);
@@ -313,6 +389,19 @@ void releaseMenusOf(QWidget* owner, const QString& why, bool ownerGoes) {
   }
 }
 
+void deleteAfterMenus(QWidget* window) {
+  if (window == nullptr) return;
+  if (!heldByMenu(window)) {
+    window->deleteLater();
+    return;
+  }
+  WidgetChain& waiting = waitingWindows();
+  if (waiting.contains(QPointer<QWidget>(window))) return;
+  waiting.append(window);
+  qDebug().noquote() << QStringLiteral("Closed window kept until its menu has returned: %1")
+                            .arg(QString::fromLatin1(window->metaObject()->className()));
+}
+
 bool menuReleased(const QMenu* menu) {
   return menu != nullptr && menu->property(kMenuReleased).toBool();
 }
@@ -353,9 +442,12 @@ QString dialogItem(QWidget* parent, const QString& title, const QString& label,
 namespace {
 QStringList fileNamesDialog(QWidget* parent, const QString& title, const QString& directory,
                             const QString& filter, QString* selectedFilter, QFileDialog::AcceptMode mode,
-                            QFileDialog::FileMode fileMode) {
+                            QFileDialog::FileMode fileMode, bool confirmOverwrite = true) {
   QFileDialog dialog(parent, title, directory, filter);
   prepareFileDialog(&dialog);
+  if (!confirmOverwrite) {
+    dialog.setOption(QFileDialog::DontConfirmOverwrite);
+  }
   dialog.setAcceptMode(mode);
   dialog.setFileMode(fileMode);
   if (selectedFilter && !selectedFilter->isEmpty()) {
@@ -408,6 +500,11 @@ QString dialogSaveFileName(QWidget* parent, const QString& title, const QString&
                                  QFileDialog::AnyFile));
 }
 
+QString dialogSaveBaseName(QWidget* parent, const QString& title, const QString& directory, const QString& filter) {
+  return firstOf(fileNamesDialog(parent, title, directory, filter, nullptr, QFileDialog::AcceptSave,
+                                 QFileDialog::AnyFile, false));
+}
+
 QStringList dxfUnits(const QString& first) {
   QStringList units{first.isEmpty() ? QStringLiteral("mm") : first};
   for (const char* unit : {"mm", "cm", "m", "in", "ft"}) {
@@ -449,6 +546,77 @@ QString dialogSaveDxf(QWidget* parent, const QString& title, const QString& sugg
   const qsizetype at = filters.indexOf(chosen);
   unit = units.at(at < 0 ? 0 : at);
   qDebug().noquote() << QStringLiteral("%1 dialog: unit %2 (%3)").arg(title, unit, units.join(QStringLiteral(" | ")));
+  return path;
+}
+
+namespace {
+// The DXF versions a drawing's 2D drafting is written in by choice
+// (mitcad#5131), newest first: $ACADVER, drafting_export_dxf's name, and
+// the name in a file type.
+struct DxfVersionRow {
+  const char* code;
+  const char* name;
+  const char* label;
+};
+constexpr DxfVersionRow kDxfVersions[] = {
+    {"AC1032", "r2018", "R2018"}, {"AC1027", "r2013", "R2013"}, {"AC1024", "r2010", "R2010"},
+    {"AC1021", "r2007", "R2007"}, {"AC1018", "r2004", "R2004"}, {"AC1015", "r2000", "R2000"},
+};
+// The DXF writer's version for a drawing without one (NEW_VERSION).
+constexpr char kNewDxfVersion[] = "AC1027";
+} // namespace
+
+QString dxfVersionLabel(const QString& code) {
+  for (const DxfVersionRow& row : kDxfVersions) {
+    if (code == QLatin1String(row.code)) {
+      return QLatin1String(row.label);
+    }
+  }
+  // Older versions a drawing may have been read in, written as they are.
+  if (code == QLatin1String("AC1014")) {
+    return QStringLiteral("R14");
+  }
+  if (code == QLatin1String("AC1012")) {
+    return QStringLiteral("R13");
+  }
+  if (code == QLatin1String("AC1009")) {
+    return QStringLiteral("R12");
+  }
+  return code;
+}
+
+QString dxfVersionName(const QString& code) {
+  for (const DxfVersionRow& row : kDxfVersions) {
+    if (code == QLatin1String(row.code)) {
+      return QLatin1String(row.name);
+    }
+  }
+  return {};
+}
+
+QString dialogSaveDxfVersion(QWidget* parent, const QString& title, const QString& suggested, QString& version) {
+  QStringList codes{version.isEmpty() ? QString::fromLatin1(kNewDxfVersion) : version};
+  for (const DxfVersionRow& row : kDxfVersions) {
+    const QString code = QLatin1String(row.code);
+    if (!codes.contains(code)) {
+      codes << code;
+    }
+  }
+  QStringList filters;
+  QStringList labels;
+  for (const QString& code : std::as_const(codes)) {
+    labels << dxfVersionLabel(code);
+    filters << QObject::tr("DXF %1 (*.dxf)").arg(labels.last());
+  }
+  QString chosen = filters.first();
+  const QString path = dialogSaveFileName(parent, title, suggested, filters.join(QStringLiteral(";;")), &chosen);
+  if (path.isEmpty()) {
+    return path;
+  }
+  const qsizetype at = filters.indexOf(chosen);
+  version = codes.at(at < 0 ? 0 : at);
+  qDebug().noquote() << QStringLiteral("%1 dialog: version %2 (%3)")
+                            .arg(title, dxfVersionLabel(version), labels.join(QStringLiteral(" | ")));
   return path;
 }
 
@@ -521,6 +689,9 @@ QMessageBox::StandardButton show(QMessageBox::Icon icon, QWidget* parent, const 
   // A warning, an error or a note may be (or end in) the model's message:
   // shown in the interface language (mitcad#1284). A question is MitCad's.
   QMessageBox box(icon, title, icon == QMessageBox::Question ? text : modelMessage(text), buttons, parent);
+  // For the UI tests: its severity is the box's `icon` (mitcad#7862).
+  box.setObjectName(QStringLiteral("messageBox"));
+  box.setProperty(kMessageBoxTitleProperty, title);
   if (defaultButton != QMessageBox::NoButton) {
     box.setDefaultButton(defaultButton);
   }

@@ -10,7 +10,7 @@
 #   keyboard-shortcuts-all-<look>.png      every row at the default size (mitcad#2096)
 #   keyboard-shortcuts-smallest-<look>.png every row at the smallest size
 #   keyboard-shortcuts-extrude-<look>.png  Extrude's row with its default E
-#   keyboard-shortcuts-clash-<look>.png    the message of E, X clashing with E
+#   keyboard-shortcuts-clash-<look>.png    the message of E, X, C clashing with E
 #   overview-<look>.png                    the Keyboard and Mouse Overview with its buttons
 #   cheat-sheet-<look>-<page>.png          the cheat sheet's pages (pdftoppm, 100 dpi)
 #   cheat-sheet-search-<look>-<page>.png   the cheat sheet of the search "Sketch"
@@ -31,7 +31,7 @@ unset GTK_THEME
 # A folder of this run's own: the save dialog would ask to replace a file of
 # an earlier run.
 work=$(mktemp -d "$DIR/files.XXXXXX")
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/shortcut-sequences-look.mitcad-ui
 "$cli" run "$here/ui-scripts/shortcut-sequences.json" --save "$DIR/sequences.mitcad" > "$DIR/cli.log" 2>&1 ||
   { cat "$DIR/cli.log"; exit 1; }

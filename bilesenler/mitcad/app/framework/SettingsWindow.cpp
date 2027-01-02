@@ -2,6 +2,7 @@
 #include "SettingsWindow.hpp"
 
 #include <algorithm>
+#include <vector>
 
 #include <QCloseEvent>
 #include <QDebug>
@@ -23,6 +24,9 @@
 #include <QVBoxLayout>
 #include <QVariant>
 
+#include "PreferencesPageLayout.hpp"
+#include "PreferencesPageList.hpp"
+#include "SettingsFullScreen.hpp"
 #include "Theme.hpp"
 #include "UiSizes.hpp"
 
@@ -124,7 +128,8 @@ private:
   }
 };
 
-SettingsWindow::SettingsWindow(QWidget* parent, Selector selector) : QWidget(parent, Qt::Window) {
+SettingsWindow::SettingsWindow(QWidget* parent, Selector selector)
+    : QWidget(parent, Qt::Window), m_fullScreen(new SettingsFullScreen(this)) {
   setAttribute(Qt::WA_DeleteOnClose);
   auto* pages = new QWidget;
   m_pages = new SettingsPages(pages);
@@ -145,8 +150,11 @@ SettingsWindow::SettingsWindow(QWidget* parent, Selector selector) : QWidget(par
     row->addLayout(m_listColumn);
     row->addWidget(pages, 1);
     layout->addLayout(row);
+    // A row is a pane's, or a group's heading (mitcad#5812), which cannot be
+    // chosen.
     connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
-      if (row >= 0) showPane(row);
+      const int pane = preferencesPageOfRow(m_list, row);
+      if (pane >= 0) showPane(pane);
     });
   } else {
     layout->setContentsMargins(0, 0, 0, 0);
@@ -172,7 +180,7 @@ SettingsWindow::SettingsWindow(QWidget* parent, Selector selector) : QWidget(par
   m_savedNote = new QLabel;
   m_savedNote->setObjectName(QStringLiteral("settingsSavedNote"));
   m_savedNote->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  m_savedNote->setEnabled(false); // the quiet colour of a hint
+  setRoleStyleSheet(m_savedNote, ColorRole::TextSecondary); // quiet, not greyed (mitcad#6413)
   m_savedNote->setProperty("noteShown", false);
   m_savedOpacity = new QGraphicsOpacityEffect(m_savedNote);
   m_savedOpacity->setOpacity(0.0);
@@ -202,19 +210,29 @@ SettingsWindow::SettingsWindow(QWidget* parent, Selector selector) : QWidget(par
   connect(close, &QShortcut::activated, this, &QWidget::close);
 }
 
+SettingsWindow::~SettingsWindow() { m_fullScreen->beforeHidden(); }
+
+void SettingsWindow::beforeShowAgain() { m_fullScreen->beforeShowAgain(); }
+
+void SettingsWindow::setVisible(bool visible) {
+  if (!visible) {
+    m_fullScreen->beforeHidden();
+  }
+  QWidget::setVisible(visible);
+  if (visible) {
+    m_fullScreen->afterShown();
+  }
+}
+
 void SettingsWindow::addPane(const QString& title, const QIcon& icon, QWidget* page) {
   page->setProperty("nativePaneTitle", title);
+  // A pane in a scroll area of its own, limited by setMostHeight (fitPanes);
+  // by its pane's index. dynamic_cast: the class has no Q_OBJECT.
+  m_paneScrolls.push_back(dynamic_cast<PreferencesPageScroll*>(page));
   if (m_list != nullptr) {
-    m_list->addItem(title);
-    // As wide as its entries with a search's count ("Display (12)",
-    // mitcad#2074), with room for a scroll bar.
-    ensurePolished();
-    const int count = m_list->fontMetrics().horizontalAdvance(QStringLiteral(" (99)"));
-    m_list->setFixedWidth(m_list->sizeHintForColumn(0) + count + 2 * m_list->spacing() + 2 * m_list->frameWidth() +
-                          m_list->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, m_list) +
-                          m_list->fontMetrics().averageCharWidth());
-    m_list->setFixedHeight(m_list->count() * (m_list->sizeHintForRow(0) + 2 * m_list->spacing()) +
-                           2 * m_list->frameWidth() + 2 * m_list->spacing());
+    // The pane's row with its icon and its index (mitcad#5812).
+    addPreferencesPageRow(m_list, title, icon, m_pages->count());
+    fitList();
   } else {
     const int index = int(m_buttons.size());
     auto* button = new PaneButton(title, icon);
@@ -236,10 +254,37 @@ void SettingsWindow::addPane(const QString& title, const QIcon& icon, QWidget* p
   m_pages->addWidget(frame);
 }
 
+void SettingsWindow::addGroupHeading(const QString& title) {
+  if (m_list == nullptr) {
+    return; // the row of buttons has no headings
+  }
+  addPreferencesHeading(m_list, title);
+  fitList();
+}
+
+void SettingsWindow::fitList() {
+  // As wide as its entries with a search's count ("Display (12)",
+  // mitcad#2074), with room for a scroll bar; as high as its rows, up to
+  // what leaves the window within kPreferencesFitHeight with the search
+  // field and the footer (mitcad#5812: the groups' headings made the list
+  // longer), then it scrolls.
+  ensurePolished();
+  const int count = m_list->fontMetrics().horizontalAdvance(QStringLiteral(" (99)"));
+  m_list->setFixedWidth(m_list->sizeHintForColumn(0) + count + 2 * m_list->spacing() + 2 * m_list->frameWidth() +
+                        m_list->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, m_list) +
+                        m_list->fontMetrics().averageCharWidth());
+  int rows = 0;
+  for (int row = 0; row < m_list->count(); ++row) {
+    rows += m_list->sizeHintForRow(row) + 2 * m_list->spacing();
+  }
+  const int most = kPreferencesFitHeight - 140;
+  m_list->setFixedHeight(std::min(most, rows + 2 * m_list->frameWidth() + 2 * m_list->spacing()));
+}
+
 void SettingsWindow::showPane(int index) {
-  if (m_list != nullptr && m_list->currentRow() != index) {
+  if (m_list != nullptr && preferencesCurrentPage(m_list) != index) {
     const QSignalBlocker quiet(m_list);
-    m_list->setCurrentRow(index);
+    m_list->setCurrentRow(preferencesRowOfPage(m_list, index));
   }
   for (int i = 0; i < m_pages->count(); ++i) {
     if (std::size_t(i) < m_buttons.size()) m_buttons[std::size_t(i)]->setChecked(i == index);
@@ -273,6 +318,48 @@ void SettingsWindow::showEvent(QShowEvent* event) {
   // platform's font) were not the final ones.
   layout()->invalidate();
   layout()->activate();
+  fitPanes();
+  // Not when the system shows it again (out of the Dock).
+  if (!event->spontaneous()) {
+    m_fullScreen->beforeShown();
+  }
+}
+
+void SettingsWindow::fitPanes() {
+  if (m_mostHeight <= 0) {
+    return;
+  }
+  // The panes in a scroll area of their own (PreferencesPageScroll), at
+  // their own heights first; the tallest shown to measure what the window
+  // needs besides its pane (the margins, the footer, a page list taller
+  // than a short pane).
+  std::vector<PreferencesPageScroll*> scrolls;
+  int tallest = -1;
+  int tallestHeight = -1;
+  for (int i = 0; i < int(m_paneScrolls.size()); ++i) {
+    PreferencesPageScroll* scroll = m_paneScrolls[std::size_t(i)];
+    if (scroll == nullptr) {
+      continue;
+    }
+    scroll->setMostHeight(QWIDGETSIZE_MAX);
+    scrolls.push_back(scroll);
+    const int height = scroll->sizeHint().height();
+    if (height > tallestHeight) {
+      tallestHeight = height;
+      tallest = i;
+    }
+  }
+  if (scrolls.empty()) {
+    return;
+  }
+  const int shown = currentPane();
+  showPane(tallest);
+  const PreferencesPageScroll* measured = m_paneScrolls[std::size_t(tallest)];
+  const int around = std::max(0, sizeHint().height() - measured->sizeHint().height());
+  for (PreferencesPageScroll* scroll : scrolls) {
+    scroll->setMostHeight(m_mostHeight - around);
+  }
+  showPane(shown);
 }
 
 QString SettingsWindow::savedNoteText() {
@@ -304,6 +391,7 @@ void SettingsWindow::closeEvent(QCloseEvent* event) {
   if (m_closed) {
     m_closed();
   }
+  m_fullScreen->beforeClosed();
   QWidget::closeEvent(event);
 }
 

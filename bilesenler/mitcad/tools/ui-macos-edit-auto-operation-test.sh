@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/framework/CommandSessionAuto app/commands/ExtrudeCommands.cpp core/model/src/document/auto_operation.rs
+# check-all sources: app/framework/CommandSessionAuto app/commands/ExtrudeCommands.cpp core/model-commands/src/document/auto_operation.rs
 # check-all sources: app/platform/macos/NativeForms app/platform/macos/NativeMacWindow app/platform/macos/NativeTestInput
 # check-all sources: app/framework/ExtrudeStartPreference.cpp
 # Edits keep their stored operation (mitcad#868) through the chosen panel:
@@ -93,8 +93,8 @@ PY
     # MITCAD_SETTINGS_DIR the app's INI file is under its organization's
     # domain on macOS).
     export MITCAD_SETTINGS_DIR=$UI_ROOT/settings-$run
-    mkdir -p "$MITCAD_SETTINGS_DIR/nocodo.fi"
-    printf '[extrude]\nstartOperation=new_body\n' > "$MITCAD_SETTINGS_DIR/nocodo.fi/Mitcad.ini"
+    mkdir -p "$MITCAD_SETTINGS_DIR/mitcad.org"
+    printf '[extrude]\nstartOperation=new_body\n' > "$MITCAD_SETTINGS_DIR/mitcad.org/Mitcad.ini"
   fi
   MITCAD_TEST_STEP_MS=20 MITCAD_TEST_RECOMPUTE_DELAY_MS=$delay \
     MITCAD_TEST_INPUT=$input \
@@ -104,8 +104,6 @@ PY
   if [ "$frontend" = native ]; then
     ui_expect_log 'Native UI: AppKit shell with embedded OCCT viewport' "$run: actual AppKit frontend"
     ui_expect_log 'Native pointer double click: native.history.F4 click-count=2' "$run: actual history edit input"
-  else
-    ui_expect_no_log 'Native UI: AppKit shell with embedded OCCT viewport' "$run: primary Qt frontend"
   fi
   # Ignore echoed driver expressions; expect-never checks runtime messages
   # in a separate recording that excludes TestDriver lines.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/materials/TexturePreferences app/platform/macos/NativeDialogs app/platform/macos/NativeTableCells app/platform/macos/NativeTestInput tools/ui-scripts/texture-folders-script.py
-# One populated folder list in each appearance: available row width,
+# One populated folder list (AppKit in each appearance): available row width,
 # middle elision preserving its suffix, selection/remove and saved settings.
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,10 +23,13 @@ for index in 1 2 3 4 5 6; do
  done
 export MITCAD_TEXTURE_LONG=$MITCAD_TEXTURE_LONG/recognizable-texture-maps
 mkdir -p "$MITCAD_TEXTURE_SHORT" "$MITCAD_TEXTURE_LONG"
-for scheme in light dark; do
+# Nothing in the Qt steps looks at the theme: qt runs light, native both.
+schemes=light
+[ "$frontend" = qt ] || schemes='light dark'
+for scheme in $schemes; do
   export MITCAD_SETTINGS_DIR=$UI_ROOT/settings-$scheme
-  mkdir -p "$MITCAD_SETTINGS_DIR/nocodo.fi"
-  cat > "$MITCAD_SETTINGS_DIR/nocodo.fi/Mitcad.ini" <<INI
+  mkdir -p "$MITCAD_SETTINGS_DIR/mitcad.org"
+  cat > "$MITCAD_SETTINGS_DIR/mitcad.org/Mitcad.ini" <<INI
 [textures]
 folders=$MITCAD_TEXTURE_SHORT, $MITCAD_TEXTURE_LONG
 allowNetwork=false
@@ -40,7 +43,7 @@ INI
   ui_expect_no_log '^TestDriver: FAIL' "$frontend/$scheme assertions passed"
   cp -R "$MITCAD_SETTINGS_DIR" "$UI_OUT/settings-$scheme"
   [ "$UI_FAILURES" = 0 ] || { ui_log_tail; exit 1; }
-  python3 - "$MITCAD_SETTINGS_DIR/nocodo.fi/Mitcad.ini" <<'PY'
+  python3 - "$MITCAD_SETTINGS_DIR/mitcad.org/Mitcad.ini" <<'PY'
 import configparser
 import os
 import sys

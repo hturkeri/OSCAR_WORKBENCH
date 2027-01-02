@@ -72,8 +72,8 @@ project_top_face() {
   ui_expect_new "Closed Project after 1" "Project closed, the projection kept"
 }
 
-# Part:1 (O1, C1): Sketch1 (F1) 30 x 20, Extrude1 (F2) 10 up: Body1
-# (F2.b0). Cover:1 (O2, C2), empty, beside it in the root; saved with the
+# Part:1 (O1, C1): Sketch1 (F1) 30 x 20, Extrude1 (F2) 10 up: the body
+# Part (F2.b0). Cover:1 (O2, C2), empty, beside it in the root; saved with the
 # root active.
 # Sketches on another component's face need both sides' design policy
 # (mitcad#220): Part takes attachments, Cover and the root may attach. Part
@@ -141,7 +141,10 @@ ui_expect_new "Timeline filter: Active Component (Cover): 1 of 3 features" "only
 ui_expect_log "Timeline Sketch2 at" "Sketch2 laid out"
 ui_mark
 ui_step "step back"                      ui_click_logged "Timeline button back"
-ui_expect_new "Marker at 2 of 3" "one step back: before Sketch2"
+ui_expect_new "Marker at 2 of 3, after 1 of 1 entries there" "one step back: before Sketch2"
+ui_mark
+ui_step "step back"                      ui_click_logged "Timeline button back"
+ui_expect_new "Marker at 2 of 3, after 0 of 1 entries there" "then before Cover was made (mitcad#6671)"
 ui_mark
 ui_step "step back"                      ui_click_logged "Timeline button back"
 ui_expect_new "Marker at 0 of 3" "the next step passes over Part's features"
@@ -199,6 +202,9 @@ tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -qE "Browser radio Root/Component[0-9
 tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -qE "Browser radio Root/Part:1/Component[0-9]+:1 at" &&
   ui_fail "the new component went under Part"
 echo "ok   its row is in the root, not under Part"
+ui_step "F2, no row clicked"             ui_key F2
+ui_expect_new "Renaming Root/Component" "F2 edits its name, not Part's (mitcad#7598)"
+ui_step "leave the name (Esc)"           ui_key Escape
 save
 expect_file '[o["parent"] for o in doc["occurrences"]]' "['C0', 'C0']" "both occurrences in the root"
 expect_file '[c.get("policy") for c in doc["components"]][-1]' "None" \

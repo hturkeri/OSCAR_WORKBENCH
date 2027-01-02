@@ -2,7 +2,10 @@
 #include "mitcad/geometry/query.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <map>
 #include <memory>
@@ -13,16 +16,21 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepClass_FClassifier.hxx>
+#include <BRepClass_FaceExplorer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepTools.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BndLib_AddSurface.hxx>
 #include <Bnd_Box.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
+#include <GeomAdaptor_Surface.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_Line.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_TrimmedCurve.hxx>
@@ -30,6 +38,7 @@
 #include <NCollection_Map.hxx>
 #include <OSD_Parallel.hxx>
 #include <Precision.hxx>
+#include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -39,9 +48,11 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
 #include <gp.hxx>
+#include <gp_Mat.hxx>
 #include <gp_Pnt2d.hxx>
 
 #include "mitcad/analysis/common.hpp"
+#include "mitcad/geometry/cancel.hpp"
 #include "mitcad/geometry/trimmed_box.hpp"
 #include "util.hpp"
 
@@ -148,8 +159,11 @@ MassProperties mass_properties(const Shape& shape) {
         sheet = !BRep_Tool::IsClosed(loose);
       }
     }
-    const GProp_GProps volume = analysis::volume_properties(shape.occt(), sheet);
-    const GProp_GProps surface = analysis::surface_properties(shape.occt());
+    // (Both in one pass over the faces, each as its own call gives it,
+    // mitcad#4882.)
+    const analysis::Measures measures = analysis::volume_and_surface_properties(shape.occt(), sheet);
+    const GProp_GProps& volume = measures.volume;
+    const GProp_GProps& surface = measures.surface;
     result.volume = volume.Mass();
     result.area = surface.Mass();
     result.center = result.volume > 0.0 ? volume.CentreOfMass() : surface.CentreOfMass();
@@ -197,6 +211,27 @@ double signed_volume_about(const Shape& shape, const gp_Pnt& at) {
   });
 }
 
+std::array<double, 6> second_moments(const Shape& shape) {
+  return detail::run("second moments", [&] {
+    std::array<double, 6> result{};
+    if (shape.occt().IsNull()) {
+      return result;
+    }
+    const GProp_GProps props = analysis::volume_properties(shape.occt());
+    // (The inertia tensor about the centre of mass is the moments' trace on
+    // the diagonal less the moments.)
+    const gp_Mat inertia = props.MatrixOfInertia();
+    const double half_trace = 0.5 * (inertia.Value(1, 1) + inertia.Value(2, 2) + inertia.Value(3, 3));
+    const double volume = props.Mass();
+    const gp_XYZ centre = props.CentreOfMass().XYZ();
+    const auto moment = [&](int i, int j) {
+      return (i == j ? half_trace : 0.0) - inertia.Value(i, j) + volume * centre.Coord(i) * centre.Coord(j);
+    };
+    result = {moment(1, 1), moment(2, 2), moment(3, 3), moment(2, 3), moment(1, 3), moment(1, 2)};
+    return result;
+  });
+}
+
 VertexMean vertex_mean(const Shape& shape) {
   return detail::run("vertex mean", [&] {
     VertexMean result;
@@ -236,8 +271,13 @@ BoundingBox bounding_box(const Shape& shape) {
       return result;
     }
     // The trimmed faces' box, not their surfaces' over the parameters
-    // their boundaries span (mitcad#2020); faces on all cores.
-    Bnd_Box box = trimmed_box(shape.occt());
+    // their boundaries span (mitcad#2020); faces on all cores, none after a
+    // request to stop (mitcad#7744: a sketch's read of the bodies that gives
+    // way to the user's next action).
+    const CancelSource* const source = cancel_source();
+    Bnd_Box box = trimmed_box(shape.occt(), nullptr,
+                              [source] { return source != nullptr && source->cancel_requested(); });
+    throw_if_cancelled();
     if (box.IsVoid()) {
       // A mesh body has only triangulations.
       BRepBndLib::Add(shape.occt(), box, true);
@@ -427,11 +467,15 @@ std::vector<FaceInfo> face_infos(const Shape& shape) {
       }
       auto measured = std::make_shared<Shape::FaceMeasures>(each.size());
       std::vector<std::exception_ptr> errors(each.size());
+      const CancelSource* source = cancel_source();
       OSD_Parallel::For(
           0, static_cast<int>(each.size()),
           [&](int i) {
             const auto k = static_cast<std::size_t>(i);
             try {
+              if (source != nullptr && source->cancel_requested()) {
+                throw Cancelled();
+              }
               (*measured)[k] = {surface_type(each[k]), analysis::surface_properties(each[k]).Mass()};
             } catch (...) {
               errors[k] = std::current_exception();
@@ -508,41 +552,37 @@ std::vector<EdgeMiddle> edge_middles(const Shape& shape) {
 
 namespace {
 
-// Whether OCCT's box of the face (BRepBndLib::Add from its geometry) holds
-// all of it: the boxes of analytic and polynomial surfaces over the face's
-// parameters, and a plane's from its edges' curves, are the curves' or
-// surfaces' own or those of their poles; others are sampled.
-bool box_holds_face(const TopoDS_Face& face) {
-  switch (BRepAdaptor_Surface(face, false).GetType()) {
-  case GeomAbs_Cylinder:
-  case GeomAbs_Cone:
-  case GeomAbs_Sphere:
-  case GeomAbs_Torus:
-  case GeomAbs_BezierSurface:
-  case GeomAbs_BSplineSurface:
-    return true;
-  case GeomAbs_Plane:
-    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
-      const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
-      if (!BRep_Tool::IsGeometric(edge)) {
-        continue;
-      }
-      switch (BRepAdaptor_Curve(edge).GetType()) {
-      case GeomAbs_Line:
-      case GeomAbs_Circle:
-      case GeomAbs_Ellipse:
-      case GeomAbs_BezierCurve:
-      case GeomAbs_BSplineCurve:
-        break;
-      default:
-        return false;
-      }
-    }
-    return true;
-  default:
+// The face's parameter bounds (its p-curves' boxes), widened by a millionth
+// of their span; false where they are not finite.
+bool widened_uv_bounds(const TopoDS_Face& face, double& u0, double& u1, double& v0, double& v1) {
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  if (!std::isfinite(u0) || !std::isfinite(u1) || !std::isfinite(v0) || !std::isfinite(v1) || u1 < u0 ||
+      v1 < v0) {
     return false;
   }
+  const double du = (u1 - u0) * 1e-6 + Precision::PConfusion();
+  const double dv = (v1 - v0) * 1e-6 + Precision::PConfusion();
+  u0 -= du;
+  u1 += du;
+  v0 -= dv;
+  v1 += dv;
+  return true;
 }
+
+// The face's largest tolerance: its own, its edges' and its vertices'.
+double largest_tolerance(const TopoDS_Face& face) {
+  double tolerance = BRep_Tool::Tolerance(face);
+  for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+    tolerance = std::max(tolerance, BRep_Tool::Tolerance(TopoDS::Edge(it.Current())));
+  }
+  for (TopExp_Explorer it(face, TopAbs_VERTEX); it.More(); it.Next()) {
+    tolerance = std::max(tolerance, BRep_Tool::Tolerance(TopoDS::Vertex(it.Current())));
+  }
+  return tolerance;
+}
+
+bool add_extrusion_hull(const Handle(Geom_SurfaceOfLinearExtrusion)& extrusion, double u0, double u1, double v0,
+                        double v1, Bnd_Box& box);
 
 // A box that holds a face of a surface of linear extrusion (mitcad#311),
 // where OCCT's box is sampled: the face's parameters along the curve and
@@ -562,17 +602,106 @@ bool extrusion_box(const TopoDS_Face& face, Bnd_Box& box) {
     return false;
   }
   double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
-  BRepTools::UVBounds(face, u0, u1, v0, v1);
-  if (!std::isfinite(u0) || !std::isfinite(u1) || !std::isfinite(v0) || !std::isfinite(v1) ||
-      u1 < u0 || v1 < v0) {
+  if (!widened_uv_bounds(face, u0, u1, v0, v1) || !add_extrusion_hull(extrusion, u0, u1, v0, v1, box)) {
     return false;
   }
-  const double du = (u1 - u0) * 1e-6 + Precision::PConfusion();
-  const double dv = (v1 - v0) * 1e-6 + Precision::PConfusion();
-  u0 -= du;
-  u1 += du;
-  v0 -= dv;
-  v1 += dv;
+  box.Enlarge(largest_tolerance(face));
+  return !box.IsVoid();
+}
+
+// A box that holds a face of an offset surface (mitcad#5402), where OCCT's
+// box is sampled: the offset keeps its basis's parameters and lies at its
+// distance from the basis, so the face lies in the box of the basis over the
+// face's parameters grown by that distance. Bases whose box over parameters
+// holds them: B-spline and Bezier surfaces (the poles of the face's
+// stretch), planes, cylinders, cones, spheres and tori, and linear
+// extrusions of the curves `extrusion_box` takes. False for other faces and
+// bases, and for a periodic B-spline's or Bezier's stretch past its
+// parameters (OCCT samples that). The parameters are widened by a millionth
+// of their span and the box by the face's largest tolerance.
+bool offset_box(const TopoDS_Face& face, Bnd_Box& box) {
+  const auto offset_of = [](Handle(Geom_Surface) surface) {
+    if (const auto trimmed = Handle(Geom_RectangularTrimmedSurface)::DownCast(surface)) {
+      surface = trimmed->BasisSurface();
+    }
+    return Handle(Geom_OffsetSurface)::DownCast(surface);
+  };
+  // The surface where the face's location puts it, copied only for an
+  // offset.
+  TopLoc_Location location;
+  if (offset_of(BRep_Tool::Surface(face, location)).IsNull()) {
+    return false;
+  }
+  const Handle(Geom_OffsetSurface) offset = offset_of(BRep_Tool::Surface(face));
+  if (offset.IsNull()) {
+    return false;
+  }
+  const double distance = std::abs(offset->Offset());
+  Handle(Geom_Surface) basis = offset->BasisSurface();
+  if (const auto trimmed = Handle(Geom_RectangularTrimmedSurface)::DownCast(basis)) {
+    basis = trimmed->BasisSurface();
+  }
+  double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+  if (basis.IsNull() || !std::isfinite(distance) || !widened_uv_bounds(face, u0, u1, v0, v1)) {
+    return false;
+  }
+  Bnd_Box found;
+  if (const auto extrusion = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(basis)) {
+    if (!add_extrusion_hull(extrusion, u0, u1, v0, v1, found)) {
+      return false;
+    }
+  } else {
+    const GeomAdaptor_Surface adaptor(basis);
+    switch (adaptor.GetType()) {
+    case GeomAbs_BezierSurface:
+    case GeomAbs_BSplineSurface: {
+      // Within the basis's parameters (OCCT's box of a stretch past them is
+      // sampled): the face's widening cut back to them.
+      double a0 = 0.0, a1 = 0.0, b0 = 0.0, b1 = 0.0;
+      basis->Bounds(a0, a1, b0, b1);
+      const double tolerance = Precision::PConfusion();
+      if (basis->IsUPeriodic() && (u0 < a0 - tolerance || u1 > a1 + tolerance)) {
+        return false;
+      }
+      if (basis->IsVPeriodic() && (v0 < b0 - tolerance || v1 > b1 + tolerance)) {
+        return false;
+      }
+      u0 = std::max(u0, a0);
+      u1 = std::min(u1, a1);
+      v0 = std::max(v0, b0);
+      v1 = std::min(v1, b1);
+      if (u1 < u0 || v1 < v0) {
+        return false;
+      }
+      BndLib_AddSurface::Add(adaptor, u0, u1, v0, v1, 0.0, found);
+      break;
+    }
+    case GeomAbs_Plane:
+    case GeomAbs_Cylinder:
+    case GeomAbs_Cone:
+    case GeomAbs_Sphere:
+    case GeomAbs_Torus:
+      BndLib_AddSurface::Add(adaptor, u0, u1, v0, v1, 0.0, found);
+      break;
+    default:
+      return false;
+    }
+  }
+  if (found.IsVoid() || found.IsOpen()) {
+    return false;
+  }
+  found.Enlarge(distance + largest_tolerance(face));
+  box.Add(found);
+  return true;
+}
+
+// The hull of `extrusion` over the parameters [u0, u1] x [v0, v1] (u along
+// its curve, v along its direction) added to `box`: the curve's stretch (its
+// ends for a line, the poles of its segment for a B-spline or Bezier curve)
+// moved to both ends of the stretch along the direction. False for other
+// curves.
+bool add_extrusion_hull(const Handle(Geom_SurfaceOfLinearExtrusion)& extrusion, double u0, double u1, double v0,
+                        double v1, Bnd_Box& box) {
   Handle(Geom_Curve) curve = extrusion->BasisCurve();
   while (const auto trimmed = Handle(Geom_TrimmedCurve)::DownCast(curve)) {
     curve = trimmed->BasisCurve();
@@ -615,15 +744,7 @@ bool extrusion_box(const TopoDS_Face& face, Bnd_Box& box) {
     box.Add(p.Translated(along * v0));
     box.Add(p.Translated(along * v1));
   }
-  double tolerance = BRep_Tool::Tolerance(face);
-  for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
-    tolerance = std::max(tolerance, BRep_Tool::Tolerance(TopoDS::Edge(it.Current())));
-  }
-  for (TopExp_Explorer it(face, TopAbs_VERTEX); it.More(); it.Next()) {
-    tolerance = std::max(tolerance, BRep_Tool::Tolerance(TopoDS::Vertex(it.Current())));
-  }
-  box.Enlarge(tolerance);
-  return !box.IsVoid();
+  return !hull.empty();
 }
 
 } // namespace
@@ -646,7 +767,7 @@ std::vector<std::array<double, 6>> face_boxes(const Shape& shape) {
           const auto k = static_cast<std::size_t>(i);
           try {
             Bnd_Box box;
-            if (extrusion_box(each[k], box)) {
+            if (extrusion_box(each[k], box) || offset_box(each[k], box)) {
               // (Its own box, above.)
             } else if (!box_holds_face(each[k])) {
               return;
@@ -673,6 +794,51 @@ std::vector<std::array<double, 6>> face_boxes(const Shape& shape) {
 
 namespace {
 
+// Whether the import's trace is on (MITCAD_IMPORT_TRACE set).
+bool import_traced() {
+  static const bool on = [] {
+#ifdef _MSC_VER
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, "MITCAD_IMPORT_TRACE") != 0 || value == nullptr) {
+      return false;
+    }
+    std::free(value);
+    return true;
+#else
+    return std::getenv("MITCAD_IMPORT_TRACE") != nullptr;
+#endif
+  }();
+  return on;
+}
+
+// Those of `points` that lie inside the face by its edges' curves too
+// (OCCT's exact classifier), not by the polygons of them alone, which can be
+// off (mitcad#6282: a point placed 0.25 mm past the end of a bore's cylinder
+// lay 0.0104 mm from the elbow it runs on into, and the import refused a join
+// for it). All of them where none does: the two classifiers then tell
+// nothing of the outline.
+std::vector<gp_Pnt2d> inside_the_curves(const TopoDS_Face& face, const std::vector<gp_Pnt2d>& points) {
+  std::vector<gp_Pnt2d> inside;
+  try {
+    BRepClass_FaceExplorer explorer(face);
+    for (const gp_Pnt2d& uv : points) {
+      BRepClass_FClassifier classifier;
+      classifier.Perform(explorer, uv, Precision::PConfusion());
+      if (classifier.State() != TopAbs_OUT) {
+        inside.push_back(uv);
+      }
+    }
+  } catch (const Standard_Failure&) {
+    return points;
+  }
+  if (import_traced() && inside.size() < points.size()) {
+    std::fprintf(stderr, "geometry: %zu of %zu points of a face lie outside it by its edges' curves: %s\n",
+                 points.size() - inside.size(), points.size(), inside.empty() ? "all kept" : "left out");
+  }
+  return inside.empty() ? points : inside;
+}
+
 // Up to `count` points inside a face, spread over it: the middles of the
 // cells of a coarse grid over its parameters that lie inside it, of a fine
 // one for narrow faces.
@@ -694,11 +860,14 @@ std::vector<gp_Pnt> inside_points(const TopoDS_Face& face, int count) {
       break;
     }
   }
-  std::vector<gp_Pnt> points;
-  const BRepAdaptor_Surface surface(face);
+  std::vector<gp_Pnt2d> chosen;
   const std::size_t wanted = std::min(inside.size(), static_cast<std::size_t>(std::max(count, 0)));
   for (std::size_t k = 0; k < wanted; ++k) {
-    const gp_Pnt2d& uv = inside[k * inside.size() / wanted];
+    chosen.push_back(inside[k * inside.size() / wanted]);
+  }
+  std::vector<gp_Pnt> points;
+  const BRepAdaptor_Surface surface(face);
+  for (const gp_Pnt2d& uv : inside_the_curves(face, chosen)) {
     points.push_back(surface.Value(uv.X(), uv.Y()));
   }
   return points;
@@ -997,6 +1166,15 @@ ChangedVolume changed_volume_of(const std::vector<TopoDS_Shape>& before, const s
   ChangedVolume result;
   result.volume = analysis::faces_volume(added, at).Mass() - analysis::faces_volume(removed, at).Mass();
   result.slack = edge_slack(added, at) + edge_slack(removed, at);
+  // (The widest edge of the added faces, mitcad#4837.)
+  for (const TopoDS_Face& face : added) {
+    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+      if (!BRep_Tool::Degenerated(edge)) {
+        result.widest = std::max(result.widest, BRep_Tool::Tolerance(edge));
+      }
+    }
+  }
   return result;
 }
 

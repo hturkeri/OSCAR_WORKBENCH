@@ -36,13 +36,16 @@
 
 #include "../cloud/CloudDialogs.hpp"
 #include "../cloud/CloudSpaces.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/Icons.hpp"
+#include "../framework/KeptCallback.hpp"
 #include "../framework/PanelTree.hpp"
 #include "../framework/PlaceWatcher.hpp"
 #include "../framework/TestSync.hpp"
 #include "../framework/Theme.hpp"
 #include "../framework/UiSizes.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -124,7 +127,8 @@ public:
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   }
 
-  std::function<void(const QPoint& global)> menu;
+  // Kept while its menu is open: the rows can be made again meanwhile.
+  KeptCallback<void(const QPoint& global)> menu;
   // The drag's steps (StartGroups): true when the event was the drag's.
   std::function<bool(QMouseEvent*)> pressed;
   std::function<bool(QMouseEvent*)> moved;
@@ -213,11 +217,13 @@ protected:
     if (released && released(event)) {
       setDown(false);
       event->accept();
+      emit QAbstractButton::released(); // as Qt's own release says it (HeldRows)
       return;
     }
     if (event->button() == Qt::LeftButton && trailingClicked && trailingRect().contains(event->position().toPoint())) {
       setDown(false);
       event->accept();
+      emit QAbstractButton::released();
       trailingClicked();
       return;
     }
@@ -360,6 +366,9 @@ protected:
 // dialogs log theirs ("Move to Folder Move at x,y", "Move to Folder row
 // Workshop at x,y").
 void logDialogPlaces(QDialog* dialog, const QString& prefix, QTreeWidget* tree) {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   TestSync::singleShot(80, dialog, [dialog, prefix, tree] {
     if (!dialog->isVisible()) {
       return;
@@ -405,7 +414,8 @@ QString freeFolderName(const CloudSpaces* cloud, const QString& parentId) {
 
 } // namespace
 
-StartGroups::StartGroups(Host host, QWidget* parent) : QWidget(parent), m_host(std::move(host)) {
+StartGroups::StartGroups(Host host, QWidget* parent)
+    : QWidget(parent), m_host(std::move(host)), m_held(this, [this] { rebuild(); }) {
   setObjectName(QStringLiteral("startPageGroups"));
   m_layout = new QVBoxLayout(this);
   m_layout->setContentsMargins(0, 0, 0, 0);
@@ -522,6 +532,7 @@ QAbstractButton* StartGroups::addRow(const RowInfo& info) {
   auto* row = new GroupRow(look, info.depth, QString(), info.name);
   row->setCheckable(info.kind != RowInfo::Kind::Header && info.kind != RowInfo::Kind::Add);
   connect(row, &QAbstractButton::clicked, this, [this, row] { rowClicked(row); });
+  m_held.watch(row);
   row->menu = [this, row](const QPoint& global) { rowMenu(row, global); };
   if (info.kind == RowInfo::Kind::Folder || info.kind == RowInfo::Kind::Project) {
     row->pressed = [this, row](QMouseEvent* event) {
@@ -595,7 +606,7 @@ void StartGroups::setCloudHeading(bool shown) {
 }
 
 void StartGroups::addNameField(const spaces::Group& group, const QString& parentId, int depth, const QString& id,
-                               const QString& name) {
+                               const QString& name, const QString& projectIcon) {
   auto* box = new QWidget;
   box->setObjectName(QStringLiteral("startPageNameBox"));
   auto* column = new QVBoxLayout(box);
@@ -605,17 +616,33 @@ void StartGroups::addNameField(const spaces::Group& group, const QString& parent
   row->setSpacing(10);
   auto* icon = new QLabel;
   const bool folder = id.isEmpty() || (spaces() != nullptr && spaces()->item(id) != nullptr && spaces()->item(id)->folder());
-  icon->setPixmap(themeIcon(folder ? QStringLiteral("cloud-folder") : QStringLiteral("cloud"))
+  icon->setPixmap(themeIcon(!projectIcon.isEmpty() ? projectIcon
+                            : folder              ? QStringLiteral("cloud-folder")
+                                                  : QStringLiteral("cloud"))
                       .pixmap(uiIconSize(kGlyph, kGlyph)));
   row->addWidget(icon);
   auto* field = new NameField;
   field->setObjectName(QStringLiteral("startPageNameField"));
-  field->setAccessibleName(m_editTags ? tr("Tags") : id.isEmpty() ? tr("Name of the new folder") : tr("New name"));
+  const bool project = !m_editRoot.isEmpty();
+  field->setAccessibleName(m_editTags                  ? tr("Tags")
+                           : id.isEmpty() && !project ? tr("Name of the new folder")
+                                                      : tr("New name"));
+  if (project) {
+    // As Project Settings' Display name; emptied, the default name comes
+    // back (mitcad#6695).
+    field->setMaxLength(200);
+    for (const ProjectRow& listed : std::as_const(m_projects)) {
+      if (sameRoot(listed.root, m_editRoot)) {
+        field->setPlaceholderText(defaultProjectName(listed.root, listed.remoteUrl));
+      }
+    }
+    field->setToolTip(tr("The name shown on this computer; empty, the default name comes back"));
+  }
   if (m_editTags) {
     field->setPlaceholderText(tr("Tags, separated by commas"));
     field->setToolTip(tr("Words others find the project by, separated by commas: lower case, spaces become hyphens, at most 12"));
   }
-  field->setText(m_editText.isEmpty() && !m_editTags ? name : m_editText);
+  field->setText(m_editText.isEmpty() && !m_editTags && !project ? name : m_editText);
   // Chosen whole until it is typed in; made again while typing (the rows
   // changed), the cursor stays at the end of what was typed.
   if (field->text() == name) {
@@ -652,7 +679,21 @@ void StartGroups::addNameField(const spaces::Group& group, const QString& parent
   });
 }
 
+bool StartGroups::rowHeld() const {
+  // A row that is dragged is not down any more.
+  if (m_dragging && m_pressed && m_pressed->isVisible()) {
+    return true;
+  }
+  return std::any_of(m_rows.cbegin(), m_rows.cend(), [](const QPointer<QWidget>& widget) {
+    return HeldRows::down(qobject_cast<const QAbstractButton*>(widget.data()));
+  });
+}
+
 void StartGroups::rebuild() {
+  // Not between a row's press and its release: the click would be lost.
+  if (m_held.putOff(rowHeld())) {
+    return;
+  }
   if (m_editField) {
     m_editText = m_editField->text();
   }
@@ -696,6 +737,10 @@ void StartGroups::rebuild() {
         if (folded) {
           continue;
         }
+        if (m_editing && !m_editRoot.isEmpty() && sameRoot(m_editRoot, project->root)) {
+          addNameField(group, QString(), 0, QString(), project->name, spaces::projectIcon(*project, marks));
+          continue;
+        }
         RowInfo info;
         info.kind = RowInfo::Kind::Local;
         info.group = group.key;
@@ -718,9 +763,14 @@ void StartGroups::rebuild() {
           const QString root = project->root;
           const QString name = project->name;
           row->trailingClicked = [this, root, name] {
-            qInfo().noquote() << QStringLiteral("Start page sync: %1").arg(name);
+            qInfo().noquote() << QStringLiteral("Start page sync: %1").arg(logname::project(name));
             m_host.sync(root);
           };
+        }
+        // The remote's address or path in the tooltip, not as the name
+        // (mitcad#5502).
+        if (const QString remote = spaces::remoteText(*project); !remote.isEmpty()) {
+          tip << remote;
         }
         tip << QDir::toNativeSeparators(project->root);
         row->setToolTip(tip.join(QLatin1Char('\n')));
@@ -922,14 +972,14 @@ void StartGroups::rowClicked(QAbstractButton* row) {
     return;
   case RowInfo::Kind::Local:
     m_selected.clear();
-    qInfo().noquote() << QStringLiteral("Start page project chosen: %1").arg(info.name);
+    qInfo().noquote() << QStringLiteral("Start page project chosen: %1").arg(logname::project(info.name));
     if (m_host.chooseProject) {
       m_host.chooseProject(info.root);
     }
     return;
   case RowInfo::Kind::Add:
     if (const spaces::Group* group = groupOf(info.group)) {
-      qInfo().noquote() << QStringLiteral("Start page add: %1").arg(info.path);
+      qInfo().noquote() << QStringLiteral("Start page add: %1").arg(logname::project(info.path));
       if (m_host.add) {
         m_host.add(*group, info.parent);
       }
@@ -974,7 +1024,8 @@ void StartGroups::rowClicked(QAbstractButton* row) {
     for (const QString& id : std::as_const(m_selected)) {
       names << (spaces() != nullptr ? spaces()->placeName(id) : id);
     }
-    qInfo().noquote() << QStringLiteral("Start page selected: %1").arg(names.join(QStringLiteral(" | ")));
+    qInfo().noquote() << QStringLiteral("Start page selected: %1")
+                             .arg(logname::project(names).join(QStringLiteral(" | ")));
     setShown(m_shownRoot, m_shownCloud);
     return;
   }
@@ -985,7 +1036,7 @@ void StartGroups::rowClicked(QAbstractButton* row) {
     toggleOpen(info.id);
     return;
   }
-  qInfo().noquote() << QStringLiteral("Start page cloud chosen: %1").arg(info.path);
+  qInfo().noquote() << QStringLiteral("Start page cloud chosen: %1").arg(logname::project(info.path));
   if (!info.root.isEmpty()) {
     if (m_host.chooseProject) {
       m_host.chooseProject(info.root);
@@ -1016,7 +1067,8 @@ void StartGroups::toggleOpen(const QString& id) {
   }
   saveState();
   const QString name = spaces() != nullptr ? spaces()->placeName(id) : id;
-  qInfo().noquote() << QStringLiteral("Start page cloud folder %1: %2").arg(open ? QStringLiteral("opened") : QStringLiteral("closed"), name);
+  qInfo().noquote() << QStringLiteral("Start page cloud folder %1: %2")
+                           .arg(open ? QStringLiteral("opened") : QStringLiteral("closed"), logname::project(name));
   rebuild();
 }
 
@@ -1084,13 +1136,28 @@ void StartGroups::rowMenu(QAbstractButton* row, const QPoint& global) {
         project = &each;
       }
     }
+    menu.setToolTipsVisible(true);
     QAction* open = menu.addAction(tr("Open"));
+    // The name shown on this computer (mitcad#6695), where Project Settings
+    // has it.
+    QAction* rename = menu.addAction(tr("Rename…"));
+    rename->setEnabled(m_host.renameProject && project != nullptr &&
+                       (project->kind == ProjectRow::Kind::Local || project->kind == ProjectRow::Kind::Cloud));
+    // A MitCad Cloud project is listed here only while its cloud group is
+    // not shown (inCloudGroup), and is renamed in that group (mitcad#7019).
+    rename->setToolTip(
+        project != nullptr && project->kind == ProjectRow::Kind::MitCadCloud
+            ? tr("A MitCad Cloud project is renamed in its group under MitCad Cloud; sign in with its account first")
+            : tr("Changes the name shown on this computer; the project's folder keeps its name"));
     QAction* move = menu.addAction(tr("Move Project to MitCad Cloud…"));
     const bool canMove = project != nullptr && project->kind != ProjectRow::Kind::MitCadCloud && spaces() != nullptr &&
                          spaces()->available();
     move->setEnabled(canMove);
     if (!canMove) {
-      move->setToolTip(tr("Turn on MitCad Cloud and sign in with an account first"));
+      // Signing in does not turn it on for a MitCad Cloud project (mitcad#7029).
+      move->setToolTip(project != nullptr && project->kind == ProjectRow::Kind::MitCadCloud
+                           ? tr("The project is in MitCad Cloud already")
+                           : tr("Turn on MitCad Cloud and sign in with an account first"));
     }
     // A git project's Sync Now, as the Projects panel has it.
     QAction* sync = nullptr;
@@ -1099,13 +1166,25 @@ void StartGroups::rowMenu(QAbstractButton* row, const QPoint& global) {
       sync->setToolTip(tr("Takes the project's newer versions and sends yours"));
     }
     QAction* remove = menu.addAction(tr("Remove from List"));
+    // It deletes nothing, said before it is chosen (mitcad#6695).
+    remove->setToolTip(tr("Takes the project off this list; its folder and designs stay on this computer"));
     logMenu();
+    qInfo().noquote() << QStringLiteral("Context menu tooltip: %1: %2").arg(rename->text(), rename->toolTip());
+    if (!canMove) {
+      qInfo().noquote() << QStringLiteral("Context menu tooltip: %1: %2").arg(move->text(), move->toolTip());
+    }
+    qInfo().noquote() << QStringLiteral("Context menu tooltip: %1: %2").arg(remove->text(), remove->toolTip());
+    if (m_host.menuShown) {
+      m_host.menuShown(QStringLiteral("project"));
+    }
     QAction* chosen = execMenu(&menu, global);
     if (chosen != nullptr && chosen == sync) {
-      qInfo().noquote() << QStringLiteral("Start page sync: %1").arg(info.name);
+      qInfo().noquote() << QStringLiteral("Start page sync: %1").arg(logname::project(info.name));
       m_host.sync(info.root);
     } else if (chosen == open && m_host.chooseProject) {
       m_host.chooseProject(info.root);
+    } else if (chosen != nullptr && chosen == rename) {
+      startProjectRename(info.root);
     } else if (chosen == move && m_host.moveToCloud) {
       m_host.moveToCloud(info.root);
     } else if (chosen == remove && m_host.removeFromList) {
@@ -1171,6 +1250,9 @@ void StartGroups::rowMenu(QAbstractButton* row, const QPoint& global) {
   QAction* remove = menu.addAction(tr("Delete from MitCad Cloud…"));
   remove->setEnabled(entry.manageable());
   logMenu();
+  if (m_host.menuShown) {
+    m_host.menuShown(folder ? QStringLiteral("cloud folder") : QStringLiteral("cloud project"));
+  }
   QAction* chosen = execMenu(&menu, global);
   if (chosen == nullptr) {
     return;
@@ -1221,6 +1303,9 @@ void StartGroups::headerMenu(const spaces::Group& group, const QPoint& global) {
   newFolder->setEnabled(group.role == QLatin1String("editor") || group.role == QLatin1String("manager"));
   QAction* add = menu.addAction(group.addText);
   qInfo().noquote() << QStringLiteral("Context menu: %1 | %2").arg(newFolder->text(), add->text());
+  if (m_host.menuShown) {
+    m_host.menuShown(QStringLiteral("cloud group"));
+  }
   QAction* chosen = execMenu(&menu, global);
   if (chosen == newFolder) {
     startNewFolder(group, group.rootId);
@@ -1236,6 +1321,7 @@ void StartGroups::startRename(const QString& id) {
     return;
   }
   m_editing = true;
+  m_editRoot.clear();
   m_editId = id;
   m_editParent = item->parentId;
   m_editGroup.clear();
@@ -1249,7 +1335,7 @@ void StartGroups::startRename(const QString& id) {
   m_editTags = false;
   m_editProblem.clear();
   m_editBusy = false;
-  qInfo().noquote() << QStringLiteral("Start page name field: %1").arg(item->name);
+  qInfo().noquote() << QStringLiteral("Start page name field: %1").arg(logname::project(item->name));
   rebuild();
 }
 
@@ -1260,6 +1346,7 @@ void StartGroups::startTags(const QString& id) {
     return;
   }
   m_editing = true;
+  m_editRoot.clear();
   m_editTags = true;
   m_editId = id;
   m_editParent = item->parentId;
@@ -1274,7 +1361,8 @@ void StartGroups::startTags(const QString& id) {
   m_editProblem.clear();
   m_editBusy = false;
   qInfo().noquote() << QStringLiteral("Start page tags field: %1 (%2)")
-                           .arg(item->name, item->tags.isEmpty() ? QStringLiteral("none") : item->tags.join(QStringLiteral(" | ")));
+                           .arg(logname::project(item->name),
+                                item->tags.isEmpty() ? QStringLiteral("none") : item->tags.join(QStringLiteral(" | ")));
   rebuild();
 }
 
@@ -1284,6 +1372,7 @@ void StartGroups::startNewFolder(const spaces::Group& group, const QString& pare
     return;
   }
   m_editing = true;
+  m_editRoot.clear();
   m_editId.clear();
   m_editParent = parentId;
   m_editGroup = group.key;
@@ -1297,11 +1386,67 @@ void StartGroups::startNewFolder(const spaces::Group& group, const QString& pare
     saveState();
   }
   m_folded.remove(group.key);
-  qInfo().noquote() << QStringLiteral("Start page name field: %1").arg(m_editText);
+  qInfo().noquote() << QStringLiteral("Start page name field: %1").arg(logname::project(m_editText));
+  rebuild();
+}
+
+void StartGroups::startProjectRename(const QString& root) {
+  const ProjectRow* project = nullptr;
+  for (const ProjectRow& each : std::as_const(m_projects)) {
+    if (sameRoot(each.root, root)) {
+      project = &each;
+    }
+  }
+  if (project == nullptr) {
+    return; // read again meanwhile, and gone
+  }
+  m_editing = true;
+  m_editRoot = project->root;
+  m_editId.clear();
+  m_editParent.clear();
+  m_editGroup.clear();
+  m_editText = project->name;
+  m_editTags = false;
+  m_editProblem.clear();
+  m_editBusy = false;
+  m_editField = nullptr; // a name being typed elsewhere is given up
+  qInfo().noquote() << QStringLiteral("Start page name field: %1").arg(project->name);
+  rebuild();
+}
+
+void StartGroups::commitProjectName(const QString& name) {
+  const QString root = m_editRoot;
+  const auto is = [&root](const ProjectRow& each) { return sameRoot(each.root, root); };
+  const auto before = std::find_if(m_projects.cbegin(), m_projects.cend(), is);
+  if (before != m_projects.cend() && name != before->name) {
+    QString problem;
+    if (!m_host.renameProject || !m_host.renameProject(root, name, &problem)) {
+      m_editProblem = problem;
+      qInfo().noquote() << QStringLiteral("Start page name refused: %1").arg(logname::text(problem));
+      rebuild();
+      return;
+    }
+    // Shown at once; the page's read of the projects brings the same. The
+    // rows may be new ones since the call.
+    if (const auto now = std::find_if(m_projects.begin(), m_projects.end(), is); now != m_projects.end()) {
+      now->displayName = name;
+      now->name = name.isEmpty() ? defaultProjectName(now->root, now->remoteUrl) : name;
+      qInfo().noquote() << QStringLiteral("Start page project renamed: %1").arg(now->name);
+    }
+  }
+  m_editing = false;
+  m_editRoot.clear();
+  m_editProblem.clear();
+  m_editText.clear();
   rebuild();
 }
 
 void StartGroups::commitName() {
+  if (m_editing && !m_editRoot.isEmpty()) {
+    m_editText = (m_editField ? m_editField->text() : m_editText).trimmed();
+    commitProjectName(QString(m_editText));
+    return;
+  }
   CloudSpaces* cloud = spaces();
   if (!m_editing || m_editBusy || cloud == nullptr) {
     return;
@@ -1329,7 +1474,7 @@ void StartGroups::commitName() {
   const QString problem = spaces::nameProblem(name);
   if (!problem.isEmpty()) {
     m_editProblem = problem;
-    qInfo().noquote() << QStringLiteral("Start page name refused: %1").arg(problem);
+    qInfo().noquote() << QStringLiteral("Start page name refused: %1").arg(logname::text(problem));
     rebuild();
     return;
   }
@@ -1342,7 +1487,7 @@ void StartGroups::commitName() {
     if (!error.isEmpty() && taken) {
       // Asked again in place, with the reason under the name.
       m_editProblem = error;
-      qInfo().noquote() << QStringLiteral("Start page name refused: %1").arg(error);
+      qInfo().noquote() << QStringLiteral("Start page name refused: %1").arg(logname::text(error));
       rebuild();
       return;
     }
@@ -1366,6 +1511,7 @@ void StartGroups::cancelName() {
     return;
   }
   m_editing = false;
+  m_editRoot.clear();
   m_editTags = false;
   m_editProblem.clear();
   m_editText.clear();
@@ -1513,7 +1659,7 @@ void StartGroups::moveToFolder(const QStringList& ids) {
   });
   connect(tree, &QTreeWidget::currentItemChanged, &dialog,
           [moveButton](QTreeWidgetItem* row) { moveButton->setEnabled(row != nullptr && !row->isDisabled()); });
-  qInfo().noquote() << QStringLiteral("Start page move to folder: shown for %1").arg(what);
+  qInfo().noquote() << QStringLiteral("Start page move to folder: shown for %1").arg(logname::project(what));
   logDialogPlaces(&dialog, QStringLiteral("Move to Folder"), tree);
   const int result = execDialog(&dialog);
   disconnect(refill);
@@ -1521,7 +1667,7 @@ void StartGroups::moveToFolder(const QStringList& ids) {
     qInfo().noquote() << QStringLiteral("Start page move to folder: canceled");
     return;
   }
-  qInfo().noquote() << QStringLiteral("Start page move to folder: %1").arg(cloud->placeName(target));
+  qInfo().noquote() << QStringLiteral("Start page move to folder: %1").arg(logname::project(cloud->placeName(target)));
   cloud->move(ids, target, [this](const QString& error, bool) {
     if (!error.isEmpty() && m_host.notice) {
       m_host.notice(error, false, true);
@@ -1574,7 +1720,7 @@ void StartGroups::deleteEntry(const QString& id) {
       hasFolders = hasFolders || (each.parentId == id && each.folder());
     }
     if (projects == 0 && !hasFolders) {
-      qInfo().noquote() << QStringLiteral("Start page delete: %1 (empty, not asked)").arg(entry.name);
+      qInfo().noquote() << QStringLiteral("Start page delete: %1 (empty, not asked)").arg(logname::project(entry.name));
       cloud->remove(id, finish);
       return;
     }
@@ -1604,7 +1750,8 @@ void StartGroups::deleteEntry(const QString& id) {
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(yes, &QPushButton::clicked, &dialog, &QDialog::accept);
-    qInfo().noquote() << QStringLiteral("Start page delete: asked for %1 (%2 projects)").arg(entry.name).arg(projects);
+    qInfo().noquote() << QStringLiteral("Start page delete: asked for %1 (%2 projects)")
+                             .arg(logname::project(entry.name)).arg(projects);
     logDialogPlaces(&dialog, QStringLiteral("Delete from MitCad Cloud"), nullptr);
     if (execDialog(&dialog) != QDialog::Accepted) {
       qInfo().noquote() << QStringLiteral("Start page delete: canceled");
@@ -1649,7 +1796,7 @@ bool StartGroups::confirmProjectDelete(QWidget* parent, const QString& name, con
   layout->addWidget(buttons);
   connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   connect(yes, &QPushButton::clicked, &dialog, &QDialog::accept);
-  qInfo().noquote() << QStringLiteral("Start page delete: asked for %1").arg(name);
+  qInfo().noquote() << QStringLiteral("Start page delete: asked for %1").arg(logname::project(name));
   logDialogPlaces(&dialog, QStringLiteral("Delete from MitCad Cloud"), nullptr);
   if (execDialog(&dialog) != QDialog::Accepted) {
     qInfo().noquote() << QStringLiteral("Start page delete: canceled");
@@ -1693,7 +1840,7 @@ void StartGroups::makePrivate(const QString& id, bool makePrivate) {
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(yes, &QPushButton::clicked, &dialog, &QDialog::accept);
-    qInfo().noquote() << QStringLiteral("Start page make private: asked for %1").arg(name);
+    qInfo().noquote() << QStringLiteral("Start page make private: asked for %1").arg(logname::project(name));
     logDialogPlaces(&dialog, QStringLiteral("Make Private"), nullptr);
     if (execDialog(&dialog) != QDialog::Accepted) {
       return;
@@ -1789,7 +1936,8 @@ void StartGroups::dragEnded(QAbstractButton* source, const QPoint& global) {
   for (const QString& id : std::as_const(m_selected)) {
     names << cloud->placeName(id);
   }
-  qInfo().noquote() << QStringLiteral("Start page dropped: %1 on %2").arg(names.join(QStringLiteral(", ")), to.name);
+  qInfo().noquote() << QStringLiteral("Start page dropped: %1 on %2")
+                           .arg(logname::project(names).join(QStringLiteral(", ")), logname::project(to.name));
   const QStringList ids = m_selected;
   m_selected.clear();
   // Later, so that the press and release are done before the rows change.

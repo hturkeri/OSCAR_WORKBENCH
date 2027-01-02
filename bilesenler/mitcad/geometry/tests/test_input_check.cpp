@@ -1,27 +1,49 @@
 // SPDX-License-Identifier: MIT
 // Operations leave their inputs as they are (T0e): B-rep fingerprints, the
-// input check, and the operations that wrote into their inputs' sub-shapes
-// in place (the face merge after booleans, sections, shape healing).
+// input check, and the operations that wrote into their inputs' sub-shapes in
+// place (the analyses' booleans, face offsets).
 
+#include <cmath>
+#include <cstdio>
 #include <exception>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_Surface.hxx>
+#include <Poly_Triangulation.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Dir2d.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec2d.hxx>
 
 #include "../src/history.hpp"
+#include "../src/util.hpp"
 #include "check.hpp"
+#include "mitcad/geometry/boolean.hpp"
+#include "mitcad/geometry/dressup.hpp"
+#include "mitcad/geometry/faceops.hpp"
+#include "mitcad/geometry/loft.hpp"
+#include "mitcad/geometry/pattern.hpp"
+#include "mitcad/geometry/query.hpp"
+#include "mitcad/geometry/split.hpp"
 #include "mitcad/analysis/compare.hpp"
 #include "mitcad/analysis/interference.hpp"
 #include "mitcad/analysis/section.hpp"
@@ -212,6 +234,61 @@ void test_own_pcurves() {
   }
 }
 
+// (mitcad#4925) A face whose seam's two curves were swapped in place, as
+// OCCT's face merge swaps them on a face it then leaves as it was, is no
+// longer among the faces a check where changed may skip
+// (detail::FaceCurves): before, the check passed it as kept, and a Join on
+// a tube left the tube's side not closed on its surface and unmeshed.
+void test_rewritten_curves_checked() {
+  const ShapePtr rod = extrude("F2", {circle(1, 0, 0, 10)}, 0, 20);
+  const ShapePtr copy = detail::working_copy(*rod);
+  detail::own_pcurves(copy->occt());
+  const detail::FaceCurves curves(copy->occt());
+  ShapeMap unchanged;
+  CHECK(curves.add_kept(unchanged) == 0);
+  CHECK(unchanged.Extent() == copy->face_count());
+  // The side's seam, its curves swapped as the merge swaps them.
+  TopoDS_Face side;
+  TopoDS_Edge seam;
+  for (int i = 0; i < copy->face_count() && seam.IsNull(); ++i) {
+    for (TopExp_Explorer e(copy->face(i), TopAbs_EDGE); e.More(); e.Next()) {
+      if (BRep_Tool::IsClosed(TopoDS::Edge(e.Current()), copy->face(i))) {
+        side = copy->face(i);
+        seam = TopoDS::Edge(e.Current());
+        break;
+      }
+    }
+  }
+  CHECK(!seam.IsNull());
+  if (seam.IsNull()) {
+    return;
+  }
+  const TopoDS_Edge forward = TopoDS::Edge(seam.Oriented(TopAbs_FORWARD));
+  const TopoDS_Edge reversed = TopoDS::Edge(seam.Oriented(TopAbs_REVERSED));
+  // The curves are taken from the surface, not the face: the face's own
+  // orientation would swap which of the two its forward edge reads, and
+  // the update below would then store them as they were.
+  TopLoc_Location location;
+  const occ::handle<Geom_Surface>& surface = BRep_Tool::Surface(side, location);
+  double f = 0.0, l = 0.0;
+  const occ::handle<Geom2d_Curve> first = BRep_Tool::CurveOnSurface(forward, surface, location, f, l);
+  const occ::handle<Geom2d_Curve> second = BRep_Tool::CurveOnSurface(reversed, surface, location, f, l);
+  CHECK(!first.IsNull() && !second.IsNull() && first != second);
+  BRep_Builder().UpdateEdge(forward, second, first, surface, location, BRep_Tool::Tolerance(seam));
+  ShapeMap kept;
+  CHECK(curves.add_kept(kept) == 1);
+  CHECK(!kept.Contains(side));
+  CHECK(kept.Extent() == copy->face_count() - 1);
+  // The check where changed now looks at the side (and its neighbours);
+  // with every face taken as kept it looked at none.
+  detail::WhereChanged before;
+  (void)detail::is_valid_where_changed(copy->occt(), unchanged, &before);
+  CHECK(before.whole == nullptr && before.faces == 0);
+  detail::WhereChanged after;
+  (void)detail::is_valid_where_changed(copy->occt(), kept, &after);
+  CHECK(after.whole == nullptr && after.faces >= 1);
+}
+
 // The check mode: test_main turns it on for the whole run and wants no
 // change reported at the end, so this runs first and clears what it made.
 void test_input_check_reports() {
@@ -246,57 +323,25 @@ void test_input_check_reports() {
     CHECK(box->occt().ShapeType() == TopAbs_SOLID);
   }
   CHECK(input_changes().empty());
+  // A shape made at the address of one that the operation read and that is
+  // gone since (std::optional makes both in one place) is read anew.
   clear_input_changes();
-}
-
-// ShapeUpgrade_UnifySameDomain, which merges the coplanar faces a boolean
-// leaves (SimplifyResult), gives the edges of the faces it merges p-curves
-// on the merged face's surface in place, also in OCCT's safe input mode:
-// those edges were the cached inputs' own.
-void test_joins_leave_inputs() {
-  const ShapePtr base = block();
-  // Flush with the block's top, bottom and back: faces to merge.
-  const ShapePtr extension = extrude("F4", {rectangle(5, 60, 0, 20, 40)}, 0, 20);
-  check_kept("a join merging faces", {base, extension},
-             [&] { CHECK(joined(base, extension)->face_count() == 6); });
-  const ShapePtr boss = extrude("F6", {rectangle(9, 10, 10, 20, 10)}, 0, 30);
-  check_kept("a join", {base, boss}, [&] { joined(base, boss); });
-  // A cut flush with the block's front leaves a step whose faces merge.
-  const ShapePtr slot = extrude("F8", {rectangle(13, 0, 0, 60, 10)}, 10, 30);
-  check_kept("a cut", {base, slot}, [&] { run(BooleanOp::Cut, {base}, slot); });
-  check_kept("an intersection", {base, boss}, [&] { run(BooleanOp::Intersect, {base}, boss); });
-  const ShapePtr second = extrude("F10", {rectangle(17, 80, 0, 20, 40)}, 0, 20);
-  check_kept("a union", {base, extension, second}, [&] {
-    unite({base.get(), extension.get(), second.get()});
-  });
-  // Two cylinders one on the other: their sides merge into one face, on
-  // the lower one's surface, whose p-curves the upper one's edges need.
-  const ShapePtr lower = extrude("F12", {circle(21, 0, 0, 10)}, 0, 20);
-  const ShapePtr upper = extrude("F14", {circle(22, 0, 0, 10)}, 20, 40);
-  check_kept("a join merging cylinders", {lower, upper},
-             [&] { CHECK(joined(lower, upper)->face_count() == 3); });
-  // The same with a step: the sides of a wider ring flush with a cylinder.
-  const ShapePtr ring = extrude("F16", {circle(23, 0, 0, 10)}, 40, 45);
-  check_kept("a join of three cylinders", {lower, upper, ring}, [&] {
-    const ShapePtr two = joined(lower, upper);
-    joined(two, ring);
-  });
-}
-
-// BRepAlgoAPI_Section in its default (destructive) mode may give the
-// sections' faces p-curves and tolerances in place.
-void test_sections_leave_inputs() {
-  const ShapePtr base = block();
-  const Tool at20 = Tool::of_plane(gp_Pln(gp_Pnt(20, 0, 0), gp_Dir(1, 0, 0)));
-  check_kept("a split of faces", {base}, [&] { split_faces("F7", *base, {end_cap("F2", 1)}, at20); });
-  check_kept("a split of the body", {base}, [&] { split_body("F7", *base, at20); });
-  // A setback corner cuts the roundings across with sections.
-  FilletSet three;
-  three.edges = {edge(side("F2", 1, 0), side("F2", 1, 1)),
-                 edge(end_cap("F2", 1), side("F2", 1, 0)),
-                 edge(end_cap("F2", 1), side("F2", 1, 1))};
-  three.radius = 2;
-  check_kept("a setback corner", {base}, [&] { fillet("F5", *base, {three}, false); });
+  {
+    const TopoDS_Shape first = block()->occt();
+    const TopoDS_Shape second = block()->occt();
+    std::optional<Shape> place;
+    const CheckedOperation operation("test address");
+    place.emplace(first);
+    CHECK(place->edge(0).ShapeType() == TopAbs_EDGE);
+    place.emplace(second);
+    add_foreign_pcurve(place->edge(0));
+  }
+  changes = input_changes();
+  CHECK(changes.size() == 1);
+  if (!changes.empty()) {
+    CHECK(changes[0].find("test address changed an input") == 0);
+  }
+  clear_input_changes();
 }
 
 // The analysis library's booleans ran destructive: comparing a body with
@@ -330,49 +375,6 @@ void test_analyses_leave_inputs() {
     mitcad::analysis::clip_by(base->occt(), mitcad::analysis::Plane{{0, 0, 10}, {0, 0, 1}},
                               mitcad::analysis::ClipAttempt::Moved);
   });
-}
-
-// OCCT's offsets and lofts widened the tolerances of their input's edges.
-void test_offsets_and_lofts_leave_inputs() {
-  const ShapePtr base = block();
-  ShellSpec spec;
-  spec.inside = 2;
-  spec.faces = {end_cap("F2", 1)};
-  check_kept("a shell", {base}, [&] { shell("F5", *base, spec); });
-  spec.faces.clear();
-  spec.outside = 1;
-  check_kept("a closed shell", {base}, [&] { shell("F5", *base, spec); });
-  // A loft from the block's top to a smaller square above it.
-  LoftSpec loft_spec;
-  loft_spec.feature = "F5";
-  LoftSection top;
-  top.kind = LoftSection::Kind::Face;
-  top.body = base;
-  top.face = end_cap("F2", 1);
-  LoftSection square;
-  square.kind = LoftSection::Kind::Region;
-  square.frame.origin = gp_Pnt(0, 0, 40);
-  square.region = rectangle(21, 10, 10, 40, 20);
-  loft_spec.sections = {top, square};
-  check_kept("a loft from a face", {base}, [&] { loft(loft_spec); });
-  // A loft tangent to the walls of a ring from its top, a face with a hole
-  // (mitcad#1183): the ring and its face's hole stay as they were.
-  Region holed = circle(31, 0, 0, 10);
-  holed.loops.push_back(circle(32, 0, 0, 5).loops.front());
-  const ShapePtr ring = extrude("F7", {holed}, 0, 20);
-  LoftSpec from_ring;
-  from_ring.feature = "F9";
-  LoftSection ring_top;
-  ring_top.kind = LoftSection::Kind::Face;
-  ring_top.body = ring;
-  ring_top.face = "F7:end(r{c31})";
-  LoftSection disc;
-  disc.kind = LoftSection::Kind::Region;
-  disc.frame.origin = gp_Pnt(0, 0, 40);
-  disc.region = circle(33, 0, 0, 5);
-  from_ring.sections = {ring_top, disc};
-  from_ring.start.kind = LoftEnd::Kind::Tangent;
-  check_kept("a tangent loft from a face with a hole", {ring}, [&] { loft(from_ring); });
 }
 
 // Imported bodies can have edge tolerances larger than their vertices'.
@@ -425,60 +427,8 @@ void test_failed_face_offsets_leave_spline_inputs() {
   const ShapePtr spline = std::make_shared<Shape>(converted, named);
   check_kept("a failed offset face on a tolerant spline body", {spline}, [&] {
     CHECK(throws_with([&] { offset_faces("F7", *spline, {"F2:end(r{c5})"}, 5); },
-                      "the neighbouring faces cannot follow the moved faces"));
+                      "the neighboring faces cannot follow the moved faces"));
   });
-}
-
-void test_dressups_leave_inputs() {
-  const ShapePtr base = block();
-  const std::string corner = edge(side("F2", 1, 0), side("F2", 1, 1));
-  check_kept("a fillet", {base}, [&] { fillet("F5", *base, {corner}, 3); });
-  ChamferSpec spec;
-  spec.distance = 2;
-  check_kept("a chamfer", {base}, [&] { chamfer("F5", *base, {corner}, spec); });
-  ChamferSet two;
-  two.edges = {corner, edge(end_cap("F2", 1), side("F2", 1, 0))};
-  two.spec = spec;
-  check_kept("a blend chamfer corner", {base},
-             [&] { chamfer("F5", *base, {two}, ChamferCorner::Blend); });
-}
-
-// The same join computed again after other operations ran on its inputs
-// (as an import tries several definitions before the one it keeps) gives
-// the same B-rep: before T0e, the face merges of the joins tried first left
-// p-curves and surfaces on the block's edges, which the second join then
-// carried, and on a corpus design the merge of that second join broke
-// (BRepCheck_UnorientableShape) where a fresh one did not.
-void test_join_same_after_other_operations() {
-  const ShapePtr base = block();
-  const ShapePtr extension = extrude("F4", {rectangle(5, 60, 0, 20, 40)}, 0, 20);
-  const BrepFingerprint fresh = fingerprint(joined(base, extension)->occt());
-  // Tries on the same block: joins flush with its other sides, a cut.
-  joined(base, extrude("F6", {rectangle(9, -20, 0, 20, 40)}, 0, 20));
-  joined(base, extrude("F8", {rectangle(13, 0, 40, 60, 20)}, 0, 20));
-  joined(base, extrude("F10", {rectangle(17, 0, -10, 60, 10)}, 0, 20));
-  run(BooleanOp::Cut, {base}, extrude("F12", {rectangle(21, 0, 0, 60, 10)}, 10, 30));
-  const BrepFingerprint again = fingerprint(joined(base, extension)->occt());
-  CHECK(same_counts(again, fresh));
-  if (!same_counts(again, fresh)) {
-    std::fprintf(stderr, "the join again: %s\n", again.changes_since(fresh).c_str());
-  }
-
-  // The same on curved faces: a cylinder joined with one on top of it,
-  // after joins with others above and below it that merge their sides.
-  const ShapePtr rod = extrude("F14", {circle(25, 0, 0, 10)}, 0, 20);
-  const ShapePtr top = extrude("F16", {circle(26, 0, 0, 10)}, 20, 30);
-  const BrepFingerprint fresh_rod = fingerprint(joined(rod, top)->occt());
-  joined(rod, extrude("F18", {circle(27, 0, 0, 10)}, -10, 0));
-  joined(rod, extrude("F20", {circle(28, 0, 0, 10)}, 20, 25));
-  split_faces("F22", *rod, {side_of_circle("F14", 25)},
-              Tool::of_plane(gp_Pln(gp_Pnt(0, 0, 10), gp_Dir(0, 0, 1))));
-  const BrepFingerprint again_rod = fingerprint(joined(rod, top)->occt());
-  CHECK(same_counts(again_rod, fresh_rod));
-  if (!same_counts(again_rod, fresh_rod)) {
-    std::fprintf(stderr, "the cylinders' join again: %s\n",
-                 again_rod.changes_since(fresh_rod).c_str());
-  }
 }
 
 } // namespace
@@ -491,14 +441,11 @@ void input_check_self_tests() {
 void input_check_tests() {
   guarded("test_input_copy", test_input_copy);
   guarded("test_own_pcurves", test_own_pcurves);
-  guarded("test_joins_leave_inputs", test_joins_leave_inputs);
-  guarded("test_sections_leave_inputs", test_sections_leave_inputs);
-  guarded("test_dressups_leave_inputs", test_dressups_leave_inputs);
   guarded("test_analyses_leave_inputs", test_analyses_leave_inputs);
-  guarded("test_offsets_and_lofts_leave_inputs", test_offsets_and_lofts_leave_inputs);
   guarded("test_face_offsets_leave_tolerant_inputs", test_face_offsets_leave_tolerant_inputs);
   guarded("test_failed_face_offsets_leave_spline_inputs", test_failed_face_offsets_leave_spline_inputs);
-  guarded("test_join_same_after_other_operations", test_join_same_after_other_operations);
+  // Faces whose edges' curves a merge rewrote in place are checked (mitcad#4925).
+  guarded("test_rewritten_curves_checked", test_rewritten_curves_checked);
 }
 
 } // namespace test

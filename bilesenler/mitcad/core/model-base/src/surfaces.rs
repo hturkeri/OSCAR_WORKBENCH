@@ -22,10 +22,6 @@ pub enum PatchContinuity {
     G1,
     /// Tangent, and curved as the face beside the edge.
     G2,
-    /// As G2, and the curvature changes across the edge as the face's.
-    /// Match Surface and Blend Surface alone make it; everything else
-    /// refuses it ([`PatchContinuity::up_to_g2`]).
-    G3,
 }
 
 impl PatchContinuity {
@@ -33,24 +29,12 @@ impl PatchContinuity {
         *self == Self::G0
     }
 
-    /// Refuses G3 for `what` ("a patch"), which makes no more than G2.
-    pub fn up_to_g2(self, what: &str) -> Result<(), String> {
-        if self == Self::G3 {
-            return Err(format!(
-                "{what} meets the face beside an edge up to G2 (the same curvature); G3 is for \
-                 Match Surface and Blend Surface"
-            ));
-        }
-        Ok(())
-    }
-
-    /// `g0`, `g1`, `g2` or `g3`.
+    /// `g0`, `g1` or `g2`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::G0 => "g0",
             Self::G1 => "g1",
             Self::G2 => "g2",
-            Self::G3 => "g3",
         }
     }
 }

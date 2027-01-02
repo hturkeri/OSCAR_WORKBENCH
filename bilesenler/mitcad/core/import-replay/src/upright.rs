@@ -33,6 +33,7 @@ use mitcad_model::{Document, Kernel};
 use serde::Serialize;
 
 use crate::report::DesignReport;
+use crate::{trace_clock, tracing};
 
 /// How the import stood a design on Z up.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -88,16 +89,6 @@ fn axis_of(v: [f64; 3]) -> Option<[f64; 3]> {
 /// MitCad's Front view: looking along +Y with +Z up.
 const FRONT_SIGHT: [f64; 3] = [0.0, 1.0, 0.0];
 const FRONT_UP: [f64; 3] = [0.0, 0.0, 1.0];
-
-/// The turn that takes the design's Front view onto MitCad's: `None` for a
-/// design modelled with Z up (no turn) or without a Front view along the
-/// axes.
-pub fn upright_turn(dump: &Dump) -> Option<(Turn, [f64; 3])> {
-    match up_direction(dump) {
-        UpDirection::Other(turn, up) => Some((turn, up)),
-        UpDirection::ZUp | UpDirection::Unknown(_) => None,
-    }
-}
 
 /// What the design's Front view tells of the way it was modelled
 /// (mitcad#2898).
@@ -186,12 +177,17 @@ pub fn stand_upright<K: Kernel>(doc: &mut Document<K>, dump: &Dump, report: &mut
         matrix: turn.matrix(),
         ..UprightReport::default()
     };
-    match doc.reorient_design(turn) {
+    // (It builds the design once more, turned: seconds of the import that
+    // the trace names, mitcad#7278.)
+    trace!("the design, modelled with {up} up, is turned to stand on Z up");
+    let turned = doc.reorient_design(turn);
+    trace!("the design's turn ended");
+    match turned {
         Ok(_) => upright.turned = true,
         Err(e) => {
             report.warnings.push(format!(
-                "The design was modelled with {up} up and could not be turned to stand \
-                 on Z up, so it lies as it was modelled: {e}"
+                "The design was modeled with {up} up and could not be turned to stand \
+                 on Z up, so it lies as it was modeled: {e}"
             ));
             upright.error = Some(e.to_string());
         }
@@ -208,20 +204,55 @@ pub const STOPPED_BEFORE_TURN: &str = "the import was stopped before the design 
 /// the turn, or the file does not tell, the report says that it lies as it
 /// was modelled (mitcad#2898).
 pub fn report_stopped(dump: &Dump, report: &mut DesignReport) {
+    report_unturned(dump, report, STOPPED_BEFORE_TURN, |up| {
+        format!(
+            "The design was modeled with {up} up and the import was stopped before it was \
+             turned to stand on Z up, so it lies as it was modeled; Reorient Design turns it"
+        )
+    });
+}
+
+/// Why a design modelled with another up direction was not turned: one of
+/// the import's last steps did not return (mitcad#6827).
+pub const GIVEN_UP_BEFORE_TURN: &str = "the import's last steps were given up before the turn";
+
+/// The same for a design kept before its turn ([`crate::KeepDesign`]),
+/// which is what the import gives when a step after that does not return
+/// (mitcad#6827).
+pub fn report_left_unturned(dump: &Dump, report: &mut DesignReport) {
+    report_unturned(dump, report, GIVEN_UP_BEFORE_TURN, |up| {
+        format!(
+            "The design was modeled with {up} up and the import's last steps were given up \
+             before it was turned to stand on Z up, so it lies as it was modeled; Reorient \
+             Design turns it"
+        )
+    });
+}
+
+/// Whether the design needs the turn to stand on Z up.
+pub fn to_turn(dump: &Dump) -> bool {
+    matches!(up_direction(dump), UpDirection::Other(..))
+}
+
+/// The report of a design left as modelled, for `why`, with the `warning`
+/// of its up direction where it needed the turn.
+fn report_unturned(
+    dump: &Dump,
+    report: &mut DesignReport,
+    why: &str,
+    warning: impl FnOnce(&str) -> String,
+) {
     let (turn, up) = match up_direction(dump) {
         UpDirection::ZUp => return,
         UpDirection::Unknown(why) => return report_unknown(why, report),
         UpDirection::Other(turn, up) => (turn, axis_name(up)),
     };
-    report.warnings.push(format!(
-        "The design was modelled with {up} up and the import was stopped before it was \
-         turned to stand on Z up, so it lies as it was modelled; Reorient Design turns it"
-    ));
+    report.warnings.push(warning(&up));
     report.upright = Some(UprightReport {
         up,
         matrix: turn.matrix(),
         turned: false,
-        error: Some(STOPPED_BEFORE_TURN.to_owned()),
+        error: Some(why.to_owned()),
     });
 }
 
@@ -231,7 +262,7 @@ pub fn report_stopped(dump: &Dump, report: &mut DesignReport) {
 fn report_unknown(why: &str, report: &mut DesignReport) {
     report.warnings.push(format!(
         "The file does not tell which way is up in the design ({why}), so it lies as it \
-         was modelled; where its top shows in the Front view, Reorient Design turns it"
+         was modeled; where its top shows in the Front view, Reorient Design turns it"
     ));
     report.upright = Some(UprightReport {
         up: String::new(),

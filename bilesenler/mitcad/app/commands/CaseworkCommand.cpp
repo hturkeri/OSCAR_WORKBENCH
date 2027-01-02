@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Casework (mitcad#2604, step 3; commands.md and app/COMMANDS.md,
-// "Casework"): the Build tab's command, in the Profile group beside Panel,
+// Casework (mitcad#2604, step 3; reference/build.md and app/COMMANDS.md,
+// "Casework"): the Build tab's command, in the Place group beside Panel,
 // that makes a cabinet, a box or a drawer of wooden panels joined by Wood
 // Joints. A model command: OK sends the model's add_casework with the
 // fields of the chosen Type, and the model makes the panels, their joints
@@ -31,7 +31,7 @@ const Choices kTypes = {{kCabinet, QStringLiteral("Cabinet")},
                         {kBox, QStringLiteral("Box")},
                         {kDrawer, QStringLiteral("Drawer")}};
 
-// The woods and wood-based panels of the material library (commands.md,
+// The woods and wood-based panels of the material library (reference/build.md,
 // set_body_material); none leaves the panels' material as it is.
 const QString kNoMaterial = QStringLiteral("none");
 
@@ -93,14 +93,27 @@ const QString kNone = QStringLiteral("none");
 QJsonObject hardwareParts(const CommandContext& context) {
   QJsonArray hinges;
   QJsonArray slides;
-  QJsonObject answer;
-  try {
-    answer = context.queryObject({{QStringLiteral("query"), QStringLiteral("installed_libraries")}});
-  } catch (const std::exception&) {
-    // No libraries here: no hardware to offer.
-  }
-  for (const QJsonValue& value : answer.value(QStringLiteral("libraries")).toArray()) {
+  // The libraries' parts of a word, every one with its rows.
+  const auto found = [&context](const QString& word) -> QJsonArray {
+    try {
+      return context
+          .queryObject({{QStringLiteral("query"), QStringLiteral("installed_libraries")},
+                        {QStringLiteral("search"), word},
+                        {QStringLiteral("detail"), true},
+                        {QStringLiteral("limit"), 100000}})
+          .value(QStringLiteral("libraries"))
+          .toArray();
+    } catch (const std::exception&) {
+      // No libraries here: no hardware to offer.
+      return {};
+    }
+  };
+  // A part of both words is a hinge, listed once.
+  const auto add = [&hinges, &slides](const QJsonValue& value, bool wantHinges) {
     const QJsonObject library = value.toObject();
+    if (library.value(QStringLiteral("needs_mitcad")).isObject()) {
+      return; // for a newer MitCad (mitcad#7272): nothing of it is placed
+    }
     for (const QJsonValue& entry : library.value(QStringLiteral("components")).toArray()) {
       const QJsonObject part = entry.toObject();
       const QString id = part.value(QStringLiteral("id")).toString();
@@ -108,7 +121,7 @@ QJsonObject hardwareParts(const CommandContext& context) {
       const QString words = (id + QLatin1Char(' ') + name).toLower();
       const bool hinge = words.contains(QStringLiteral("hinge"));
       const bool slide = words.contains(QStringLiteral("slide"));
-      if (!hinge && !slide) {
+      if (wantHinges ? !hinge : (hinge || !slide)) {
         continue;
       }
       QStringList rows;
@@ -133,6 +146,12 @@ QJsonObject hardwareParts(const CommandContext& context) {
                                 {QStringLiteral("library"), reference}});
       }
     }
+  };
+  for (const QJsonValue& value : found(QStringLiteral("hinge"))) {
+    add(value, true);
+  }
+  for (const QJsonValue& value : found(QStringLiteral("slide"))) {
+    add(value, false);
   }
   return {{QStringLiteral("hinges"), hinges}, {QStringLiteral("slides"), slides}};
 }
@@ -217,7 +236,8 @@ CommandDef caseworkCommand(const CommandContext& context) {
   const auto withDoors = [](const CommandState& s) { return s.choice(QStringLiteral("doors")) != QStringLiteral("0"); };
   const auto withLid = [](const CommandState& s) { return s.choice(QStringLiteral("lid")) != QStringLiteral("none"); };
   def.inputs = {
-      choiceInput(kType, QObject::tr("Type"), kTypes, kCabinet),
+      choiceInput(kType, QObject::tr("Type"), kTypes, kCabinet)
+          .withTooltip(QObject::tr("What the panels make: a cabinet with shelves, a box, or a drawer with its front")),
       valueInput(QStringLiteral("width"), QObject::tr("Width"), ValueKind::Length, QStringLiteral("800 mm"))
           .withStepMinimum(0.0, true)
           .withTooltip(QObject::tr("Outside, from side to side")),
@@ -235,7 +255,8 @@ CommandDef caseworkCommand(const CommandContext& context) {
           .withStepMinimum(0.0, true)
           .withTooltip(QObject::tr("How deep the dados, rabbets and grooves are; empty: a third of the thickness"))
           .withAuto([](const CommandState&, const CommandContext&) { return QString(); }),
-      choiceInput(QStringLiteral("material"), QObject::tr("Material"), kMaterials, QStringLiteral("plywood_birch")),
+      choiceInput(QStringLiteral("material"), QObject::tr("Material"), kMaterials, QStringLiteral("plywood_birch"))
+          .withTooltip(QObject::tr("The panels' material; None: they keep the material they have")),
       // A cabinet's.
       valueInput(QStringLiteral("drawers"), QObject::tr("Drawers"), ValueKind::Unitless, QStringLiteral("0"))
           .withStepMinimum(0)
@@ -249,12 +270,16 @@ CommandDef caseworkCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("Fixed shelves in dados, or loose ones on pins in rows of holes"))
           .withVisible(shelvesShown),
       choiceInput(QStringLiteral("back"), QObject::tr("Back"), kBacks, QStringLiteral("rabbet"))
+          .withTooltip(QObject::tr("A back panel set in rabbets at the sides' back edges, or none"))
           .withVisible(isCabinet),
       valueInput(QStringLiteral("back_thickness"), QObject::tr("Back Thickness"), ValueKind::Length,
                  QStringLiteral("6 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The back panel's thickness, from the front to the back"))
           .withVisible([noBack](const CommandState& s) { return isCabinet(s) && !noBack(s); }),
-      choiceInput(QStringLiteral("doors"), QObject::tr("Doors"), kDoors, QStringLiteral("0")).withVisible(shelvesShown),
+      choiceInput(QStringLiteral("doors"), QObject::tr("Doors"), kDoors, QStringLiteral("0"))
+          .withTooltip(QObject::tr("Door panels over the front, as thick as the panels"))
+          .withVisible(shelvesShown),
       valueInput(QStringLiteral("door_gap"), QObject::tr("Door Gap"), ValueKind::Length, QStringLiteral("2 mm"))
           .withStepMinimum(0.0)
           .withTooltip(QObject::tr("Round each door or drawer front"))
@@ -266,13 +291,18 @@ CommandDef caseworkCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("How the front and the back meet the sides"))
           .withVisible(boxOrDrawer),
       choiceInput(QStringLiteral("bottom"), QObject::tr("Bottom"), kBottoms, QStringLiteral("groove"))
+          .withTooltip(QObject::tr("The bottom held all round: in a groove above the walls' lower edge, or in a "
+                                   "rabbet flush with it"))
           .withVisible(boxOrDrawer),
       valueInput(QStringLiteral("bottom_thickness"), QObject::tr("Bottom Thickness"), ValueKind::Length,
                  QStringLiteral("6 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The bottom panel's thickness, apart from the walls'; its groove or rabbet fits it"))
           .withVisible(boxOrDrawer),
       // A box's.
-      choiceInput(QStringLiteral("lid"), QObject::tr("Lid"), kLids, QStringLiteral("none")).withVisible(isBox),
+      choiceInput(QStringLiteral("lid"), QObject::tr("Lid"), kLids, QStringLiteral("none"))
+          .withTooltip(QObject::tr("A lid on the top, lifted off or hinged, or sliding in grooves out of the front"))
+          .withVisible(isBox),
       valueInput(QStringLiteral("lid_thickness"), QObject::tr("Lid Thickness"), ValueKind::Length, QString())
           .withStepMinimum(0.0, true)
           .withTooltip(QObject::tr("Empty: 6 mm for a sliding lid, else the panels' thickness"))

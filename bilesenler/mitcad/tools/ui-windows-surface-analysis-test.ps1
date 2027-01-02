@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/SurfaceAnalysis.cpp app/commands/SurfaceInspections.cpp app/commands/InspectCommands.cpp app/MainWindowPrintAnalysis.cpp
+# check-all sources: app/commands/SurfaceAnalysis.cpp app/commands/InspectCommands.cpp app/MainWindowPrintAnalysis.cpp
 # check-all sources: app/view/PrintOverlay.cpp tools/ui-scripts/surface-analysis.mitcad-ui
 # Surface quality analyses (mitcad#2517) in the build VM, as
 # tools/ui-surface-analysis-test.sh on Linux: the shared steps
@@ -19,7 +19,7 @@ Ui-Init $App $Out $QtBin @{}
 $work = Join-Path $script:UiOut 'files'
 New-Item -ItemType Directory -Force $work | Out-Null
 $design = Join-Path $work 'surface-part.mitcad'
-$output = & $Cli run (Join-Path $PSScriptRoot 'ui-scripts/surface-analysis.json') --save $design 2>&1
+$output = Ui-Run $Cli run (Join-Path $PSScriptRoot 'ui-scripts/surface-analysis.json') --save $design
 if ($LASTEXITCODE -ne 0) { Ui-Fail "mitcad-cli: the cylinder was not made: $($output -join ' / ')" }
 $env:MITCAD_TEST_WORK = $work
 $env:MITCAD_TEST_STEP_MS = '100'

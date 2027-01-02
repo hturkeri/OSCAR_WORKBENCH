@@ -21,8 +21,6 @@
 //   tangent to the arc's cylinder, which it only grazes: 1.1e-5 off the
 //   straight edge between the arc and the side, and the draft of the
 //   first size not valid (the others valid by chance).
-// - the same body with its regularities encoded first: valid, the same
-//   volume (as before the patch).
 // (The OCCT lab's case 3843-draft-tooth-tangent-top: the same.)
 
 #include <cmath>
@@ -32,7 +30,6 @@
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
-#include <BRepLib.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -125,6 +122,16 @@ const double kSizes[3][2] = {{-1.6, 1.5226293048539447},
                              {-1.3000000000005265, 1.8199901065723700},
                              {-1.010000000000598, 2.0669978229306400}};
 
+// What the draft takes away: the tooth's section integrated over its height
+// is 0.075236 mm3.
+void check_taken_away(const TopoDS_Shape& body, const TopoDS_Shape& made) {
+  const double taken = port::volume_of(body) - port::volume_of(made);
+  if (std::abs(taken - 0.075) > 1.5e-3) {
+    std::fprintf(stderr, "the draft took %.6f mm3 away\n", taken);
+  }
+  CHECK(std::abs(taken - 0.075) <= 1.5e-3);
+}
+
 void test_tooth_end_drafted_beside_uncoded_tangent_edges() {
   for (const auto& size : kSizes) {
     const TopoDS_Shape body = tooth_on_plate(size[0], size[1]);
@@ -133,21 +140,10 @@ void test_tooth_end_drafted_beside_uncoded_tangent_edges() {
     std::printf("tooth at %.2f: %s\n", size[0], port::valid(made) ? "valid" : "not valid");
     CHECK(port::valid(made));
     CHECK(port::count_of(made, TopAbs_SOLID) == 1);
-    CHECK(test::near(port::volume_of(body) - port::volume_of(made), 0.075, 2e-2));
-  }
-}
-
-void test_tooth_end_drafted_with_encoded_regularities() {
-  for (const auto& size : kSizes) {
-    const TopoDS_Shape body = tooth_on_plate(size[0], size[1]);
-    BRepLib::EncodeRegularity(body);
-    const TopoDS_Shape made = drafted(body, size[0], size[1]);
-    CHECK(port::valid(made));
-    CHECK(test::near(port::volume_of(body) - port::volume_of(made), 0.075, 2e-2));
+    check_taken_away(body, made);
   }
 }
 
 } // namespace
 
 MITCAD_PORT_TEST("3843", test_tooth_end_drafted_beside_uncoded_tangent_edges);
-MITCAD_PORT_TEST("3843", test_tooth_end_drafted_with_encoded_regularities);

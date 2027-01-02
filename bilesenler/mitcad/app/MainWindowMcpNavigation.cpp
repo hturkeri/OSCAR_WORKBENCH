@@ -46,6 +46,7 @@
 #include "WindowManager.hpp"
 #include "framework/UserText.hpp"
 #include "mcp/EndpointLimits.hpp"
+#include "mcp/LogNames.hpp"
 #include "sketch/SketchController.hpp"
 #include "view/SpaceMouseController.hpp"
 
@@ -57,7 +58,8 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr int kMaxPickPoints = 64;
 
 [[noreturn]] void refuse(const QString& reason) {
-  qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(mcp::echoed(agentText(reason), mcp::kRefusalLogChars));
+  qInfo().noquote() << QStringLiteral("MCP refused: %1")
+                           .arg(logname::text(mcp::echoed(agentText(reason), mcp::kRefusalLogChars)));
   throw std::runtime_error(reason.toStdString());
 }
 
@@ -332,7 +334,8 @@ QJsonObject MainWindow::mcpBounds(const QJsonObject& arguments) {
   } else if (of == QStringLiteral("selection")) {
     // The selected entities' shapes are the model's, read while it is idle.
     mcpRefuseBusy();
-    for (const SelectionItem& item : m_selection) {
+    const Selection selection = m_selection; // those reads may wait (mitcad#7748)
+    for (const SelectionItem& item : selection) {
       TopoDS_Shape shape;
       try {
         shape = itemShape(item);
@@ -359,7 +362,8 @@ QJsonObject MainWindow::mcpBounds(const QJsonObject& arguments) {
 }
 
 void MainWindow::mcpAddNavigationState(QJsonObject& state) const {
-  // Lock Rotation in force (mitcad#1910): in a sketch until it is freed for
+  // Lock Rotation in force (mitcad#1910): in a sketch as it started (locked
+  // unless Lock rotation in sketches is off, mitcad#4963) and toggled for
   // that sketch, elsewhere Preferences' Lock rotation. Reported only: the
   // camera calls do not keep to it.
   const bool locked = m_spaceMouse != nullptr && m_spaceMouse->rotationLocked();

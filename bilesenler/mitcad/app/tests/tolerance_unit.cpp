@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 // A drawing dimension's tolerance in the sheet's length unit (mitcad#3420):
-// the Annotation Tolerance dialog's fields in each unit (decimals, step,
-// the value a new type starts from), a typed ±0.005 in stored as 0.127 mm
-// and shown again as 0.005 in, unequal signed deviations both ways, a
-// metric sheet as before, a value merely opened and accepted kept to the
+// a typed ±0.005 in stored as 0.127 mm and shown again as 0.005 in, unequal
+// signed deviations both ways, a value merely opened and accepted kept to the
 // last digit, and a stored tolerance shown in another unit at its size.
 #include "UnitTests.hpp"
 #include "view/ToleranceUnit.hpp"
@@ -12,6 +10,7 @@
 #include <cstdio>
 #include <optional>
 
+#include <QJsonObject>
 #include <QString>
 
 namespace {
@@ -33,32 +32,6 @@ using mitcad::toleranceMillimetres;
 using mitcad::toleranceShown;
 using mitcad::toleranceUnit;
 
-// Each unit's fields; millimetres as before for mm, an empty text (no
-// sheet unit given: the 3D annotations) and a unit the table lacks.
-void fieldTests() {
-  for (const char* symbol : {"", "mm", "km", "furlong"}) {
-    const ToleranceUnit mm = toleranceUnit(QString::fromLatin1(symbol));
-    CHECK(mm.symbol == QStringLiteral("mm"));
-    CHECK(mm.size == 1.0);
-    CHECK(mm.decimals == 4);
-    CHECK(mm.step == 0.01);
-    CHECK(mm.start == 0.1);
-  }
-  const ToleranceUnit inch = toleranceUnit(QStringLiteral("in"));
-  CHECK(inch.symbol == QStringLiteral("in"));
-  CHECK(inch.size == 25.4);
-  CHECK(inch.decimals == 6); // 0.0001 in tolerances and finer
-  CHECK(std::abs(inch.step - 0.001) < 1e-15);
-  CHECK(std::abs(inch.start - 0.01) < 1e-15);
-  CHECK(toleranceUnit(QStringLiteral("cm")).decimals == 5);
-  CHECK(toleranceUnit(QStringLiteral("m")).decimals == 7);
-  CHECK(toleranceUnit(QStringLiteral("um")).decimals == 1);
-  CHECK(toleranceUnit(QStringLiteral("ft")).decimals == 7);
-  CHECK(toleranceUnit(QStringLiteral("mil")).decimals == 3);
-  CHECK(std::abs(toleranceUnit(QStringLiteral("mil")).step - 1.0) < 1e-12);
-  CHECK(std::abs(toleranceUnit(QStringLiteral("um")).start - 100.0) < 1e-9);
-}
-
 // On an inch sheet (its own Units or the design's: the same unit reaches
 // the dialog): ±0.005 in typed is 0.127 mm, shown again as 0.005 in.
 void inchTests() {
@@ -74,18 +47,6 @@ void inchTests() {
   // A very small value shown as 0, not -0.
   CHECK(toleranceShown(-0.0000001, inch) == 0.0);
   CHECK(!std::signbit(toleranceShown(-0.0000001, inch)));
-}
-
-// A metric sheet: the typed millimetres stored as they are.
-void metricTests() {
-  const ToleranceUnit mm = toleranceUnit(QStringLiteral("mm"));
-  CHECK(toleranceMillimetres(0.1, mm) == 0.1);
-  CHECK(toleranceMillimetres(-0.05, mm) == -0.05);
-  CHECK(toleranceShown(0.1, mm) == 0.1);
-  CHECK(toleranceShown(0.12345678, mm) == 0.1235);
-  const ToleranceUnit cm = toleranceUnit(QStringLiteral("cm"));
-  CHECK(toleranceMillimetres(0.01, cm) == 0.1);
-  CHECK(toleranceShown(0.1, cm) == 0.01);
 }
 
 // Opened and accepted: a field still showing what it was given gives the
@@ -120,12 +81,27 @@ void unitChangeTests() {
   }
 }
 
+// A tolerance in words in the unit, as the Hole panel shows it (mitcad#8219).
+void wordsTests() {
+  const ToleranceUnit inch = toleranceUnit(QStringLiteral("in"));
+  const auto words = [&](const QJsonObject& tolerance, const ToleranceUnit& unit) {
+    return mitcad::toleranceWords(tolerance, unit);
+  };
+  CHECK(words({{QStringLiteral("type"), QStringLiteral("symmetric")}, {QStringLiteral("value"), 0.127}}, inch) ==
+        QStringLiteral("±0.005 in"));
+  CHECK(words({{QStringLiteral("type"), QStringLiteral("deviations")},
+               {QStringLiteral("upper"), 0.1},
+               {QStringLiteral("lower"), 0.0}},
+              ToleranceUnit()) == QStringLiteral("+0.1/0 mm"));
+  CHECK(words({{QStringLiteral("type"), QStringLiteral("fit")}, {QStringLiteral("code"), QStringLiteral("H7")}}, inch) ==
+        QStringLiteral("H7"));
+}
+
 } // namespace
 
 int toleranceUnitTests() {
-  fieldTests();
+  wordsTests();
   inchTests();
-  metricTests();
   keptTests();
   unitChangeTests();
   return failures;

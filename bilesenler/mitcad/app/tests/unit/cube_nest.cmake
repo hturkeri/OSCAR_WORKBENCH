@@ -1,3 +1,3 @@
 # SPDX-License-Identifier: MIT
-# The orientation cube in the toolbar panel's corner (mitcad#2872, mitcad#3093).
+# A card beside or below the orientation cube (mitcad#8158): plain Qt.
 target_sources(test_app PRIVATE tests/cube_nest.cpp framework/CubeNest.hpp)

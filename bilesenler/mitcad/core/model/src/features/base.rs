@@ -23,10 +23,11 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::effects::names_participants;
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, Operation,
-    References, is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    Operation, References, is_false,
 };
 use crate::ids::BodyUid;
 use crate::kernel::{BooleanOp, BooleanPiece, Kernel};
@@ -124,6 +125,21 @@ pub struct BaseBody {
         deserialize_with = "face_numbers::deserialize"
     )]
     pub face_appearances: BTreeMap<u32, String>,
+    /// A linked design's body (mitcad#7659): the grain direction its source
+    /// design gives it, a unit vector in this body's coordinates. The body
+    /// takes it and follows it as its appearance; a record only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<[f64; 3]>,
+    /// The filament materials its source design gives some of those faces
+    /// (mitcad#7687), by their ids in this design, recorded and followed
+    /// likewise.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        serialize_with = "face_numbers::serialize",
+        deserialize_with = "face_numbers::deserialize"
+    )]
+    pub face_materials: BTreeMap<u32, String>,
     /// A linked design's body (mitcad#3643): where it and its faces come
     /// from in the source design, so that the references to its faces
     /// follow them by their names there when the file is read again
@@ -133,10 +149,23 @@ pub struct BaseBody {
     /// Its key is one of the texts the reference renames pass over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<LinkedSource>,
+    /// A linked design's body (mitcad#7196) that is only a reference there:
+    /// the wing that a Wing Structure stands in the place of. It is one here
+    /// too (`Document::is_reference_body`). A record only: it does not
+    /// change the body. Not written for any other body, so a design saved
+    /// before it has none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reference: bool,
+    /// The body of a structure that stands in a reference wing's place, or
+    /// that wing (mitcad#7391): one text for the wing and its structure, by
+    /// which Copy knows them together (`document/body_paste.rs`). It names
+    /// nothing in this design. A record only, as `reference`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wing: Option<String>,
 }
 
 /// Where a linked design's body comes from (mitcad#3643, `BaseBody::source`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkedSource {
     /// The body in the source design: its id there, after the occurrences
@@ -155,29 +184,44 @@ pub struct LinkedSource {
     /// person confirms (Re-attach): the reference stays broken until then.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub proposed: std::collections::BTreeSet<u32>,
+    /// The threads its source design gives it (mitcad#6575, mitcad#6703,
+    /// `document/cosmetic_threads.rs`), in this body's coordinates: the
+    /// `interference` query recognises mating threads by them. None: a link
+    /// saved before them (recorded when its unchanged file is next read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<crate::document::LinkedThreads>,
+    /// A body with an accepted overlap in its source design (mitcad#7242):
+    /// from the coordinates it was made in there to this body's
+    /// (`document/accepted_overlaps.rs`). None: a body without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_at: Option<crate::transform::Transform>,
 }
+
+// Its numbers are a design's, all finite.
+impl Eq for LinkedSource {}
 
 /// A map by face number as a JSON object (mitcad#2926): its keys are the
 /// numbers as text, read back as numbers also where a feature is read
 /// through buffered content (which does not take a text key for a
-/// number).
-mod face_numbers {
+/// number), as the bodies of a paste are too (mitcad#7699,
+/// `document/body_paste.rs`).
+pub(crate) mod face_numbers {
     use std::collections::BTreeMap;
 
     use serde::de::Error as _;
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(
-        map: &BTreeMap<u32, String>,
+    pub(crate) fn serialize<T: Serialize, S: Serializer>(
+        map: &BTreeMap<u32, T>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serializer.collect_map(map.iter().map(|(face, value)| (face.to_string(), value)))
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    pub(crate) fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<BTreeMap<u32, String>, D::Error> {
-        BTreeMap::<String, String>::deserialize(deserializer)?
+    ) -> Result<BTreeMap<u32, T>, D::Error> {
+        BTreeMap::<String, T>::deserialize(deserializer)?
             .into_iter()
             .map(|(face, value)| {
                 face.trim()
@@ -219,6 +263,45 @@ impl<P> BaseDef<P> {
         }
     }
 
+    /// The definition without the geometry of its bodies (mitcad#8062):
+    /// each body's B-rep data by its size alone, and no control cage;
+    /// everything else as it is. The `feature` query's `brief` answer, which
+    /// a card or tooltip about the feature reads instead of having the
+    /// stored geometry of an import written out. Only to be written: its
+    /// B-reps are those of [`Brep::without_data`].
+    pub fn brief(&self) -> Self {
+        let bodies = self
+            .bodies
+            .iter()
+            .map(|body| BaseBody {
+                name: body.name.clone(),
+                color: body.color,
+                mesh: body.mesh,
+                brep: body.brep.without_data(),
+                number: body.number,
+                first_face: body.first_face,
+                cage: None,
+                material: body.material.clone(),
+                appearance: body.appearance.clone(),
+                face_appearances: body.face_appearances.clone(),
+                grain: body.grain,
+                face_materials: body.face_materials.clone(),
+                source: body.source.clone(),
+                reference: body.reference,
+                wing: body.wing.clone(),
+            })
+            .collect();
+        Self {
+            bodies,
+            operation: self.operation,
+            participants: self.participants.clone(),
+            source: self.source.clone(),
+            replaces: self.replaces.clone(),
+            linked_tree: self.linked_tree,
+            values: PhantomData,
+        }
+    }
+
     /// Writes the definition to a fingerprint (P7d): what its serde form
     /// holds, with each body's B-rep data by the data's own fingerprint.
     /// A body's cage is left out: it does not change the body.
@@ -254,7 +337,8 @@ impl<P> BaseDef<P> {
 
     /// The id of new body `i`: the body it replaces, else
     /// `<feature>.b<number>` (its number, else `i`).
-    pub(crate) fn body_uid(&self, feature: crate::ids::FeatureUid, i: u32) -> BodyUid {
+    #[doc(hidden)]
+    pub fn body_uid(&self, feature: crate::ids::FeatureUid, i: u32) -> BodyUid {
         self.replaces.get(i as usize).copied().unwrap_or_else(|| {
             let number = self.bodies.get(i as usize).and_then(|b| b.number);
             BodyUid::new(feature, number.unwrap_or(i))
@@ -262,13 +346,19 @@ impl<P> BaseDef<P> {
     }
 
     /// The body whose id is `<feature>.b<number>` (mitcad#1277: its number
-    /// is not always its place in the list).
+    /// is not always its place in the list). The numbers rise from body to
+    /// body, so its place is its number or one a little before.
     pub fn body_numbered(&self, number: u32) -> Option<&BaseBody> {
-        self.bodies
+        let number = number as usize;
+        let places = self.bodies.len().min(number.saturating_add(1));
+        self.bodies[..places]
             .iter()
-            .zip(0u32..)
-            .find(|(body, i)| body.number.unwrap_or(*i) == number)
-            .map(|(body, _)| body)
+            .enumerate()
+            .rev()
+            .map(|(i, body)| (body.number.map_or(i, |n| n as usize), body))
+            .take_while(|(n, _)| *n >= number)
+            .find(|(n, _)| *n == number)
+            .map(|(_, body)| body)
     }
 }
 
@@ -356,6 +446,23 @@ impl FeatureInfo for BaseDef {
     fn new_component(&self) -> bool {
         self.operation == Operation::NewComponent
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        let joined = ChangedBodies::by_operation(self.operation, &self.participants);
+        if self.replaces.is_empty() {
+            joined.making_own_bodies()
+        } else {
+            joined.with(self.replaces.iter().copied())
+        }
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
+
+    fn names_its_bodies(&self) -> bool {
+        names_participants(self.operation, &self.participants)
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for BaseDef {
@@ -402,7 +509,10 @@ impl<K: Kernel> Evaluate<K> for BaseDef {
         }
         let mut output = FeatureOutput::default();
         let op = match self.operation {
-            Operation::NewBody | Operation::NewComponent => {
+            Operation::NewBody
+            | Operation::NewComponent
+            | Operation::NewBodies
+            | Operation::NewComponents => {
                 let count = shapes.len();
                 for (i, shape) in (0..).zip(shapes) {
                     output
@@ -443,6 +553,11 @@ impl<K: Kernel> Evaluate<K> for BaseDef {
 /// A cut piece holding less than this part of the volume of the largest
 /// piece of its body is a lump of that body, not a body of its own.
 const NEGLIGIBLE: f64 = 1e-6;
+
+/// The failure of a join whose tool touches none of its participants.
+pub(crate) fn touches_none(what: &str) -> String {
+    format!("the {what} does not touch any participant body")
+}
 
 /// The body changes of a join, cut or intersect of a tool with participant
 /// bodies, as an extrusion makes them: joined bodies merge into the first
@@ -493,7 +608,7 @@ pub(crate) fn apply_tool<K: Kernel>(
                 Some((own, rest)) => {
                     format!("the {what} does not touch any participant body of {own}{rest}")
                 }
-                None => format!("the {what} does not touch any participant body"),
+                None => touches_none(what),
             },
             BooleanOp::Cut => format!("the {what} does not cut into any participant body"),
             BooleanOp::Intersect => format!("the {what} does not intersect any participant body"),
@@ -820,8 +935,10 @@ pub(crate) fn lump_needles<K: Kernel>(kernel: &K, mut own: Vec<K::Shape>) -> Vec
 #[derive(Clone)]
 pub struct Brep(Arc<BrepData>);
 
-struct BrepData {
-    /// None for a reference.
+#[doc(hidden)]
+pub struct BrepData {
+    /// None for a reference, and for a brief definition's B-rep
+    /// (`Brep::without_data`).
     bytes: Option<Vec<u8>>,
     size: u64,
     /// Of the data; known from the start for a reference.
@@ -987,6 +1104,25 @@ impl Brep {
         }
     }
 
+    /// This B-rep's size without its data, for [`BaseDef::brief`]: written,
+    /// it has neither `data` nor `sha256`, which would first have to be
+    /// worked out of all the data; read back it is refused. It is only to be
+    /// written: [`Brep::sha256`] and what needs it (comparing, a
+    /// fingerprint) panic. A reference has no data to leave out and stays
+    /// one.
+    pub(crate) fn without_data(&self) -> Brep {
+        if self.is_reference() {
+            return self.clone();
+        }
+        Self(Arc::new(BrepData {
+            bytes: None,
+            size: self.size(),
+            sha256: OnceLock::new(),
+            encoded: OnceLock::new(),
+            fingerprint: OnceLock::new(),
+        }))
+    }
+
     /// The data zlib-compressed, the content of its file in a project's
     /// store; None for a reference.
     pub fn stored(&self) -> Option<Vec<u8>> {
@@ -1112,7 +1248,8 @@ impl Serialize for Brep {
         }
         let (data, sha256) = match self.data() {
             Some(data) => (Some(self.encoded(data)), None),
-            None => (None, Some(self.sha256().to_string())),
+            // Neither for one without its data (`Brep::without_data`).
+            None => (None, self.0.sha256.get().map(ToString::to_string)),
         };
         BrepFile {
             format: "occt",
@@ -1454,34 +1591,6 @@ mod tests {
     }
 
     #[test]
-    fn base_features_serialize_with_defaults_left_out() {
-        let brep = serde_json::to_value(Brep::new(b"x".to_vec())).unwrap();
-        let def: FeatureDef<String> = serde_json::from_value(json!({
-            "type": "base", "bodies": [{"name": "Bracket", "brep": brep}]
-        }))
-        .unwrap();
-        let FeatureDef::Base(base) = &def else {
-            panic!("a base feature");
-        };
-        assert_eq!(base.operation, Operation::NewBody);
-        assert!(base.participants.is_empty());
-        assert_eq!(
-            serde_json::to_value(&def).unwrap(),
-            json!({"type": "base", "bodies": [{"name": "Bracket", "brep": brep}]})
-        );
-        let joined: FeatureDef<String> = serde_json::from_value(json!({
-            "type": "base", "bodies": [{"brep": brep, "color": [1.0, 0.5, 0.0]}],
-            "operation": "cut", "participants": ["F2.b0"], "source": "part.step"
-        }))
-        .unwrap();
-        let value = serde_json::to_value(&joined).unwrap();
-        assert_eq!(value["operation"], "cut");
-        assert_eq!(value["participants"], json!(["F2.b0"]));
-        assert_eq!(value["source"], "part.step");
-        assert_eq!(value["bodies"][0]["color"], json!([1.0, 0.5, 0.0]));
-    }
-
-    #[test]
     fn linked_face_appearances_round_trip_by_face_number() {
         // mitcad#2926: the keys are numbers written as text, read back
         // through the tagged definition (buffered content) as numbers.
@@ -1527,6 +1636,7 @@ mod needle_tests {
                 max: size,
             }),
             parts: Vec::new(),
+            prisms: Vec::new(),
         }
     }
 

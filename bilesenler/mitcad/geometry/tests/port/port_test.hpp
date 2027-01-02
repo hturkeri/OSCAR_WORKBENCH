@@ -31,7 +31,7 @@
 #include <TopoDS_Shape.hxx>
 #include <gp_Pnt.hxx>
 
-#include "../check.hpp"
+#include "../check_core.hpp"
 #include "test_time_scale.hpp"
 
 namespace port {
@@ -50,6 +50,20 @@ inline std::vector<Registered>& registry() {
 struct Registrar {
   Registrar(const char* part, const char* name, void (*run)()) { registry().push_back({part, name, run}); }
 };
+
+// How many tests called skipped(). When every test run did, the executable
+// returns 77 and the ctest counts as skipped, not as passed.
+inline int& skipped_tests() {
+  static int count = 0;
+  return count;
+}
+
+// Called once by a test that cannot run here (its reported file is not on the
+// machine), before it returns; prints the reason.
+inline void skipped(const char* reason) {
+  std::printf("skipped: %s\n", reason);
+  ++skipped_tests();
+}
 
 // The volume, integrated to a relative error of 1e-9.
 inline double volume_of(const TopoDS_Shape& shape) {
@@ -124,6 +138,19 @@ TopoDS_Shape built(Maker& maker, const char* what) {
 // The edges rounded with radius r; a null shape when it fails.
 inline TopoDS_Shape rounded(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double r) {
   BRepFilletAPI_MakeFillet fillet(body);
+  for (const TopoDS_Edge& edge : edges) {
+    fillet.Add(r, edge);
+  }
+  return built(fillet, "fillet");
+}
+
+// The same with two roundings wider than a strip between parallel faces
+// riding as before port patch 5622 (its RideOnContactLines): between half
+// and the full width the later on the earlier one's contact line (0016).
+inline TopoDS_Shape rounded_on_contact_lines(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges,
+                                             double r) {
+  BRepFilletAPI_MakeFillet fillet(body);
+  fillet.RideOnContactLines(true);
   for (const TopoDS_Edge& edge : edges) {
     fillet.Add(r, edge);
   }

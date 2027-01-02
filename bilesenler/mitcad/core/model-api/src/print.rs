@@ -2,18 +2,20 @@
 //! Print Analysis queries (mitcad#620): `print_overhangs`,
 //! `print_thickness`, `print_estimate` and `print_min_gap` (mitcad#1519)
 //! on bodies at the timeline marker, worked out in Rust (`mitcad_model::print_analysis`) on the meshes and
-//! measures the kernel already gives (`Kernel::triangle_mesh`,
-//! `Kernel::physical_properties`). See `commands.md`, "Print analysis".
+//! measures the kernel already gives (`Kernel::triangle_mesh_faces`,
+//! `Kernel::physical_properties`), the walls that decide something on the
+//! exact faces (`Kernel::wall_measure`, mitcad#8036). See `reference/printing.md`, "Print analysis".
 //!
 //! A body that is gone, a bed face that cannot be found or a mesh the
 //! kernel cannot make answers `{"error": ...}` (the application shows the
 //! analysis red with the reason); settings out of range are refused as
 //! other queries' inputs are. Run inside a model job, the overhangs and the
-//! walls stop when the job is cancelled ("the computation was cancelled").
+//! walls stop when the job is cancelled ("the computation was canceled").
 //! The meshes and results are kept by the body's shape version, its
 //! placement, the mesh tolerance and the settings, so asking again
 //! computes nothing.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -22,15 +24,18 @@ use serde_json::{Value, json};
 use super::ApiError;
 use mitcad_model::analysis::{self, Selection};
 use mitcad_model::datum::Vec3;
-use mitcad_model::exchange::{MeshTolerance, Refinement, TriangleMesh};
+use mitcad_model::exchange::{FacedTriangleMesh, MeshTolerance, Refinement, TriangleMesh};
 use mitcad_model::features::geom_ref::GeomRef;
 use mitcad_model::ids::BodyUid;
 use mitcad_model::internal::document::{
-    check_draft_angle, check_minimum_wall, check_overhang_angle, print_material,
+    check_draft_angle, check_draft_refinement, check_minimum_wall, check_overhang_angle,
+    print_material,
 };
 use mitcad_model::internal::fingerprint::Fingerprint;
 use mitcad_model::kernel::{BoundingBox, Kernel};
-use mitcad_model::print_analysis::{self, Bed, EstimateSettings};
+use mitcad_model::print_analysis::{
+    self, Bed, EstimateSettings, ExactFaces, WallError, settled_at_maximum,
+};
 use mitcad_model::transform::Transform;
 use mitcad_model::{Document, DraftAnalysis, ModelError};
 // Minimum Radius (mitcad#2518).
@@ -239,6 +244,33 @@ pub(super) fn named<S>(value: &Value, body: &PrintBody<'_, S>) -> Value {
     value
 }
 
+/// The exact faces behind a body's mesh (`faced`, within `tolerance`) where
+/// Print Analysis has the body, for its walls (mitcad#8036).
+fn exact_faces<'a, K: Kernel>(
+    kernel: &K,
+    body: &PrintBody<'_, K::Shape>,
+    faced: &'a FacedTriangleMesh,
+    tolerance: &MeshTolerance,
+) -> Result<ExactFaces<'a>, WallError> {
+    Ok(ExactFaces::of(
+        kernel,
+        body.shape,
+        faced,
+        tolerance.deviation,
+        &body.placement,
+        false,
+    )?)
+}
+
+/// The answer of a query whose walls were not measured: why, or the job's
+/// cancel.
+fn unmeasured(body: &str, error: WallError) -> Result<Value, ApiError> {
+    match error {
+        WallError::Cancelled => Err(ApiError::from(ModelError::Cancelled)),
+        WallError::Unmeasured(error) => Ok(json!({"error": format!("{body}: {error}")})),
+    }
+}
+
 /// The document's methods of this module used across the api, as an
 /// extension trait (mitcad#777): the api can then live in a crate above
 /// the model.
@@ -319,7 +351,7 @@ impl<K: Kernel> PrintOps<K> for Document<K> {
                         Err(error) => return Ok(json!({"error": error})),
                     };
                     self.print_stop()?;
-                    let mesh = print_analysis::placed(&mesh, &body.placement);
+                    let mesh = print_analysis::placed(&mesh.mesh, &body.placement);
                     let found = print_analysis::overhangs(&mesh, down, query.angle, bed, on_bed);
                     let triangles: Vec<[f64; 9]> = found
                         .triangles
@@ -376,14 +408,25 @@ impl<K: Kernel> PrintOps<K> for Document<K> {
             let value = match self.print_cache().result(key) {
                 Some(value) => value,
                 None => {
-                    let mesh = match self.print_mesh(body, &tolerance) {
-                        Ok(mesh) => mesh,
+                    let faced = match self.print_mesh(body, &tolerance) {
+                        Ok(faced) => faced,
                         Err(error) => return Ok(json!({"error": error})),
                     };
                     self.print_stop()?;
-                    let mesh = print_analysis::placed(&mesh, &body.placement);
-                    let found = print_analysis::thickness(&mesh, query.minimum, &cancelled)
-                        .map_err(|_| ApiError::from(ModelError::Cancelled))?;
+                    let mesh = print_analysis::placed(&faced.mesh, &body.placement);
+                    let found =
+                        exact_faces(self.kernel(), body, &faced, &tolerance).and_then(|exact| {
+                            print_analysis::thickness_on(
+                                &mesh,
+                                query.minimum,
+                                Some(&exact),
+                                &cancelled,
+                            )
+                        });
+                    let found = match found {
+                        Ok(found) => found,
+                        Err(error) => return unmeasured(&body.name, error),
+                    };
                     // Where the walls are thin: whole triangles, or the thin
                     // pieces of those thin in part (mitcad#767).
                     let value = Arc::new(print_analysis::thickness_value(&found));
@@ -470,7 +513,13 @@ impl<K: Kernel> PrintOps<K> for Document<K> {
                 Ok(measures) => measures,
                 Err(error) => return Ok(json!({"error": error})),
             };
-            let estimate = print_analysis::estimate(volume, area, material.density, &settings);
+            // The body's Infill Zones over the infill given (mitcad#6068).
+            let zones = self.effective_infill_zones(body.uid);
+            let mut own = settings;
+            if let Some(zones) = &zones {
+                own.infill = zones.mean(100.0 * settings.infill) / 100.0;
+            }
+            let estimate = print_analysis::estimate(volume, area, material.density, &own);
             total.volume += estimate.volume;
             total.area += estimate.area;
             total.shell_volume += estimate.shell_volume;
@@ -486,6 +535,10 @@ impl<K: Kernel> PrintOps<K> for Document<K> {
             let mut value = estimate_json(&estimate, &material);
             value["body"] = json!(body.uid);
             value["name"] = json!(body.name);
+            if let Some(zones) = &zones {
+                value["infill_zones"] = zones.to_json();
+                value["infill_zones"]["mean"] = json!(100.0 * own.infill);
+            }
             results.push(value);
             if !materials.iter().any(|m| m.id == material.id) {
                 materials.push(material);
@@ -745,15 +798,18 @@ pub(super) trait PrintLocal<K: Kernel> {
     /// The printed bodies at the marker (solids and mesh bodies; a body
     /// whose kind the kernel cannot tell too), in order; with a plate's
     /// index, those that print on it by their first shown placement
-    /// (mitcad#1519).
+    /// (mitcad#1519). A wing that is only a reference is among a plate's
+    /// where an item of its own puts it there, and else in none
+    /// (mitcad#7196).
     fn printed_bodies(&self, plate: Option<usize>) -> Vec<BodyUid>;
 
-    /// The body's triangle mesh in its own coordinates, kept by its shape.
+    /// The body's triangle mesh in its own coordinates with each triangle's
+    /// face, kept by its shape.
     fn print_mesh(
         &self,
         body: &PrintBody<'_, K::Shape>,
         tolerance: &MeshTolerance,
-    ) -> Result<Arc<TriangleMesh>, String>;
+    ) -> Result<Arc<FacedTriangleMesh>, String>;
 
     /// The body's volume and area (`properties`), kept by its shape.
     fn print_measures(&self, body: &PrintBody<'_, K::Shape>) -> Result<(f64, f64), String>;
@@ -762,7 +818,7 @@ pub(super) trait PrintLocal<K: Kernel> {
 impl<K: Kernel> PrintLocal<K> for Document<K> {
     fn print_bodies(&self, uids: &[BodyUid]) -> Result<Vec<PrintBody<'_, K::Shape>>, String> {
         let uids: Vec<BodyUid> = if uids.is_empty() {
-            self.bodies().iter().map(|b| b.uid).collect()
+            self.physical_bodies().iter().map(|b| b.uid).collect()
         } else {
             uids.to_vec()
         };
@@ -794,8 +850,13 @@ impl<K: Kernel> PrintLocal<K> for Document<K> {
 
     fn printed_bodies(&self, plate: Option<usize>) -> Vec<BodyUid> {
         let instances = self.instances();
-        self.bodies()
+        self.live_bodies()
             .into_iter()
+            // A reference where a plate's item puts it (mitcad#7196).
+            .filter(|body| match plate {
+                Some(_) => !self.left_off_plates(body.uid),
+                None => !self.is_reference_body(body.uid),
+            })
             .filter(|body| {
                 !self.kernel().body_kind(body.shape).is_ok_and(|kind| {
                     !matches!(
@@ -825,14 +886,14 @@ impl<K: Kernel> PrintLocal<K> for Document<K> {
         &self,
         body: &PrintBody<'_, K::Shape>,
         tolerance: &MeshTolerance,
-    ) -> Result<Arc<TriangleMesh>, String> {
+    ) -> Result<Arc<FacedTriangleMesh>, String> {
         let key = print_analysis::mesh_key(body.uid, body.version, tolerance);
         if let Some(mesh) = self.print_cache().mesh(key) {
             return Ok(mesh);
         }
         let mesh = self
             .kernel()
-            .triangle_mesh(body.shape, tolerance)
+            .triangle_mesh_faces(body.shape, tolerance)
             .map_err(|e| format!("{}: {e}", body.name))?;
         let mesh = Arc::new(mesh);
         self.print_cache().keep_mesh(key, Arc::clone(&mesh));
@@ -920,6 +981,10 @@ pub(super) struct DraftQuery {
     /// The least draft a face needs, degrees.
     #[serde(default = "default_draft_angle")]
     angle: f64,
+    /// How finely the bodies are meshed (mitcad#6673): the definition's.
+    #[serde(default)]
+    refinement: Refinement,
+    /// A surface deviation (mm) in place of the refinement's.
     #[serde(default)]
     deviation: Option<f64>,
     /// Each class' triangles per body; false answers the areas only.
@@ -952,7 +1017,15 @@ pub(super) trait DraftOps<K: Kernel> {
 impl<K: Kernel> DraftOps<K> for Document<K> {
     fn draft_analysis_json(&self, query: &DraftQuery) -> Result<Value, ApiError> {
         check_draft_angle(query.angle).map_err(ApiError)?;
-        let tolerance = print_tolerance(query.deviation)?;
+        check_draft_refinement(&query.refinement).map_err(ApiError)?;
+        let refined = query.refinement.tolerance();
+        let tolerance = MeshTolerance {
+            deviation: match query.deviation {
+                Some(_) => print_tolerance(query.deviation)?.deviation,
+                None => refined.deviation,
+            },
+            ..refined
+        };
         let bodies = match self.print_bodies(&query.bodies) {
             Ok(bodies) => bodies,
             Err(error) => return Ok(json!({"error": error})),
@@ -963,6 +1036,7 @@ impl<K: Kernel> DraftOps<K> for Document<K> {
             occurrence: query.occurrence.clone(),
             flip: query.flip,
             angle: query.angle,
+            refinement: query.refinement,
         };
         let pull = match self.draft_pull(&def) {
             Ok(pull) => pull,
@@ -973,17 +1047,28 @@ impl<K: Kernel> DraftOps<K> for Document<K> {
         let (mut area, mut areas) = (0.0, [0.0; 3]);
         for body in &bodies {
             self.print_stop()?;
-            let key = result_key("draft-analysis-v1", body, &tolerance, &settings);
+            let key = result_key("draft-analysis-v2", body, &tolerance, &settings);
             let value = match self.print_cache().result(key) {
                 Some(value) => value,
                 None => {
-                    let mesh = match self.print_mesh(body, &tolerance) {
-                        Ok(mesh) => mesh,
-                        Err(error) => return Ok(json!({"error": error})),
+                    // The mesh Print Analysis has, with each triangle's face:
+                    // the view shades a face's triangles as one surface
+                    // (mitcad#6673).
+                    let faced = match self.kernel().triangle_mesh_faces(body.shape, &tolerance) {
+                        Ok(faced) => faced,
+                        Err(error) => {
+                            return Ok(json!({"error": format!("{}: {error}", body.name)}));
+                        }
                     };
                     self.print_stop()?;
-                    let mesh = print_analysis::placed(&mesh, &body.placement);
+                    let mesh = print_analysis::placed(&faced.mesh, &body.placement);
                     let found = print_analysis::drafts(&mesh, pull, query.angle);
+                    let faces = |triangles: &[usize]| -> Vec<u32> {
+                        triangles
+                            .iter()
+                            .map(|t| faced.faces.get(*t).copied().unwrap_or_default())
+                            .collect()
+                    };
                     let flat = |triangles: &[usize]| -> Vec<[f64; 9]> {
                         triangles
                             .iter()
@@ -996,7 +1081,19 @@ impl<K: Kernel> DraftOps<K> for Document<K> {
                             "under": flat(&found.under),
                             "negative": flat(&found.negative),
                         },
+                        "triangle_faces": {
+                            "positive": faces(&found.positive),
+                            "under": faces(&found.under),
+                            "negative": faces(&found.negative),
+                        },
                     });
+                    // One face with sharp edges of its own in it.
+                    if matches!(
+                        self.kernel().body_kind(body.shape),
+                        Ok(mitcad_model::exchange::BodyKind::Mesh)
+                    ) {
+                        value["mesh"] = json!(true);
+                    }
                     draft_areas(
                         &mut value,
                         found.area,
@@ -1016,6 +1113,7 @@ impl<K: Kernel> DraftOps<K> for Document<K> {
                 && let Some(fields) = value.as_object_mut()
             {
                 fields.remove("triangles");
+                fields.remove("triangle_faces");
             }
             results.push(value);
         }
@@ -1142,7 +1240,7 @@ impl<K: Kernel> MinRadiusOps<K> for Document<K> {
         }
         let tolerance = print_tolerance(query.deviation)?;
         let bodies = if query.bodies.is_empty() && query.faces.is_empty() {
-            self.bodies().iter().map(|b| b.uid).collect()
+            self.physical_bodies().iter().map(|b| b.uid).collect()
         } else {
             query.bodies.clone()
         };
@@ -1382,13 +1480,13 @@ impl<K: Kernel> ThicknessOps<K> for Document<K> {
             let value = match self.print_cache().result(key) {
                 Some(value) => value,
                 None => {
-                    let mesh = match self.print_mesh(body, &tolerance) {
-                        Ok(mesh) => mesh,
+                    let faced = match self.print_mesh(body, &tolerance) {
+                        Ok(faced) => faced,
                         Err(error) => return Ok(json!({"error": error})),
                     };
                     self.print_stop()?;
-                    let mesh = print_analysis::placed(&mesh, &body.placement);
-                    // The rays once per minimum: the limits and the scale
+                    let mesh = print_analysis::placed(&faced.mesh, &body.placement);
+                    // The rays once per minimum: the maximum and the scale
                     // change none (`PrintCache::map`).
                     let map_key = result_key(
                         print_analysis::THICKNESS_MAP_TAG,
@@ -1396,17 +1494,32 @@ impl<K: Kernel> ThicknessOps<K> for Document<K> {
                         &tolerance,
                         &map_settings,
                     );
-                    let map = match self.print_cache().map(map_key) {
-                        Some(map) => map,
-                        None => {
-                            let map = print_analysis::thickness_map(&mesh, minimum, &cancelled)
-                                .map_err(|_| ApiError::from(ModelError::Cancelled))?;
-                            let map = Arc::new(map);
-                            self.print_cache().keep_map(map_key, Arc::clone(&map));
-                            map
-                        }
+                    let walls = || -> Result<Value, WallError> {
+                        let exact = exact_faces(self.kernel(), body, &faced, &tolerance)?;
+                        let map = match self.print_cache().map(map_key) {
+                            Some(map) => map,
+                            None => {
+                                let map = Arc::new(print_analysis::thickness_map_on(
+                                    &mesh,
+                                    minimum,
+                                    Some(&exact),
+                                    false,
+                                    &cancelled,
+                                )?);
+                                self.print_cache().keep_map(map_key, Arc::clone(&map));
+                                map
+                            }
+                        };
+                        let map = match limits.maximum {
+                            Some(maximum) => settled_at_maximum(&map, maximum, &exact, &cancelled)?,
+                            None => Cow::Borrowed(&*map),
+                        };
+                        Ok(thickness_body_json(&mesh, &map, limits.maximum))
                     };
-                    let value = Arc::new(thickness_body_json(&mesh, &map, limits.maximum));
+                    let value = match walls() {
+                        Ok(value) => Arc::new(value),
+                        Err(error) => return unmeasured(&body.name, error),
+                    };
                     self.print_cache().keep_result(key, Arc::clone(&value));
                     value
                 }
@@ -1629,7 +1742,7 @@ impl<K: Kernel> SymmetryOps<K> for Document<K> {
         check_symmetry_tolerance(query.tolerance).map_err(ApiError)?;
         let tolerance = print_tolerance(query.deviation)?;
         let uids: Vec<BodyUid> = if query.bodies.is_empty() {
-            self.bodies()
+            self.physical_bodies()
                 .iter()
                 .filter(|body| {
                     !self

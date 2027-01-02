@@ -71,6 +71,10 @@ public:
     std::function<QString()> filePath;
     // Whether it has unsaved changes.
     std::function<bool()> modified;
+    // Whether a drawing's title block is being edited with changes that the
+    // design does not have yet (mitcad#6418): a sync then does not open the
+    // design again.
+    std::function<bool()> titleBlockChanged;
     // Save (with its version); false when cancelled or failed.
     std::function<bool()> save;
     // Who records versions (files/MainWindowVersions.cpp), none when
@@ -166,8 +170,9 @@ public:
   // Before the window closes: a running push or sync is waited for briefly
   // (closeWaitSeconds, a progress dialog that says so, Close Now), then
   // running work is stopped (versions not sent stay waiting, and go at the
-  // next start).
-  void shutDown();
+  // next start). `wait` false (the user's session ends, mitcad#5442):
+  // nothing is waited for and no dialog shows; running work stops at once.
+  void shutDown(bool wait = true);
 
   // The commands.
   void sync();

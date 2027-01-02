@@ -223,7 +223,9 @@
 //!     `ceil`, `ceiling` and `round` with one argument round as rule 8,
 //!     without it, so expressions of .f3d designs evaluate as before.
 //! 16. `mod(a; b)` is the remainder with the sign of `b` (`mod(-10; 3)` is
-//!     2), where `%` keeps the sign of `a` (-1); operands as for `%`.
+//!     2), where `%` keeps the sign of `a` (-1); operands as for `%`. It is
+//!     0 where `a / b` is a whole number up to floating point noise
+//!     (`mod(3 in; 1 in)`, mitcad#7188); `%` is the exact remainder.
 //!     `quotient(a; b)` is `a / b` cut towards zero, with the dimensions of
 //!     `a / b`. `even(x)` and `odd(x)` round away from zero to an even or
 //!     odd whole number (`odd(0)` is 1), in the default unit of `x`.
@@ -402,6 +404,11 @@ pub use lookups::{ColumnError, MatchMode, TableCell, TableColumn};
 // An unknown name's near miss, for "did you mean …?" (mitcad#2181).
 mod near_name;
 pub use near_name::near_name;
+
+// Why a text cannot name a parameter, in words (mitcad#6560).
+mod names;
+pub(crate) use names::misnamed_value;
+pub use names::{NameProblem, name_problem};
 
 /// Byte range in an expression's source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -586,13 +593,9 @@ pub fn is_reserved_name(name: &str) -> bool {
 
 /// Whether `name` can name a parameter: a letter or `_` followed by
 /// letters, digits and `_`, and not reserved. Names are case-sensitive.
+/// [`name_problem`] says why one cannot.
 pub fn is_valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if is_name_start(c) => {}
-        _ => return false,
-    }
-    chars.all(is_name_char) && !is_reserved_name(name)
+    name_problem(name).is_none()
 }
 
 pub(crate) fn is_name_start(c: char) -> bool {

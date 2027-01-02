@@ -11,7 +11,6 @@
 
 #include "UiSizes.hpp"
 
-class QGraphicsOpacityEffect;
 class QHBoxLayout;
 class QLabel;
 class QPropertyAnimation;
@@ -26,6 +25,11 @@ class CardWidthGrip;
 // A tool button without the style's bezel: transparent, with a rounded
 // highlight on hover and press (the buttons in a card).
 void setFlatCardButton(QToolButton* button);
+
+// A small flat button of a card's header, with an icon of `iconSize` (the
+// close mark 16, a header's other buttons 18); `tip` is its accessible name
+// too. The caller gives it to GlassCard::addHeaderWidget.
+QToolButton* cardHeaderButton(const QString& name, const QString& icon, int iconSize, const QString& tip);
 
 // A capsule button for a card (Look At, Finish Sketch in the sketch palette):
 // a rounded outline with a subtle fill, or, prominent, filled with the accent
@@ -117,6 +121,7 @@ public:
   // The room around the content changed, the content kept (mitcad#2427: the
   // timeline's card as a bar or as a card of the left column).
   void setContentMargins(const QMargins& margins);
+  QMargins contentMargins() const { return m_contentMargins; }
 
   // A capsule (the timeline, the status pill): a one-row bar. Its corners
   // are every card's (kRadius, at most half its height, mitcad#1990: one
@@ -182,10 +187,6 @@ public:
   // `point` of `widget` in the host window's coordinates (mapTo does not
   // reach through a card's window).
   static QPoint mapToHost(const QWidget* widget, const QPoint& point);
-
-  // 1 is opaque; less fades the card and its shadow (the status pill).
-  void setOpacityLevel(qreal opacity);
-  qreal opacityLevel() const { return m_opacity; }
 
   // Bare (the Browser's Rows background, mitcad#419): no material and no
   // shadow behind the content, which paints boxes of its own; the header is
@@ -289,7 +290,6 @@ private:
   int m_slotMoveMs = 0;     // animateNextSlot
   bool m_slotMoving = false;
   QPropertyAnimation* m_slotMove = nullptr; // made on the first move
-  qreal m_opacity = 1.0;
 
   QVBoxLayout* m_layout = nullptr;
   QWidget* m_header = nullptr;
@@ -308,7 +308,6 @@ private:
   QPixmap m_shadowPixmap;
   quint64 m_shadowKey = 0;
   QPointer<CardShadow> m_shadow;
-  QGraphicsOpacityEffect* m_effect = nullptr;
   QWidget* m_grip = nullptr; // setWidthAdjustable
   int m_minimumWidth = 0;
   Qt::Edge m_gripEdge = Qt::RightEdge; // setWidthAdjustable

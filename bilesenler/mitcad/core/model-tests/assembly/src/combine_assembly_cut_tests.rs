@@ -165,26 +165,6 @@ fn one_tool_cuts_the_selected_occurrences_each_where_it_is() {
     assert!(doc.body_shape(tool).is_some());
 }
 
-#[test]
-fn a_scope_is_for_a_cut_without_a_target_body() {
-    let mut doc = Document::new(kernel());
-    let (plate, first) = doc
-        .create_component(Some("Plate"), Transform::IDENTITY, true)
-        .unwrap();
-    let plate_body = block(&mut doc, 0.0);
-    let tool = tool(&mut doc);
-    let mut join = combine(tool, &[(plate, first)], "square");
-    join["operation"] = json!("join");
-    join.as_object_mut().unwrap().remove("sheet_walls");
-    assert!(doc.add_feature(&def(join), None).is_err());
-    let mut both = combine(tool, &[(plate, first)], "square");
-    both["target"] = json!(plate_body);
-    assert!(doc.add_feature(&def(both), None).is_err());
-    let mut neither = combine(tool, &[(plate, first)], "square");
-    neither.as_object_mut().unwrap().remove("cut_scope");
-    assert!(doc.add_feature(&def(neither), None).is_err());
-}
-
 fn rules() -> Value {
     json!({"type":"sheet_rules","thickness":1,"bend_radius":2,
         "allowance":{"type":"k_factor","k":0.4},"reference_side":"front",

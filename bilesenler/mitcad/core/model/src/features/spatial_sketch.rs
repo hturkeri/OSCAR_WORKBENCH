@@ -66,10 +66,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::construction::datum_kind;
-use super::sketch::{LinkedReferences, OwnRegions, SketchDef, SketchOutput, sketch_entity_curve};
+use super::sketch::{OwnRegions, SketchDef, SketchOutput, sketch_entity_curve};
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureDef, FeatureEntry, FeatureInfo, FeatureOutput,
-    References,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureDef, FeatureEntry,
+    FeatureInfo, FeatureOutput, References,
 };
 use crate::datum::{DatumKind, SurfaceGeometry};
 use crate::features::SketchPlane;
@@ -85,8 +85,11 @@ use crate::recompute::Read;
 use crate::sketch::regions::{RegionCurve, own_area_regions, regions_and_layout};
 use crate::sketch::spatial_planar::planar_view;
 use crate::sketch::{ConstraintUid, SketchEntityRef, project};
-use crate::topo::{EdgeName, FaceName, TopoName};
+use crate::topo::{EdgeName, FaceName, REPLACED_ROLE, TopoName};
 use crate::transform::Transform;
+// The planes, directions and axes of Mirrors and patterns (mitcad#4707).
+use super::geom_ref::{GeomRef, Want};
+use crate::sketch::spatial_pattern::{SpatialLine, SpatialPatternRef};
 
 impl FeatureInfo for SpatialSketchDef {
     fn references(&self) -> References {
@@ -103,12 +106,24 @@ impl FeatureInfo for SpatialSketchDef {
             }
             SketchPlane::Xy | SketchPlane::Xz | SketchPlane::Yz => {}
         }
-        for source in sources(self) {
+        // A kept origin on the support (mitcad#6467).
+        if let Some(origin) = &self.planar.origin {
+            super::sketch::origin_references(origin, &mut references);
+        }
+        for source in self.sources() {
             references.features.extend(source.features());
         }
         // The planes of Symmetric and On Plane relations (mitcad#1661).
         for (_, plane) in self.plane_records() {
             references.features.extend(plane.features());
+        }
+        // Mirrors' and patterns' planes, directions and axes (mitcad#4707).
+        for pattern in &self.patterns {
+            for r in pattern.refs() {
+                if let Some(Ok(reference)) = pattern_reference(r) {
+                    reference.add_to(&mut references);
+                }
+            }
         }
         // The kept linked projections (mitcad#1550).
         for projection in &self.planar.projections {
@@ -178,6 +193,10 @@ impl FeatureInfo for SpatialSketchDef {
             }
             SketchPlane::Xy | SketchPlane::Xz | SketchPlane::Yz => {}
         }
+        // A kept origin on the support (mitcad#6467).
+        if let Some(origin) = &self.planar.origin {
+            super::sketch::check_origin(origin, ctx)?;
+        }
         for (id, point, source) in self.attachments() {
             check_source(ctx, source).map_err(|e| {
                 about_source(
@@ -220,6 +239,44 @@ impl FeatureInfo for SpatialSketchDef {
                 .text()
             })?;
         }
+        // Mirrors' and patterns' planes, directions and axes (mitcad#4707):
+        // references as the body commands check theirs, not the sketch's
+        // own geometry.
+        for pattern in &self.patterns {
+            let want = if pattern.takes_plane() {
+                Want::Plane
+            } else {
+                Want::Axis
+            };
+            for r in pattern.refs() {
+                let Some(reference) = pattern_reference(r) else {
+                    continue;
+                };
+                let about = |e: &str| {
+                    said_around(
+                        |m| format!("the plane, direction or axis of a mirror or pattern: {m}"),
+                        &format!("{}: ", pattern.id),
+                        e,
+                    )
+                };
+                let reference = reference.map_err(|e| about(&e))?;
+                let own = match &reference {
+                    GeomRef::SketchCurves { sketch, .. } | GeomRef::SketchPoint { sketch, .. } => {
+                        *sketch == ctx.uid
+                    }
+                    _ => false,
+                };
+                if own {
+                    return Err(about(&said(
+                        "it cannot be a curve of the sketch itself, which its solve moves: pick \
+                         a plane, an edge, an axis or another sketch's line, or none for the \
+                         sketch's own",
+                        "the reference is a curve of the sketch itself",
+                    )));
+                }
+                reference.check(ctx, want).map_err(|e| about(&e))?;
+            }
+        }
         // The kept linked projections (mitcad#1550), as a planar sketch
         // checks its own.
         for projection in &self.planar.projections {
@@ -261,6 +318,14 @@ impl FeatureInfo for SpatialSketchDef {
                         }
                     }
                 }
+                // An open edge of a surface (mitcad#4138).
+                crate::sketch::ProjectionSource::FreeEdge(free) => {
+                    crate::document::free_edge_projection::check(ctx, projection, free)
+                        .map_err(what)?;
+                }
+                crate::sketch::ProjectionSource::Body => {
+                    super::sketch::check_whole_body(projection)?;
+                }
                 crate::sketch::ProjectionSource::Topo(_) => {}
             }
             if let Some(body) = projection.body {
@@ -275,6 +340,15 @@ impl FeatureInfo for SpatialSketchDef {
 
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
         SpatialSketchDef::check_values(self, value)
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: solved again from its definition.
+        false
     }
 }
 
@@ -316,64 +390,6 @@ fn not_a_sketch(entry: &FeatureEntry) -> String {
         format!("{} is not a sketch", entry.name),
         format!("{} ({}) is not a sketch", entry.name, entry.uid),
     )
-}
-
-/// The sources of a sketch's linked reference records: its attachments',
-/// its reference curves' and its points' on faces (mitcad#1549).
-fn sources(def: &SpatialSketchDef) -> Vec<&SpatialSource> {
-    def.attachments()
-        .map(|(_, _, source)| source)
-        .chain(def.reference_curves().map(|(_, source)| source))
-        .chain(def.face_records().map(|(_, _, source)| source))
-        .collect()
-}
-
-/// The features its records name through links to other components
-/// (mitcad#1543, as a planar sketch's projections, mitcad#100): the
-/// document checks that they are in the component each link leads to.
-impl LinkedReferences for SpatialSketchDef {
-    fn linked_references(&self) -> Vec<(FeatureUid, &OccurrenceLink)> {
-        let mut out = Vec::new();
-        for source in sources(self) {
-            if let Some(link) = source.link() {
-                out.extend(source.features().into_iter().map(|uid| (uid, link)));
-            }
-        }
-        // A relation's plane on another component's face (mitcad#1661).
-        for (_, plane) in self.plane_records() {
-            if let SpatialPlaneRef::Face(source) = plane
-                && let Some(link) = source.link()
-            {
-                out.extend(source.features().into_iter().map(|uid| (uid, link)));
-            }
-        }
-        // A kept plane of another component and kept linked projections
-        // (mitcad#1550), as a planar sketch's.
-        if let Some(link) = &self.planar.plane_link {
-            match &self.support {
-                SketchPlane::Face { face, body, .. }
-                | SketchPlane::Developed { face, body, .. } => {
-                    out.extend(face.features().into_iter().map(|uid| (uid, link)));
-                    if let Some(body) = body {
-                        out.push((body.feature, link));
-                    }
-                }
-                SketchPlane::Construction(uid) => out.push((*uid, link)),
-                SketchPlane::Xy | SketchPlane::Xz | SketchPlane::Yz => {}
-            }
-        }
-        for projection in &self.planar.projections {
-            if let Some(link) = &projection.link {
-                let mut features = super::sketch::topo_features(&projection.source);
-                if let Some(body) = projection.body {
-                    features.insert(body.feature);
-                }
-                features.extend(projection.after);
-                out.extend(features.into_iter().map(|uid| (uid, link)));
-            }
-        }
-        out
-    }
 }
 
 /// Checks the plane of a Symmetric or On Plane relation against the
@@ -551,7 +567,7 @@ impl<K: Kernel> Evaluate<K> for SpatialSketchDef {
             Some(failure) => Err(failure.message.clone()),
             None => Ok(FeatureOutput {
                 sketch,
-                measured,
+                extras: Extras::of_measured(measured),
                 ..FeatureOutput::default()
             }),
         };
@@ -563,8 +579,8 @@ impl<K: Kernel> Evaluate<K> for SpatialSketchDef {
 }
 
 /// The frames of a 3D sketch in its component: the support's plane, the
-/// base (with the sketch's own frame) and the sketch's frame (with its
-/// placement on the plane), the last two orthonormal.
+/// base (with a kept origin and the sketch's own frame) and the sketch's
+/// frame (with its placement on the plane), the last two orthonormal.
 struct Frames {
     plane: SketchFrame,
     base: SketchFrame,
@@ -572,8 +588,9 @@ struct Frames {
 }
 
 /// The frame of the support in the sketch's component, orthonormal: found
-/// through a kept link when the plane is another component's, with the
-/// sketch's own frame and its kept placement (mitcad#1550).
+/// through a kept link when the plane is another component's, with its kept
+/// origin (mitcad#6467), the sketch's own frame and its kept placement
+/// (mitcad#1550).
 fn support_frame<K: Kernel>(
     def: &SpatialSketchDef,
     ctx: &mut EvalContext<'_, K>,
@@ -598,10 +615,15 @@ fn support_frame<K: Kernel>(
         }
         (None, support, None) => super::sketch::face_frame(support, ctx)?,
     };
-    // A converted planar sketch's own frame in its support (mitcad#1544).
-    let base = match &def.frame {
-        Some(own) => own.apply(&plane),
+    // A converted planar sketch's origin on its support (mitcad#6467), then
+    // its own frame there (mitcad#1544), as the planar sketch places them.
+    let moved = match &def.planar.origin {
+        Some(origin) => super::sketch::chosen_origin(&support_shell(def), origin, &plane, ctx)?,
         None => plane,
+    };
+    let base = match &def.frame {
+        Some(own) => own.apply(&moved),
+        None => moved,
     };
     let frame = match &def.planar.placement {
         Some(placement) => placement.resolve(&mut |id| ctx.param(id))?.apply(&base),
@@ -612,6 +634,16 @@ fn support_frame<K: Kernel>(
         base: orthonormal_frame(&base)?,
         frame: orthonormal_frame(&frame)?,
     })
+}
+
+/// The 3D sketch's support as an empty planar sketch's plane: what finds a
+/// face's centre and edges reads.
+fn support_shell(def: &SpatialSketchDef) -> SketchDef {
+    SketchDef {
+        plane: def.support.clone(),
+        plane_link: def.planar.plane_link.clone(),
+        ..SketchDef::default()
+    }
 }
 
 /// The shell of a planar sketch with the 3D sketch's support, plane link,
@@ -651,13 +683,7 @@ fn follow_kept<K: Kernel>(
         def: followed,
         reports,
     } = project::follow_links_with(&shell, frame, &mut |projection| {
-        let curves = super::sketch::source_curves(projection, frame, ctx)?;
-        let successors = if curves.is_empty() {
-            super::sketch::successor_curves(projection, ctx)
-        } else {
-            Vec::new()
-        };
-        Ok(project::Found { curves, successors })
+        super::sketch::found_source(projection, frame, ctx)
     })?;
     for report in &reports {
         let Some(projection) = shell.projections.get(report.projection) else {
@@ -697,12 +723,14 @@ fn planar_output<K: Kernel>(
         )?;
     }
     let valued;
-    let planar = if flat.def.text_values.is_empty() {
+    let planar = if flat.def.text_values.is_empty() && flat.def.text_numbers.is_empty() {
         &flat.def
     } else {
-        valued = flat
+        let mut d = flat
             .def
             .with_parameter_texts(&mut |id| ctx.param_text(id))?;
+        d.apply_text_numbers(&mut |id| ctx.param(id))?;
+        valued = d;
         &valued
     };
     let texts = planar.text_outlines(&flat.solved, ctx.kernel)?;
@@ -726,12 +754,9 @@ fn planar_output<K: Kernel>(
             .iter()
             .map(|(id, curve)| RegionCurve::new(*id, curve.clone())),
     );
-    let shell = SketchDef {
-        plane: def.support.clone(),
-        plane_link: def.planar.plane_link.clone(),
-        ..SketchDef::default()
-    };
-    let boundary = super::sketch::face_boundary(&shell, &frames.plane, &frames.frame, ctx)?;
+    let shell = support_shell(def);
+    let boundary =
+        super::sketch::face_boundary(&shell, &frames.plane, &frames.frame, &curves, ctx)?;
     // The face's edges (and an automatic outline) do not split an area of
     // the user's curves, as in a planar sketch (mitcad#2197).
     let (own_curves, mut automatic) = planar.split_automatic(curves.clone());
@@ -788,7 +813,7 @@ pub(crate) fn spatial_output<K: Kernel>(
     ctx.reads
         .push(Read::Output(uid, output.as_ref().map(|o| o.version)));
     let name = ctx.feature_name(uid);
-    match output.and_then(|o| o.spatial.clone()) {
+    match output.and_then(|o| o.extras.spatial.clone()) {
         Some(spatial) if spatial.is_solved() => Ok(spatial),
         Some(spatial) => Err(match &spatial.failure {
             Some(failure) => format!("{name} failed: {}", failure.message),
@@ -910,9 +935,23 @@ fn source_geometry<K: Kernel>(
     };
     match source {
         SpatialSource::Origin => Ok(Curve3::Point([0.0; 3])),
+        // One Replace Component marked (mitcad#7068): no kernel is asked for
+        // a vertex between faces that are not there.
+        SpatialSource::Vertex { vertex, .. }
+            if vertex.faces().iter().all(|f| f.role == REPLACED_ROLE) =>
+        {
+            Err(said_at(
+                "the component it was on no longer has it; attach the point to another one",
+                format!(
+                    "vertex {vertex} stands for a point the component no longer has; attach the \
+                     point to another one"
+                ),
+                source.places(),
+            ))
+        }
         SpatialSource::Vertex { body, vertex, link } => {
             let (shape, transform) = linked_body(ctx, *body, link.as_ref())?;
-            let found = super::renamed::vertex_for(ctx, &shape, vertex)?;
+            let found = super::renamed::vertex_for(ctx, (*body, &shape), vertex)?;
             let at = ctx.kernel.vertex_point(&shape, &found).map_err(|e| {
                 about_source(
                     About::Source,
@@ -927,7 +966,7 @@ fn source_geometry<K: Kernel>(
             body, edge, link, ..
         } => {
             let (shape, transform) = linked_body(ctx, *body, link.as_ref())?;
-            let found = super::renamed::edge_for(ctx, &shape, edge)?;
+            let found = super::renamed::edge_for(ctx, (*body, &shape), edge)?;
             let count = ctx.kernel.count_edges(&shape, &found);
             if count == 0 {
                 // The edge that took its place when edges were merged or
@@ -1115,7 +1154,7 @@ fn found_face<K: Kernel>(
         ));
     };
     let (shape, transform) = linked_body(ctx, *body, link.as_ref())?;
-    let found = super::renamed::face_for(ctx, &shape, face)?;
+    let found = super::renamed::face_for(ctx, (*body, &shape), face)?;
     if let Ok(0) = ctx.kernel.count_faces(&shape, &found) {
         return Err(said_at(
             "the face does not exist at this point of the timeline",
@@ -1738,6 +1777,35 @@ fn solve_sketch<K: Kernel>(
             }
         }
     }
+    // The planes, directions and axes of Mirrors and patterns that are
+    // references of the component (mitcad#4707), in the local frame.
+    for pattern in &def.patterns {
+        for (i, r) in pattern.refs().into_iter().enumerate() {
+            let Some(reference) = pattern_reference(r) else {
+                continue;
+            };
+            let found = reference
+                .and_then(|reference| pattern_line(&reference, pattern.takes_plane(), &frame, ctx));
+            match found {
+                Ok(line) => {
+                    inputs.patterns.insert((pattern.id, i), line);
+                }
+                Err(e) => {
+                    let failure = SpatialFailure {
+                        kind: SpatialFailureKind::Reference,
+                        message: said_around(
+                            |m| format!("the plane, direction or axis of a mirror or pattern: {m}"),
+                            &format!("{}: ", pattern.id),
+                            &e,
+                        ),
+                        constraints: vec![pattern.id],
+                        entities: pattern.originals.iter().map(|r| r.uid()).collect(),
+                    };
+                    return SpatialSketchOutput::failed(Some(frame), def, failure);
+                }
+            }
+        }
+    }
     let solved = solve_with_own_references(def, &mut inputs, &projected, &frame, ctx);
     let curves = def.curves.iter().map(|c| (c.id, c.clone())).collect();
     match solved {
@@ -1773,6 +1841,7 @@ fn solve_sketch<K: Kernel>(
                 targets: inputs.targets,
                 references: inputs.curves,
                 surfaces: inputs.surfaces,
+                patterns: inputs.patterns,
                 solved: Some(solved),
                 failure: None,
             }
@@ -1783,8 +1852,50 @@ fn solve_sketch<K: Kernel>(
             targets: inputs.targets,
             references: inputs.curves,
             surfaces: inputs.surfaces,
+            patterns: inputs.patterns,
             solved: None,
             failure: Some(failure),
         },
     }
+}
+
+/// A Mirror's or pattern's reference read as the body commands take one
+/// (mitcad#4707); None for the sketch's own frame.
+fn pattern_reference(r: &SpatialPatternRef) -> Option<Result<GeomRef, String>> {
+    match r {
+        SpatialPatternRef::Frame(_) => None,
+        SpatialPatternRef::Reference(value) => {
+            Some(serde_json::from_value::<GeomRef>(value.clone()).map_err(|e| e.to_string()))
+        }
+    }
+}
+
+/// A Mirror's plane (its origin and normal) or a pattern's direction or
+/// axis in the sketch's local frame (mitcad#4707), found as the body
+/// commands find theirs.
+fn pattern_line<K: Kernel>(
+    reference: &GeomRef,
+    plane: bool,
+    frame: &SketchFrame,
+    ctx: &mut EvalContext<'_, K>,
+) -> Result<SpatialLine, String> {
+    let (origin, direction) = if plane {
+        let found = ctx.plane(reference)?;
+        (found.origin, found.normal())
+    } else {
+        let found = ctx.axis(reference)?;
+        (found.origin, found.direction)
+    };
+    let d = direction_to_local(frame, direction);
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !(len > 1e-12 && len.is_finite()) {
+        return Err(said(
+            "the plane, direction or axis has no direction",
+            "the reference has no direction",
+        ));
+    }
+    Ok(SpatialLine {
+        origin: to_local(frame, origin),
+        direction: d.map(|x| x / len),
+    })
 }

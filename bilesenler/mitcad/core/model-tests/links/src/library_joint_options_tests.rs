@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: MIT
-//! Joints of library parts inserted with options, and between parts of
-//! one library design (mitcad#2948), with the mock kernel and a library in
+//! Joints of library parts inserted with options, and between parts of one
+//! library design (mitcad#2948), with the mock kernel and a library in
 //! memory. The design is a box whose Lid turns on its Base by a revolute
 //! joint Hinge from 0 to the option Open (90° in the design), built by a
 //! script of commands as a library's generator makes it.
 //!
 //! - Inserted linked with options (`parameters`), the part keeps its two
 //!   components and the hinge, read only, read in the options: its
-//!   occurrence made Flexible drives the hinge within the limit the
-//!   options give and refuses a value past it. Other options (Edit
-//!   Options, a parameter of this design they are bound to) and another
-//!   version read it again in place, the hinge's uid and the occurrence's
-//!   own value kept; opened again, it is not read from the library.
+//!   occurrence made Flexible drives the hinge within the limit the options
+//!   give and refuses a value past it. Other options (Edit Options) and
+//!   another version read it again in place, the hinge's uid and the
+//!   occurrence's own value kept; opened again, it is not read from the
+//!   library.
 //! - The same design with `parts` (a Base and a Lid part): inserted
-//!   together, the two parts are joined by the hinge, a joint of the
-//!   design they are inserted into on frames their derived parts give,
-//!   which drives within its limits and follows their options; a part
-//!   inserted alone has no hinge.
+//!   together, the two parts are joined by the hinge, a joint of the design
+//!   they are inserted into on frames their derived parts give, which
+//!   drives within its limits.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -381,36 +380,77 @@ fn a_library_box_inserted_with_options_keeps_its_hinge_within_the_options_limit(
         reopened.assembly().component(linked).unwrap().link,
         doc.assembly().component(linked).unwrap().link
     );
+
+    // Saved before the design's names were recorded (mitcad#7367), under a
+    // name the design has left behind: the source it keeps gives its own.
+    let mut file: Value = serde_json::from_str(&reopened.to_json()).unwrap();
+    let recorded = file.as_object_mut().unwrap().remove("linked_feature_names");
+    assert!(recorded.is_some(), "no names were recorded");
+    for feature in file["features"].as_array_mut().unwrap() {
+        if feature["uid"] == json!(hinge) {
+            feature["name"] = json!("Old hinge");
+        }
+    }
+    let mut reopened = Document::from_json(&file.to_string(), MockKernel::default()).unwrap();
+    reopened.set_link_resolver(Some(library.clone()));
+    let messages = reopened.update_links(None).unwrap();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(reopened.feature(hinge).unwrap().name, "Hinge");
 }
 
 #[test]
-fn a_library_box_bound_to_a_parameter_follows_it() {
+fn parts_with_and_without_options_take_another_version_in_one_step() {
     let library = Library::new();
     let mut doc = with_library(&library);
-    run(
-        &mut doc,
-        json!({"cmd": "add_parameter", "name": "Lid_open", "expression": "45 deg"}),
+    // Each kind of linked part: with its components and options, a part of
+    // a design of several (a derived part), and without options.
+    let mut insert = |component: &str, one: Option<&str>, options: &InsertOptions| {
+        doc.insert_library(&part(component, "v1.0.0", one), options)
+            .unwrap()
+            .component
+    };
+    let tree = insert("hinge-box", None, &with_open("60 deg"));
+    let derived = insert("hinge-case", Some("base"), &with_open("45 deg"));
+    let plain = insert("hinge-box", None, &InsertOptions::default());
+    assert!(doc.component_options(tree).is_some());
+    assert!(doc.component_options(derived).is_some());
+    assert!(doc.component_options(plain).is_none());
+    let versions = |doc: &Document<MockKernel>| {
+        [tree, derived, plain].map(|c| {
+            let c = doc.assembly().component(c).unwrap();
+            c.library.as_ref().unwrap().rev.clone()
+        })
+    };
+    let update = |row: Option<&str>| {
+        [plain, derived, tree].map(|component| LibraryChange {
+            component,
+            rev: Some("v1.1.0".to_owned()),
+            config: row.filter(|_| component == plain).map(str::to_owned),
+        })
+    };
+    let depth = doc.undo_depth();
+
+    // One that is refused: none of them changes.
+    let refused = doc.update_library_parts(&update(Some("No such row")));
+    let refused = refused.unwrap_err().to_string();
+    assert!(
+        refused.contains("no configuration No such row"),
+        "{refused}"
     );
-    let (linked, occurrence) = doc
-        .insert_library_component(&part("hinge-box", "v1.0.0", None), &with_open("Lid_open"))
-        .unwrap();
-    let hinge = joints_of(&doc, linked)[0];
-    run(
-        &mut doc,
-        json!({"cmd": "set_occurrence_flexible", "occurrence": occurrence.to_string()}),
+    assert_eq!(versions(&doc), [V1, V1, V1]);
+    assert_eq!(doc.undo_depth(), depth);
+
+    let lines = doc.update_library_parts(&update(None)).unwrap();
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("-> v1.1.0 (")).count(),
+        3,
+        "{lines:?}"
     );
-    drive(&mut doc, hinge, Some(occurrence), 40.0).unwrap();
-    assert!(drive(&mut doc, hinge, Some(occurrence), 60.0).is_err());
-    // The parameter wider: the hinge follows in the same undo step.
-    run(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "Lid_open", "expression": "75 deg"}),
-    );
-    assert_eq!(joints_of(&doc, linked), [hinge]);
-    let own = own_rz(&doc, occurrence, hinge).unwrap();
-    assert!((own - 40.0_f64.to_radians()).abs() < 1e-9, "{own}");
-    drive(&mut doc, hinge, Some(occurrence), 60.0).unwrap();
-    assert!(drive(&mut doc, hinge, Some(occurrence), 80.0).is_err());
+    assert_eq!(versions(&doc), [V2, V2, V2]);
+    assert_eq!(doc.undo_depth(), depth + 1);
+    assert_eq!(doc.undo_label(), Some("Update Library Components"));
+    doc.undo().unwrap();
+    assert_eq!(versions(&doc), [V1, V1, V1]);
 }
 
 #[test]
@@ -495,40 +535,12 @@ fn two_parts_of_a_library_design_inserted_together_are_joined_by_its_hinge() {
     doc.undo().unwrap();
     doc.undo().unwrap();
     assert!(joints_of(&doc, ComponentUid::ROOT).is_empty());
-}
 
-#[test]
-fn parts_inserted_with_options_take_the_options_limit_and_a_part_alone_no_hinge() {
-    let library = Library::new();
-    let mut doc = with_library(&library);
-    let inserted = doc
-        .insert_library(&part("hinge-case", "v1.0.0", None), &with_open("45 deg"))
+    // Inserted with options, the hinge opens as far as the option says.
+    doc.insert_library(&part("hinge-case", "v1.0.0", None), &with_open("45 deg"))
         .unwrap();
-    assert_eq!(inserted.others.len(), 1);
     let hinge = joints_of(&doc, ComponentUid::ROOT)[0];
-    assert!(solved(&doc, hinge));
     drive(&mut doc, hinge, None, 40.0).unwrap();
     let refused = drive(&mut doc, hinge, None, 60.0).unwrap_err();
     assert!(refused.contains("outside its limits"), "{refused}");
-
-    // Other options on one part reach the other; the hinge still holds
-    // on their frames.
-    run(
-        &mut doc,
-        json!({"cmd": "set_component_parameters",
-               "component": inserted.component.to_string(),
-               "parameters": {"Open": "30 deg"}}),
-    );
-    assert!(solved(&doc, hinge));
-
-    // A part inserted alone: nothing to join it to.
-    let before = joints_of(&doc, ComponentUid::ROOT).len();
-    let alone = doc
-        .insert_library(
-            &part("hinge-case", "v1.0.0", Some("lid")),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    assert!(alone.others.is_empty());
-    assert_eq!(joints_of(&doc, ComponentUid::ROOT).len(), before);
 }

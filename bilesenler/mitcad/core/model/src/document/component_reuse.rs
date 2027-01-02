@@ -29,7 +29,8 @@
 //!   one row.
 //! - The bill of materials counts the occurrences of components with
 //!   options by their source and values, leaving the per-occurrence values
-//!   out, and by their designation.
+//!   out, and by their designation; library parts by their designation
+//!   alone where the values differ (`bom_parts.rs`, mitcad#7319).
 //! - The `form` query of a component and of a library's component before
 //!   it is inserted: the source's form in those values.
 //! - A name the model gave such a component follows its values (its
@@ -39,23 +40,31 @@
 //!   ([`Document::variant_families`], [`Document::per_occurrence_values`],
 //!   the `components` query's `variants` and `per_occurrence`).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use super::component_options::{naming, record_of, trial_values_in};
-use super::link_tree_options::{as_inputs, configure_tree, is_bound, option_text};
+use super::component_options::{
+    check_change, naming, record_of, recorded_standard, trial_values_in,
+};
+use super::link_tree_options::{as_inputs, configure_tree, is_bound, option_text, release_texts};
 use super::mounts::{Inserted, MountFrame, SourceMount};
+use super::timeline_entries::TimelineEntryKind;
 use super::{
     ComponentOptions, DocState, Document, Form, InsertOptions, LibraryPart, ModelError,
     OptionsChange, OptionsChanged, ReplaceOptions, ReplaceWith, invalid,
 };
+use crate::assembly::Occurrence;
 use crate::build::{LibrarySourceDef, SourceId};
 use crate::expr::{DEFAULT_DECIMALS, ParamKind, format_value};
 use crate::features::{FeatureDef, ValueInput};
 use crate::ids::{ComponentUid, OccurrenceUid};
 use crate::kernel::Kernel;
 use crate::library::{LibraryRef, LibraryRequest};
+use crate::modeled_threads::DesignThreads;
 use crate::parameters::Parameter;
 use crate::part_options::{self, BrokenRule, OptionMove, PartValue};
+use crate::transform::Transform;
 use mitcad_model_base::internal::values::split_named;
 
 /// What makes an inserted configured component the product it is: its
@@ -73,10 +82,12 @@ pub(crate) struct ProductKey {
     pub bound: BTreeMap<String, String>,
     /// The values of the parameters kept per occurrence.
     pub per_occurrence: BTreeMap<String, PartValue>,
+    /// Its threads are modeled (mitcad#6716).
+    pub modeled_threads: bool,
 }
 
 /// Whether two values are the same: numbers within rounding.
-fn same_value(a: &PartValue, b: &PartValue) -> bool {
+pub(super) fn same_value(a: &PartValue, b: &PartValue) -> bool {
     match (a, b) {
         (PartValue::Number(x), PartValue::Number(y)) => {
             (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0)
@@ -100,7 +111,7 @@ fn compared(text: &str) -> String {
 }
 
 /// A parameter's value as a part takes it.
-fn part_value(p: &Parameter) -> PartValue {
+pub(super) fn part_value(p: &Parameter) -> PartValue {
     match p.text() {
         Some(text) => PartValue::Text(text.to_owned()),
         None => PartValue::Number(p.value()),
@@ -149,7 +160,7 @@ pub(super) fn per_occurrence_texts(state: &DocState) -> Vec<String> {
 /// part's designation, else its source's name), followed by its
 /// per-occurrence values when it is a variant named after them
 /// (`Cable box 60 (Shelf A)`).
-fn with_values(base: &str, per: &[String]) -> String {
+pub(super) fn with_values(base: &str, per: &[String]) -> String {
     if per.is_empty() {
         base.to_owned()
     } else {
@@ -190,6 +201,28 @@ pub(super) fn renamed_after_values(
 ) -> Option<String> {
     let (from, to) = automatic_form(name, old, new)?;
     (from != to).then_some(to)
+}
+
+/// The options of a design's components, each configured once however
+/// often it is asked for (mitcad#7018): for one question about all of them
+/// (the `components` query), while the design does not change.
+#[derive(Default)]
+pub struct OptionsOnce(RefCell<BTreeMap<ComponentUid, Option<Rc<ComponentOptions>>>>);
+
+impl OptionsOnce {
+    /// [`Document::component_options`], worked out at the first call.
+    pub fn of<K: Kernel>(
+        &self,
+        doc: &Document<K>,
+        component: ComponentUid,
+    ) -> Option<Rc<ComponentOptions>> {
+        if let Some(known) = self.0.borrow().get(&component) {
+            return known.clone();
+        }
+        let options = doc.component_options(component).map(Rc::new);
+        self.0.borrow_mut().insert(component, options.clone());
+        options
+    }
 }
 
 /// A component whose source keeps values per occurrence, with its variants
@@ -237,13 +270,22 @@ impl ProductKey {
             values,
             bound,
             per_occurrence,
+            modeled_threads: false,
         }
+    }
+
+    /// The key of the same product with its threads modeled, or not
+    /// (mitcad#6716).
+    pub(crate) fn with_modeled_threads(mut self, modeled: bool) -> Self {
+        self.modeled_threads = modeled;
+        self
     }
 
     /// The same product but for the values kept per occurrence: variants
     /// of one component.
     pub(crate) fn same_product(&self, other: &Self) -> bool {
         self.source == other.source
+            && self.modeled_threads == other.modeled_threads
             && self.bound == other.bound
             && same_values(&self.values, &other.values)
     }
@@ -304,6 +346,10 @@ pub struct ComponentForm {
     /// An inserted component's variants: the components of the same source
     /// and values but for those kept per occurrence.
     pub variants: Vec<ComponentUid>,
+    /// The source's threads in the values, and whether the component has
+    /// them modeled (mitcad#6716).
+    pub threads: DesignThreads,
+    pub modeled_threads: bool,
 }
 
 impl<K: Kernel> Document<K> {
@@ -342,12 +388,15 @@ impl<K: Kernel> Document<K> {
         let source = self.options_source(component)?;
         let options = self.component_options(component)?;
         let configured = options.configured.as_ref()?;
-        Some(ProductKey::of(
-            source,
-            &configured.state,
-            &options.parameters,
-            &options.bound,
-        ))
+        Some(
+            ProductKey::of(
+                source,
+                &configured.state,
+                &options.parameters,
+                &options.bound,
+            )
+            .with_modeled_threads(options.modeled_threads),
+        )
     }
 
     /// The components with options of `key`'s source, but `except` and
@@ -406,9 +455,18 @@ impl<K: Kernel> Document<K> {
         &self,
         component: ComponentUid,
     ) -> Option<BTreeMap<String, String>> {
+        self.per_occurrence_values_in(component, &OptionsOnce::default())
+    }
+
+    /// [`Document::per_occurrence_values`] with the options read `once`.
+    pub fn per_occurrence_values_in(
+        &self,
+        component: ComponentUid,
+        once: &OptionsOnce,
+    ) -> Option<BTreeMap<String, String>> {
         self.options_source(component)?;
-        let options = self.component_options(component)?;
-        let values = per_occurrence_values(&options.configured?.state);
+        let options = once.of(self, component)?;
+        let values = per_occurrence_values(&options.configured.as_ref()?.state);
         (!values.is_empty()).then_some(values)
     }
 
@@ -425,13 +483,19 @@ impl<K: Kernel> Document<K> {
     /// the order of its first component: the Browser shows each as one
     /// entry. Each component's source is configured once.
     pub fn variant_families(&self) -> Vec<VariantFamily> {
+        self.variant_families_in(&OptionsOnce::default())
+    }
+
+    /// [`Document::variant_families`] with the options read `once`.
+    pub fn variant_families_in(&self, once: &OptionsOnce) -> Vec<VariantFamily> {
         let a = &self.state.assembly;
+        let linked = a.linked_in_all();
         let mut keyed = Vec::new();
         for c in &a.components {
-            if a.linked_in(c.uid).is_some() || self.options_source(c.uid).is_none() {
+            if linked.contains_key(&c.uid) || self.options_source(c.uid).is_none() {
                 continue;
             }
-            let Some(options) = self.component_options(c.uid) else {
+            let Some(options) = once.of(self, c.uid) else {
                 continue;
             };
             let Some(configured) = options.configured.as_ref() else {
@@ -442,7 +506,8 @@ impl<K: Kernel> Document<K> {
                 &configured.state,
                 &options.parameters,
                 &options.bound,
-            );
+            )
+            .with_modeled_threads(options.modeled_threads);
             if key.per_occurrence.is_empty() {
                 continue;
             }
@@ -508,27 +573,60 @@ impl<K: Kernel> Document<K> {
     ) -> Result<Inserted, ModelError> {
         // (The parent is editable: neither it nor one of its components.)
         let name = self.state.assembly.name(made);
-        // Its mount frames, its own joint origins on them.
+        // Its mount frames, its own joint origins on them, and those that
+        // ride on the components made for a linked design's components
+        // (mitcad#4955), each in its coordinates as the design places it.
+        let tree = self
+            .state
+            .assembly
+            .component(made)
+            .and_then(|c| c.link.as_ref())
+            .and_then(|l| l.tree.clone());
         let own: Vec<_> = self
             .frames_under(made)
             .into_iter()
-            .filter(|f| f.frame.path.is_empty())
+            .filter(|f| {
+                f.frame.path.is_empty()
+                    || tree.as_ref().is_some_and(|t| {
+                        self.state
+                            .entry(f.frame.feature)
+                            .is_some_and(|e| t.holds(e.component))
+                    })
+            })
             .collect();
         let frames: Vec<MountFrame> = own.iter().map(|f| f.frame.clone()).collect();
+        let a = &self.state.assembly;
         let mut mounts: Vec<SourceMount> = own
             .iter()
             .map(|f| SourceMount {
                 spec: f.frame.spec.clone(),
                 feature: f.frame.feature,
-                frame: f.local,
+                frame: f
+                    .frame
+                    .path
+                    .iter()
+                    .fold(Transform::IDENTITY, |t, o| {
+                        t.after(
+                            &a.occurrence(*o)
+                                .map_or(Transform::IDENTITY, |x| x.transform),
+                        )
+                    })
+                    .after(&f.local),
                 part_height: None,
+                inside: None,
             })
             .collect();
         // How high it reaches above its feet (mitcad#2912): measured in its
         // design in these values, as the first insert measured it
         // (mitcad#2949).
         if options.mount.is_some() {
-            self.measure_source_feet(source, &mut mounts)?;
+            let file = self
+                .state
+                .assembly
+                .component(made)
+                .and_then(|c| c.link.as_ref())
+                .map_or_else(|| name.clone(), |link| link.path.clone());
+            self.measure_source_feet(source, &file, &mut mounts)?;
         }
         let plan = match &options.mount {
             Some(mount) => Some(self.plan_mount(&mounts, mount, &name)?),
@@ -548,7 +646,7 @@ impl<K: Kernel> Document<K> {
             None => options.transform,
         };
         let transform = plan.as_ref().map_or(dropped, |p| p.placement);
-        self.apply(|state| {
+        let inserted = self.apply(|state| {
             let occurrence = state.assembly.place(made, parent, transform);
             // Another placement of a linked design whose mechanism can
             // move: Flexible, as a new one is (mitcad#3608).
@@ -559,6 +657,20 @@ impl<K: Kernel> Document<K> {
                 )?),
                 None => None,
             };
+            // Another placement: no feature says when (mitcad#6671); a
+            // mount shows as its joint.
+            if joint.is_none() {
+                let library = state
+                    .assembly
+                    .component(made)
+                    .is_some_and(|c| c.library.is_some());
+                let kind = if library {
+                    TimelineEntryKind::InsertFromLibrary
+                } else {
+                    TimelineEntryKind::InsertComponent
+                };
+                state.record_timeline_entry(state.marker, kind, occurrence);
+            }
             let inserted = Inserted {
                 component: made,
                 occurrence,
@@ -571,17 +683,23 @@ impl<K: Kernel> Document<K> {
                 others: Vec::new(),
             };
             Ok((undo, inserted))
-        })
+        })?;
+        // What failed in its design (mitcad#7658), as a new one says it.
+        self.say_failures(made);
+        Ok(inserted)
     }
 
     /// What `change` would make of `component` (its options `options`):
     /// its values as written changed, configured in its row or the new
-    /// one, as the component itself is configured.
+    /// one, as the component itself is configured. `refusing`: values that
+    /// no row of its source's table has together are refused, as the
+    /// command does (mitcad#6281); else the moves say it, as a form shows.
     fn would_be(
         &self,
         component: ComponentUid,
         options: &ComponentOptions,
         change: &OptionsChange,
+        refusing: bool,
     ) -> Result<WouldBe, ModelError> {
         let source = self
             .state
@@ -594,11 +712,15 @@ impl<K: Kernel> Document<K> {
                 ))
             })?;
         let label = source.label();
+        // A part cut to length with its length an option at any library
+        // version, as the component itself is configured (mitcad#5168).
         let design = source
-            .design
             .state()
             .map_err(|e| invalid(format!("{label}: {e}")))?;
         let mut texts = options.parameters.clone();
+        // Its own values that go with the row it would leave (mitcad#6281).
+        let given: BTreeSet<String> = change.parameters.keys().cloned().collect();
+        release_texts(source, &design, &mut texts, &given, change.config.is_some());
         for (option, value) in &change.parameters {
             match value {
                 Some(value) => {
@@ -610,7 +732,7 @@ impl<K: Kernel> Document<K> {
             }
         }
         let config = change.config.clone().or_else(|| options.config.clone());
-        let (state, parameters, moves, broken) = if self.state.options_part(component).is_none() {
+        let (configured, parameters) = if self.state.options_part(component).is_none() {
             let made = configure_tree(
                 &self.state.parameters,
                 &design,
@@ -618,12 +740,7 @@ impl<K: Kernel> Document<K> {
                 config.as_deref(),
                 &texts,
             )?;
-            (
-                made.configured.state,
-                made.parameters,
-                made.configured.moves,
-                made.configured.broken,
-            )
+            (made.configured, made.parameters)
         } else {
             if let Some(row) = &config
                 && design.configurations.row(row).is_none()
@@ -642,19 +759,28 @@ impl<K: Kernel> Document<K> {
             for moved in &configured.moves {
                 parameters.insert(moved.option.clone(), moved.to_expression.clone());
             }
-            (
-                configured.state,
-                parameters,
-                configured.moves,
-                configured.broken,
-            )
+            (configured, parameters)
         };
         let bound: BTreeSet<String> = parameters
             .iter()
             .filter(|(_, text)| is_bound(text))
             .map(|(name, _)| name.clone())
             .collect();
-        let key = ProductKey::of(options.source, &state, &parameters, &bound);
+        if refusing {
+            check_change(source, &configured, change, &bound)?;
+        }
+        let part_options::ConfiguredSource {
+            state,
+            moves,
+            broken,
+            ..
+        } = configured;
+        let modeled_threads = change.modeled_threads.unwrap_or(options.modeled_threads);
+        if refusing && change.modeled_threads == Some(true) {
+            super::check_modeled_threads(&state, &label)?;
+        }
+        let key = ProductKey::of(options.source, &state, &parameters, &bound)
+            .with_modeled_threads(modeled_threads);
         Ok(WouldBe {
             key,
             parameters,
@@ -668,7 +794,7 @@ impl<K: Kernel> Document<K> {
     /// The replacement Replace Component inserts for an occurrence of
     /// `component` in other values: its library part at its version, in
     /// the row `config`, or its linked file.
-    fn remade(
+    pub(super) fn remade(
         &self,
         component: ComponentUid,
         config: Option<&str>,
@@ -703,8 +829,9 @@ impl<K: Kernel> Document<K> {
     }
 
     /// The name of a variant of `component` (its options `options`) in the
-    /// values `wanted`: its name without its own per-occurrence values,
-    /// followed by the new ones (`Cable box 60 (Shelf A)`), free.
+    /// values `wanted`, before it is made free: its name without its own
+    /// per-occurrence values, followed by the new ones (`Cable box 60 (Shelf
+    /// A)`).
     fn variant_name(
         &self,
         component: ComponentUid,
@@ -723,19 +850,14 @@ impl<K: Kernel> Document<K> {
             name.strip_suffix(&format!(" ({})", old.join(", ")))
                 .unwrap_or(name.as_str())
         };
-        let new = per_occurrence_texts(&wanted.state);
-        let wanted_name = if new.is_empty() {
-            base.to_owned()
-        } else {
-            format!("{base} ({})", new.join(", "))
-        };
-        self.state.free_component_name(&wanted_name)
+        with_values(base, &per_occurrence_texts(&wanted.state))
     }
 
     /// What the model names a component with options after but for its
     /// per-occurrence values, with its source configured as `state` in the
-    /// row `config`: a library part's designation, else its source's name
-    /// (as an insert names it).
+    /// row `config`: a library part's designation, else what its design
+    /// calls it (mitcad#7917), else its source's name (as an insert names
+    /// it).
     fn automatic_base(
         &self,
         component: ComponentUid,
@@ -750,20 +872,26 @@ impl<K: Kernel> Document<K> {
             .component(component)
             .is_some_and(|c| c.library.is_some());
         if library {
-            let combination =
-                part_options::combination(state, config, &naming(source, false), &BTreeMap::new());
+            let combination = part_options::combination(
+                state,
+                config,
+                &naming(source, false, recorded_standard(&self.state, component)),
+                &BTreeMap::new(),
+            );
             if !combination.designation.is_empty() {
                 return Some(combination.designation);
             }
         }
-        Some(source.name.clone())
+        let base = self.state.source_name_base(component);
+        Some(base.unwrap_or(&source.name).to_owned())
     }
 
     /// The name of the component an occurrence of `component` (its options
-    /// `options`) moves to in the values `wanted` (mitcad#2691): when the
-    /// model named `component`, the name it gives those values (`Cable box
-    /// 60 (Shelf A)` moved to Width 80: `Cable box 80 (Shelf A)`), free;
-    /// None (the insert's own name) for a name the user typed.
+    /// `options`) moves to in the values `wanted` (mitcad#2691), before it
+    /// is made free: when the model named `component`, the name it gives
+    /// those values (`Cable box 60 (Shelf A)` moved to Width 80: `Cable box
+    /// 80 (Shelf A)`); None (the insert's own name) for a name the user
+    /// typed.
     fn moved_name(
         &self,
         component: ComponentUid,
@@ -787,7 +915,7 @@ impl<K: Kernel> Document<K> {
         let new_per = per_occurrence_texts(&wanted.state);
         let name = self.state.assembly.name(component);
         let (_, to) = automatic_form(&name, (&old_base, &old_per), (&new_base, &new_per))?;
-        Some(self.state.free_component_name(&to))
+        Some(to)
     }
 
     /// Moves the features of `component` (and the components placed in it)
@@ -854,6 +982,25 @@ impl<K: Kernel> Document<K> {
         Ok(Some(component))
     }
 
+    /// The occurrence whose options are to change with those of
+    /// `component`; refused when it places another component.
+    pub(super) fn own_occurrence(
+        &self,
+        component: ComponentUid,
+        occurrence: OccurrenceUid,
+    ) -> Result<&Occurrence, ModelError> {
+        let a = &self.state.assembly;
+        let o = a
+            .occurrence(occurrence)
+            .ok_or_else(|| invalid(format!("occurrence {occurrence} does not exist")))?;
+        if o.component != component {
+            let place = a.occurrence_name(occurrence);
+            let name = a.name(component);
+            return Err(invalid(format!("{place} is not an occurrence of {name}")));
+        }
+        Ok(o)
+    }
+
     /// `set_component_parameters` with `occurrence`, and
     /// `set_occurrence_parameters` (`variant`: the new component, when one
     /// is made, is named as a variant): the occurrence moves to the
@@ -869,15 +1016,10 @@ impl<K: Kernel> Document<K> {
         variant: bool,
     ) -> Result<OptionsChanged, ModelError> {
         let component = change.component;
+        let o = self.own_occurrence(component, occurrence)?;
         let a = &self.state.assembly;
-        let o = a
-            .occurrence(occurrence)
-            .ok_or_else(|| invalid(format!("occurrence {occurrence} does not exist")))?;
         let place = a.occurrence_name(occurrence);
         let name = a.name(component);
-        if o.component != component {
-            return Err(invalid(format!("{place} is not an occurrence of {name}")));
-        }
         if o.pattern.is_some() {
             return Err(invalid(format!(
                 "{place} is a copy a Pattern at Points makes: change the options of {name} in \
@@ -889,7 +1031,7 @@ impl<K: Kernel> Document<K> {
                 "{name} is a BUILD part: its occurrences share its options"
             )));
         }
-        if change.parameters.is_empty() && change.config.is_none() {
+        if change.is_empty() {
             return Err(invalid("set_component_parameters: nothing to change"));
         }
         let count = a.occurrences_of(component).count();
@@ -922,7 +1064,7 @@ impl<K: Kernel> Document<K> {
                 )));
             }
         };
-        let wanted = self.would_be(component, &options, change)?;
+        let wanted = self.would_be(component, &options, change, true)?;
         let target = self.reusable(&wanted.key, None, Some(component));
         if target.is_none() && count == 1 && !variant {
             let mut changed = self.set_options_in_place(&OptionsChange {
@@ -941,38 +1083,59 @@ impl<K: Kernel> Document<K> {
             .filter(|_| file)
             .and_then(|link| self.link_folder(&link.path));
         // A new component's name: a variant's, or the one its values give.
-        let name = match (target, variant) {
+        let given = match (target, variant) {
             (Some(_), _) => None,
             (None, true) => Some(self.variant_name(component, &options, &wanted)),
             (None, false) => self.moved_name(component, &options, &wanted),
         };
+        let name = given
+            .as_deref()
+            .map(|given| self.state.free_component_name(given));
+        // It is named after its design as this one is (mitcad#7917).
+        let naming = self.state.link_naming(component);
         let replace = match target {
             Some(target) => ReplaceOptions {
                 occurrence,
+                own_values: false,
                 all: false,
                 with: ReplaceWith::Component(target),
                 base: None,
                 name: None,
                 parameters: None,
                 config: None,
+                modeled_threads: false,
             },
             None => ReplaceOptions {
                 occurrence,
+                own_values: true,
                 all: false,
                 with: self.remade(component, wanted.config.as_deref())?,
                 base,
                 name,
                 parameters: Some(as_inputs(&wanted.parameters)),
                 config: if file { wanted.config.clone() } else { None },
+                modeled_threads: wanted.key.modeled_threads,
             },
         };
         let label = format!("Change Options of {place}");
         let depth = self.undo_depth();
+        // A linked design's component made for the occurrence has its origins
+        // hidden or shown as the one it came from (mitcad#7607).
+        let there: Option<BTreeSet<ComponentUid>> = (file && target.is_none()).then(|| {
+            let components = &self.state.assembly.components;
+            components.iter().map(|c| c.uid).collect()
+        });
         let (new, removed) = self.as_one_step(|doc| {
             if let Some(target) = target {
                 doc.bring_before(target, component)?;
             }
-            let replaced = doc.replace_component(&replace)?;
+            let replaced = doc.replace_own_options(&replace, None)?;
+            if let Some(there) = &there {
+                doc.take_origins_setting(component, replaced.component, there);
+            }
+            if let Some(given) = given.as_deref().filter(|_| file) {
+                doc.name_as_variant(replaced.component, naming.as_ref(), given)?;
+            }
             let removed = doc.remove_unplaced(component)?;
             Ok((replaced.component, removed))
         })?;
@@ -1048,12 +1211,14 @@ impl<K: Kernel> Document<K> {
             self.bring_before(keep, component)?;
             self.replace_component(&ReplaceOptions {
                 occurrence,
+                own_values: false,
                 all: true,
                 with: ReplaceWith::Component(keep),
                 base: None,
                 name: None,
                 parameters: None,
                 config: None,
+                modeled_threads: false,
             })?;
             removed.push(component);
         }
@@ -1101,8 +1266,8 @@ impl<K: Kernel> Document<K> {
                 ))
             })?;
         let label = source.label();
+        // As its options read it (mitcad#5168).
         let design = source
-            .design
             .state()
             .map_err(|e| invalid(format!("{label}: {e}")))?;
         let per = per_occurrence_names(&design);
@@ -1122,14 +1287,23 @@ impl<K: Kernel> Document<K> {
             parameters: parameters.clone(),
             config: None,
             occurrence: Some(occurrence),
+            modeled_threads: None,
         };
-        self.set_occurrence_options(&change, occurrence, true)
+        let changed = self.set_occurrence_options(&change, occurrence, true)?;
+        // What failed in its source in those values, also when the design
+        // had their component (mitcad#7202).
+        self.say_failures(changed.component);
+        Ok(changed)
     }
 
     /// The form of an inserted component with options (the `form` query
     /// with `component`): its source's form in its values, its bound
     /// options driven. Refused for a component without options.
     pub fn component_form(&self, component: ComponentUid) -> Result<ComponentForm, ModelError> {
+        // A library part linked as its bodies in its row (mitcad#5555).
+        if let Some(reference) = self.linked_library_options(component) {
+            return self.linked_library_form(reference, &BTreeMap::new(), None);
+        }
         let name = self.state.assembly.name(component);
         let options = self.component_options(component).ok_or_else(|| {
             invalid(format!(
@@ -1148,6 +1322,8 @@ impl<K: Kernel> Document<K> {
         })?;
         Ok(ComponentForm {
             form: configured.state.form(),
+            threads: options.threads,
+            modeled_threads: options.modeled_threads,
             parameters: options.parameters.clone(),
             bound: options.bound.clone(),
             config: options.config.clone(),
@@ -1176,6 +1352,9 @@ impl<K: Kernel> Document<K> {
         if parameters.is_empty() && config.is_none() {
             return self.component_form(component);
         }
+        if let Some(reference) = self.linked_library_options(component) {
+            return self.linked_library_form(reference, parameters, config);
+        }
         let name = self.state.assembly.name(component);
         let options = self
             .component_options(component)
@@ -1190,17 +1369,28 @@ impl<K: Kernel> Document<K> {
                     options.source
                 ))
             })?;
+        // A form sends the values it does not change too: they are the
+        // component's own, not values given (mitcad#6281).
+        let own = |name: &String, value: &Option<ValueInput>| match value {
+            Some(ValueInput::Name(text)) => options.parameters.get(name) == Some(text),
+            _ => false,
+        };
         let change = OptionsChange {
             component,
-            parameters: parameters.clone(),
+            parameters: parameters
+                .iter()
+                .filter(|(name, value)| !own(name, value))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
             config: config.map(str::to_owned),
             occurrence: None,
+            modeled_threads: None,
         };
-        let wanted = self.would_be(component, &options, &change)?;
+        let wanted = self.would_be(component, &options, &change, false)?;
         let combination = part_options::combination(
             &wanted.state,
             wanted.config.as_deref(),
-            &naming(source, false),
+            &naming(source, false, recorded_standard(&self.state, component)),
             &BTreeMap::new(),
         );
         let bound = wanted
@@ -1211,6 +1401,8 @@ impl<K: Kernel> Document<K> {
             .collect();
         Ok(ComponentForm {
             form: wanted.state.form(),
+            threads: self.state.component_threads(component, &wanted.state),
+            modeled_threads: options.modeled_threads,
             parameters: wanted.parameters,
             bound,
             config: wanted.config,
@@ -1246,7 +1438,6 @@ impl<K: Kernel> Document<K> {
         let source = LibrarySourceDef::from_library(SourceId(0), &read).map_err(invalid)?;
         let label = source.label();
         let design = source
-            .design
             .state()
             .map_err(|e| invalid(format!("{label}: {e}")))?;
         if let Some(row) = &part.config
@@ -1264,7 +1455,7 @@ impl<K: Kernel> Document<K> {
         let combination = part_options::combination(
             &configured.state,
             part.config.as_deref(),
-            &naming(&source, false),
+            &naming(&source, false, &part.standard),
             &BTreeMap::new(),
         );
         let mut parameters: BTreeMap<String, String> = values
@@ -1276,6 +1467,8 @@ impl<K: Kernel> Document<K> {
         }
         Ok(ComponentForm {
             form: configured.state.form(),
+            threads: DesignThreads::of(&configured.state),
+            modeled_threads: false,
             parameters,
             bound: pinned,
             config: part.config.clone(),

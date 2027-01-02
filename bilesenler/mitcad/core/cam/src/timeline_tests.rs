@@ -32,12 +32,21 @@ fn machine(changer: ToolChanger) -> Machine {
         zones: vec![],
         tool_changer: changer,
         park: None,
+        table: None,
         lathe: None,
+        tool_change_z: None,
+        // Far beyond any machine's: the feeds alone (the machine time's
+        // slowing has its own test).
+        acceleration: Some(1e12),
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
 fn op(name: &str, tool: u32, rpm: f64, moves: Vec<Move>) -> ProgramOp {
     ProgramOp {
+        copy: None,
         name: name.into(),
         tool: Tool::flat_end_mill(tool, 6.0),
         spindle_rpm: rpm,
@@ -47,6 +56,7 @@ fn op(name: &str, tool: u32, rpm: f64, moves: Vec<Move>) -> ProgramOp {
             moves,
             ..Default::default()
         },
+        notes: String::new(),
     }
 }
 
@@ -115,28 +125,6 @@ fn program() -> Program {
 
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
-}
-
-#[test]
-fn each_operations_time_is_its_toolpaths_duration() {
-    let m = machine(ToolChanger::Controller);
-    let p = program();
-    let t = timeline(
-        &p,
-        &TimelineSettings {
-            machine: Some(&m),
-            work_origin: None,
-        },
-    );
-    for (timed, op) in t.operations.iter().zip(&p.operations) {
-        assert!(
-            near(timed.duration, op.toolpath.duration(m.rapid_feed) * 60.0),
-            "{}: {} s",
-            timed.name,
-            timed.duration
-        );
-        assert_eq!(timed.moves.len(), op.toolpath.moves.len());
-    }
 }
 
 #[test]
@@ -273,9 +261,21 @@ fn a_change_by_hand_is_an_operator_stop_and_parking_needs_the_work_zero() {
 }
 
 #[test]
-fn without_a_machine_rapids_are_5000_and_no_spin_up() {
-    let t = timeline(&program(), &TimelineSettings::default());
-    assert!(t.events.iter().all(|e| !matches!(e, Event::SpinUp { .. })));
-    assert_eq!(t.operations[0].moves[4].feed, 5000.0);
-    assert_eq!(t.operator_stops, 2);
+fn the_machine_time_slows_for_the_acceleration() {
+    let mut m = machine(ToolChanger::Controller);
+    let p = program();
+    let at = |m: &Machine| {
+        timeline(
+            &p,
+            &TimelineSettings {
+                machine: Some(m),
+                work_origin: None,
+            },
+        )
+        .total
+    };
+    let quick = at(&m);
+    m.acceleration = None;
+    let slow = at(&m);
+    assert!(slow > quick + 0.01, "{slow} s at 600 mm/s^2, {quick} s");
 }

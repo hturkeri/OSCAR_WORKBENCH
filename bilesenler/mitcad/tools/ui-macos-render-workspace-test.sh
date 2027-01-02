@@ -24,9 +24,6 @@ fi
 ui_init "$1" "$3"
 cli=$2
 UI_TIMEOUT=600
-# The shared script's pictures of the stages (render-look.png, ...).
-export MITCAD_TEST_PICTURES=$UI_OUT/pictures
-mkdir -p "$MITCAD_TEST_PICTURES"
 for layout in floating; do
   export MITCAD_TEST_WORK=$UI_OUT/files-$layout
   rm -rf "$MITCAD_TEST_WORK"
@@ -34,7 +31,7 @@ for layout in floating; do
   design=$MITCAD_TEST_WORK/render-workspace.mitcad
   "$cli" run "$here/ui-scripts/render-workspace.json" --save "$design" > "$UI_OUT/setup-$layout.log" 2>&1 ||
     { cat "$UI_OUT/setup-$layout.log"; echo 'FAIL: mitcad-cli run render-workspace.json' >&2; exit 1; }
-  MITCAD_RENDER_SAMPLES=16 MITCAD_TEST_INPUT=$here/ui-scripts/render-workspace.mitcad-ui MITCAD_TEST_STEP_MS=100 \
+  MITCAD_RENDER_SAMPLES=16 MITCAD_TEST_INPUT=$here/ui-scripts/render-workspace.mitcad-ui \
     ui_run_app "render-workspace-$layout" --ui=qt --no-recovery --no-mcp "--chrome=$layout" --open "$design"
   if ! grep -q "^Ribbon workspace at " "$UI_LOG_FILE"; then
     echo 'SKIP: no workspace selector in this macOS window: the Render workspace is the toolbar panel'"'"'s'

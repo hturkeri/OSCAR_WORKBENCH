@@ -18,12 +18,35 @@
 // it) leave their message in the report: an exception's type and its
 // what() (mitcad#773).
 //
+// Windows ends some processes without calling any handler of theirs
+// (mitcad#7060). What is left then:
+// - A fail-fast exit (__fastfail: a /GS failure, Rust's abort; signal
+//   FAST_FAIL) and a heap that finds itself corrupt (HEAP_CORRUPTION): the
+//   crash module mitcad-crash.dll writes the report and the dump from
+//   Windows Error Reporting's process (CrashModule.cpp, CrashMemory.hpp).
+//   It needs Windows 10 2004 and error reporting not switched off.
+// - A fault while the crashed thread holds the heap's lock, as inside the
+//   heap's own code on a damaged block: no other thread can write then, so
+//   the exception goes to the crash module too (mitcad#7667).
+// - An invalid argument in a call of the C runtime (INVALID_CRT_PARAMETER)
+//   and a pure virtual call (FATAL_APP_EXIT), which would end in a
+//   fail-fast exit: the runtime's own handlers report them from here first.
+// - A process ended from outside (TerminateProcess, the task manager):
+//   nothing; the next start's log says what Windows knows
+//   (framework/EndRecord.hpp).
+//
 // A report is a text file `crash-<time>-<pid>.crash` in the crash folder
 // (setDirectory; a worker takes it from MITCAD_CRASH_DIR, which the
 // application sets for its children): a header of `key: value` lines, the
 // stack (`stack:`), the recent actions (`actions:`). The application reads
 // it with report::parseCrashReport (ReportText.hpp) and offers it on its
 // next start, or at once for a worker of its own (ReportCenter).
+//
+// On Linux and macOS a signal another process sent (a hang ended with
+// SIGABRT from outside) leaves the line `sent-by: another process`, so that
+// it is not read as MitCad's own abort (mitcad#6836); its address is 0x0.
+// On macOS only a sent SIGABRT is told apart: the other signals come there
+// as a fault does.
 //
 // The process still crashes as it would have: the handler writes the
 // report, puts the default action back and raises the signal again.
@@ -61,6 +84,19 @@ void noteAction(const char* action);
 // uncaught exception's. Several are joined.
 void noteMessage(const char* message, std::size_t length);
 
+// The display platform this run draws on (Linux: the start-up's "Display
+// platform:" text, e.g. "wayland (a Wayland session: ...)"), written as the
+// report's "display:" line, so that the report of a crash in the window
+// system says where it ran (mitcad#4344). Not set: no line.
+void setDisplay(const char* display);
+
+// The web browser component's state as Help › Send Feedback's diagnostics
+// read it (browserdiag, mitcad#5139: CEF's version, how WebGL is drawn, the
+// GPU's and the pages' last errors), on one line, written as the report's
+// "browser:" line, so that a crash inside the browser's runtime says what
+// the browser was doing. Set again whenever the state changes; empty: no line.
+void setBrowser(const char* state);
+
 // For tests (MITCAD_TEST_CRASH, ReportCenter.hpp): whether the variable
 // names `where` ("app", "app-exception", "model-worker", "import-worker",
 // "render-worker").
@@ -72,5 +108,16 @@ bool testCrashRequested(const char* where);
 // For tests: throws a std::range_error that nothing catches, as an OCCT
 // failure escaping a Qt slot did (mitcad#773).
 [[noreturn]] void throwNow();
+
+// For tests, on Windows (mitcad#7060): the end MITCAD_TEST_CRASH asks of
+// `where` ("app", "import-worker", "render-worker") as `<where>-<end>`:
+// "fast-fail", "heap-corruption", "invalid-parameter", "pure-call",
+// "stack-overflow", "abort" or "heap-fault"; nullptr for none, and
+// elsewhere.
+const char* testEndRequested(const char* where);
+
+// For tests: ends the process so, really: by the call or the damage the end
+// is named after.
+[[noreturn]] void endNow(const char* end);
 
 } // namespace mitcad::crash

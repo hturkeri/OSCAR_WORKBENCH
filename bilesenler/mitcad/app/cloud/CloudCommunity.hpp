@@ -27,7 +27,9 @@
 // "Cloud community: search \"gear\" in Tools" ("all", "more"; "search all
 // tagged printable, case" with tags, mitcad#2386), "Cloud
 // community: publication p1", "Cloud community: copying p1", "Cloud
-// community: copied p1 into Planetary gears", "Cloud community: not sent
+// community: copied p1 into Planetary gears", "Cloud community: Pro and
+// Enterprise libraries shown" ("hidden"; askSubscriberLibraries' answers),
+// "Cloud community: not sent
 // (MitCad Cloud is off)", "Cloud community: failed: <class>"; Insert from
 // Community's (mitcad#2360) "Cloud community: projects all, drafts", "Cloud community: draft <id>",
 // "Cloud community: fetching part p1", "Cloud community: part p1 fetched"
@@ -40,6 +42,7 @@
 #include <QObject>
 #include <QString>
 
+#include "CloudLibraryData.hpp"
 #include "CommunityData.hpp"
 #include "CommunityPart.hpp"
 
@@ -66,6 +69,12 @@ public:
     std::function<QString(const QString& space, const QString& project, const QString& id)> folder;
     // Opens the working copy at `root` as the window's project.
     std::function<void(const QString& root)> openWorkingCopy;
+    // Who asks: the account's id, the app's own identity's too; "" signed
+    // out (subscriberLibrariesShown).
+    std::function<QString()> caller;
+    // As `run`, for work the user can cancel: what it returns cancels the
+    // command, whose answer is then of the class "cancelled" (mitcad#6917).
+    std::function<std::function<void()>(const QJsonObject& command, Answer done)> runCancellable;
   };
 
   explicit CloudCommunity(Host host, QObject* parent = nullptr);
@@ -110,21 +119,59 @@ public:
   // part p1" and "Cloud community: part p1 fetched" ("from the cache").
   void fetchPart(const community::Publication& publication, const QString& licence,
                  std::function<void(const community::Part& part, const QString& error)> done);
-  // Open (mitcad#2978): fetched as fetchPart fetches it, its failure in
-  // Open's words (community::openErrorText).
-  void openPart(const community::Publication& publication, const QString& licence,
+  // Open (mitcad#2978): the publication in the same cache, without a fork
+  // and without an account (`publication_open`, mitcad#2983), its failure
+  // in Open's words (community::openErrorText); the same logs.
+  void openPart(const community::Publication& publication,
                 std::function<void(const community::Part& part, const QString& error)> done);
   // Any core command of MitCad Cloud on a thread of its own, as the others
   // are sent (the Community library's, mitcad#2776, cloud/CloudLibraryData.hpp):
   // while off, `done` gets offAnswer() at once and nothing is sent.
   void command(const QJsonObject& cmd, Answer done);
+  // The account's sign-in for a request the application sends itself, a
+  // library's picture (mitcad#7304, `picture_sign_in`): `done` gets the
+  // access token, "" while off, without an account (the app's own identity
+  // has none for this) or when it could not be renewed. `refused`: the one
+  // the service refused ("" none), renewed then.
+  void pictureSignIn(const QString& refused, std::function<void(const QString& token)> done);
+  // The same for work the user can cancel (mitcad#6917): the function
+  // returned cancels it; empty while off. `done` comes in every case, and
+  // cancelling a command that has ended does nothing.
+  std::function<void()> cancellable(const QJsonObject& cmd, Answer done);
+
+  // MitCad's Pro and Enterprise libraries (mitcad#6093): whether MitCad
+  // Cloud lets the application show them to this caller, as it last answered
+  // them (mitcad-cloud#177). Kept in the settings
+  // (libraryBrowser/subscriberLibrariesShown) for that service and account
+  // alone, so an answer holds offline, and another account's or a signed-out
+  // window's is its own. False until answered and while MitCad Cloud is off.
+  bool subscriberLibrariesShown() const;
+  // Asks again (the groups' answer has it); subscriberLibrariesAnswered
+  // follows. A failed answer leaves the last one as it is.
+  void askSubscriberLibraries();
+  // The Community library's groups with their counts of components, from the
+  // same answer (mitcad#6700); empty until this caller was answered. The
+  // counts hold the libraries for subscribers while those are shown.
+  QList<cloudlibrary::Group> communityGroups() const;
+  // The kept answer's name of this service and caller: a hash, so that the
+  // settings name no account.
+  QString subscriberCaller() const;
+
+signals:
+  void subscriberLibrariesAnswered(bool shown);
+  // A library came from the Community library into the library cache
+  // (community_library_fetch answered; mitcad#7161).
+  void libraryFetched();
 
 private:
   // Runs a command while on; while off answers offAnswer() at once and
   // sends nothing.
   void send(const QJsonObject& command, Answer done);
+  // `done` of a library's fetch, which then tells libraryFetched().
+  Answer tellingFetched(const QJsonObject& command, Answer done);
   void nextPicture();
-  void fetch(const community::Publication& publication, const QString& licence, bool opening,
+  // `cmd` (fetchPart's or openPart's) sent for the publication `ref`.
+  void fetch(const QJsonObject& cmd, const QString& ref, bool opening,
              std::function<void(const community::Part& part, const QString& error)> done);
 
   struct PictureJob {
@@ -136,6 +183,8 @@ private:
   void keepPicture(const QJsonObject& command, const QString& path, std::function<void(const QString&)> done);
 
   Host m_host;
+  QList<cloudlibrary::Group> m_groups; // communityGroups, of m_groupsCaller
+  QString m_groupsCaller;
   QList<PictureJob> m_pictures; // waiting, in order
   QList<QString> m_fetching;    // the paths being fetched
   QList<PictureJob> m_running;

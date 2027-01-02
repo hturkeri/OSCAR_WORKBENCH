@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The `sketch_loop` query (mitcad#1541, see `commands.md`, "The closed
+//! The `sketch_loop` query (mitcad#1541, see `reference/sketch-geometry.md`, "The closed
 //! loop of a sketch curve"): the curves of the smallest closed loop a
 //! sketch curve bounds, which a double-click on the curve selects.
 
@@ -36,23 +36,26 @@ pub(super) fn sketch_loop_json<K: Kernel>(
     let FeatureDef::Sketch(def) = &entry.def else {
         return Err(ApiError(format!("{} ({uid}) is not a sketch", entry.name)));
     };
-    // Linked projections where their sources are now, and the geometry
-    // the `sketch` query shows.
+    // Linked projections where their sources are now, equation curves and
+    // airfoils as their values draw them (mitcad#6210), and the geometry the
+    // `sketch` query shows.
     let followed = doc.followed_sketch(uid, def);
     let def = followed.as_ref().unwrap_or(def);
     let params = doc.parameters();
     let solved = match doc.evaluated_solve(uid) {
         Some(solved) => solved,
         None => std::sync::Arc::new(
-            def.solve_with(
-                &mut |id| {
-                    params
-                        .value(id)
-                        .ok_or_else(|| format!("parameter {} does not exist", params.name(id)))
-                },
-                &|id| params.name(id),
-            )
-            .map_err(|e| ApiError(format!("the sketch does not solve: {e}")))?,
+            super::sketch::drawn_now(def, params)
+                .map_err(|e| ApiError(format!("the sketch does not solve: {e}")))?
+                .solve_with(
+                    &mut |id| {
+                        params
+                            .value(id)
+                            .ok_or_else(|| format!("parameter {} does not exist", params.name(id)))
+                    },
+                    &|id| params.name(id),
+                )
+                .map_err(|e| ApiError(format!("the sketch does not solve: {e}")))?,
         ),
     };
     let Ref::Curve(curve) = query.curve else {

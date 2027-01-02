@@ -2,19 +2,28 @@
 //! Pipe: a circular, square or triangular section swept along a path,
 //! solid or hollow, with the operations of an extrusion.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
+use super::effects::names_participants;
 use super::extrude::{Operation, apply_operation, check_participants, participant_bodies};
 use super::geom_ref::PathRef;
 use super::mapping::map_params;
-use super::path::{self, CurvePath, SketchCurves};
-use super::spatial_path::SpatialPath;
+use super::path::{self, CurvePath};
 use super::sweep::{PathExtent, ProfileAt, SweepPlace};
-use super::{CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References, ToolUse};
-use crate::ids::BodyUid;
+use super::{
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    ToolUse, is_false,
+};
+use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::{Curve3, Kernel};
+use crate::links::OccurrenceLink;
+use crate::notice::FeatureError;
 use crate::parameters::ParamId;
 use crate::sweeps::{FOLDS_RESOLVED, PathCurve, PipeCorners, PipeSection, PipeSpec};
+use crate::transform::Transform;
+use mitcad_model_base::curves::end_tangents;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +50,20 @@ pub struct PipeDef<P = ParamId> {
     /// (left out) or `rounded`.
     #[serde(default, skip_serializing_if = "is_mitered")]
     pub corners: PipeCorners,
+    /// The sketch, 3D sketch or curve feature of another component the
+    /// path runs along (mitcad#5438), with the occurrence it was picked at
+    /// (as a Curve on Face's `datum_links`): read in its component and
+    /// moved into the pipe's coordinates by the placements at its point of
+    /// the timeline. Left out for a path of the pipe's own component.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub datum_links: BTreeMap<FeatureUid, OccurrenceLink>,
+    /// Keep Appearances of a join (mitcad#5765, as an extrusion's,
+    /// mitcad#5763): where the join merges several existing bodies into
+    /// one, the faces of the bodies merged into it keep their looks. Left
+    /// out or false: the joined body shows its own look alone; the other
+    /// operations bring no other body's faces.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_appearances: bool,
 }
 
 fn is_circular(section: &PipeSection) -> bool {
@@ -65,6 +88,8 @@ impl<P> PipeDef<P> {
             operation: copy,
             participants: clone,
             corners: copy,
+            datum_links: clone,
+            keep_appearances: copy,
         }
     }
 }
@@ -104,76 +129,6 @@ fn check_sizes(section: PipeSection, size: f64, thickness: Option<f64>) -> Resul
 /// Curves meeting at a smaller angle than this (radians) join smoothly:
 /// the pipe shell takes no corner there either.
 const CORNER_ANGLE: f64 = 1.0e-2;
-
-/// The directions of a curve at its start and at its end, along its run;
-/// none for a point or a closed curve.
-fn end_tangents(curve: &Curve3) -> Option<([f64; 3], [f64; 3])> {
-    use mitcad_vec3::{add, cross, scale, sub};
-    match curve {
-        Curve3::Point(_) | Curve3::Conic { closed: true, .. } => None,
-        Curve3::Line { start, end } => {
-            let d = sub(*end, *start);
-            Some((d, d))
-        }
-        Curve3::Conic {
-            normal,
-            x_axis,
-            major,
-            minor,
-            start,
-            end,
-            ..
-        } => {
-            let y_axis = cross(*normal, *x_axis);
-            let at = |t: f64| {
-                add(
-                    scale(*x_axis, -major * t.sin()),
-                    scale(y_axis, minor * t.cos()),
-                )
-            };
-            Some((at(*start), at(*end)))
-        }
-        Curve3::Helix {
-            axis,
-            x_axis,
-            radius,
-            pitch,
-            start,
-            end,
-            ..
-        } => {
-            let y_axis = cross(*axis, *x_axis);
-            let rise = scale(*axis, pitch / std::f64::consts::TAU);
-            let at = |t: f64| {
-                add(
-                    add(
-                        scale(*x_axis, -radius * t.sin()),
-                        scale(y_axis, radius * t.cos()),
-                    ),
-                    rise,
-                )
-            };
-            Some((at(*start), at(*end)))
-        }
-        Curve3::BSpline {
-            degree,
-            poles,
-            weights,
-            knots,
-        } => {
-            let p = *degree as usize;
-            if p == 0 || poles.len() <= p || knots.len() != poles.len() + p + 1 {
-                let (first, last) = (poles.first()?, poles.last()?);
-                let d = sub(*last, *first);
-                return Some((d, d));
-            }
-            let (t0, t1) = (knots[p], knots[poles.len()]);
-            let h = (t1 - t0) * 1.0e-6;
-            let at = |t: f64| path::bspline_point(p, poles, weights, knots, t);
-            Some((sub(at(t0 + h), at(t0)), sub(at(t1), at(t1 - h))))
-        }
-    }
-}
 
 /// Whether the directions `a` and `b` differ by more than [`CORNER_ANGLE`].
 fn turns(a: [f64; 3], b: [f64; 3]) -> bool {
@@ -345,18 +300,27 @@ fn smallest_bend(curve: &Curve3) -> Option<f64> {
             poles,
             weights,
             knots,
-        } => spline_bend(*degree as usize, poles, weights, knots),
+        } => spline_bend(*degree as usize, poles, weights, knots, false),
     }
 }
 
 /// The smallest radius of curvature of a B-spline, sampled inside each of
 /// its knot spans (never across a knot, where a spline may kink).
-fn spline_bend(p: usize, poles: &[[f64; 3]], weights: &[f64], knots: &[f64]) -> Option<f64> {
+/// `narrowed`: each span's tightest sample then narrowed down between the
+/// samples beside it.
+fn spline_bend(
+    p: usize,
+    poles: &[[f64; 3]],
+    weights: &[f64],
+    knots: &[f64],
+    narrowed: bool,
+) -> Option<f64> {
     use mitcad_vec3::{add, cross, norm, scale, sub};
     if p < 2 || poles.len() <= p || knots.len() != poles.len() + p + 1 {
         return None;
     }
     const SAMPLES: usize = 16;
+    const NARROWINGS: usize = 40;
     let at = |t: f64| path::bspline_point(p, poles, weights, knots, t);
     let mut least = f64::INFINITY;
     for span in knots[p..=poles.len()].windows(2) {
@@ -365,18 +329,57 @@ fn spline_bend(p: usize, poles: &[[f64; 3]], weights: &[f64], knots: &[f64]) -> 
             continue;
         }
         let h = width * 1.0e-3;
-        for k in 0..SAMPLES {
-            let t = u0 + width * (k as f64 + 0.5) / SAMPLES as f64;
+        let radius = |t: f64| {
             let (before, here, after) = (at(t - h), at(t), at(t + h));
             let d1 = scale(sub(after, before), 0.5 / h);
             let d2 = scale(add(sub(after, here), sub(before, here)), 1.0 / (h * h));
             let (speed, turn) = (norm(d1), norm(cross(d1, d2)));
             if speed > 0.0 && turn > 0.0 {
-                least = least.min(speed.powi(3) / turn);
+                speed.powi(3) / turn
+            } else {
+                f64::INFINITY
+            }
+        };
+        let step = width / SAMPLES as f64;
+        let (mut tightest, mut place) = (f64::INFINITY, u0 + 0.5 * width);
+        for k in 0..SAMPLES {
+            let t = u0 + step * (k as f64 + 0.5);
+            let found = radius(t);
+            if found < tightest {
+                (tightest, place) = (found, t);
             }
         }
+        if narrowed && tightest.is_finite() {
+            let mut low = (place - step).max(u0 + h);
+            let mut high = (place + step).min(u0 + width - h);
+            for _ in 0..NARROWINGS {
+                let a = low + (high - low) / 3.0;
+                let b = high - (high - low) / 3.0;
+                if radius(a) < radius(b) {
+                    high = b;
+                } else {
+                    low = a;
+                }
+            }
+            tightest = tightest.min(radius((low + high) / 2.0));
+        }
+        least = least.min(tightest);
     }
     least.is_finite().then_some(least)
+}
+
+/// [`smallest_bend`], a spline's narrowed down between the samples: what the
+/// largest section that fits is measured by.
+fn tightest_bend(curve: &Curve3) -> Option<f64> {
+    match curve {
+        Curve3::BSpline {
+            degree,
+            poles,
+            weights,
+            knots,
+        } => spline_bend(*degree as usize, poles, weights, knots, true),
+        other => smallest_bend(other),
+    }
 }
 
 /// How long a straight piece of the path must be for the miters at its
@@ -437,6 +440,12 @@ pub(super) fn mm(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+/// A length something has to stay below, for a message: as [`mm`], rounded
+/// down, so that what it says fits.
+fn mm_below(value: f64) -> String {
+    mm((value * 1000.0 + 1.0e-6).floor() / 1000.0)
+}
+
 /// A place where the pipe folds through itself (mitcad#1497): a curve of
 /// the path that bends tighter than the section reaches from it, or a
 /// straight piece too short for the miters at its ends; the curve named
@@ -482,6 +491,36 @@ impl Fold {
         }
     }
 
+    /// The same where the pipe is refused: what to change, with the
+    /// `largest` size of the section that fits ([`Room::largest`]).
+    fn refused(&self, largest: f64) -> String {
+        let largest = mm_below(largest);
+        match self {
+            Fold::Bend {
+                radius,
+                place,
+                reach,
+            } => format!(
+                "the path bends with radius {} mm at {}; the pipe needs at least {} mm; \
+                 make Section Size smaller than {largest} mm",
+                mm(*radius),
+                place,
+                mm(*reach)
+            ),
+            Fold::Short {
+                place,
+                length,
+                need,
+            } => format!(
+                "{} is {} mm long; the pipe's mitered corners need at least {} mm there; \
+                 make Section Size smaller than {largest} mm",
+                place,
+                mm(*length),
+                mm(*need)
+            ),
+        }
+    }
+
     /// The note where the geometry built the pipe in pieces there, fused
     /// into one solid (mitcad#1697).
     fn note(&self) -> String {
@@ -512,6 +551,134 @@ impl Fold {
     }
 }
 
+/// The folds of a refused pipe in one text, the last with the `largest` size
+/// of the section that fits them all.
+fn folds_refused(folds: &[Fold], largest: f64) -> String {
+    let last = folds.len().saturating_sub(1);
+    let said: Vec<String> = folds
+        .iter()
+        .enumerate()
+        .map(|(i, fold)| {
+            if i == last {
+                fold.refused(largest)
+            } else {
+                fold.warning()
+            }
+        })
+        .collect();
+    said.join("; ")
+}
+
+/// The refusal of a pipe that its folds (`said`) stop.
+fn not_built(said: &str) -> String {
+    format!("the pipe could not be built: {said}")
+}
+
+/// The refusal of a pipe the geometry did not build (`error`), with the
+/// likely cause, the folds of the path, and the `largest` size of the section
+/// that fits (mitcad#8171). (mitcad#6957) Where the geometry says
+/// that the section reaches the center of a bend, the folds say it with the
+/// curve's name instead; without one of them (a pipe along a part of its
+/// path, a section that ends at the center) the curve (`place`) is named
+/// after the geometry's words.
+fn refusal(
+    error: String,
+    folds: &[Fold],
+    largest: impl Fn() -> f64,
+    place: impl Fn() -> String,
+) -> String {
+    if !path::reaches_a_bend(&error) {
+        return if folds.is_empty() {
+            error
+        } else {
+            format!("{error}: {}", folds_refused(folds, largest()))
+        };
+    }
+    if folds.iter().any(|fold| matches!(fold, Fold::Bend { .. })) {
+        let said = folds_refused(folds, largest());
+        let mut error = FeatureError::from_text(&error);
+        let detail = format!("{}: {said}", error.agent_text());
+        error.message = not_built(&said);
+        return error.with_detail(detail).into();
+    }
+    let named = path::bend_named(&error, &place());
+    if folds.is_empty() {
+        FeatureError::from_text(&named)
+            .suffixed("; make Section Size smaller")
+            .into()
+    } else {
+        format!("{named}: {}", folds_refused(folds, largest()))
+    }
+}
+
+/// The path a section runs along, for the size of the section that fits it
+/// (mitcad#8171).
+struct Room<'a> {
+    pieces: &'a [PathCurve],
+    /// The 3D Equation Curves the pieces come from ([`path::equation_sources`]).
+    sources: Vec<Option<path::EquationSource>>,
+    closed: bool,
+    section: PipeSection,
+    corners: PipeCorners,
+    /// The part of the path the pipe covers; None for all of it.
+    part: Option<path::SweptPart>,
+    /// How far along a helix its turns are checked ([`overlapping_turns`]);
+    /// None: not at all.
+    turns: Option<f64>,
+}
+
+impl Room<'_> {
+    /// The largest size of the section, `size` at most, that fits: every
+    /// bend and mitered piece of a path covered whole ([`tight_bends`]),
+    /// the distance of the path from itself and a helix's turns. A bend or
+    /// a miter gives it at once, what the section reaches being in
+    /// proportion to its size; a narrower section may meet the path nearer
+    /// by, so the distances are looked at again until none is too small.
+    fn largest(&self, size: f64) -> f64 {
+        const STEPS: usize = 64;
+        let mut largest = size;
+        if self.part.is_none() {
+            let reach = section_reach(self.section, size, is_planar(self.pieces));
+            for (i, piece) in self.pieces.iter().enumerate() {
+                if let Some(radius) = tightest_bend(&piece.curve) {
+                    largest = largest.min(size * radius / reach);
+                }
+                if self.corners == PipeCorners::Mitered
+                    && let Some((length, need)) = miter_need(self.pieces, i, self.closed, reach)
+                    && need > length
+                {
+                    largest = largest.min(size * length / need);
+                }
+            }
+        }
+        let checked = super::path_meets::Checked::new(self.pieces, &self.sources);
+        for _ in 0..STEPS {
+            let width = 2.0 * inner_radius(self.section, largest);
+            let near = path::near_pass(self.pieces, &self.sources, width, self.part)
+                .map(|(near, _)| near.gap)
+                .or_else(|| {
+                    super::path_meets::near_pass(self.pieces, &checked, width, self.part)
+                        .map(|passing| passing.near.gap)
+                })
+                .map(|gap| largest * gap / width);
+            let turns = self.turns.and_then(|part| {
+                self.pieces
+                    .iter()
+                    .filter_map(|piece| {
+                        overlapping_turns(&piece.curve, part, self.section, largest)
+                    })
+                    .map(|overlap| overlap.largest)
+                    .reduce(f64::min)
+            });
+            match near.into_iter().chain(turns).reduce(f64::min) {
+                Some(fit) if fit < largest => largest = fit,
+                _ => break,
+            }
+        }
+        largest
+    }
+}
+
 /// Where the path bends tighter than the section reaches from it, or a
 /// straight piece is too short for the miters at its ends (mitcad#1497):
 /// the pipe there folds through itself. One fold for each such curve of
@@ -525,12 +692,15 @@ fn tight_bends(
     place: &dyn Fn(&PathCurve) -> String,
 ) -> Vec<Fold> {
     let reach = section_reach(section, size, is_planar(path));
-    // Rounding errors of a bend or a piece drawn to the limit.
+    // Rounding errors of a bend or a piece drawn to the limit. (mitcad#6957)
+    // A section that ends at the center of a bend within the tolerance of the
+    // geometry (`kAxisTouch` in geometry/src/bend_reach.hpp) does not fold.
     let slack = 1.0e-9 * reach.max(1.0);
+    let touch = slack.max(1.0e-6);
     let mut problems = Vec::new();
     for (i, piece) in path.iter().enumerate() {
         if let Some(radius) = smallest_bend(&piece.curve)
-            && radius < reach - slack
+            && radius < reach - touch
         {
             problems.push(Fold::Bend {
                 radius,
@@ -572,10 +742,10 @@ impl TurnsOverlap {
     fn refusal(&self, size: f64) -> String {
         let said = format!(
             "the helix's turns lie {} mm apart, so a section of {} mm makes the pipe's turns pass \
-             through each other; make the section smaller than {} mm or the helix's pitch larger",
+             through each other; make Section Size smaller than {} mm or the helix's pitch larger",
             mm(self.gap),
             mm(size),
-            mm(self.largest)
+            mm_below(self.largest)
         );
         let point = |p: [f64; 3]| format!("({}, {}, {})", mm(p[0]), mm(p[1]), mm(p[2]));
         let detail = format!(
@@ -602,36 +772,81 @@ impl TurnsOverlap {
 /// lines come closer than that. A crossing is
 /// [`path::refuse_crossing`]'s; a bend tighter than the section is a
 /// [`tight_bends`] fold. Along a part of the path (mitcad#3590) only that
-/// part counts (`part`, [`path::swept_part`]): a pass beyond it is no
-/// pipe's.
+/// part counts ([`Room::part`], [`path::swept_part`]): a pass beyond it is
+/// no pipe's.
 fn refuse_near_pass<K: Kernel>(
     ctx: &EvalContext<'_, K>,
     path_ref: &CurvePath,
-    pieces: &[PathCurve],
-    section: PipeSection,
+    room: &Room<'_>,
     size: f64,
-    part: Option<path::SweptPart>,
 ) -> Result<(), String> {
-    let width = 2.0 * inner_radius(section, size);
-    let sources = path::equation_sources(ctx, path_ref, pieces);
-    let Some((near, source)) = path::near_pass(pieces, &sources, width, part) else {
-        return Ok(());
+    let width = 2.0 * inner_radius(room.section, size);
+    let Some((near, source)) = path::near_pass(room.pieces, &room.sources, width, room.part) else {
+        // Any path, its pieces against each other (mitcad#5639).
+        return refuse_path_near_pass(path_ref, room, size);
     };
-    // The largest section whose circle inside fits the gap.
-    let largest = size * near.gap / width;
     let said = format!(
         "the path comes within {} mm of itself, closer than the pipe's section of {} mm is \
-         wide, so the pipe would pass through itself there; make the section smaller than {} mm \
+         wide, so the pipe would pass through itself there; make Section Size smaller than {} mm \
          or keep the parts of the curve further apart",
         mm(near.gap),
         mm(size),
-        mm(largest)
+        mm_below(room.largest(size))
     );
     let point = |p: [f64; 3]| format!("({}, {}, {})", mm(p[0]), mm(p[1]), mm(p[2]));
     let detail = format!(
         "{said} ({} ({}) comes that close at {} and {})",
         ctx.feature_name(source.feature),
         source.feature,
+        point(near.near[0]),
+        point(near.near[1])
+    );
+    Err(crate::notice::FeatureError::new(said)
+        .with_detail(detail)
+        .with_places(near.near.map(crate::notice::NoticePlace::point))
+        .text())
+}
+
+/// (mitcad#5639) [`refuse_near_pass`] for any path: where the part of
+/// the path the pipe covers comes closer to itself than the circle inside
+/// the section of `size` is wide, across its pieces or
+/// along one of them ([`super::path_meets::near_pass`]; a 3D Equation
+/// Curve's piece against itself is the curve's own check, a helix's turns
+/// are [`overlapping_turns`]'). Refused in words with the two nearest
+/// points as the places; a path whose Chain Selection added curves to the
+/// picked ones says so ([`path::chain_added`]).
+fn refuse_path_near_pass(path_ref: &CurvePath, room: &Room<'_>, size: f64) -> Result<(), String> {
+    use super::path_meets::{Checked, near_pass};
+    let pieces = room.pieces;
+    let width = 2.0 * inner_radius(room.section, size);
+    let checked = Checked::new(pieces, &room.sources);
+    let Some(passing) = near_pass(pieces, &checked, width, room.part) else {
+        return Ok(());
+    };
+    let near = passing.near;
+    let said = if path::chain_added(path_ref, pieces) {
+        format!(
+            "the path comes within {} mm of itself, closer than the pipe's section of {} mm is \
+             wide, so the pipe would pass through itself there: Chain Selection also took the \
+             curves joined to the picked ones; turn it off to run the pipe along the picked \
+             curves alone",
+            mm(near.gap),
+            mm(size)
+        )
+    } else {
+        format!(
+            "the path comes within {} mm of itself, closer than the pipe's section of {} mm is \
+             wide, so the pipe would pass through itself there; make Section Size smaller than \
+             {} mm or keep the parts of the path further apart",
+            mm(near.gap),
+            mm(size),
+            mm_below(room.largest(size))
+        )
+    };
+    let point = |p: [f64; 3]| format!("({}, {}, {})", mm(p[0]), mm(p[1]), mm(p[2]));
+    let detail = format!(
+        "{said} ({} come that close at {} and {})",
+        path::piece_names(pieces, passing.pieces),
         point(near.near[0]),
         point(near.near[1])
     );
@@ -731,7 +946,8 @@ impl FeatureInfo for PipeDef {
 
     fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
         check_participants(ctx, self.operation, &self.participants)?;
-        self.path.check(ctx).map_err(|e| format!("path: {e}"))
+        self.path.check(ctx).map_err(|e| format!("path: {e}"))?;
+        path::check_path_links(&self.datum_links, [&self.path])
     }
 
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
@@ -753,15 +969,82 @@ impl FeatureInfo for PipeDef {
             participants: self.participants.clone(),
         })
     }
+
+    fn keeps_merged_appearances(&self) -> bool {
+        self.keep_appearances && self.operation == Operation::Join
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::by_operation(self.operation, &self.participants)
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
+
+    fn names_its_bodies(&self) -> bool {
+        names_participants(self.operation, &self.participants)
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for PipeDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
         let participants = participant_bodies(ctx, self.operation, &self.participants)?;
+        let feature = ctx.uid;
+        let tool = self.pipe_tool(ctx, feature, None)?;
+        apply_operation(ctx, self.operation, participants, tool, "pipe")
+    }
+
+    /// The pipe of a pattern's copy built again along its path as the
+    /// copy's values solve the path's sketch (mitcad#5891), moved by
+    /// `placement`: a copy that steps a parameter of the sketch, or a table
+    /// pattern's row (the context's `rebuild_tools`). Parallel arches whose
+    /// feet a sketch keeps on a base circle change span copy by copy, the
+    /// section the same. Other copies, and a path of edges, of a curve
+    /// feature, of a 3D sketch or of another component's sketch, move the
+    /// finished pipe.
+    fn placed_tool(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        feature: FeatureUid,
+        placement: &Transform,
+    ) -> Option<Result<K::Shape, String>> {
+        let of_sketch = matches!(
+            self.path,
+            CurvePath::Sketch(_)
+                | CurvePath::Path(PathRef::SketchCurve { .. } | PathRef::SketchCurves { .. })
+        );
+        if !ctx.rebuild_tools || !of_sketch || !self.datum_links.is_empty() || !placement.is_rigid()
+        {
+            return None;
+        }
+        Some(self.pipe_tool(ctx, feature, Some(placement)))
+    }
+}
+
+impl PipeDef {
+    /// The pipe's tool, its faces named after `feature`; its path moved by
+    /// `placement` where a pattern's copy builds it again (mitcad#5891).
+    fn pipe_tool<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        feature: FeatureUid,
+        placement: Option<&Transform>,
+    ) -> Result<K::Shape, String> {
         let size = ctx.param(self.size)?;
         let thickness = self.thickness.map(|id| ctx.param(id)).transpose()?;
         check_sizes(self.section, size, thickness)?;
-        let path = self.path.resolve(ctx).map_err(|e| format!("path: {e}"))?;
+        // A path of another component (mitcad#5438), by its link.
+        path::take_path_links(ctx, &self.datum_links);
+        let mut path = self
+            .path
+            .resolve_linked(ctx)
+            .map_err(|e| format!("path: {e}"))?;
+        if let Some(placement) = placement {
+            for piece in &mut path {
+                piece.curve = super::rib::moved_curve(placement, &piece.curve);
+            }
+        }
         // A 3D Equation Curve that crosses itself (mitcad#3513).
         path::refuse_crossing(ctx, &self.path, &path, path::CrossingUse::PipePath)?;
         let closed = path::is_closed(&path);
@@ -775,6 +1058,8 @@ impl<K: Kernel> Evaluate<K> for PipeDef {
                 ProfileAt::Start
             },
             corners: corner_count(&path, closed),
+            start_tip: false,
+            end_tip: false,
         });
         // The section starts the path, so only a closed path has a part
         // before it.
@@ -793,20 +1078,31 @@ impl<K: Kernel> Evaluate<K> for PipeDef {
             let length: f64 = path::piece_lengths(&path).iter().sum();
             path::swept_part(length, closed, 0.0, extent1, extent2)
         });
-        refuse_near_pass(ctx, &self.path, &path, self.section, size, part)?;
         // (mitcad#1788) A helix whose turns lie closer than the section is
         // wide: refused at once, before the geometry joins the turns that
         // pass through each other (minutes, and a ribbed sleeve, not a
         // pipe along the helix). A lone helix as far as the pipe runs
         // along it, a helix among other curves along the whole path.
-        let part = match (path.len(), &self.extent) {
+        let turns = match (path.len(), &self.extent) {
             (1, _) => Some(extent1),
             (_, PathExtent::Full) => Some(1.0),
             _ => None,
         };
-        if let Some(part) = part {
+        let room = Room {
+            pieces: &path,
+            sources: path::equation_sources(ctx, &self.path, &path),
+            closed,
+            section: self.section,
+            corners: self.corners,
+            part,
+            turns,
+        };
+        refuse_near_pass(ctx, &self.path, &room, size)?;
+        if let Some(part) = turns {
             for piece in &path {
-                if let Some(overlap) = overlapping_turns(&piece.curve, part, self.section, size) {
+                if let Some(mut overlap) = overlapping_turns(&piece.curve, part, self.section, size)
+                {
+                    overlap.largest = overlap.largest.min(room.largest(size));
                     return Err(overlap.refusal(size));
                 }
             }
@@ -822,7 +1118,7 @@ impl<K: Kernel> Evaluate<K> for PipeDef {
             Vec::new()
         };
         let spec = PipeSpec {
-            feature: ctx.uid,
+            feature,
             path: &path,
             extent1,
             extent2,
@@ -833,11 +1129,14 @@ impl<K: Kernel> Evaluate<K> for PipeDef {
         };
         let tool = match ctx.kernel.pipe(&spec) {
             Ok(tool) => tool,
-            Err(e) if bends.is_empty() => return Err(e.to_string()),
-            // The likely cause with the failure.
             Err(e) => {
-                let said: Vec<String> = bends.iter().map(Fold::warning).collect();
-                return Err(format!("{e}: {}", said.join("; ")));
+                let names: &EvalContext<'_, K> = ctx;
+                return Err(refusal(
+                    e.to_string(),
+                    &bends,
+                    || room.largest(size),
+                    || self.path.curve_in_words(names),
+                ));
             }
         };
         // (mitcad#1697) Where the pipe passes through itself, the geometry
@@ -848,6 +1147,18 @@ impl<K: Kernel> Evaluate<K> for PipeDef {
             .infos(&tool)
             .iter()
             .any(|info| info == FOLDS_RESOLVED);
+        // (mitcad#8171) A round section that reaches past the center of a
+        // bend passes through itself for certain, which the geometry's own
+        // check of the solid does not tell. Along open edges, which the
+        // panel takes since then, such a pipe is refused; along other paths
+        // it stays with its warning, as saved designs hold such bodies.
+        if !resolved
+            && self.section == PipeSection::Circular
+            && self.along_open_edges()
+            && bends.iter().any(|fold| matches!(fold, Fold::Bend { .. }))
+        {
+            return Err(not_built(&folds_refused(&bends, room.largest(size))));
+        }
         if resolved && bends.is_empty() {
             ctx.inform(FOLDS_RESOLVED);
         }
@@ -858,32 +1169,27 @@ impl<K: Kernel> Evaluate<K> for PipeDef {
                 ctx.warn(bend.warning());
             }
         }
-        apply_operation(ctx, self.operation, participants, tool, "pipe")
+        Ok(tool)
     }
-}
 
-impl PipeDef {
-    /// A curve of the path for a message a person reads (mitcad#1612: no
-    /// sketch ids or edge names): a curve of the sketch by the sketch's
-    /// name (`a curve of Sketch2`), an edge of the path, or a piece of the
-    /// path.
+    /// Whether the path has free edges of a surface body.
+    fn along_open_edges(&self) -> bool {
+        matches!(
+            &self.path,
+            CurvePath::Path(PathRef::Edges { openings, .. }) if !openings.is_empty()
+        )
+    }
+
+    /// A curve of the path for a message a person reads
+    /// ([`CurvePath::curve_in_words`]).
     fn place<K: Kernel>(&self, ctx: &EvalContext<'_, K>, _piece: &PathCurve) -> String {
-        match &self.path {
-            CurvePath::Sketch(SketchCurves { sketch, .. })
-            | CurvePath::Spatial(SpatialPath { sketch, .. })
-            | CurvePath::Path(
-                PathRef::SketchCurve { sketch, .. } | PathRef::SketchCurves { sketch, .. },
-            ) => format!("a curve of {}", ctx.feature_name(*sketch)),
-            CurvePath::Path(PathRef::Edges { .. }) => "an edge of the path".to_owned(),
-            CurvePath::Path(_) => "a piece of the path".to_owned(),
-        }
+        self.path.curve_in_words(ctx)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notice::FeatureError;
 
     fn line(name: &str, a: [f64; 3], b: [f64; 3]) -> PathCurve {
         PathCurve {
@@ -1121,7 +1427,7 @@ mod tests {
         assert_eq!(
             FeatureError::from_text(&overlap.refusal(8.0)).message,
             "the helix's turns lie 4.984 mm apart, so a section of 8 mm makes the pipe's turns \
-             pass through each other; make the section smaller than 4.984 mm or the helix's \
+             pass through each other; make Section Size smaller than 4.984 mm or the helix's \
              pitch larger"
         );
         // A section of 2 fits between the turns.
@@ -1146,27 +1452,68 @@ mod tests {
             overlapping_turns(&helix(4.0), 1.0, PipeSection::Triangular, 7.0),
             None
         );
+        // Less than a turn, also as the part of four turns a pipe runs
+        // along: no turn before to pass through.
+        for (turns, part) in [(0.75, 1.0), (4.0, 0.2)] {
+            assert_eq!(
+                overlapping_turns(&helix(turns), part, PipeSection::Circular, 8.0),
+                None
+            );
+        }
     }
 
     #[test]
-    fn less_than_a_turn_has_no_turns_to_overlap() {
-        // Under a turn (also as the part of four turns a pipe runs along)
-        // no point of the helix lies near another of a turn before.
-        assert_eq!(
-            overlapping_turns(&helix(0.75), 1.0, PipeSection::Circular, 8.0),
-            None
-        );
-        assert_eq!(
-            overlapping_turns(&helix(4.0), 0.2, PipeSection::Circular, 8.0),
-            None
-        );
-        // A full turn reaches the next: refused.
-        assert!(overlapping_turns(&helix(4.0), 0.3, PipeSection::Circular, 8.0).is_some());
-        // Not a helix: nothing to say.
-        let line = line("c1", [0.0; 3], [10.0, 0.0, 0.0]).curve;
-        assert_eq!(
-            overlapping_turns(&line, 1.0, PipeSection::Circular, 8.0),
-            None
-        );
+    fn the_largest_section_fits_the_bends_and_the_distances() {
+        // (mitcad#8171) A U of legs 30 mm apart, its corners rounded with 3 mm:
+        // 40 mm is too wide for the legs' distance, and the 30 mm that fit
+        // between them still too wide for the roundings: 6 mm.
+        let round = |center: [f64; 3], start: f64| PathCurve {
+            name: "arc".to_owned(),
+            curve: Curve3::Conic {
+                center,
+                normal: [0.0, 0.0, 1.0],
+                x_axis: [1.0, 0.0, 0.0],
+                major: 3.0,
+                minor: 3.0,
+                start,
+                end: start + std::f64::consts::FRAC_PI_2,
+                closed: false,
+            },
+        };
+        let hairpin = [
+            line("c1", [0.0; 3], [37.0, 0.0, 0.0]),
+            round([37.0, 3.0, 0.0], -std::f64::consts::FRAC_PI_2),
+            line("c2", [40.0, 3.0, 0.0], [40.0, 27.0, 0.0]),
+            round([37.0, 27.0, 0.0], 0.0),
+            line("c3", [37.0, 30.0, 0.0], [0.0, 30.0, 0.0]),
+        ];
+        let largest = |pieces: &[PathCurve], size: f64| {
+            Room {
+                pieces,
+                sources: vec![None; pieces.len()],
+                closed: false,
+                section: PipeSection::Circular,
+                corners: PipeCorners::Mitered,
+                part: None,
+                turns: None,
+            }
+            .largest(size)
+        };
+        let fits = largest(&hairpin, 40.0);
+        assert!(close(fits, 6.0, 1e-9), "{fits}");
+        assert_eq!(mm_below(fits), "6");
+        // The parabola y = x², whose bend of 0.5 mm lies between two of the
+        // samples: 1 mm, not the 1.02 mm of the sample beside it.
+        let parabola = [PathCurve {
+            name: "c1".to_owned(),
+            curve: Curve3::BSpline {
+                degree: 2,
+                poles: vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]],
+                weights: Vec::new(),
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            },
+        }];
+        let fits = largest(&parabola, 8.0);
+        assert!(close(fits, 1.0, 1e-4), "{fits}");
     }
 }

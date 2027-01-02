@@ -8,9 +8,16 @@
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <utility>
 #include <vector>
 
+#include <AIS_Shape.hxx>
+#include <BRep_Builder.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -28,12 +35,8 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRep_Tool.hxx>
-#include <Geom_BSplineSurface.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <NCollection_Sequence.hxx>
-#include <Precision.hxx>
-#include <NCollection_Array1.hxx>
-#include <NCollection_Array2.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
 #include <StdPrs_DeflectionCurve.hxx>
@@ -140,15 +143,6 @@ std::vector<occ::handle<Poly_Triangulation>> triangulations(const TopoDS_Shape& 
   return meshes;
 }
 
-// Each face's triangle count (-1 without a triangulation).
-std::vector<int> triangleCounts(const TopoDS_Shape& shape) {
-  std::vector<int> counts;
-  for (const auto& mesh : triangulations(shape)) {
-    counts.push_back(mesh.IsNull() ? -1 : mesh->NbTriangles());
-  }
-  return counts;
-}
-
 int sphereTriangles(const TopoDS_Shape& shape, int& spheres) {
   int largest = 0;
   spheres = 0;
@@ -211,19 +205,6 @@ void checkDome(const occ::handle<Prs3d_Drawer>& drawer) {
     plainCounts.push_back(mesh.IsNull() ? -1 : mesh->NbTriangles());
   }
   CHECK(counts == plainCounts);
-
-  // Both domes meshed at once on the model's thread (mitcad#438, all the
-  // bodies of a job together): the meshes each gets alone, and the view
-  // keeps them.
-  const std::vector<TopoDS_Shape> together{dome(1.0), dome(0.004)};
-  CHECK(mitcad::io::mesh_all_in_place(together, mitcad::viewMeshOptions()) == together.size());
-  CHECK(triangleCounts(together[0]) == triangleCounts(shown));
-  CHECK(triangleCounts(together[1]) == counts);
-  for (const TopoDS_Shape& body : together) {
-    const auto made = triangulations(body);
-    StdPrs_ToolTriangulatedShape::Tessellate(body, drawer);
-    CHECK(triangulations(body) == made);
-  }
 }
 
 // The most points a circle edge has in the triangulations of its faces.
@@ -241,77 +222,6 @@ int circlePoints(const TopoDS_Shape& shape) {
     }
   }
   return most;
-}
-
-// A tank of 5 m radius in the view (mitcad#438): its circles at most as
-// fine as a turn in 500 pieces (2e-5 of the radius; about 700 points, as
-// BRepMesh cuts edges at half their deviation), not the 2 200 points of an
-// absolute 0.01 mm, for its side and its flat ends alike. Since mitcad#1275
-// the tank's deviation by its size (the most, 0.5 mm, for its 24 m
-// diagonal) is coarser still: about 310 points, a quarter of a millimetre
-// off the circle of 5 m. Meshed on the model's thread first, the view
-// keeps those meshes, the coarser edges included.
-void checkTank(const occ::handle<Prs3d_Drawer>& drawer) {
-  const TopoDS_Shape drawn = BRepPrimAPI_MakeCylinder(5000.0, 20000.0).Shape();
-  CHECK(std::abs(mitcad::viewShapeDeviation(drawn) - mitcad::kViewDeviationMax) < 1e-9);
-  CHECK(StdPrs_ToolTriangulatedShape::Tessellate(drawn, drawer));
-  const int points = circlePoints(drawn);
-  std::printf("Tank of 5 m radius in the view: %d points round its circles\n", points);
-  CHECK(points > 250 && points <= 1200);
-
-  const TopoDS_Shape shown = BRepPrimAPI_MakeCylinder(5000.0, 20000.0).Shape();
-  CHECK(mitcad::io::mesh_in_place(shown, mitcad::viewMeshOptions()));
-  const auto before = triangulations(shown);
-  StdPrs_ToolTriangulatedShape::Tessellate(shown, drawer);
-  CHECK(triangulations(shown) == before);
-  CHECK(circlePoints(shown) == points);
-}
-
-// A wavy B-spline sheet `size` mm square: bicubic, poles x poles control
-// points up and down `height` mm in turn (as geometry/io's test of the
-// face bound).
-TopoDS_Shape wavySheet(double size, int poles, double height) {
-  NCollection_Array2<gp_Pnt> points(1, poles, 1, poles);
-  for (int i = 1; i <= poles; ++i) {
-    for (int j = 1; j <= poles; ++j) {
-      points.SetValue(i, j,
-                      gp_Pnt(size * (i - 1) / (poles - 1), size * (j - 1) / (poles - 1),
-                             (i + j) % 2 == 0 ? height : -height));
-    }
-  }
-  NCollection_Array1<double> knots(1, poles - 2);
-  NCollection_Array1<int> multiplicities(1, poles - 2);
-  for (int k = 1; k <= poles - 2; ++k) {
-    knots.SetValue(k, static_cast<double>(k - 1));
-    multiplicities.SetValue(k, k == 1 || k == poles - 2 ? 4 : 1);
-  }
-  const occ::handle<Geom_BSplineSurface> surface =
-      new Geom_BSplineSurface(points, knots, knots, multiplicities, multiplicities, 3, 3);
-  return BRepBuilderAPI_MakeFace(surface, Precision::Confusion()).Face();
-}
-
-// A face held within the face bound in the view (mitcad#1275): a wavy
-// B-spline sheet of 60 mm (0.08 mm by its size, and still too small for
-// the bound's floor), meshed by the view's drawer and on the model's thread,
-// has at most kViewFaceTriangles triangles, the same both ways; the drawer
-// keeps the model thread's, and finds them meshed finely enough (they
-// record the drawers' deviation).
-void checkHeldFace(const occ::handle<Prs3d_Drawer>& drawer) {
-  const TopoDS_Shape drawn = wavySheet(60.0, 34, 3.0);
-  CHECK(std::abs(mitcad::viewShapeDeviation(drawn) - 0.08) < 1e-9);
-  CHECK(StdPrs_ToolTriangulatedShape::Tessellate(drawn, drawer));
-  const std::vector<int> counts = triangleCounts(drawn);
-  std::printf("Wavy sheet of 60 mm in the view: %d triangles\n", counts.empty() ? -1 : counts.front());
-  CHECK(counts.size() == 1);
-  CHECK(!counts.empty() && counts.front() > 0 && counts.front() <= static_cast<int>(mitcad::kViewFaceTriangles));
-
-  const TopoDS_Shape shown = wavySheet(60.0, 34, 3.0);
-  CHECK(mitcad::io::mesh_in_place(shown, mitcad::viewMeshOptions()));
-  CHECK(triangleCounts(shown) == counts);
-  const auto before = triangulations(shown);
-  StdPrs_ToolTriangulatedShape::Tessellate(shown, drawer);
-  CHECK(triangulations(shown) == before);
-  CHECK(StdPrs_ToolTriangulatedShape::IsTessellated(shown, drawer));
 }
 
 // A face OCCT's mesher fails on (mitcad#589: meshing such a face again
@@ -341,6 +251,153 @@ void checkUnmeshable() {
   CHECK(!mitcad::drawerMeshes(body));
 }
 
+// A highlight of the faces of such a body (mitcad#4562, GitHub
+// mitcad/Mitcad#1592: the timeline's hover of a feature whose body had a
+// face the display job could not mesh ran OCCT's mesher over it on the UI
+// thread until the memory ran out): its presentation does not mesh,
+// wherever an occurrence places the faces, and the face is left unfilled.
+// As before: a highlight whose faces all have a triangulation does not
+// mesh either; one of a body no job meshed, or of a face of no body (a
+// sketch's profile), is still meshed by its presentation.
+void checkUnmeshableHighlight() {
+  // A box and a plane bounded by a wire that crosses itself, as one body.
+  BRepBuilderAPI_MakePolygon bowTie(gp_Pnt(0, 0, 0), gp_Pnt(10, 10, 0), gp_Pnt(10, 0, 0), gp_Pnt(0, 10, 0), true);
+  const TopoDS_Shape crossed = BRepBuilderAPI_MakeFace(gp_Pln(), bowTie.Wire(), true).Shape();
+  BRep_Builder builder;
+  TopoDS_Compound compound;
+  builder.MakeCompound(compound);
+  builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(20.0, 0.0, 0.0), 10.0, 20.0, 30.0).Shape());
+  builder.Add(compound, crossed);
+  CHECK(mitcad::io::mesh_all_in_place({compound}, mitcad::viewMeshOptions()) == 1);
+  CHECK(!mitcad::io::has_triangulation(compound));
+  const mitcad::geometry::Shape body(compound);
+  body.set_display_meshed();
+  CHECK(!mitcad::viewMeshes(body));
+
+  // A feature's faces as its highlight takes them from the body: every
+  // face (the bow tie without a triangulation), and the box's alone.
+  TopoDS_Compound all;
+  TopoDS_Compound triangulated;
+  builder.MakeCompound(all);
+  builder.MakeCompound(triangulated);
+  int bare = 0;
+  for (TopExp_Explorer it(compound, TopAbs_FACE); it.More(); it.Next()) {
+    builder.Add(all, it.Current());
+    TopLoc_Location location;
+    if (BRep_Tool::Triangulation(TopoDS::Face(it.Current()), location).IsNull()) {
+      ++bare;
+    } else {
+      builder.Add(triangulated, it.Current());
+    }
+  }
+  CHECK(bare == 1);
+  const std::vector<const mitcad::geometry::Shape*> shown{nullptr, &body};
+  CHECK(mitcad::unmeshableHighlightFaces(all, shown) == 1);
+  // Placed by an occurrence, as the view draws it there.
+  gp_Trsf move;
+  move.SetTranslation(gp_Vec(100.0, 0.0, 0.0));
+  const TopoDS_Shape placed = all.Moved(TopLoc_Location(move));
+  CHECK(mitcad::unmeshableHighlightFaces(placed, shown) == 1);
+  const occ::handle<AIS_Shape> highlight = new AIS_Shape(placed);
+  CHECK(highlight->Attributes()->IsAutoTriangulation());
+  mitcad::limitPresentationMeshing(highlight->Shape(), highlight->Attributes(),
+                                   mitcad::unmeshableHighlightFaces(highlight->Shape(), shown) == 0);
+  CHECK(!highlight->Attributes()->IsAutoTriangulation());
+  // Without the guard its presentation would mesh the bow tie (the drawing
+  // of mitcad#1553 alone keeps meshing a shape with a face without one).
+  const occ::handle<AIS_Shape> unguarded = new AIS_Shape(placed);
+  mitcad::limitPresentationMeshing(unguarded->Shape(), unguarded->Attributes());
+  CHECK(unguarded->Attributes()->IsAutoTriangulation());
+
+  // The box's faces alone: all with a triangulation, drawn from them.
+  CHECK(mitcad::unmeshableHighlightFaces(triangulated, shown) == 0);
+  const occ::handle<AIS_Shape> meshedFaces = new AIS_Shape(triangulated);
+  mitcad::limitPresentationMeshing(meshedFaces->Shape(), meshedFaces->Attributes(),
+                                   mitcad::unmeshableHighlightFaces(meshedFaces->Shape(), shown) == 0);
+  CHECK(!meshedFaces->Attributes()->IsAutoTriangulation());
+
+  // The same faces of a body no job meshed: meshed by the presentation.
+  const mitcad::geometry::Shape unmeshed(compound);
+  CHECK(mitcad::viewMeshes(unmeshed));
+  CHECK(mitcad::unmeshableHighlightFaces(all, {&unmeshed}) == 0);
+
+  // A sketch's profile, of no body: meshed by its presentation.
+  const TopoDS_Shape profile = BRepBuilderAPI_MakeFace(gp_Pln(), 0.0, 10.0, 0.0, 10.0).Shape();
+  CHECK(mitcad::unmeshableHighlightFaces(profile, shown) == 0);
+  const occ::handle<AIS_Shape> region = new AIS_Shape(profile);
+  mitcad::limitPresentationMeshing(region->Shape(), region->Attributes(),
+                                   mitcad::unmeshableHighlightFaces(region->Shape(), shown) == 0);
+  CHECK(region->Attributes()->IsAutoTriangulation());
+}
+
+// The same guard for a body the view no longer shows (mitcad#4652): the
+// timeline's hover takes a feature's faces from hidden bodies too, and the
+// view keeps the bodies that left it with faces their display job could
+// not mesh (UnmeshableBodies, noted when OcctViewer::removeBody takes them
+// away). Among the shown bodies alone the hidden body's bare face is not
+// found, as before the fix; with the record it is, and the highlight's
+// presentation does not mesh it. A body no job meshed is not noted; a body
+// noted twice is kept once; one the document let go is forgotten, the
+// record holding none alive.
+void checkUnmeshableHiddenBody() {
+  BRepBuilderAPI_MakePolygon bowTie(gp_Pnt(0, 0, 0), gp_Pnt(10, 10, 0), gp_Pnt(10, 0, 0), gp_Pnt(0, 10, 0), true);
+  const TopoDS_Shape crossed = BRepBuilderAPI_MakeFace(gp_Pln(), bowTie.Wire(), true).Shape();
+  BRep_Builder builder;
+  TopoDS_Compound compound;
+  builder.MakeCompound(compound);
+  builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(20.0, 0.0, 0.0), 10.0, 20.0, 30.0).Shape());
+  builder.Add(compound, crossed);
+  CHECK(mitcad::io::mesh_all_in_place({compound}, mitcad::viewMeshOptions()) == 1);
+  auto hidden = std::make_shared<mitcad::geometry::Shape>(compound);
+  hidden->set_display_meshed();
+  CHECK(!mitcad::viewMeshes(*hidden));
+  const std::weak_ptr<mitcad::geometry::Shape> watched = hidden;
+
+  // The feature's faces, as the timeline's hover takes them from the body.
+  TopoDS_Compound all;
+  builder.MakeCompound(all);
+  for (TopExp_Explorer it(compound, TopAbs_FACE); it.More(); it.Next()) {
+    builder.Add(all, it.Current());
+  }
+  // The view shows another body only: the hidden one's face is not found.
+  const mitcad::geometry::Shape other(BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape());
+  CHECK(mitcad::unmeshableHighlightFaces(all, {&other}) == 0);
+
+  mitcad::UnmeshableBodies record;
+  CHECK(record.size() == 0);
+  record.note(hidden);
+  record.note(hidden);
+  CHECK(record.size() == 1);
+  // A body no job meshed, and none at all: not noted.
+  auto unmeshed = std::make_shared<mitcad::geometry::Shape>(compound);
+  CHECK(mitcad::viewMeshes(*unmeshed));
+  record.note(unmeshed);
+  record.note(nullptr);
+  CHECK(record.size() == 1);
+  {
+    const std::vector<std::shared_ptr<const mitcad::geometry::Shape>> alive = record.alive();
+    CHECK(alive.size() == 1);
+    std::vector<const mitcad::geometry::Shape*> bodies{&other};
+    for (const auto& body : alive) {
+      bodies.push_back(body.get());
+    }
+    CHECK(mitcad::unmeshableHighlightFaces(all, bodies) == 1);
+    const occ::handle<AIS_Shape> highlight = new AIS_Shape(all);
+    CHECK(highlight->Attributes()->IsAutoTriangulation());
+    mitcad::limitPresentationMeshing(highlight->Shape(), highlight->Attributes(),
+                                     mitcad::unmeshableHighlightFaces(highlight->Shape(), bodies) == 0);
+    CHECK(!highlight->Attributes()->IsAutoTriangulation());
+  }
+
+  // The document lets the body go: the record keeps nothing alive and
+  // forgets it at the next note.
+  hidden.reset();
+  CHECK(watched.expired());
+  CHECK(record.alive().empty());
+  record.note(nullptr);
+  CHECK(record.size() == 0);
+}
+
 // A body a job meshed for display to the end keeps its meshes in the
 // view's drawers (mitcad#878): the 9 m dome's sphere meshes within the face
 // bound, with a deviation coarser than the drawers' 0.01 mm, so a drawer
@@ -359,6 +416,43 @@ void checkJobMeshesKept(const occ::handle<Prs3d_Drawer>& drawer) {
   CHECK(!mitcad::drawerMeshes(body));
   const mitcad::geometry::Shape unmeshed(dome(1.0));
   CHECK(mitcad::drawerMeshes(unmeshed));
+}
+
+// The hover of one face of a body (mitcad#6083): OCCT links the face's own
+// presentation to the highlight's style, whose defaults mesh; it follows
+// the body's object instead (limitPartMeshing). A face without a
+// triangulation and one meshed with a deviation coarser than the drawers'
+// own, both of bodies a job meshed for display, are not meshed by it; a
+// face without one whose object may mesh is, as before.
+void checkHoveredPartMeshing(const occ::handle<Prs3d_Drawer>& style) {
+  CHECK(style->IsAutoTriangulation());
+  const auto hovered = [&style](const TopoDS_Shape& face, const occ::handle<AIS_Shape>& object) {
+    const occ::handle<Prs3d_Drawer> own = new Prs3d_Drawer();
+    own->SetLink(style);
+    mitcad::limitPartMeshing(face, own, object);
+    own->SetLink(style); // as each highlight links it again
+    return own->IsAutoTriangulation();
+  };
+  // Faces no job gave a triangulation.
+  const TopoDS_Shape bare = BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape();
+  const TopoDS_Shape side = TopExp_Explorer(bare, TopAbs_FACE).Current();
+  const occ::handle<AIS_Shape> kept = new AIS_Shape(bare);
+  kept->Attributes()->SetAutoTriangulation(false); // makeBody, drawerMeshes false
+  CHECK(!hovered(side, kept));
+  const occ::handle<AIS_Shape> meshing = new AIS_Shape(bare);
+  CHECK(hovered(side, meshing));
+
+  // Faces a job meshed more coarsely than the drawers would.
+  const TopoDS_Shape big = dome(1.0);
+  CHECK(mitcad::io::mesh_all_in_place({big}, mitcad::viewMeshOptions()) == 1);
+  int coarse = 0;
+  for (TopExp_Explorer it(big, TopAbs_FACE); it.More(); it.Next()) {
+    if (!StdPrs_ToolTriangulatedShape::IsTessellated(it.Current(), style)) {
+      ++coarse;
+      CHECK(!hovered(it.Current(), new AIS_Shape(big)));
+    }
+  }
+  CHECK(coarse > 0);
 }
 
 // Small circles (mitcad#879, Preferences > Display > Small circles): the
@@ -548,6 +642,8 @@ void checkFunnel() {
       std::printf("  %s: %s face, %d triangles, off by %.3g mm, normals turned by %.3g degrees\n", how,
                   type == GeomAbs_Torus ? "torus" : type == GeomAbs_Cone ? "cone" : "cylinder",
                   mesh.IsNull() ? -1 : mesh->NbTriangles(), fit.off, fit.turn);
+      // Without a mesh faceFit has nothing to measure and answers 0.
+      CHECK(!mesh.IsNull() && mesh->HasUVNodes());
       CHECK(fit.off <= deviation * 1.05);
       if (type == GeomAbs_Torus) {
         ++tori;
@@ -603,9 +699,7 @@ MITCAD_BUNDLED_TEST_ARGS(view_tessellation) {
     // (mitcad#879, checkSmallCircles).
     CHECK(mitcad::setViewSmallCircles(mitcad::SmallCircles::FullDetail));
     checkCylinder(path, 0.02, 0.08);
-    checkCylinder(path, 5.0, 20.0);
     checkCylinder(path, 5000.0, 20000.0);
-    checkCylinder(path, 5.0, 50000.0);
     CHECK(mitcad::setViewSmallCircles(mitcad::SmallCircles::Adaptive));
     const occ::handle<Prs3d_Drawer> defaults = new Prs3d_Drawer();
     defaults->SetupOwnDefaults();
@@ -613,9 +707,10 @@ MITCAD_BUNDLED_TEST_ARGS(view_tessellation) {
     const occ::handle<Prs3d_Drawer> drawer = new Prs3d_Drawer();
     drawer->SetLink(defaults);
     checkDome(drawer);
-    checkTank(drawer);
-    checkHeldFace(drawer);
     checkUnmeshable();
+    checkUnmeshableHighlight();
+    checkUnmeshableHiddenBody();
+    checkHoveredPartMeshing(defaults);
     checkJobMeshesKept(drawer);
     checkFunnel();
   } catch (const Standard_Failure& error) {

@@ -25,6 +25,8 @@ class QTreeWidget;
 class QTreeWidgetItem;
 class QWidget;
 
+class QMenu;
+
 namespace mitcad {
 
 // What expression fields ask of the window whose design they edit
@@ -80,7 +82,7 @@ struct ParameterFieldOptions {
   bool naming = false;
   // The field's own parameter is offered too, as kept as a user parameter
   // (mitcad#1535): a sketch dimension's value that uses its own parameter
-  // keeps that parameter as a user parameter (commands.md, Values), so the
+  // keeps that parameter as a user parameter (reference/core.md, Values), so the
   // parameters that use it are no cycle there either. A command panel's
   // value field too (a feature's value, mitcad#1536); the list's words name
   // a dimension where `sketch` is set, else the field.
@@ -122,6 +124,19 @@ struct ParameterFieldOptions {
   // 1 then 1 in the design's length or angle unit); empty or `none`: a
   // plain number.
   QString variableUnit;
+  // The curve's own units, in which the formula is read instead of the
+  // design's (mitcad#6908): `formula_help`'s `expression_units`; empty: the
+  // design's.
+  QJsonObject expressionUnits;
+  // More actions at the end of the right-click menu (D16: a panel's Make
+  // Default and Back to Built-in Default); added to the menu shown, each
+  // with its own triggered connection.
+  std::function<void(QMenu* menu)> extendMenu;
+  // A single click on a parameter's row in the Parameters window puts its
+  // name in while this field is the keyboard's place in its window
+  // (mitcad#4577, GitHub mitcad/Mitcad#1593; insertFromParameterRow): the
+  // sketch's drawing fields and its dimension value editor.
+  bool rowInsert = false;
 };
 
 // The parameter suggestions of an expression field (mitcad#567): typing
@@ -152,6 +167,15 @@ struct ParameterFieldOptions {
 // The list is a child of the field's window, takes no keyboard focus and
 // leaves the field's focus where it is (a table cell's editor stays open,
 // a panel's field is not committed). Logged for UI tests (app/COMMANDS.md).
+//
+// Linked parameters (mitcad#5898): a driven dimension of a linked
+// projection's row shows the linked design's parameter it measures after
+// its local name ("d1  from Tube_Diameter", the list's
+// kSuggestionSourceRole on the name's column), the sentence in its tooltip;
+// choosing it puts the local name in. A reference of one in the text names
+// it in the tooltip of the part under the pointer or selected.
+constexpr int kSuggestionSourceRole = Qt::UserRole + 3;
+
 class ParameterField : public QObject {
   Q_OBJECT
 
@@ -168,7 +192,10 @@ public:
   void setLabel(const QString& label);
   // ParameterFieldOptions::stepLimit, where it follows the command's other
   // inputs (InputDef::stepAboveMinimumWhen, mitcad#3850).
-  void setStepLimit(const ValueStepLimit& limit) { m_options.stepLimit = limit; }
+  void setStepLimit(const ValueStepLimit& limit) {
+    m_options.stepLimit = limit;
+    updateStepButtons(); // their tooltip says the value's own steps
+  }
   // Native editors use the same current kind, naming and creation rules.
   const ParameterFieldOptions& options() const { return m_options; }
   // A native editor owns its suggestions/menu while retaining the hidden
@@ -181,7 +208,9 @@ public:
   // What the fx button does (also Edit Parameters' Edit Formula… button
   // while an Expression cell is edited, mitcad#2290): Edit Formula through
   // the field's owner where ParameterFieldOptions::formula is set, else
-  // openBrowser.
+  // openBrowser, a plain value ("0 mm", after a `name =` too) selected
+  // first so that the choice replaces it (mitcad#7365); a selection made
+  // already and an expression's caret stay.
   void activateFx();
   void openCreateEditor();
   void openFormulaEditor();
@@ -196,7 +225,7 @@ public:
   // when the text has none.
   bool removeName();
   // The tooltip's line while the text shows a name the field can take off
-  // (mitcad#1614): "Backspace on an empty value removes the name".
+  // (mitcad#1614): that Backspace on an empty value removes the name.
   static QString removeNameHint();
   // Whether Backspace took the field's `name = ` off (backspaceName,
   // mitcad#1614) and no name shows again since (the field's undo brings it
@@ -204,6 +233,20 @@ public:
   // parameter that loses its name, not as a parameter to switch to.
   bool nameRemovedByBackspace() const { return m_nameBackspaced; }
   void close(const QString& why = QString());
+
+  // A parameter's row clicked in the Parameters window (mitcad#4577,
+  // ParameterFieldOptions::rowInsert): its name put in as the fx list puts
+  // a choice in, at the caret the field kept or in place of its selection
+  // (a `name =` before the value stays), with the list's checks first: a
+  // parameter of another kind as the whole value, one that uses the
+  // field's own parameter (a cycle), the field's own parameter, a driven
+  // dimension's of the same sketch. A longer expression's units are the
+  // field's own check's, as when it is typed. Returns why the field cannot
+  // take it, the field left as it was; empty when the name went in and
+  // the field has the keyboard of its window again (logged `Parameter row
+  // inserted <name> into <label>: <text>` or `Parameter row <name>
+  // refused for <label>: <why>`).
+  QString insertFromParameterRow(const QString& name);
 
   // Stepping a value (mitcad#1254, ValueStep.hpp), the rules every field
   // that steps follows, also the AppKit frontend's value fields
@@ -229,7 +272,7 @@ public:
   static bool stepText(const QString& before, const ParameterFieldOptions& options, double by, const QString& how,
                        const QWidget* within, const std::function<void(const QString&)>& apply);
   // - A field's tooltip with the line on how its value steps.
-  static QString stepTooltip(const QString& tooltip);
+  static QString stepTooltip(const QString& tooltip, const ValueStepLimit& limit = {});
   // A native editor that stands in for this field's hidden presenter has
   // the keyboard (the sketch's AppKit inline editors, mitcad#1350): its Up
   // and Down, and the wheel over it, step the presenter's value as the
@@ -307,6 +350,12 @@ private:
   void stepValue(double by, const QString& how);
   void logFx();
   void updateAssistance();
+  // The sentence naming the linked parameter a reference of the formula
+  // measures (mitcad#5898), when the `formula_help` answer `help` for
+  // `expression` inspects exactly one parameter name that has a linked
+  // source; empty otherwise. The design's parameters are read as they are
+  // now (a source renamed by Update Link shows its new name).
+  QString inspectedSource(const QString& expression, const QJsonObject& help) const;
   SuggestContext context() const;
   // As the field is now while typing; as it was when the browser opened
   // while it is open.

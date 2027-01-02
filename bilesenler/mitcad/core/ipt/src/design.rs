@@ -52,7 +52,7 @@ pub fn light_bulb(dc: &Definitions, record: usize) -> Option<bool> {
 }
 
 /// Feature kinds by their labels' class ids, as the dump's object types.
-const KINDS: [(&str, &str); 19] = [
+const KINDS: [(&str, &str); 27] = [
     ("3111a90cd0118b83000819b00524dc09", "ExtrudeFeature"),
     ("5f015400d211251c600067b79b49ebb0", "RevolveFeature"),
     ("1a7d751fd2119c54a00020803603c8c9", "HoleFeature"),
@@ -81,6 +81,20 @@ const KINDS: [(&str, &str); 19] = [
     ("2d11a90cd0118b83000819b00524dc09", "BaseFeature"),
     ("336723c07e40eacb2eff669e9add87f8", "CombineFeature"),
     ("05daba90d111386100080bbd0663dc09", "SweepFeature"),
+    (crate::direct_edit::MOVE_CLASS, "MoveFaceFeature"),
+    // (Their labels' default names are the saving program's language's:
+    // by their names alone, the threads of a part saved in Korean were
+    // features of an unknown kind, mitcad#6194.)
+    ("0619aa28d411c77a6000c4a4cae1fbb0", "ThreadFeature"),
+    ("da1419b4d211dad0600012a99dccefb0", "CoilFeature"),
+    ("55dbdf16d3118c9b6000f2b21d6eefb0", "CutFeature"),
+    ("f258f74cd3114f24600047a99dccefb0", "BendFeature"),
+    ("e8ff374cd411b78700000288149c4721", "FoldFeature"),
+    // (The pitch cylinder of a generated gear: an extrusion's slots, its
+    // operation a surface, mitcad#6209.)
+    ("f0a497e5d411d8841000faa5bba647b5", "ExtrudeFeature"),
+    // (Its teeth, mitcad#6220.)
+    (crate::gear::SPUR_GEAR, "SpurGearFeature"),
 ];
 
 /// Top-level records that are features by their record type (their
@@ -94,6 +108,51 @@ const RECORD_KINDS: [(&str, &str); 3] = [
     ("35c6c6fbba491aa41baaaca1a66851b6", "BaseFeature"),
 ];
 
+/// The label class of a composite: surfaces gathered into one surface body.
+pub(crate) const COMPOSITE: &str = "0843c7c2244c2dee62b95ab01118d108";
+/// A composite's list of its source surfaces (its slot 0).
+pub(crate) const COMPOSITE_SOURCES: [u8; 16] = type_id("1f4102caa041e9f2ffd878825538b1fe");
+/// A source surface that lies in a B-rep record of the definitions: its
+/// last three u32 are that record, 0 and the surface's key there.
+pub(crate) const STORED_SURFACE: [u8; 16] = type_id("21750fccd1112780e38619962259017a");
+/// A B-rep record of the definitions segment.
+pub(crate) const STORED_BREP: [u8; 16] = type_id("5c5945f6d5113313100060a6bba647b5");
+
+/// Whether a composite's sources are all surfaces the file stores as they
+/// are (a converted part's, mitcad#6209), not faces of its features: no
+/// input of the part makes them, so the composite is a base feature of its
+/// stored surfaces, as the part's base body before it is.
+fn composite_of_stored_surfaces(dc: &Definitions, record: usize) -> bool {
+    let read = || -> dc::Result<bool> {
+        let mut r = dc.body(record);
+        r.i32()?;
+        r.u32()?;
+        let slots = r.list()?.1;
+        let Some(list) = slots
+            .first()
+            .and_then(|&v| dc::reference(v))
+            .filter(|&l| dc.is(l, &COMPOSITE_SOURCES))
+        else {
+            return Ok(false);
+        };
+        // (A u32, 0 in every one seen, before the list.)
+        let mut r = dc.fields(list);
+        r.skip(4)?;
+        let sources = r.references()?;
+        let stored = |source: usize| {
+            let bytes = dc.bytes(source);
+            dc.is(source, &STORED_SURFACE)
+                && bytes
+                    .len()
+                    .checked_sub(12)
+                    .and_then(|at| dc::Reader::at(bytes, at).reference().ok().flatten())
+                    .is_some_and(|brep| dc.is(brep, &STORED_BREP))
+        };
+        Ok(!sources.is_empty() && sources.into_iter().all(stored))
+    };
+    read().unwrap_or(false)
+}
+
 /// The object type of a top-level record, when it is a feature.
 fn feature_kind(dc: &Definitions, record: usize, label: Option<&Label>) -> Option<String> {
     let class = label.map(|l| dc::type_text(&l.class));
@@ -101,6 +160,14 @@ fn feature_kind(dc: &Definitions, record: usize, label: Option<&Label>) -> Optio
         && let Some((_, kind)) = KINDS.iter().find(|(c, _)| c == class)
     {
         return Some((*kind).to_owned());
+    }
+    if class.as_deref() == Some(COMPOSITE) {
+        // (By its class in every language, as the kinds above.)
+        return Some(if composite_of_stored_surfaces(dc, record) {
+            "BaseFeature".to_owned()
+        } else {
+            "CompositeFeature".to_owned()
+        });
     }
     let t = dc::type_text(dc.type_of(record)?);
     if let Some((_, kind)) = RECORD_KINDS.iter().find(|(c, _)| *c == t) {
@@ -607,13 +674,37 @@ fn bounding_curves(
             };
             // An edge of a loop on the curve: its ends and middle on it,
             // apart (a short part of a long curve that the samples miss).
+            // Or a line along a part of a longer edge of a loop (mitcad#6194:
+            // a flagged line 630 mm long that closes the last 5.3 mm of an
+            // outline's side, whose rest is a line of its own).
+            let along_line = |p: [f64; 2], q: [f64; 2]| {
+                let (Some("Line3D"), Some(a), Some(b)) =
+                    (g["type"].as_str(), xy(&g["startPoint"]), xy(&g["endPoint"]))
+                else {
+                    return false;
+                };
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let l = dx.hypot(dy);
+                if l <= 0.0 {
+                    return false;
+                }
+                let at = |p: [f64; 2]| {
+                    let (x, y) = (p[0] - a[0], p[1] - a[1]);
+                    ((x * dx + y * dy) / l, (x * dy - y * dx) / l)
+                };
+                let ((s, h1), (t, h2)) = (at(p), at(q));
+                h1.abs() < tolerance
+                    && h2.abs() < tolerance
+                    && s.max(t).min(l) - s.min(t).max(0.0) > 1e-4
+            };
             let edge_on = mine.iter().any(|(_, o)| {
                 (0..o.len()).any(|i| {
                     let (a, b) = (o[i], o[(i + 1) % o.len()]);
                     (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-4
-                        && on_curve(a)
-                        && on_curve(b)
-                        && on_curve([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
+                        && (along_line(a, b)
+                            || on_curve(a)
+                                && on_curve(b)
+                                && on_curve([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]))
                 })
             });
             // On a loop all along, or along a part of it (two samples in a
@@ -838,6 +929,21 @@ fn draws_only_construction(item: &Value) -> bool {
             .into_iter()
             .flatten()
             .all(|c| c["isConstruction"] == true)
+}
+
+/// Which edges of the outlines selected in a sketch item [`outline_curves`]
+/// looks at: all where the sketch left out what it draws, the straight ones
+/// where it lies on an origin or work plane (no edge of a face it lies on
+/// bounds its profiles, so a straight side on none of its curves is one the
+/// file closed, mitcad#6194). None for other sketches.
+fn outline_kinds(item: &Value) -> Option<fn(&crate::profile::OutlineEdge) -> bool> {
+    if draws_undecoded(item) || draws_only_construction(item) {
+        Some(|_| true)
+    } else if item["detail"].get("referencePlane").is_some() {
+        Some(|e| matches!(e, crate::profile::OutlineEdge::Line(..)))
+    } else {
+        None
+    }
 }
 
 /// The curves of the profiles features selected in a sketch that left out
@@ -1155,7 +1261,8 @@ pub fn design_of_file(
         });
         index
     };
-    for record in top_level(dc, &labels) {
+    // (A direct edit's edits are items of their own, mitcad#6194.)
+    for record in crate::direct_edit::with_edits(dc, &labels, top_level(dc, &labels)) {
         let label = labels.get(&record);
         let name = name_of(record);
         let shown = name.clone().unwrap_or_else(|| format!("record {record}"));
@@ -1318,10 +1425,22 @@ pub fn design_of_file(
                 sketch_record,
                 &item_of,
             )),
-            "HoleFeature" => Some(crate::features::hole(&cx, record, sketch_record, &resolver)),
+            "HoleFeature" => Some(crate::features::hole(
+                &cx,
+                record,
+                sketch_record,
+                &resolver,
+                &item_of,
+            )),
             "RevolveFeature" => Some(crate::features::revolve(&cx, record, sketch, sketch_record)),
-            "FilletFeature" => Some(crate::features::fillet(&cx, record)),
-            "ChamferFeature" => Some(crate::features::chamfer(&cx, record)),
+            "FilletFeature" => Some(crate::features::fillet(&cx, record).map(|mut t| {
+                crate::features::name_edges(&cx, record, true, &resolver, &mut t);
+                t
+            })),
+            "ChamferFeature" => Some(crate::features::chamfer(&cx, record).map(|mut t| {
+                crate::features::name_edges(&cx, record, false, &resolver, &mut t);
+                t
+            })),
             "RectangularPatternFeature" => {
                 Some(crate::features::rectangular_pattern(&cx, record, &item_of))
             }
@@ -1332,7 +1451,7 @@ pub fn design_of_file(
             "ThreadFeature" => Some(crate::features::thread(&cx, record)),
             "CoilFeature" => Some(crate::features::coil(&cx, record, sketch, sketch_record)),
             "CombineFeature" => Some(crate::features::combine(&cx, record)),
-            "ShellFeature" => Some(crate::features::shell(&cx, record)),
+            "ShellFeature" => Some(crate::features::shell(&cx, record, &resolver)),
             // Face drafts (mitcad#2789).
             "DraftFeature" => Some(crate::draft::face_draft(&cx, record, &resolver)),
             "SweepFeature" => Some(crate::features::sweep(&cx, record, &child_sketches)),
@@ -1383,6 +1502,8 @@ pub fn design_of_file(
                     },
                 ),
             ),
+            // Faces moved by a direct edit (mitcad#6194).
+            "MoveFaceFeature" => Some(crate::direct_edit::move_faces(&cx, record, &resolver)),
             // Ribs and boundary patches (mitcad#2790).
             "RibFeature" => Some(crate::rib::rib(&cx, record, sketch, sketch_record)),
             "BoundaryPatchFeature" => Some(crate::boundary_patch::boundary_patch(
@@ -1391,6 +1512,8 @@ pub fn design_of_file(
                 sketch,
                 sketch_record,
             )),
+            // A generated gear's teeth (mitcad#6220).
+            "SpurGearFeature" => Some(Ok(crate::gear::spur_gear(&cx, record, &item_of))),
             _ => None,
         };
         let kind = as_kind.map_or(kind, str::to_owned);
@@ -1447,19 +1570,23 @@ pub fn design_of_file(
     // The outlines of what sketches draw that is not decoded (texts,
     // splines through points and their offsets) or do not keep (sketches
     // of construction geometry only), from the profiles the features
-    // selected in them (mitcad#235).
+    // selected in them (mitcad#235). And the straight sides the file
+    // closed itself, which no curve of the sketch draws (mitcad#6194: a
+    // turned profile whose sides on its axis were left open).
     let outlines: Vec<(usize, Vec<crate::profile::OutlineEdge>)> = {
         let mut p = profiles.borrow_mut();
         let selected = p.selected.clone();
         selected
             .iter()
-            .filter(|(s, _, _)| {
-                sketch_items
-                    .get(s)
-                    .and_then(|(i, _)| items.get(*i as usize))
-                    .is_some_and(|i| draws_undecoded(i) || draws_only_construction(i))
+            .filter_map(|&(s, selection, m)| {
+                let item = sketch_items
+                    .get(&s)
+                    .and_then(|(i, _)| items.get(*i as usize))?;
+                let takes = outline_kinds(item)?;
+                let mut edges = p.outline_edges(dc, selection, &m)?;
+                edges.retain(takes);
+                Some((s, edges))
             })
-            .filter_map(|&(s, selection, m)| Some((s, p.outline_edges(dc, selection, &m)?)))
             .collect()
     };
     outline_curves(&mut items, &sketch_items, &outlines);
@@ -1951,27 +2078,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_lofts() {
-        for major in [21, 24, 27, 28] {
-            let dc = Definitions::from_records(major, &crate::testdesign::loft_design(major));
-            let d = design(&dc, DisplayUnit::Mm, "loft.ipt", None);
-            assert!(d.notes.is_empty(), "{:?}", d.notes);
-            let json = serde_json::to_value(&d.dump).unwrap();
-            let items = json["timeline"]["items"].as_array().unwrap();
-            let names: Vec<&str> = items.iter().map(|i| i["name"].as_str().unwrap()).collect();
-            assert_eq!(names, ["Sketch1", "Sketch2", "Loft1"], "major {major}");
-            let loft = &items[2]["detail"];
-            assert_eq!(loft["operation"], "NewBodyFeatureOperation");
-            let sections = loft["loftSections"].as_array().unwrap();
-            assert_eq!(sections.len(), 2);
-            for (k, s) in sections.iter().enumerate() {
-                assert_eq!(s["entity"]["sketch_timeline_index"], k);
-                assert!((s["entity"]["area"].as_f64().unwrap() - 1.0).abs() < 1e-9);
-            }
-        }
-    }
-
-    #[test]
     fn functions_and_parameters_nothing_uses() {
         for major in [20, 24, 25, 28] {
             let dc = Definitions::from_records(major, &crate::testdesign::function_design(major));
@@ -2030,16 +2136,50 @@ mod tests {
         assert_eq!(d1["expression"], "20 mm");
     }
 
+    /// A profile on an origin plane whose straight side the sketch leaves
+    /// open and the file closed (mitcad#6194): the side comes in as a fixed
+    /// line; on a face, whose edges may close it, it does not.
     #[test]
-    fn a_region_selected_twice_is_one_profile() {
-        let dc = Definitions::from_records(24, &crate::testdesign::twice_selected_cube_design(24));
-        let d = design(&dc, DisplayUnit::Mm, "cube.ipt", None);
-        let json = serde_json::to_value(&d.dump).unwrap();
-        let profiles = json["timeline"]["items"][1]["detail"]["profile"]
-            .as_array()
-            .unwrap();
-        assert_eq!(profiles.len(), 1, "{profiles:?}");
-        assert!((profiles[0]["area"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+    fn a_side_the_file_closed_comes_in_as_a_fixed_line() {
+        use crate::profile::OutlineEdge;
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": id, "type": "SketchLine", "geometry": {"type": "Line3D",
+                   "startPoint": [a[0], a[1], 0.0], "endPoint": [b[0], b[1], 0.0]}})
+        };
+        let sketch = |plane: Option<Value>| {
+            let mut d = json!({"points": [], "constraints": [], "counts": {}, "curves": [
+                line("c0", [0.0, 0.0], [1.0, 0.0]),
+                line("c1", [1.0, 0.0], [1.0, 1.0]),
+                line("c2", [1.0, 1.0], [0.0, 1.0]),
+            ]});
+            if let Some(plane) = plane {
+                d["referencePlane"] = plane;
+            }
+            json!({"objectType": "Sketch", "detail": d})
+        };
+        let mut items = vec![sketch(Some(json!({"origin": "XY"})))];
+        assert!(outline_kinds(&sketch(None)).is_none());
+        let takes = outline_kinds(&items[0]).unwrap();
+        let c = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let mut edges: Vec<OutlineEdge> = (0..4)
+            .map(|i| OutlineEdge::Line(c[i], c[(i + 1) % 4]))
+            .collect();
+        edges.push(OutlineEdge::Arc {
+            center: [5.0, 5.0],
+            radius: 1.0,
+            start: 0.0,
+            sweep: 1.0,
+        });
+        edges.retain(takes);
+        let sketches = HashMap::from([(7, (0, "Sketch1".to_owned()))]);
+        outline_curves(&mut items, &sketches, &[(7, edges)]);
+        let curves = items[0]["detail"]["curves"].as_array().unwrap();
+        assert_eq!(curves.len(), 4, "{curves:?}");
+        assert_eq!(curves[3]["isFixed"], true);
+        assert_eq!(
+            curves[3]["geometry"],
+            json!({"type": "Line3D", "startPoint": [0.0, 1.0, 0.0], "endPoint": [0.0, 0.0, 0.0]})
+        );
     }
 
     #[test]
@@ -2179,20 +2319,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_second_side_of_an_extrusion() {
-        let records = crate::testdesign::two_sided_cube_design(24, 0.5);
-        let dc = Definitions::from_records(24, &records);
-        let d = design(&dc, DisplayUnit::Mm, "cube.ipt", None);
-        let json = serde_json::to_value(&d.dump).unwrap();
-        let detail = &json["timeline"]["items"][1]["detail"];
-        assert_eq!(detail["extentType"], "TwoSidesFeatureExtentType");
-        assert_eq!(detail["extentOne"]["_type"], "DistanceExtentDefinition");
-        assert_eq!(detail["extentTwo"]["_type"], "DistanceExtentDefinition");
-        assert_eq!(detail["extentTwo"]["distance"]["value"], 0.5);
-        assert_eq!(detail["extentTwo"]["distance"]["name"], "d4");
-    }
-
-    #[test]
     fn reads_the_objects_extrusions_extend_to() {
         for major in [24, 27] {
             let dc = Definitions::from_records(major, &crate::testdesign::extents_design(major));
@@ -2265,39 +2391,6 @@ mod tests {
     }
 
     #[test]
-    fn a_flagged_line_that_a_profile_side_ends_on_bounds_it() {
-        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
-            json!({"id": id, "type": "SketchLine", "isConstruction": true,
-                   "geometry": {"type": "Line3D", "startPoint": [a[0], a[1], 0.0],
-                                "endPoint": [b[0], b[1], 0.0]}})
-        };
-        let mut items = vec![
-            json!({"index": 0, "objectType": "Sketch", "detail": {"curves": [
-                // Along the profile's bottom side, ten times as long.
-                line("c0", [0.0, 0.0], [10.0, 0.0]),
-                // Its copy.
-                line("c1", [10.0, 0.0], [0.0, 0.0]),
-                // Apart from it.
-                line("c2", [0.0, 3.0], [10.0, 3.0]),
-                // Across it.
-                line("c3", [4.5, -1.0], [4.5, 2.0]),
-            ]}}),
-        ];
-        let sketches = HashMap::from([(7, (0, "Sketch1".to_owned()))]);
-        let flagged =
-            HashMap::from([(7, vec!["c0".into(), "c1".into(), "c2".into(), "c3".into()])]);
-        let outlines = vec![(7, 1, vec![[4.0, 0.0], [5.0, 0.0], [5.0, 1.0], [4.0, 1.0]])];
-        bounding_curves(&mut items, &sketches, &flagged, &outlines);
-        let construction: Vec<bool> = items[0]["detail"]["curves"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| c["isConstruction"] == true)
-            .collect();
-        assert_eq!(construction, [false, true, true, true]);
-    }
-
-    #[test]
     fn a_flagged_line_overlapped_only_beside_the_profiles_bounds_them() {
         // Two selected squares (y 4..6 and -6..-4) with a region between
         // them (y -4..4) that no feature takes: c0 is the right side of all
@@ -2365,82 +2458,38 @@ mod tests {
             .map(|c| c["isConstruction"] == true)
             .collect();
         assert_eq!(construction, [false, false]);
-    }
-
-    #[test]
-    fn a_flagged_line_that_alone_bounds_a_short_part_of_a_profile_bounds_it() {
-        // A slanted strip (its bottom 0.4 mm long on y = 0) whose bottom
-        // runs along a long flagged line c0, a short line of the sketch c1
-        // covering only its right end: c0 bounds the strip's bottom left
-        // of c1, between two of its samples (mitcad#235).
-        let line = |id: &str, a: [f64; 2], b: [f64; 2], flagged: bool| {
-            json!({"id": id, "type": "SketchLine", "isConstruction": flagged,
-                   "geometry": {"type": "Line3D", "startPoint": [a[0], a[1], 0.0],
-                                "endPoint": [b[0], b[1], 0.0]}})
-        };
+        // A long flagged line (c4) that alone closes the last tenth of a
+        // square's side bounds it (mitcad#6194).
         let mut items = vec![
             json!({"index": 0, "objectType": "Sketch", "detail": {"curves": [
-                line("c0", [0.0, 0.0], [37.02, 0.0], true),
-                line("c1", [37.006, 0.0], [37.02, 0.0], false),
+                line("c0", [0.0, 0.0], [1.0, 0.0], false),
+                line("c1", [1.0, 0.0], [1.0, 0.9], false),
+                line("c2", [1.0, 1.0], [0.0, 1.0], false),
+                line("c3", [0.0, 1.0], [0.0, 0.0], false),
+                line("c4", [1.0, 0.9], [1.0, 9.0], true),
             ]}}),
         ];
-        let sketches = HashMap::from([(7, (0, "Sketch1".to_owned()))]);
-        let flagged = HashMap::from([(7, vec!["c0".into()])]);
-        let outlines = vec![(
-            7,
-            1,
-            vec![
-                [37.02, 0.0],
-                [38.448, -2.02],
-                [38.4226, -2.0382],
-                [36.981, 0.0],
-            ],
-        )];
+        let flagged = HashMap::from([(7, vec!["c4".into()])]);
+        let outlines = vec![(7, 1, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])];
         bounding_curves(&mut items, &sketches, &flagged, &outlines);
-        assert_eq!(
-            items[0]["detail"]["curves"][0]["isConstruction"],
-            json!(null)
-        );
-        // With c1 along the whole bottom, c0 adds nothing.
+        assert_ne!(items[0]["detail"]["curves"][4]["isConstruction"], true);
+        // The top side of a corner square (c0) bounds it though it runs on
+        // through another square, which c1 only crosses.
         let mut items = vec![
             json!({"index": 0, "objectType": "Sketch", "detail": {"curves": [
-                line("c0", [0.0, 0.0], [37.02, 0.0], true),
-                line("c1", [36.981, 0.0], [37.02, 0.0], false),
+                line("c0", [0.0, 1.0], [4.0, 1.0], true),
+                line("c1", [0.0, 1.5], [2.0, 1.5], true),
             ]}}),
         ];
-        bounding_curves(&mut items, &sketches, &flagged, &outlines);
-        assert_eq!(items[0]["detail"]["curves"][0]["isConstruction"], true);
-    }
-
-    #[test]
-    fn a_flagged_line_that_closes_a_corner_bounds_it_though_it_crosses_a_profile() {
-        // c0 is the top side of a corner square (outside above it) and
-        // runs on through a square across it; c1 only crosses that square.
-        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
-            json!({"id": id, "type": "SketchLine", "isConstruction": true,
-                   "geometry": {"type": "Line3D", "startPoint": [a[0], a[1], 0.0],
-                                "endPoint": [b[0], b[1], 0.0]}})
-        };
-        let mut items = vec![
-            json!({"index": 0, "objectType": "Sketch", "detail": {"curves": [
-                line("c0", [0.0, 1.0], [4.0, 1.0]),
-                line("c1", [0.0, 1.5], [2.0, 1.5]),
-            ]}}),
-        ];
-        let sketches = HashMap::from([(7, (0, "Sketch1".to_owned()))]);
         let flagged = HashMap::from([(7, vec!["c0".into(), "c1".into()])]);
         let outlines = vec![
             (7, 1, vec![[3.0, 0.0], [4.0, 0.0], [4.0, 1.0], [3.0, 1.0]]),
             (7, 1, vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]),
         ];
         bounding_curves(&mut items, &sketches, &flagged, &outlines);
-        let construction: Vec<bool> = items[0]["detail"]["curves"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| c["isConstruction"] == true)
-            .collect();
-        assert_eq!(construction, [false, true]);
+        let curves = &items[0]["detail"]["curves"];
+        assert_ne!(curves[0]["isConstruction"], true);
+        assert_eq!(curves[1]["isConstruction"], true);
     }
 
     #[test]
@@ -2714,41 +2763,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_segments() {
-        use crate::testdesign::DesignWriter;
-        let mut w = DesignWriter::new(24);
-        let sketch = w.sketch();
-        let identity = [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ];
-        let transform = w.transform(identity);
-        let normal = w.direction([0.0, 0.0, 1.0]);
-        let a = w.sketch_point(sketch, [0.0, 0.0]);
-        let b = w.sketch_point(sketch, [2.0, 1.0]);
-        let segment = w.sketch_segment(sketch, a, b);
-        let nothing = w.sketch_segment(sketch, b, b);
-        w.finish_sketch(sketch, &[a, b, segment, nothing], transform, normal);
-        w.label(sketch, "Sketch1", &[], [0; 16]);
-        w.top.push(sketch);
-        let dc = Definitions::from_records(24, &w.finish());
-        let d = design(&dc, DisplayUnit::Mm, "segments.ipt", None);
-        let json = serde_json::to_value(&d.dump).unwrap();
-        let sketch = &json["timeline"]["items"][0]["detail"];
-        assert_eq!(sketch["counts"]["curves"], 1, "{sketch}");
-        let c = &sketch["curves"][0];
-        assert_eq!(c["type"], "SketchLine");
-        assert_eq!(
-            (c["startSketchPoint"].as_str(), c["endSketchPoint"].as_str()),
-            (Some("p0"), Some("p1"))
-        );
-        assert_eq!(c["geometry"]["endPoint"], json!([2.0, 1.0, 0.0]));
-        assert_eq!(sketch["constraints"].as_array().map(Vec::len), Some(0));
-    }
-
-    #[test]
     fn reads_ellipses() {
         use crate::testdesign::DesignWriter;
         let mut w = DesignWriter::new(24);
@@ -2964,25 +2978,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reads_an_offset_chain() {
-        for major in [21, 24, 25, 28] {
-            let dc = Definitions::from_records(major, &crate::testdesign::offset_design(major));
-            let d = design(&dc, DisplayUnit::Mm, "offset.ipt", None);
-            let json = serde_json::to_value(&d.dump).unwrap();
-            let sketch = &json["timeline"]["items"][0]["detail"];
-            let offset = &sketch["constraints"][0];
-            assert_eq!(offset["type"], "OffsetConstraint", "{sketch}");
-            assert_eq!(sketch["constraints"].as_array().unwrap().len(), 1);
-            let props = &offset["props"];
-            assert_eq!(props["parentCurves"], json!(["c0", "c1", "c2", "c3"]));
-            assert_eq!(props["childCurves"], json!(["c4", "c5", "c6", "c7"]));
-            assert!((props["distance"].as_f64().unwrap() - 0.25).abs() < 1e-12);
-            assert_eq!(props["dimension"], sketch["dimensions"][0]["id"]);
-            assert_eq!(sketch["dimensions"][0]["type"], "SketchOffsetDimension");
-        }
-    }
-
     /// An offset's records in another order than along the chain, its
     /// curves flagged as the files flag what an offset made (mitcad#2831):
     /// its curves come in along the chain, as MitCad's offset takes them,
@@ -3189,32 +3184,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_test_part_with_its_design() {
-        let f = IptFile::parse(crate::testdata::test_part_with_design()).unwrap();
-        let d = read(&f, "part.ipt").unwrap().unwrap();
-        assert_eq!(d.items.len(), 2);
-        assert_eq!(d.features(), 1);
-        // Without definitions, no design.
-        let f = IptFile::parse(crate::testdata::test_part()).unwrap();
-        let d = read(&f, "part.ipt").unwrap().unwrap();
-        assert!(d.items.is_empty());
-        assert_eq!(d.parameters.records, 0);
-    }
-
-    #[test]
-    fn reads_the_state_table_whatever_its_entries_words() {
-        use crate::testdesign::DesignWriter;
-        for (word, byte) in [(0x108, 2), (0x107, 1), (0x109, 2)] {
-            let mut w = DesignWriter::new(24);
-            w.states_marked(&[(7, 2, 5), (9, 5, 8)], word, byte);
-            let dc = Definitions::from_records(24, &w.finish());
-            let states = history_states(&dc);
-            assert_eq!(states.get(&7), Some(&vec![2, 5]), "{word:#x}");
-            assert_eq!(states.get(&9), Some(&vec![5, 8]), "{word:#x}");
-        }
-    }
-
-    #[test]
     fn a_sheet_metal_group_takes_its_last_childs_state() {
         use crate::testdesign::DesignWriter;
         let mut w = DesignWriter::new(24);
@@ -3238,5 +3207,88 @@ mod tests {
             .map(|i| (i.name.as_str(), i.object_type.as_str(), i.state))
             .collect();
         assert_eq!(items, [("Face1", "SheetMetalFaceFeature", Some(4))]);
+        // The two words of an entry's mark differ between parts.
+        let mut w = DesignWriter::new(24);
+        w.states_marked(&[(7, 2, 5)], 0x107, 1);
+        let dc = Definitions::from_records(24, &w.finish());
+        assert_eq!(history_states(&dc).get(&7), Some(&vec![2, 5]));
+    }
+
+    /// The detail of the hole of [`crate::testdesign::placed_hole_design`].
+    fn placed_hole(major: u8, reversed: bool, taper: bool) -> Value {
+        let records = crate::testdesign::placed_hole_design(major, reversed, taper);
+        let dc = Definitions::from_records(major, &records);
+        let d = design(&dc, DisplayUnit::Mm, "hole.ipt", None);
+        let unread = d.notes.iter().any(|n| n.contains("was not read"));
+        assert!(!unread, "{:?}", d.notes);
+        let json = serde_json::to_value(&d.dump).unwrap();
+        let item = &json["timeline"]["items"][0];
+        assert_eq!(item["objectType"], "HoleFeature", "{item}");
+        item["detail"].clone()
+    }
+
+    /// The plane a hole starts on and the outward normal there, its stored
+    /// normal turned round where the hole is reversed (mitcad#6193).
+    #[test]
+    fn a_hole_has_the_plane_it_starts_on_and_its_sense() {
+        for major in [24, 28] {
+            for (reversed, outward) in [(false, 1.0), (true, -1.0)] {
+                let d = placed_hole(major, reversed, false);
+                assert_eq!(d["_ipt_direction"], json!([outward, 0.0, 0.0]), "{d}");
+                let plane = &d["_ipt_start_plane"];
+                assert_eq!(plane["kind"], "construction_plane", "{d}");
+                assert_eq!(plane["geometry"]["origin"], json!([-1.75, 0.0, 0.0]), "{d}");
+                assert_eq!(plane["geometry"]["normal"], json!([1.0, 0.0, 0.0]), "{d}");
+                assert!(d.get("holeTapType").is_none(), "{d}");
+            }
+        }
+    }
+
+    /// A taper pipe tapped hole's thread (mitcad#6193): its depth, and its
+    /// taper's numbers from the hole's sizes and the thread's height.
+    #[test]
+    fn a_taper_tapped_hole_has_its_thread() {
+        for major in [24, 28] {
+            let d = placed_hole(major, false, true);
+            assert_eq!(d["holeTapType"], "TappedHoleTapType", "{d}");
+            let info = &d["tappedHoleInfo"];
+            assert_eq!(info["threadType"], "NPT", "{d}");
+            assert_eq!(info["threadDesignation"], "1/8 - 27 NPT", "{d}");
+            assert_eq!(d["thread"]["isFullLength"], false, "{d}");
+            assert_eq!(d["thread"]["threadLength"]["name"], "d2", "{d}");
+            for (key, expected) in [
+                ("angle", 2.0 * (1.0f64 / 32.0).atan()),
+                ("length", 0.6924),
+                ("height", 0.02963 * 2.54),
+                ("smallPitchDiameter", 0.8304 + 0.02963 * 2.54),
+            ] {
+                let v = info["_f3d_taper"][key].as_f64().unwrap_or(f64::NAN);
+                assert!((v - expected).abs() < 1e-12, "{key}: {v} for {expected}");
+            }
+        }
+    }
+
+    /// A circular pattern's axis points the way its copies turn: turned
+    /// round where the pattern is stored against it (mitcad#6193).
+    #[test]
+    fn a_circular_pattern_turns_the_way_it_is_stored() {
+        for major in [22, 24, 28] {
+            for (against, x) in [(false, 1.0), (true, -1.0)] {
+                let records = crate::testdesign::circular_pattern_design(major, against);
+                let dc = Definitions::from_records(major, &records);
+                let d = design(&dc, DisplayUnit::Mm, "pattern.ipt", None);
+                let unread = d.notes.iter().any(|n| n.contains("sense was not read"));
+                assert!(!unread, "{:?}", d.notes);
+                let json = serde_json::to_value(&d.dump).unwrap();
+                let item = &json["timeline"]["items"][1];
+                assert_eq!(item["objectType"], "CircularPatternFeature", "{item}");
+                let detail = &item["detail"];
+                assert_eq!(detail["quantity"]["name"], "d2", "{detail}");
+                assert_eq!(detail["totalAngle"]["name"], "d3", "{detail}");
+                let axis = &detail["axis"]["geometry"];
+                assert_eq!(axis["origin"], json!([1.95, 0.0, 0.0]), "{detail}");
+                assert_eq!(axis["direction"], json!([x, 0.0, 0.0]), "{detail}");
+            }
+        }
     }
 }

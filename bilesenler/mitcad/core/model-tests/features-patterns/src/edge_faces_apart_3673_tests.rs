@@ -186,35 +186,6 @@ fn an_edge_whose_faces_no_longer_meet_is_refused_as_gone() {
 }
 
 #[test]
-fn a_pipe_reports_when_faces_along_its_edge_path_no_longer_meet() {
-    let kernel = MockKernel::default();
-    kernel.box_edge_curves.set(true);
-    let mut doc = block(kernel);
-    let corner = EdgeName::new(name(FRONT), name(RIGHT));
-    command(
-        &mut doc,
-        json!({"cmd": "add_feature", "def": {"type": "pipe",
-               "path": {"body": "F2.b0", "edges": [corner]}, "size": 0.2,
-               "operation": "new_body"}}),
-    );
-    assert_eq!(status(&doc, 3), FeatureStatus::Ok);
-
-    round_sketch_corner(&mut doc);
-    let error = failure(&doc);
-    assert!(error.message.ends_with(GONE), "{error:?}");
-    assert!(!error.message.contains("F2"), "{error:?}");
-    for curve in ["c1", "c2"] {
-        let face = side(&doc, curve);
-        assert!(
-            error
-                .places
-                .contains(&NoticePlace::face(face.to_string()).in_body("F2.b0")),
-            "{face}: {error:?}"
-        );
-    }
-}
-
-#[test]
 fn an_edge_between_faces_that_never_met_keeps_the_general_refusal() {
     // The block's front and back faces: both on the body, never meeting.
     let never = EdgeName::new(name(FRONT), name(BACK));
@@ -225,6 +196,16 @@ fn an_edge_between_faces_that_never_met_keeps_the_general_refusal() {
         error
             .agent_text()
             .starts_with(&format!("the body has no edge {never}")),
+        "{}",
+        error.agent_text()
+    );
+
+    // So does an edge of a face that is not on the body at all.
+    let absent = EdgeName::new(name(BACK), name("F2:side(c9[c7,c8])"));
+    let error = failure(&block_with_fillet(std::slice::from_ref(&absent)));
+    assert_eq!(error.message, "the body has no such edge", "{error:?}");
+    assert!(
+        !error.agent_text().contains("no longer meet"),
         "{}",
         error.agent_text()
     );

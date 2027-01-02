@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! Spacing sets (mitcad#478; `commands.md`, "BUILD: timber construction",
+//! Spacing sets (mitcad#478; `reference/build.md`, "BUILD: timber construction",
 //! *Spacing sets*): a member repeated at a centre distance (studs, joists)
 //! or as a board row with a gap (decks, fences, cladding), along a member's
 //! side or along a direction over a span; kept as one set that is edited
 //! and laid out again as one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::geometry::{V3, add, dot, inverse, scale, unit, x_axis};
+use crate::junctions::Junction;
 use crate::place::{
     PlaceInput, Placed, Plan, SideFrom, Spot, attach_part, current_bounds, detach, edit_part,
     make_part, refuse, value_in,
@@ -19,7 +20,7 @@ use crate::prelude::*;
 use mitcad_model::expr::Unit;
 use mitcad_model::features::derived_part::PartCut;
 use mitcad_model::features::{FeatureDef, ValueInput};
-use mitcad_model::ids::ComponentUid;
+use mitcad_model::ids::{ComponentUid, OccurrenceUid};
 use mitcad_model::kernel::Kernel;
 use mitcad_model::{DocState, Document, ModelError};
 
@@ -456,23 +457,25 @@ pub(crate) trait SpacingCrateOps<K: Kernel> {
     /// Fastens each member of a set to its hosts (mitcad#497): `count`
     /// fasteners of `part` (default 2) at every junction of a member with a
     /// part outside the set that has no connector. Returns how many
-    /// junctions got them.
+    /// junctions got them; fails only when the computation is cancelled.
     fn fasten_set(
         &mut self,
         lead: ComponentUid,
         part: &crate::PartInput,
         count: Option<u32>,
         warnings: &mut Vec<String>,
-    ) -> usize;
+    ) -> Result<usize, ModelError>;
 
     /// Edits a spacing set as one (`build_edit` with `spacing`): the set's
-    /// fields replaced by the edit's, its member size by `config`; the
-    /// members laid out anew. Returns what changed.
+    /// fields replaced by the edit's, its member size by `config` or the
+    /// option values `parameters` (mitcad#6281); the members laid out anew.
+    /// Returns what changed.
     fn edit_set(
         &mut self,
         component: ComponentUid,
         edit: &SpacingInput,
         config: Option<&String>,
+        parameters: &BTreeMap<String, ValueInput>,
     ) -> Result<Vec<String>, ModelError>;
 }
 
@@ -501,6 +504,7 @@ impl<K: Kernel> SpacingCrateOps<K> for Document<K> {
         base.part = crate::PartInput {
             source: Some(id),
             config,
+            standards_region: input.part.standards_region,
             ..crate::PartInput::default()
         };
         let def = SetDef {
@@ -511,39 +515,41 @@ impl<K: Kernel> SpacingCrateOps<K> for Document<K> {
         let label = format!("Place {designation} x{count}");
         let fastener = def.spacing.fastener.clone();
         let fastener_count = def.spacing.fastener_count;
-        let depth = self.undo_depth();
-        let mut placed = self.apply(|state| {
-            let mut placed: Option<Placed> = None;
-            let mut members = Vec::new();
-            for plan in &set.plans {
-                let made = make_part(state, plan, active)?;
-                members.push(made.component.expect("made"));
-                match &mut placed {
-                    None => placed = Some(made),
-                    Some(p) => {
-                        p.features.extend(made.features);
-                        p.warnings.extend(made.warnings);
+        self.all_or_nothing(|doc| {
+            let depth = doc.undo_depth();
+            let mut placed = doc.apply(|state| {
+                let mut placed: Option<Placed> = None;
+                let mut members = Vec::new();
+                for plan in &set.plans {
+                    let made = make_part(state, plan, active)?;
+                    members.push(made.component.expect("made"));
+                    match &mut placed {
+                        None => placed = Some(made),
+                        Some(p) => {
+                            p.features.extend(made.features);
+                            p.warnings.extend(made.warnings);
+                        }
                     }
                 }
+                let lead = members[0];
+                mark_set(state, &members, lead, &def)?;
+                if let (Some(rip), Some(last)) = (&set.rip, members.last()) {
+                    add_rip(state, *last, rip.clone())?;
+                }
+                let mut placed = placed.expect("one member at least");
+                placed.set = members;
+                placed.warnings.extend(set.warnings.iter().cloned());
+                Ok((label.clone(), placed))
+            })?;
+            // Each member fastened to its hosts (mitcad#497), in the same step.
+            if let (Some(part), Some(lead)) = (&fastener, placed.set.first().copied()) {
+                let mut warnings = Vec::new();
+                doc.fasten_set(lead, part, fastener_count, &mut warnings)?;
+                placed.warnings.extend(warnings);
+                doc.merge_undo(depth, &label);
             }
-            let lead = members[0];
-            mark_set(state, &members, lead, &def)?;
-            if let (Some(rip), Some(last)) = (&set.rip, members.last()) {
-                add_rip(state, *last, rip.clone())?;
-            }
-            let mut placed = placed.expect("one member at least");
-            placed.set = members;
-            placed.warnings.extend(set.warnings.iter().cloned());
-            Ok((label.clone(), placed))
-        })?;
-        // Each member fastened to its hosts (mitcad#497), in the same step.
-        if let (Some(part), Some(lead)) = (&fastener, placed.set.first().copied()) {
-            let mut warnings = Vec::new();
-            self.fasten_set(lead, part, fastener_count, &mut warnings);
-            placed.warnings.extend(warnings);
-            self.merge_undo(depth, &label);
-        }
-        Ok(placed)
+            Ok(placed)
+        })
     }
 
     fn fasten_set(
@@ -552,15 +558,14 @@ impl<K: Kernel> SpacingCrateOps<K> for Document<K> {
         part: &crate::PartInput,
         count: Option<u32>,
         warnings: &mut Vec<String>,
-    ) -> usize {
+    ) -> Result<usize, ModelError> {
         let members: BTreeSet<ComponentUid> = self.set_members(lead).into_iter().collect();
         let list: Vec<ComponentUid> = members.iter().copied().collect();
-        let junctions: Vec<String> = self
+        let junctions: Vec<Junction> = self
             .build_junctions(Some(&list))
             .into_iter()
             .filter(|j| members.contains(&j.a.component) != members.contains(&j.b.component))
             .filter(|j| j.connectors.is_empty())
-            .map(|j| j.id)
             .collect();
         self.fasten_junctions(&junctions, part, count, warnings)
     }
@@ -570,6 +575,7 @@ impl<K: Kernel> SpacingCrateOps<K> for Document<K> {
         component: ComponentUid,
         edit: &SpacingInput,
         config: Option<&String>,
+        parameters: &BTreeMap<String, ValueInput>,
     ) -> Result<Vec<String>, ModelError> {
         let info = self
             .part_info(component)
@@ -585,11 +591,11 @@ impl<K: Kernel> SpacingCrateOps<K> for Document<K> {
             .and_then(|v| serde_json::from_value(v).ok())
             .ok_or_else(|| refuse(format!("{} is in no spacing set", info.name)))?;
         let mut spacing = def.spacing.merged(edit);
+        let before = def.spacing.fastener.as_ref();
+        crate::place::keep_region(self.state(), &mut spacing.fastener, before);
         spacing.fastener = spacing.fastener.map(|f| self.kept_fastener(&f));
         let mut base = def.base.clone();
-        if let Some(config) = config {
-            base.part.config = Some(config.clone());
-        }
+        crate::parts::rebase_row(self, &mut base, config.map(String::as_str), parameters)?;
         let members = self.set_members(lead);
         let set = self.plan_set(&base, &spacing)?;
         let keep = members.len().min(set.plans.len());
@@ -607,6 +613,13 @@ impl<K: Kernel> SpacingCrateOps<K> for Document<K> {
         }
         let active = self.build_host();
         self.state().editable(active)?;
+        // What is joined on to the members that go stays where it is
+        // (mitcad#7954); those that stay go where the set has them now.
+        let stay: BTreeSet<OccurrenceUid> = members[..keep]
+            .iter()
+            .filter_map(|c| member_occurrence(self.state(), *c, active))
+            .collect();
+        let held = self.held_sides().without(&stay);
         let count = set.plans.len();
         let def = SetDef {
             spacing,
@@ -617,36 +630,43 @@ impl<K: Kernel> SpacingCrateOps<K> for Document<K> {
         if config.is_some() {
             changed.push("config".to_owned());
         }
+        if !parameters.is_empty() {
+            changed.push("parameters".to_owned());
+        }
         let label = format!("Edit {}", lead_info.name);
         let fastener = def.spacing.fastener.clone();
         let fastener_count = def.spacing.fastener_count;
-        let depth = self.undo_depth();
-        let changed = self.apply(|state| {
-            let mut all = Vec::new();
-            for (i, plan) in set.plans.iter().enumerate() {
-                if i < keep {
-                    replace_member(state, plan, active, members[i])?;
-                    all.push(members[i]);
-                } else {
-                    let made = make_part(state, plan, active)?;
-                    all.push(made.component.expect("made"));
+        self.all_or_nothing(|doc| {
+            let depth = doc.undo_depth();
+            let changed = doc.apply(|state| {
+                let mut all = Vec::new();
+                for (i, plan) in set.plans.iter().enumerate() {
+                    if i < keep {
+                        replace_member(state, plan, active, members[i])?;
+                        all.push(members[i]);
+                    } else {
+                        let made = make_part(state, plan, active)?;
+                        all.push(made.component.expect("made"));
+                    }
                 }
+                let mut gone = Vec::new();
+                for removal in &removals {
+                    gone.extend(crate::connect::apply_remove(state, removal)?.features);
+                }
+                state.hold_sides(gone, &BTreeSet::new(), &held);
+                mark_set(state, &all, all[0], &def)?;
+                if let (Some(rip), Some(last)) = (&set.rip, all.last()) {
+                    add_rip(state, *last, rip.clone())?;
+                }
+                Ok((label.clone(), changed))
+            })?;
+            if let Some(part) = &fastener {
+                let mut warnings = Vec::new();
+                doc.fasten_set(lead, part, fastener_count, &mut warnings)?;
+                doc.merge_undo(depth, &label);
             }
-            for removal in &removals {
-                crate::connect::apply_remove(state, removal)?;
-            }
-            mark_set(state, &all, all[0], &def)?;
-            if let (Some(rip), Some(last)) = (&set.rip, all.last()) {
-                add_rip(state, *last, rip.clone())?;
-            }
-            Ok((label.clone(), changed))
-        })?;
-        if let Some(part) = &fastener {
-            let mut warnings = Vec::new();
-            self.fasten_set(lead, part, fastener_count, &mut warnings);
-            self.merge_undo(depth, &label);
-        }
-        Ok(changed)
+            Ok(changed)
+        })
     }
 }
 
@@ -695,6 +715,21 @@ fn add_rip(
     edit_part(state, part, |def| def.cuts.push(rip))
 }
 
+/// The occurrence of a member in the component `host` that its set or frame
+/// is laid out in: the one that [`replace_member`] places.
+pub(crate) fn member_occurrence(
+    state: &DocState,
+    member: ComponentUid,
+    host: ComponentUid,
+) -> Option<OccurrenceUid> {
+    state
+        .assembly
+        .occurrences
+        .iter()
+        .find(|o| o.component == member && o.parent == host)
+        .map(|o| o.uid)
+}
+
 /// Places an existing member anew as a plan says (a set laid out again):
 /// its bound lengths detached and made again, its joint edited (or made
 /// anew when its kind changes), its derived part's row, values, ends and
@@ -714,12 +749,7 @@ pub(crate) fn replace_member(
     let part = record
         .part
         .ok_or_else(|| refuse("a member of the set has no derived part"))?;
-    let occurrence = state
-        .assembly
-        .occurrences
-        .iter()
-        .find(|o| o.component == component && o.parent == active)
-        .map(|o| o.uid)
+    let occurrence = member_occurrence(state, component, active)
         .ok_or_else(|| refuse("a member of the set is not placed in the BUILD host"))?;
     for bound in current_bounds(state, component) {
         detach(state, component, bound, part)?;
@@ -727,17 +757,24 @@ pub(crate) fn replace_member(
     let values = plan.values.clone();
     let ends = plan.own_ends.clone();
     let config = plan.source.config.clone();
-    // Its material follows its row (mitcad#1817).
-    let before = state.library_material_of(part);
+    // In another row, its own values that go with the one it leaves
+    // (mitcad#6281).
+    let gone = if state.part_row(part) == config {
+        BTreeSet::new()
+    } else {
+        let given = values.keys().cloned().collect();
+        crate::parts::row_values(state, part, &given, true)
+    };
+    // Its material follows its row (mitcad#1817) as with every edit.
     edit_part(state, part, |def| {
         def.config = config;
+        def.parameters.retain(|name, _| !gone.contains(name));
         for (name, value) in values {
             def.parameters.insert(name, value);
         }
         def.ends = ends;
         def.cuts.retain(|c| c.kind != "rip");
     })?;
-    state.follow_library_material(part, before.as_deref());
     if let Some(o) = state.assembly.occurrence_mut(occurrence) {
         match &plan.spot {
             Spot::Grounded(t) => {

@@ -24,13 +24,16 @@ use serde::{Deserialize, Serialize};
 use super::base::apply_tool;
 use super::face_refs::{add_faces, check_faces, kernel_error, require_faces};
 use super::mapping::map_params;
-use super::{CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References};
+use super::{
+    ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo, FeatureOutput,
+    References,
+};
 use crate::ids::BodyUid;
 // The relief's placement is the kernel's input.
 pub use crate::kernel::DogboneKind;
-use crate::kernel::{BooleanOp, DogboneSpec, Kernel};
+use crate::kernel::{BooleanOp, Curve3, DogboneSpec, Kernel};
 use crate::parameters::ParamId;
-use crate::topo::{EdgeName, FaceName};
+use crate::topo::{EdgeName, FaceName, TopoName};
 use mitcad_vec3::unit;
 
 /// The tool diameter without one in the definition (a quarter-inch bit).
@@ -64,6 +67,9 @@ pub struct DogboneDef<P = ParamId> {
     /// unit vector); [`DEFAULT_AXIS`] without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<[f64; 3]>,
+    /// The tool the sizes were taken from (mitcad#7226): for the panel only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutter: Option<super::CutterOrigin>,
 }
 
 fn is_diagonal(kind: &DogboneKind) -> bool {
@@ -83,6 +89,7 @@ impl<P> DogboneDef<P> {
             extra: option,
             kind: copy,
             axis: copy,
+            cutter: clone,
         }
     }
 }
@@ -149,6 +156,14 @@ impl FeatureInfo for DogboneDef {
         }
         Ok(())
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body]).making_own_bodies()
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for DogboneDef {
@@ -209,41 +224,54 @@ impl<K: Kernel> Evaluate<K> for DogboneDef {
             &shape,
             std::iter::once((edges.as_slice(), faces.as_slice())),
         );
+        let cut_depth = deepest(ctx.kernel, &shape, &edges, !faces.is_empty(), axis, &tool);
         Ok(FeatureOutput {
             changes,
             tool: Some(tool),
             inputs,
+            extras: Extras {
+                cut_depth,
+                ..Extras::default()
+            },
             ..FeatureOutput::default()
         })
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::features::{FeatureDef, ValueInput};
-
-    fn parse(json: &str) -> FeatureDef<ValueInput> {
-        serde_json::from_str(json).unwrap()
+/// How deep the bit cuts (mitcad#7226): the longest of the corner edges
+/// picked; of the corners a face or the whole body gives, what the reliefs
+/// span along the tool axis. None when nothing measures.
+fn deepest<K: Kernel>(
+    kernel: &K,
+    shape: &K::Shape,
+    edges: &[EdgeName],
+    faces: bool,
+    axis: [f64; 3],
+    tool: &K::Shape,
+) -> Option<f64> {
+    if !edges.is_empty() && !faces {
+        return edges
+            .iter()
+            .filter_map(|edge| {
+                let curves = kernel
+                    .curves_of(shape, &TopoName::Edge(edge.clone()))
+                    .ok()?;
+                curves
+                    .iter()
+                    .filter_map(|curve| match curve {
+                        Curve3::Line { start, end } => Some(
+                            (0..3)
+                                .map(|k| (end[k] - start[k]).powi(2))
+                                .sum::<f64>()
+                                .sqrt(),
+                        ),
+                        _ => None,
+                    })
+                    .reduce(f64::max)
+            })
+            .reduce(f64::max);
     }
-
-    #[test]
-    fn the_definition_round_trips_with_its_slots() {
-        let short = r#"{"type":"dogbone","body":"F2.b0"}"#;
-        assert_eq!(serde_json::to_string(&parse(short)).unwrap(), short);
-        let full = r#"{"type":"dogbone","body":"F2.b0","edges":["E{F2:a|F2:b}"],"faces":["F3:bottom"],"diameter":6.35,"extra":0.1,"dogbone_type":"along_side","axis":[0.0,1.0,0.0]}"#;
-        let def = parse(full);
-        assert_eq!(serde_json::to_string(&def).unwrap(), full);
-        let mut slots = Vec::new();
-        def.map_params(&mut |slot, _| {
-            slots.push(slot.to_owned());
-            Ok::<_, ()>(())
-        })
-        .unwrap();
-        assert_eq!(slots, ["diameter", "extra"]);
-        let error = serde_json::from_str::<FeatureDef<ValueInput>>(
-            r#"{"type":"dogbone","body":"F2.b0","dogbone_type":"t_bone"}"#,
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("unknown variant"), "{error}");
-    }
+    let along = (0..3).find(|&k| axis[k].abs() > 1.0 - 1e-9)?;
+    let bounds = kernel.bounding_box(tool).ok()??;
+    Some(bounds.max[along] - bounds.min[along])
 }

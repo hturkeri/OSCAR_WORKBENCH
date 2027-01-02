@@ -14,12 +14,14 @@
 //! The search and Explore over projects (`GET /projects`, the service's
 //! v0.7: every public project of a personal space from its first save, a
 //! draft or published, flat) take tags, every one of which must match, at
-//! most five (mitcad#2386). The test script's control `/fake/community`:
-//! the publications and the forks made.
+//! most five (mitcad#2386). A publication opened without a fork is
+//! `community_open.rs`'s. The test script's control `/fake/community`: the
+//! publications, the forks made and how many were opened.
 
 use mitcad_model::file::utc_text;
 use serde_json::{Value, json};
 
+use super::community_open::OpenWorld;
 use super::{World, now};
 use crate::fake::http::{Request, Response};
 use crate::types::Role;
@@ -49,6 +51,8 @@ pub struct PublicationRow {
     /// The 3D view (mitcad#2387): its blob's hash and size in the
     /// project's space, `ord` after the images.
     pub viewer: Option<(String, u64)>,
+    /// The parts of subscriber libraries it names as used (mitcad#6093).
+    pub subscriber_parts: Vec<Value>,
 }
 
 /// A fork made through the fake.
@@ -64,6 +68,8 @@ pub struct CommunityWorld {
     pub categories: Vec<String>,
     pub publications: Vec<PublicationRow>,
     pub forks: Vec<ForkRow>,
+    /// Publications opened without a fork (mitcad#2983).
+    pub opens: OpenWorld,
     /// A listing reaches at most this many results.
     pub max_page_depth: usize,
 }
@@ -74,6 +80,7 @@ impl Default for CommunityWorld {
             categories: Vec::new(),
             publications: Vec::new(),
             forks: Vec::new(),
+            opens: OpenWorld::default(),
             max_page_depth: 96,
         }
     }
@@ -136,7 +143,7 @@ fn licences() -> Vec<Value> {
             true,
             false,
             &["CC-BY-SA-4.0"],
-            "Anyone may copy, change and share it, crediting the author; changes keep this licence.",
+            "Anyone may copy, change and share it, crediting the author; changes keep this license.",
         ),
         licence(
             "CC-BY-NC-4.0",
@@ -154,7 +161,7 @@ fn licences() -> Vec<Value> {
             true,
             true,
             &["CC-BY-NC-SA-4.0"],
-            "Anyone may copy, change and share it, crediting the author, not commercially; changes keep this licence.",
+            "Anyone may copy, change and share it, crediting the author, not commercially; changes keep this license.",
         ),
         licence(
             "MIT",
@@ -190,7 +197,7 @@ fn licences() -> Vec<Value> {
             true,
             false,
             &["CERN-OHL-W-2.0", "CERN-OHL-S-2.0"],
-            "Anyone may make, change and share the hardware; changes to it keep this licence.",
+            "Anyone may make, change and share the hardware; changes to it keep this license.",
         ),
         licence(
             "CERN-OHL-S-2.0",
@@ -199,7 +206,7 @@ fn licences() -> Vec<Value> {
             true,
             false,
             &["CERN-OHL-S-2.0"],
-            "Anyone may make, change and share the hardware; whatever is made from it keeps this licence.",
+            "Anyone may make, change and share the hardware; whatever is made from it keeps this license.",
         ),
     ]
 }
@@ -398,11 +405,12 @@ impl World {
             images: 1,
             uploaded: 0,
             viewer: None,
+            subscriber_parts: Vec::new(),
         });
         short_id
     }
 
-    fn publication_index(&self, reference: &str) -> Option<usize> {
+    pub(super) fn publication_index(&self, reference: &str) -> Option<usize> {
         self.community
             .publications
             .iter()
@@ -410,7 +418,7 @@ impl World {
     }
 
     /// A publication's design files (its project's files but the marker).
-    fn publication_files(&self, project: &str) -> Vec<String> {
+    pub(super) fn publication_files(&self, project: &str) -> Vec<String> {
         self.resources
             .values()
             .filter(|r| r.kind == "file" && r.parent.as_deref() == Some(project))
@@ -488,7 +496,8 @@ impl World {
                "downloads": p.downloads, "remixes": p.remixes,
                "author": {"handle": p.handle, "name": author}, "files": files, "designs": designs,
                "attribution": [], "attribution_line": format!("{} by {author} ({})", p.title, p.licence),
-               "forked_from": null, "publications": self.publication_summaries(&p.project)})
+               "forked_from": null, "subscriber_parts": p.subscriber_parts,
+               "publications": self.publication_summaries(&p.project)})
     }
 
     /// The project's publications, newest first.
@@ -553,7 +562,8 @@ impl World {
         let response = match (request.method.as_str(), parts) {
             ("GET", ["community"]) => Response::json(
                 200,
-                &json!({"categories": self.community.categories, "licences": licences()}),
+                &json!({"categories": self.community.categories, "licences": licences(),
+                        "subscriptions": self.libraries.subscriptions_on}),
             ),
             ("GET", ["publications"]) => self.search_publications(request),
             ("GET", ["projects"]) => self.explore_projects(request),
@@ -608,6 +618,11 @@ impl World {
                     _ => not_found(),
                 }
             }
+            // Open without an account or a fork (mitcad#2983).
+            ("POST", ["publications", reference, "downloads"]) => {
+                self.request_open(request, reference)
+            }
+            ("GET", ["downloads", token]) => self.open_download(token),
             _ => return None,
         };
         Some(response)
@@ -769,7 +784,7 @@ impl World {
             return Response::error(
                 400,
                 "licence_not_allowed",
-                "The original's licence does not allow that licence for a remix.",
+                "The original's license does not allow that license for a remix.",
                 None,
             );
         }
@@ -939,7 +954,7 @@ impl World {
             return Response::error(
                 400,
                 "licence_not_allowed",
-                "The original's licence does not allow that licence for a remix.",
+                "The original's license does not allow that license for a remix.",
                 None,
             );
         }
@@ -1091,7 +1106,7 @@ impl World {
         )
     }
 
-    fn publication_not_found() -> Response {
+    pub(super) fn publication_not_found() -> Response {
         Response::error(
             404,
             "not_found",
@@ -1138,10 +1153,10 @@ impl World {
             return bad("That is not a category of the gallery.");
         }
         let Some(licence) = field("licence") else {
-            return bad("A publication needs a licence.");
+            return bad("A publication needs a license.");
         };
         if !licences().iter().any(|l| l["id"] == licence.as_str()) {
-            return bad("MitCad Cloud does not take that licence.");
+            return bad("MitCad Cloud does not take that license.");
         }
         let tags = match body["tags"].as_array() {
             Some(sent) if sent.len() > 12 => return bad("A publication takes at most 12 tags."),
@@ -1205,6 +1220,7 @@ impl World {
             .find(|a| a.id == me)
             .map(|a| a.name.to_lowercase().replace(' ', "-"))
             .unwrap_or_default();
+        let subscriber_parts = self.subscriber_parts(&body["library_uses"]);
         let id = self.id();
         let short_id = format!("p{}", self.community.publications.len() + 1);
         // The project's licence becomes the publication's.
@@ -1226,6 +1242,7 @@ impl World {
             images: images.saturating_sub(1),
             uploaded: images,
             viewer,
+            subscriber_parts,
         });
         let row = self.community.publications.last().expect("pushed");
         Response::json(201, &self.publication_json(row))
@@ -1259,7 +1276,11 @@ impl World {
                                "files": self.publication_files(&f.project).len()})
                     })
                     .collect();
-                Response::json(200, &json!({"publications": publications, "forks": forks}))
+                Response::json(
+                    200,
+                    &json!({"publications": publications, "forks": forks,
+                            "opens": self.community.opens.issued.len()}),
+                )
             }
             _ => Response::error(404, "not_found", "no such control", None),
         }

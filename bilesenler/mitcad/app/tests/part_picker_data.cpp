@@ -5,14 +5,27 @@
 // round trip through the settings (an INI file in a folder of the test's
 // own), the groups' tree of two libraries' parts (mitcad#527: shared
 // groups by name, a part in two groups listed once, a group's star over
-// its subtree) and the design's used library parts read from the model's
+// its subtree; the stars of groups that moved, mitcad#6930) and the
+// design's used library parts read from the model's
 // `library_usage` answer (core/model-tests/links/src/library_tests.rs and
-// build/source_tests.rs check the model's side), and the grid's Supplier
-// filter (mitcad#949).
+// build/source_tests.rs check the model's side), the grid's Supplier
+// filter (mitcad#949), its Units filter (mitcad#7713) and its Standards
+// filter (mitcad#7833), the License list and what an empty list says and
+// offers (mitcad#7929), and what a search asks for in the interface's
+// language (mitcad#7930; core/vcs/src/tests/library/own_words_7930.rs checks
+// what it finds). What Connection's and Connector's pickers list of an answer
+// (mitcad#8172), and what they and Connector's panel say where nothing fits or a
+// library cannot be read.
 #include "UnitTests.hpp"
+#include "library/EmptyList.hpp"
+#include "library/JunctionParts.hpp"
+#include "library/LicenseChoices.hpp"
 #include "library/PartFavourites.hpp"
 #include "library/PartGroups.hpp"
+#include "library/PartRegions.hpp"
+#include "library/PartSearch.hpp"
 #include "library/PartSuppliers.hpp"
+#include "library/PartUnits.hpp"
 #include "library/UsedParts.hpp"
 
 #include <cstdio>
@@ -21,6 +34,7 @@
 
 #include <QCoreApplication>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
 #include <QString>
@@ -465,6 +479,38 @@ void groupTreeTests() {
   CHECK(favourites.starredParts().isEmpty());
 }
 
+// The stars of groups that the curators moved (mitcad#6930): each goes to
+// its group's place now, once, in its order; a star of a group that is gone
+// stays stored; kept in the settings, one change.
+void movedGroupStarTests() {
+  PartFavourites& favourites = PartFavourites::instance();
+  CHECK(favourites.starredGroups().isEmpty());
+  const QString lite = QStringLiteral("workshop/opengrid/lite");
+  favourites.setGroupsStarred({QStringLiteral("opengrid lite"), QStringLiteral("gone"), lite,
+                               QStringLiteral("opengrid")},
+                              true);
+  int changes = 0;
+  const QMetaObject::Connection counting =
+      QObject::connect(&favourites, &PartFavourites::changed, [&changes] { ++changes; });
+  const QHash<QString, QString> moved{
+      {QStringLiteral("opengrid lite"), lite},
+      {QStringLiteral("opengrid"), QStringLiteral("workshop/opengrid/standard")},
+      {QStringLiteral("not starred"), QStringLiteral("elsewhere")}};
+  favourites.moveGroups(moved);
+  const QStringList now{lite, QStringLiteral("gone"), QStringLiteral("workshop/opengrid/standard")};
+  CHECK(favourites.starredGroups() == now);
+  CHECK(!favourites.groupStarred(QStringLiteral("opengrid")));
+  CHECK(PartFavourites().starredGroups() == now);
+  // Again, and without a word of where a group went: nothing changes.
+  favourites.moveGroups(moved);
+  favourites.moveGroups({});
+  CHECK(changes == 1);
+  CHECK(favourites.groupStarred(QStringLiteral("gone")));
+  QObject::disconnect(counting);
+  favourites.setGroupsStarred(now, false);
+  CHECK(favourites.starredGroups().isEmpty());
+}
+
 // The grid's Supplier filter (mitcad#949): a component's suppliers from
 // library_search (its rows' and its own), a tile of one row's, the filter's
 // choices, a component no row of which the supplier sells hidden, and the
@@ -564,126 +610,328 @@ void supplierFilterTests() {
   CHECK(preferredShops().isEmpty() && savedSupplierFilter().isEmpty());
 }
 
-// The groups' counts under the filters (mitcad#1015): each group counts
-// the parts the Supplier filter and the search leave, its subgroups'
-// included and a part in two of them once; the empty groups hide (a parent
-// with only empty subgroups too, the picker's own rows only while
-// filtering), the chosen group and the groups above it stay.
-void groupCountTests() {
-  CHECK(searchMatches(QStringLiteral("Hexagon nut M5"), QStringLiteral("m5  NUT")));
-  CHECK(!searchMatches(QStringLiteral("Hexagon nut M5"), QStringLiteral("m6")));
-  CHECK(searchMatches(QStringLiteral("Hexagon nut M5"), QString()));
-
-  struct Part {
-    QList<PartGroupPath> groups;
-    QList<PartSupplier> suppliers;
-    QString fields;
+// The grid's Units filter (mitcad#7713): metric or inch components by the
+// unit of new designs until the user chooses; what gives no system and what
+// is of both always there; how many are hidden, and the groups' counts.
+// (core/vcs/src/tests/library_units_7713.rs: which component is which.)
+void unitsFilterTests() {
+  struct Listed {
+    QString name;
+    QString system;
+    QStringList group;
   };
-  const PartSupplier wurth{QStringLiteral("wurth"), QStringLiteral("Würth")};
-  const PartSupplier etra{QStringLiteral("etra"), QStringLiteral("Etra")};
-  const QStringList fasteners{QStringLiteral("General fasteners")};
-  const auto in = [](const QStringList& names) { return group(QString(), names, QList<int>{0, 0}); };
-  const QList<Part> parts{
-      // 0: a beam of no supplier
-      {{in({QStringLiteral("Wood"), QStringLiteral("Beams")})}, {}, QStringLiteral("Beam timber")},
-      // 1: plywood of one supplier
-      {{in({QStringLiteral("Wood"), QStringLiteral("Sheets")})}, {etra}, QStringLiteral("Plywood sheet")},
-      // 2: a slot screw in two groups
-      {{in({QStringLiteral("Slot profile"), QStringLiteral("Screws")}), in(fasteners + QStringList{QStringLiteral("Screws")})},
-       {wurth},
-       QStringLiteral("Slot screw M5")},
-      // 3: a socket head cap screw of both suppliers
-      {{in(fasteners + QStringList{QStringLiteral("Screws")})}, {wurth, etra}, QStringLiteral("Socket head cap screw M5")},
-      // 4: a nut
-      {{in(fasteners + QStringList{QStringLiteral("Nuts")})}, {etra}, QStringLiteral("Hexagon nut M5")},
-      // 5: a clamp of no group (Other)
-      {{}, {}, QStringLiteral("Clamp")},
-      // 6: a kit in two subgroups of General fasteners
-      {{in(fasteners + QStringList{QStringLiteral("Screws")}), in(fasteners + QStringList{QStringLiteral("Nuts")})},
-       {wurth},
-       QStringLiteral("Kit M6")},
-  };
-  PartGroupTree tree;
-  for (const Part& part : parts) {
-    for (const PartGroupPath& one : part.groups) {
-      tree.add(one);
-    }
+  const QString screws = QStringLiteral("Screws");
+  const QList<Listed> list{
+      {QStringLiteral("ISO 10642 screw"), QStringLiteral("metric"), {QStringLiteral("Fasteners"), screws}},
+      {QStringLiteral("ASME screw"), QStringLiteral("inch"), {QStringLiteral("Fasteners"), screws}},
+      {QStringLiteral("ASME nut"), QStringLiteral("inch"), {QStringLiteral("Fasteners"), QStringLiteral("Nuts")}},
+      {QStringLiteral("Hinge"), QString(), {QStringLiteral("Hardware")}},
+      {QStringLiteral("G 1/2 elbow"), QStringLiteral("both"), {QStringLiteral("Piping")}}};
+  QStringList systems;
+  for (const Listed& one : list) {
+    systems << one.system;
   }
-  tree.finish();
-  const QString other = QStringLiteral(":other");
-  const QString favourites = QStringLiteral(":favourites");
-  // The counts of the parts the supplier and the search leave, Other's too.
-  const auto counted = [&parts, &other](const QString& supplier, const QString& search) {
+  const auto counts = [&list](const PartsListing& listing) {
     QList<QList<PartGroupPath>> grouped;
-    int others = 0;
-    for (const Part& part : parts) {
-      if (soldBy(part.suppliers, supplier) && searchMatches(part.fields, search)) {
-        grouped.append(part.groups);
-        others += part.groups.isEmpty() ? 1 : 0;
-      }
+    for (const int at : listing.shown) {
+      PartGroupPath path;
+      path.names = list.at(at).group;
+      path.order = QList<int>(path.names.size(), 0);
+      grouped.append(QList<PartGroupPath>{path});
     }
-    QHash<QString, int> counts = groupCounts(grouped);
-    if (others > 0) {
-      counts.insert(other, others);
+    return groupCounts(grouped);
+  };
+  const QString fasteners = QStringLiteral("fasteners");
+  // Millimetres: the metric ones; the inch screw and the inch nut hidden.
+  const UnitsShown metric = savedUnits(QStringLiteral("mm"));
+  CHECK(metric == UnitsShown::Metric && unitsOfDesigns(QStringLiteral("m")) == UnitsShown::Metric);
+  const PartsListing inMetric = underFilters(systems, {}, metric, StandardsShown::All);
+  CHECK(inMetric.shown == (QList<int>{0, 3, 4}));
+  CHECK(inMetric.hidden == 2);
+  CHECK(counts(inMetric).value(fasteners) == 1 && !counts(inMetric).contains(QStringLiteral("fasteners/nuts")));
+  CHECK(counts(inMetric).value(QStringLiteral("piping")) == 1);
+  // Inches and feet: the other way round.
+  const UnitsShown inch = savedUnits(QStringLiteral("in"));
+  CHECK(inch == UnitsShown::Inch && savedUnits(QStringLiteral("ft")) == UnitsShown::Inch);
+  const PartsListing inInch = underFilters(systems, {}, inch, StandardsShown::All);
+  CHECK(inInch.shown == (QList<int>{1, 2, 3, 4}));
+  CHECK(inInch.hidden == 1);
+  CHECK(counts(inInch).value(fasteners) == 2);
+  // Both: all of them.
+  const PartsListing inBoth = underFilters(systems, {}, UnitsShown::Both, StandardsShown::All);
+  CHECK(inBoth.shown.size() == list.size() && inBoth.hidden == 0);
+  CHECK(counts(inBoth).value(fasteners) == 3);
+  // The user's choice, both too, wins over the unit from then on.
+  saveUnits(UnitsShown::Inch);
+  CHECK(savedUnits(QStringLiteral("mm")) == UnitsShown::Inch);
+  saveUnits(UnitsShown::Both);
+  CHECK(savedUnits(QStringLiteral("mm")) == UnitsShown::Both);
+}
+
+// The grid's Standards filter (mitcad#7833): the components of a region's
+// standards, by the system's country until the user chooses; beside Units,
+// what either hides counted once. And the name a new placement starts with.
+// (core/vcs/src/tests/library_regions_7833.rs: which component is which.)
+void standardsFilterTests() {
+  struct Listed {
+    QString name;
+    QString system;
+    QStringList regions;
+    QStringList group;
+  };
+  const QString europe = QStringLiteral("europe");
+  const QString america = QStringLiteral("north_america");
+  const QString metric = QStringLiteral("metric");
+  const QString inch = QStringLiteral("inch");
+  const QString piping = QStringLiteral("Piping");
+  const QList<Listed> list{
+      {QStringLiteral("EN flange"), QStringLiteral("both"), {europe}, {piping, QStringLiteral("Flanges")}},
+      {QStringLiteral("ISO screw"), metric, {QStringLiteral("international")}, {QStringLiteral("Fasteners")}},
+      {QStringLiteral("Hinge"), QString(), {}, {QStringLiteral("Hardware")}},
+      {QStringLiteral("ASME flange"), QStringLiteral("both"), {america}, {piping, QStringLiteral("Flanges")}},
+      {QStringLiteral("NEMA motor"), inch, {america}, {QStringLiteral("Motors"), QStringLiteral("NEMA")}},
+      {QStringLiteral("Hub"), inch, {}, {QStringLiteral("Hardware")}}};
+  QStringList systems;
+  QList<QStringList> regions;
+  for (const Listed& one : list) {
+    systems << one.system;
+    regions << one.regions;
+  }
+  const auto shown = [&](UnitsShown units, StandardsShown standards) {
+    return underFilters(systems, regions, units, standards).shown;
+  };
+  CHECK(shown(UnitsShown::Both, StandardsShown::Europe) == (QList<int>{0, 1, 2, 5}));
+  CHECK(shown(UnitsShown::Both, StandardsShown::NorthAmerica) == (QList<int>{1, 2, 3, 4, 5}));
+  CHECK(shown(UnitsShown::Both, StandardsShown::All).size() == list.size());
+  // Metric for Europe: the hub by its units, the flange by its region and
+  // the motor by both, once.
+  const PartsListing both = underFilters(systems, regions, UnitsShown::Metric, StandardsShown::Europe);
+  CHECK(both.shown == (QList<int>{0, 1, 2}));
+  CHECK(both.hidden == 3 && both.byUnits == 2 && both.byStandards == 2);
+  // Units alone hides.
+  const PartsListing units = underFilters(systems, regions, UnitsShown::Metric, StandardsShown::All);
+  CHECK(units.hidden == 2 && units.byStandards == 0);
+  // The groups' numbers under both; Motors has nothing left for Europe.
+  QList<QList<PartGroupPath>> grouped;
+  for (const int at : both.shown) {
+    PartGroupPath path;
+    path.names = list.at(at).group;
+    path.order = QList<int>(path.names.size(), 0);
+    grouped.append(QList<PartGroupPath>{path});
+  }
+  const QHash<QString, int> counts = groupCounts(grouped);
+  CHECK(counts.value(QStringLiteral("piping")) == 1 && counts.value(QStringLiteral("hardware")) == 1);
+  CHECK(!counts.contains(QStringLiteral("motors")));
+  // Only the regions there are, the one in use and All.
+  CHECK(standardsOffered(regions, StandardsShown::Korea) ==
+        (QList<StandardsShown>{StandardsShown::Europe, StandardsShown::NorthAmerica, StandardsShown::Korea,
+                               StandardsShown::All}));
+  // The country's until the user chooses, then theirs, also when it is the
+  // one shown already.
+  CHECK(standardsOfCountry(QStringLiteral("fi_FI")) == StandardsShown::Europe);
+  CHECK(standardsOfCountry(QStringLiteral("sr_Cyrl_RS.UTF-8")) == StandardsShown::Europe);
+  CHECK(standardsOfCountry(QStringLiteral("en_US")) == StandardsShown::NorthAmerica);
+  CHECK(standardsOfCountry(QStringLiteral("ko_KR")) == StandardsShown::Korea);
+  CHECK(standardsOfCountry(QStringLiteral("pt_BR")) == StandardsShown::All);
+  CHECK(standardsOfCountry(QStringLiteral("C")) == StandardsShown::All);
+  CHECK(savedStandards(StandardsShown::Europe) == StandardsShown::Europe);
+  CHECK(saveStandards(StandardsShown::Europe) && !saveStandards(StandardsShown::Europe));
+  CHECK(savedStandards(StandardsShown::Korea) == StandardsShown::Europe);
+  saveStandards(StandardsShown::All);
+  CHECK(savedStandards(StandardsShown::Korea) == StandardsShown::All);
+  // A pin's name in each region; a size without one of the region, and
+  // Europe and All, keep the component's own order.
+  const QJsonObject pin = QJsonDocument::fromJson(R"({
+    "configurations": {"rows": [
+      {"name": "6x20", "standards": ["ISO 2338", "GB/T 119.1", "JIS B 1354", "IS 2393"]},
+      {"name": "7x20", "standards": ["ISO 2338"]}, {"name": "Odd"}]},
+    "regions_by_standard": {"ISO 2338": ["international"], "GB/T 119.1": ["china"], "JIS B 1354": ["japan"],
+                            "IS 2393": ["india"]}})")
+                              .object();
+  const QString size = QStringLiteral("6x20");
+  CHECK(regionStandardOfRow(pin, size, StandardsShown::Japan) == QStringLiteral("JIS B 1354"));
+  CHECK(regionStandardOfRow(pin, size, StandardsShown::China) == QStringLiteral("GB/T 119.1"));
+  CHECK(regionStandardOfRow(pin, size, StandardsShown::Korea).isEmpty());
+  CHECK(regionStandardOfRow(pin, size, StandardsShown::Europe).isEmpty());
+  CHECK(regionStandardOfRow(pin, size, StandardsShown::All).isEmpty());
+  CHECK(regionStandardOfRow(pin, QStringLiteral("7x20"), StandardsShown::Japan).isEmpty());
+  CHECK(regionStandardOfRow(pin, QStringLiteral("Odd"), StandardsShown::Japan).isEmpty());
+}
+
+// The License list (mitcad#7929): All first and showing everything, No
+// license last and showing only components without one.
+void licenseListTests() {
+  const QString mit = QStringLiteral("MIT");
+  const QString own = QStringLiteral("My-License");
+  CHECK(licenseChoices({QStringLiteral("CC0-1.0"), mit}, {QString(), own, QStringLiteral("mit"), own}, QString()) ==
+        (QStringList{QString(), QStringLiteral("CC0-1.0"), mit, own, noLicense()}));
+  // The one chosen stays, though no component listed has it.
+  CHECK(licenseChoices({mit}, {}, own).contains(own));
+  CHECK(licenseShows(QString(), mit) && licenseShows(QString(), QString()));
+  CHECK(licenseShows(mit, QStringLiteral("mit")) && !licenseShows(mit, own) && !licenseShows(mit, QString()));
+  CHECK(licenseShows(noLicense(), QString()) && !licenseShows(noLicense(), mit));
+}
+
+// What an empty list says and which button helps (mitcad#7929).
+void emptyListTests() {
+  const auto said = [](const EmptyFacts& facts, EmptyAction action, const char* words) {
+    const EmptyText text = emptyList(facts);
+    return text.action == action && text.button.isEmpty() == (action == EmptyAction::None) &&
+           text.text.contains(QString::fromUtf8(words));
+  };
+  EmptyFacts wood;
+  wood.search = QStringLiteral("M5x20");
+  wood.group = QStringLiteral("Wood");
+  wood.all = false;
+  CHECK(said(wood, EmptyAction::None, "“M5x20”"));
+  wood.elsewhere = 12;
+  CHECK(said(wood, EmptyAction::AllComponents, "Nothing in Wood. 12 in all components"));
+  // Its own hidden ones before those elsewhere.
+  wood.hiddenHere = 3;
+  CHECK(said(wood, EmptyAction::ShowAll, "3 hidden"));
+  wood.hiddenHere = 0;
+  wood.elsewhere = 0;
+  wood.hiddenElsewhere = 4;
+  CHECK(said(wood, EmptyAction::ShowAll, "4 in all components"));
+  EmptyFacts all;
+  all.group = QStringLiteral("All components");
+  CHECK(said(all, EmptyAction::None, "No components"));
+  all.notReached = true;
+  CHECK(said(all, EmptyAction::TryAgain, "could not be reached"));
+  // The installed ones that Source hides say nothing of MitCad Cloud's.
+  all.communityOnly = true;
+  all.hiddenHere = 200;
+  CHECK(said(all, EmptyAction::TryAgain, "could not be reached"));
+  all.reading = true;
+  CHECK(said(all, EmptyAction::None, "Reading"));
+  // Without a library Update is what helps, whatever the search.
+  EmptyFacts fresh;
+  fresh.group = all.group;
+  fresh.noLibrary = true;
+  CHECK(said(fresh, EmptyAction::Update, "No component library"));
+  fresh.search = QStringLiteral("hinge");
+  CHECK(said(fresh, EmptyAction::Update, "No component library"));
+  EmptyFacts stars;
+  stars.favorites = true;
+  stars.all = false;
+  CHECK(said(stars, EmptyAction::None, "Star a component"));
+  // Nothing fits where the profiles meet: said in any group; without a
+  // library Update still helps.
+  stars.nothing = QStringLiteral("No connector fits");
+  CHECK(said(stars, EmptyAction::None, "No connector fits"));
+  fresh.nothing = stars.nothing;
+  CHECK(said(fresh, EmptyAction::Update, "No component library"));
+  // Libraries that could not be read: their error, not that nothing fits.
+  stars.problem = QStringLiteral("The library is damaged");
+  CHECK(said(stars, EmptyAction::None, "The library is damaged"));
+}
+
+// The window's search and the grid's own ask in the interface's language;
+// MitCad Cloud is asked for the user's words and for their English ones.
+void searchLanguageTests() {
+  const QString text = QStringLiteral("kuusiomutteri M8");
+  const QJsonObject question = searchQuestion("library_match", text, QStringLiteral("fi"));
+  CHECK(question.value(QStringLiteral("cmd")).toString() == QStringLiteral("library_match"));
+  CHECK(question.value(QStringLiteral("text")).toString() == text);
+  CHECK(question.value(QStringLiteral("language")).toString() == QStringLiteral("fi"));
+  // Without one said, the interface's own.
+  CHECK(!interfaceLanguage().isEmpty());
+  CHECK(searchQuestion("library_search", text).value(QStringLiteral("language")).toString() == interfaceLanguage());
+
+  const auto searchesOf = [](const char* answer) {
+    return cloudSearches(QJsonDocument::fromJson(QByteArray(answer)).object());
+  };
+  const CloudSearches finnish = searchesOf(
+      R"({"cloud_text": "kuusiomutteri m8", "corrected": null, "cloud_texts": ["kuusiomutteri m8", "hex nut m8"]})");
+  CHECK(finnish.text == QStringLiteral("kuusiomutteri m8"));
+  CHECK(finnish.english == QStringList{QStringLiteral("hex nut m8")});
+  const CloudSearches corrected = searchesOf(
+      R"({"cloud_text": "muteri", "corrected": {"text": "mutteri", "cloud_text": "mutteri"},
+          "cloud_texts": ["mutteri", "nut"]})");
+  CHECK(corrected.text == QStringLiteral("mutteri"));
+  CHECK(corrected.english == QStringList{QStringLiteral("nut")});
+  // English words are English already.
+  const CloudSearches english = searchesOf(R"({"cloud_text": "hex nut", "corrected": null})");
+  CHECK(english.text == QStringLiteral("hex nut"));
+  CHECK(english.english.isEmpty());
+  CHECK(cloudSearches({}).text.isEmpty());
+}
+
+// What Connection's and Connector's pickers list of an answer (mitcad#8172):
+// what fits, and what would but for a library that needs a newer MitCad.
+void junctionPartsTests() {
+  const QJsonObject answer = QJsonDocument::fromJson(QByteArray(R"json({
+      "components": [{"id": "bracket"}],
+      "refused": [{"id": "bracket-b8", "reason": "it is made for B-type slot 8 (30), not I-type slot 5 (20)"},
+                  {"id": "bracket-new", "reason": "Brackets needs MitCad 999.0.0 or newer.",
+                   "needs_mitcad": {"library": "Brackets", "mitcad": "999.0.0"}}],
+      "connections": [{"id": "direct"}],
+      "refused_connections": [{"id": "direct-new", "reason": "Brackets needs MitCad 999.0.0 or newer.",
+                               "needs_mitcad": {"library": "Brackets", "mitcad": "999.0.0"}},
+                              {"id": "cross", "reason": "it goes on cross junctions, not on T"}]})json"))
+                                 .object();
+  const QJsonObject listed = fittingAnswer(answer);
+  const auto ids = [&listed](const char* key) {
+    QStringList out;
+    for (const QJsonValue& value : listed.value(QLatin1String(key)).toArray()) {
+      out << value.toObject().value(QStringLiteral("id")).toString();
     }
-    return counts;
+    return out;
   };
-  const QStringList special{favourites, other};
-  const auto hidden = [&tree, &special](const QHash<QString, int>& counts, const QString& chosen, bool filtering) {
-    QStringList keys = hiddenGroups(tree, counts, chosen, filtering, special).values();
-    keys.sort();
-    return keys;
+  CHECK(ids("components") == QStringList{QStringLiteral("bracket")});
+  CHECK(ids("refused") == QStringList{QStringLiteral("bracket-new")});
+  CHECK(ids("connections") == QStringList{QStringLiteral("direct")});
+  CHECK(ids("refused_connections") == QStringList{QStringLiteral("direct-new")});
+}
+
+// What the picker and Connector's panel say where profiles meet and no
+// connector is offered: that nothing fits, unless a library could not be read.
+void junctionNotesTests() {
+  const QString nothing = QStringLiteral("No connector fits");
+  const auto notesOf = [](const char* answer) {
+    return junctionNotes(QJsonDocument::fromJson(QByteArray(answer)).object());
   };
+  // As the commands ask the picker: the first note in place of `nothing`.
+  const auto pickerSays = [&nothing](const QStringList& notes) {
+    EmptyFacts facts;
+    facts.nothing = nothing;
+    facts.problem = notes.value(0);
+    return emptyList(facts).text;
+  };
+  const QStringList none =
+      notesOf(R"({"components": [], "refused": [{"id": "cross", "reason": "not on T"}], "unread": []})");
+  CHECK(none.isEmpty());
+  CHECK(pickerSays(none) == nothing);
+  // The whole command failed.
+  CHECK(pickerSays(notesOf(R"({"error": {"class": "other", "message": "The clone is damaged"}})")) ==
+        QStringLiteral("The clone is damaged"));
+  // One clone could not be read: which and why, before what waits for a newer
+  // MitCad.
+  const QStringList unread = notesOf(R"json({"components": [],
+      "refused": [{"id": "new", "name": "New bracket", "needs_mitcad": {"library": "Brackets", "mitcad": "999.0.0"}}],
+      "unread": [{"url": "https://example.org/parts.git", "dir": "/cache/parts.git", "reason": "The clone is damaged"},
+                 {"url": "", "dir": "/cache/other.git", "reason": "Newer needs MitCad 998.0.0 or newer.",
+                  "needs_mitcad": {"library": "Newer", "mitcad": "998.0.0"}}]})json");
+  CHECK(unread.size() == 3);
+  CHECK(pickerSays(unread).contains(QStringLiteral("https://example.org/parts.git")));
+  CHECK(pickerSays(unread).contains(QStringLiteral("The clone is damaged")));
+  CHECK(unread.value(1).contains(QStringLiteral("998.0.0")));
+  CHECK(unread.value(2).startsWith(QStringLiteral("New bracket: ")));
 
-  // No filter: every group with its subgroups' parts, the kit once in
-  // General fasteners; nothing hidden, Favourites (0) neither.
-  const QHash<QString, int> all = counted(QString(), QString());
-  CHECK(all.value(QStringLiteral("wood")) == 2);
-  CHECK(all.value(QStringLiteral("wood/beams")) == 1);
-  CHECK(all.value(QStringLiteral("slot profile")) == 1);
-  CHECK(all.value(QStringLiteral("general fasteners")) == 4);
-  CHECK(all.value(QStringLiteral("general fasteners/screws")) == 3);
-  CHECK(all.value(QStringLiteral("general fasteners/nuts")) == 2);
-  CHECK(all.value(other) == 1);
-  CHECK(hidden(all, QStringLiteral(":all"), false).isEmpty());
-
-  // Supplier Etra: Wood has its sheets, Beams and Slot profile none and
-  // hide (Slot profile with its only, empty subgroup), so do Favourites
-  // and Other.
-  const QHash<QString, int> byEtra = counted(QStringLiteral("etra"), QString());
-  CHECK(byEtra.value(QStringLiteral("wood")) == 1);
-  CHECK(byEtra.value(QStringLiteral("wood/sheets")) == 1);
-  CHECK(byEtra.value(QStringLiteral("general fasteners")) == 2);
-  CHECK(byEtra.value(QStringLiteral("general fasteners/screws")) == 1);
-  CHECK(byEtra.value(QStringLiteral("general fasteners/nuts")) == 1);
-  CHECK(!byEtra.contains(QStringLiteral("wood/beams")) && !byEtra.contains(QStringLiteral("slot profile")));
-  CHECK(hidden(byEtra, QStringLiteral(":all"), true) ==
-        (QStringList{favourites, other, QStringLiteral("slot profile"), QStringLiteral("slot profile/screws"),
-                     QStringLiteral("wood/beams")}));
-
-  // Etra and the search "m5": only the screw and the nut. The chosen
-  // Beams stays with (0), and Wood above it; Sheets hides.
-  const QHash<QString, int> searched = counted(QStringLiteral("etra"), QStringLiteral("m5"));
-  CHECK(searched.value(QStringLiteral("general fasteners")) == 2);
-  CHECK(searched.value(QStringLiteral("wood/beams")) == 0 && searched.value(QStringLiteral("wood")) == 0);
-  CHECK(hidden(searched, QStringLiteral("wood/beams"), true) ==
-        (QStringList{favourites, other, QStringLiteral("slot profile"), QStringLiteral("slot profile/screws"),
-                     QStringLiteral("wood/sheets")}));
-  // Another group chosen: Beams and Wood hide too.
-  CHECK(hidden(searched, QStringLiteral("general fasteners/nuts"), true) ==
-        (QStringList{favourites, other, QStringLiteral("slot profile"), QStringLiteral("slot profile/screws"),
-                     QStringLiteral("wood"), QStringLiteral("wood/beams"), QStringLiteral("wood/sheets")}));
-  // Other chosen while it is empty: it stays.
-  CHECK(!hidden(searched, other, true).contains(other));
-
-  // Würth: the slot screw in both of its groups, the kit once in General
-  // fasteners and in each of its subgroups.
-  const QHash<QString, int> byWurth = counted(QStringLiteral("wurth"), QString());
-  CHECK(byWurth.value(QStringLiteral("general fasteners")) == 3);
-  CHECK(byWurth.value(QStringLiteral("general fasteners/screws")) == 3);
-  CHECK(byWurth.value(QStringLiteral("general fasteners/nuts")) == 1);
-  CHECK(byWurth.value(QStringLiteral("slot profile/screws")) == 1);
-  CHECK(!byWurth.contains(QStringLiteral("wood")));
+  // The panel at a junction not connected yet: its message, and no line again.
+  const JunctionSays open = junctionSays(none, false, false, nothing);
+  CHECK(open.error == nothing);
+  CHECK(open.quiet.isEmpty());
+  // At a connected one, whose message asks for a change: a quiet line, once.
+  const JunctionSays connected = junctionSays(none, false, true, nothing);
+  CHECK(connected.error.isEmpty());
+  CHECK(connected.quiet == QStringList{nothing});
+  // With an error nobody knows that nothing fits.
+  CHECK(junctionSays(unread, false, false, nothing).error == unread.value(0));
+  CHECK(junctionSays(unread, false, true, nothing).quiet == unread);
+  // Where something is offered only the notes are lines.
+  CHECK(junctionSays(none, true, false, nothing).quiet.isEmpty());
+  CHECK(junctionSays(unread, true, false, nothing).error.isEmpty());
 }
 
 } // namespace
@@ -704,8 +952,15 @@ int partPickerDataTests() {
   orderAndSettingsTests();
   rowTests();
   groupTreeTests();
+  movedGroupStarTests();
   supplierFilterTests();
-  groupCountTests();
+  unitsFilterTests();
+  standardsFilterTests();
+  licenseListTests();
+  emptyListTests();
+  searchLanguageTests();
+  junctionPartsTests();
+  junctionNotesTests();
   QSettings::setDefaultFormat(format);
   QCoreApplication::setOrganizationName(organization);
   QCoreApplication::setApplicationName(application);

@@ -64,8 +64,10 @@
 //!   (`mitcad_model::features::spatial_sketch`).
 //! - Profile regions (mitcad#1550): closed loops in the sketch plane bound
 //!   regions as a planar sketch's curves do, with the same keys
-//!   ([`crate::spatial_planar::planar_view`]); loops out of the plane bound
-//!   none. A converted planar sketch's planar records
+//!   ([`crate::spatial_planar::planar_view`]); a closed flat loop out of the
+//!   plane is no region of the sketch but a profile of curves in a plane of
+//!   its own (mitcad#7383, `mitcad_model::features::curve_loop::spatial_loops`).
+//!   A converted planar sketch's planar records
 //!   ([`crate::spatial_planar::PlanarRecords`]) act in the plane.
 //!
 //! Lengths are millimetres; the solve is accepted at an absolute
@@ -114,11 +116,18 @@ use crate::solve::{
     planar_dimension,
 };
 use crate::spatial_planar::PlanarRecords;
+// Mirrors and patterns (mitcad#4707).
+use crate::spatial_pattern::{
+    PatternBinding, PatternStarts, SpatialLine, SpatialPattern, check_pattern_values,
+};
 use crate::topo::{EdgeName, FaceName, VertexName};
+// Control polygon segments (mitcad#4706).
+use crate::polygon_segments::{SegmentRef, SegmentTo};
 use crate::{
     Constraint, ConstraintKind, ConstraintUid, DimensionKind, Ref, SketchEntityRef, SketchText,
     SpacingMode, ValueRange,
 };
+use mitcad_solver::SpatialMap;
 
 /// An axis of a 3D sketch's frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -563,7 +572,8 @@ pub enum SpatialCurveKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frame: Option<SpatialFrame>,
     },
-    /// A plane-bound elliptical arc kept from a converted planar sketch,
+    /// A plane-bound elliptical arc kept from a converted planar sketch or
+    /// left of an ellipse by Trim or Break (mitcad#6979),
     /// counter-clockwise about `normal` in the ellipse parameter from
     /// `start` to `end` (both kept on the ellipse).
     EllipticalArc {
@@ -578,6 +588,10 @@ pub enum SpatialCurveKind {
         end: EntityUid,
         #[serde(default = "sketch_normal", skip_serializing_if = "is_sketch_normal")]
         normal: SpatialAxis,
+        /// A piece of an ellipse drawn on a rotated plane (mitcad#6979), in
+        /// place of `normal` as the ellipse's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<SpatialFrame>,
     },
     /// Constant geometry from outside the sketch (a source edge, another
     /// sketch's curve, an Intersection Curve: mitcad#1543), for points to
@@ -710,7 +724,8 @@ impl SpatialCurve {
                 plane.map(|p| p.axis)
             }
             // On a rotated plane (mitcad#1661): square to no frame axis.
-            SpatialCurveKind::Ellipse { frame: Some(_), .. } => None,
+            SpatialCurveKind::Ellipse { frame: Some(_), .. }
+            | SpatialCurveKind::EllipticalArc { frame: Some(_), .. } => None,
             SpatialCurveKind::Ellipse { normal, .. }
             | SpatialCurveKind::EllipticalArc { normal, .. } => Some(*normal),
             _ => None,
@@ -722,6 +737,9 @@ impl SpatialCurve {
     pub fn ellipse_normal(&self) -> Option<[f64; 3]> {
         match &self.kind {
             SpatialCurveKind::Ellipse {
+                frame: Some(frame), ..
+            }
+            | SpatialCurveKind::EllipticalArc {
                 frame: Some(frame), ..
             } => Some(frame.normal),
             SpatialCurveKind::Ellipse { normal, .. }
@@ -1125,6 +1143,25 @@ impl SpatialSource {
         }
     }
 
+    /// Where its link is kept, to change it; None for the origin, which
+    /// has none (mitcad#6459).
+    pub fn link_slot(&mut self) -> Option<&mut Option<OccurrenceLink>> {
+        match self {
+            Self::Origin => None,
+            Self::Vertex { link, .. }
+            | Self::Edge { link, .. }
+            | Self::Sketch { link, .. }
+            | Self::Curve { link, .. }
+            | Self::Face { link, .. }
+            | Self::Datum { link, .. } => Some(link),
+        }
+    }
+
+    /// [`SpatialSource::link`], to change.
+    pub fn link_mut(&mut self) -> Option<&mut OccurrenceLink> {
+        self.link_slot()?.as_mut()
+    }
+
     /// Which point of a curve it is, when it is one.
     pub fn at(&self) -> Option<SpatialCurvePoint> {
         match self {
@@ -1439,6 +1476,32 @@ pub enum SpatialConstraintKind {
         curve: EntityUid,
         direction: [f64; 3],
     },
+    // Control polygon segments of splines by control points (mitcad#4706,
+    // `crate::polygon_segments`): each the line from one control point to
+    // the next.
+    /// A segment parallel to a frame axis, pointing `sense` along it.
+    SegmentAlign {
+        segment: SegmentRef,
+        axis: SpatialAxis,
+        #[serde(default)]
+        sense: SpatialSense,
+    },
+    /// A segment along a unit direction (a design axis), pointing `sense`
+    /// along it.
+    SegmentAlignAlong {
+        segment: SegmentRef,
+        direction: [f64; 3],
+        #[serde(default)]
+        sense: SpatialSense,
+    },
+    /// A segment parallel to a line, an arc's or circle's normal or another
+    /// segment, either way, with no intersection implied.
+    SegmentParallel { segment: SegmentRef, to: SegmentTo },
+    /// A segment at right angles to a line, an arc's or circle's normal or
+    /// another segment.
+    SegmentPerpendicular { segment: SegmentRef, to: SegmentTo },
+    /// A segment as long as a line or another segment.
+    SegmentEqual { segment: SegmentRef, to: SegmentTo },
 }
 
 fn yes() -> bool {
@@ -1551,6 +1614,20 @@ impl SpatialConstraintKind {
             InPlaneFixed { entity } => refs_of(vec![*entity], true),
             InFrame { relation, .. } => refs_of(relation.refs(), true),
             FrameBound { points, .. } => points.clone(),
+            // A segment's two control points, and the other's
+            // (mitcad#4706).
+            SegmentAlign { segment, .. } | SegmentAlignAlong { segment, .. } => {
+                vec![segment.a, segment.b]
+            }
+            SegmentParallel { segment, to }
+            | SegmentPerpendicular { segment, to }
+            | SegmentEqual { segment, to } => {
+                let mut points = vec![segment.a, segment.b];
+                if let Some(other) = to.segment() {
+                    points.extend([other.a, other.b]);
+                }
+                points
+            }
             Align { .. }
             | Equal { .. }
             | NormalAlign { .. }
@@ -1581,6 +1658,24 @@ impl SpatialConstraintKind {
             InFrame { relation, .. } => refs_of(relation.refs(), false),
             AlignAlong { line, .. } => vec![*line],
             NormalAlong { curve, .. } => vec![*curve],
+            // A segment's spline, and the other curve or segment's spline
+            // (mitcad#4706).
+            SegmentAlign { segment, .. } | SegmentAlignAlong { segment, .. } => {
+                vec![segment.curve]
+            }
+            SegmentParallel { segment, to }
+            | SegmentPerpendicular { segment, to }
+            | SegmentEqual { segment, to } => {
+                let other = match to {
+                    SegmentTo::Curve(curve) => *curve,
+                    SegmentTo::Segment(s) => s.curve,
+                };
+                if other == segment.curve {
+                    vec![segment.curve]
+                } else {
+                    vec![segment.curve, other]
+                }
+            }
             FrameBound { .. } => Vec::new(),
             Coincident { .. }
             | Fix { .. }
@@ -1652,6 +1747,25 @@ impl SpatialConstraintKind {
             FrameBound { .. } => "frame_bound",
             AlignAlong { .. } => "align_along",
             NormalAlong { .. } => "normal_along",
+            SegmentAlign { .. } => "segment_align",
+            SegmentAlignAlong { .. } => "segment_align_along",
+            SegmentParallel { .. } => "segment_parallel",
+            SegmentPerpendicular { .. } => "segment_perpendicular",
+            SegmentEqual { .. } => "segment_equal",
+        }
+    }
+
+    /// The control polygon segments it names (mitcad#4706).
+    pub fn segments(&self) -> Vec<SegmentRef> {
+        use SpatialConstraintKind::*;
+        match self {
+            SegmentAlign { segment, .. } | SegmentAlignAlong { segment, .. } => vec![*segment],
+            SegmentParallel { segment, to }
+            | SegmentPerpendicular { segment, to }
+            | SegmentEqual { segment, to } => {
+                std::iter::once(*segment).chain(to.segment()).collect()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -1800,6 +1914,24 @@ pub enum SpatialDimensionKind {
         b: EntityUid,
         direction: [f64; 3],
     },
+    /// The true length of a control polygon segment of a spline by control
+    /// points (mitcad#4706): between its two control points.
+    SegmentLength { segment: SegmentRef },
+    /// The angle between a control polygon segment (its first control point
+    /// to its second) and a line's direction, an arc's or circle's normal
+    /// or another segment (mitcad#4706), strictly between nothing and a
+    /// half turn (radians).
+    SegmentAngle { segment: SegmentRef, to: SegmentTo },
+    /// How far a line runs on past a point on it, to its start or end: zero
+    /// or more (mitcad#8106: Line's Start and End Extension past the points
+    /// it was drawn through).
+    Extension {
+        #[serde(with = "crate::ids::curve_serde")]
+        line: EntityUid,
+        end: SpatialCurveEnd,
+        #[serde(with = "point_serde")]
+        point: EntityUid,
+    },
 }
 
 impl SpatialDimensionKind {
@@ -1821,6 +1953,9 @@ impl SpatialDimensionKind {
             Self::Angle { .. } => "angle",
             Self::TangentMagnitude { .. } => "tangent_magnitude",
             Self::OffsetAlong { .. } => "offset_along",
+            Self::SegmentLength { .. } => "segment_length",
+            Self::SegmentAngle { .. } => "segment_angle",
+            Self::Extension { .. } => "extension",
         }
     }
 
@@ -1829,6 +1964,27 @@ impl SpatialDimensionKind {
         match self {
             Self::Offset { a, b, .. } | Self::OffsetAlong { a, b, .. } => vec![*a, *b],
             Self::InPlane { dimension, .. } => refs_of(dimension.refs(), true),
+            // A segment's control points (mitcad#4706).
+            Self::SegmentLength { segment } => vec![segment.a, segment.b],
+            Self::SegmentAngle { segment, to } => {
+                let mut points = vec![segment.a, segment.b];
+                if let Some(other) = to.segment() {
+                    points.extend([other.a, other.b]);
+                }
+                points
+            }
+            Self::Extension { point, .. } => vec![*point],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The control polygon segments it names (mitcad#4706).
+    pub fn segments(&self) -> Vec<SegmentRef> {
+        match self {
+            Self::SegmentLength { segment } => vec![*segment],
+            Self::SegmentAngle { segment, to } => {
+                std::iter::once(*segment).chain(to.segment()).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -1837,6 +1993,7 @@ impl SpatialDimensionKind {
     pub fn curves(&self) -> Vec<EntityUid> {
         match self {
             Self::Length { line: curve }
+            | Self::Extension { line: curve, .. }
             | Self::Radius { curve }
             | Self::Diameter { curve }
             | Self::ArcLength { curve }
@@ -1847,13 +2004,26 @@ impl SpatialDimensionKind {
             Self::Angle { a, b } => vec![*a, *b],
             Self::InPlane { dimension, .. } => refs_of(dimension.refs(), false),
             Self::Offset { .. } | Self::OffsetAlong { .. } => Vec::new(),
+            // A segment's spline (mitcad#4706).
+            Self::SegmentLength { segment } => vec![segment.curve],
+            Self::SegmentAngle { segment, to } => {
+                let other = match to {
+                    SegmentTo::Curve(curve) => *curve,
+                    SegmentTo::Segment(s) => s.curve,
+                };
+                if other == segment.curve {
+                    vec![segment.curve]
+                } else {
+                    vec![segment.curve, other]
+                }
+            }
         }
     }
 
-    /// The line it names (a length's).
+    /// The line it names (a length's or an extension's).
     pub fn line(&self) -> Option<EntityUid> {
         match self {
-            Self::Length { line } => Some(*line),
+            Self::Length { line } | Self::Extension { line, .. } => Some(*line),
             _ => None,
         }
     }
@@ -1899,6 +2069,14 @@ impl<P> SpatialDimension<P> {
             kind => kind.type_name(),
         };
         format!("dimensions[{}].{field}", self.id)
+    }
+
+    /// Gives `f` the value and the reference with their slot, in the order
+    /// of [`SpatialDimension::map_value`], without copying the dimension.
+    pub fn visit_value(&self, f: &mut dyn FnMut(&str, &P)) {
+        for value in self.value.iter().chain(&self.reference) {
+            f(&self.slot(), value);
+        }
     }
 
     pub fn map_value<Q, E>(
@@ -1970,6 +2148,59 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for SpatialDimension<P> {
     }
 }
 
+/// The sources in a 3D sketch's curves and constraints, read or to change
+/// ([`sources_of`], [`sources_of_mut`]): one match for both, so that they
+/// give the same sources in the same order.
+macro_rules! sources_in {
+    ($curves:expr, $constraints:expr, $iter:ident, {$($mutable:tt)?}) => {{
+        let mut sources = Vec::new();
+        let mut on_faces = Vec::new();
+        let mut planes = Vec::new();
+        for constraint in $constraints.$iter() {
+            match & $($mutable)? constraint.kind {
+                SpatialConstraintKind::Attach { source, .. } => sources.push(source),
+                SpatialConstraintKind::OnFace { source, .. } => on_faces.push(source),
+                SpatialConstraintKind::Symmetric {
+                    plane: SpatialPlaneRef::Face(source),
+                    ..
+                }
+                | SpatialConstraintKind::OnPlane {
+                    plane: SpatialPlaneRef::Face(source),
+                    ..
+                } => planes.push(source),
+                _ => {}
+            }
+        }
+        for curve in $curves.$iter() {
+            if let SpatialCurveKind::Reference { source, .. } = & $($mutable)? curve.kind {
+                sources.push(source);
+            }
+        }
+        sources.extend(on_faces);
+        sources.extend(planes);
+        sources
+    }};
+}
+
+/// Every source a 3D sketch's curves and constraints name (mitcad#6459):
+/// its attachments', its reference curves', its points' on faces and the
+/// faces its Symmetric and On Plane relations take, in this order.
+pub fn sources_of<'a>(
+    curves: &'a [SpatialCurve],
+    constraints: &'a [SpatialConstraintDef],
+) -> Vec<&'a SpatialSource> {
+    sources_in!(curves, constraints, iter, {})
+}
+
+/// [`sources_of`], to change: what copies the sketch or moves what it
+/// refers to rewrites them.
+pub fn sources_of_mut<'a>(
+    curves: &'a mut [SpatialCurve],
+    constraints: &'a mut [SpatialConstraintDef],
+) -> Vec<&'a mut SpatialSource> {
+    sources_in!(curves, constraints, iter_mut, {mut})
+}
+
 /// The stored definition of a 3D sketch (`spatial_sketch`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2003,6 +2234,10 @@ pub struct SpatialSketchDef<P = ParamId> {
         skip_serializing_if = "PlanarRecords::is_empty"
     )]
     pub planar: PlanarRecords<P>,
+    /// Mirrors and patterns with their copies (mitcad#4707,
+    /// [`crate::spatial_pattern`]).
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<SpatialPattern<P>>,
 }
 
 impl<P> Default for SpatialSketchDef<P> {
@@ -2016,6 +2251,7 @@ impl<P> Default for SpatialSketchDef<P> {
             dimensions: Vec::new(),
             texts: Vec::new(),
             planar: PlanarRecords::default(),
+            patterns: Vec::new(),
         }
     }
 }
@@ -2181,6 +2417,19 @@ impl Geometry<'_> {
                 let (u, v) = (self.direction(*a)?, self.direction(*b)?);
                 Some(norm(cross(u, v)).atan2(dot(u, v)))
             }
+            // Control polygon segments (mitcad#4706): from the first
+            // control point to the second.
+            SpatialDimensionKind::SegmentLength { segment } => {
+                Some(norm(sub(at(segment.b)?, at(segment.a)?)))
+            }
+            SpatialDimensionKind::SegmentAngle { segment, to } => {
+                let u = sub(at(segment.b)?, at(segment.a)?);
+                let v = match to {
+                    SegmentTo::Curve(curve) => self.direction(*curve)?,
+                    SegmentTo::Segment(s) => sub(at(s.b)?, at(s.a)?),
+                };
+                Some(norm(cross(u, v)).atan2(dot(u, v)))
+            }
             SpatialDimensionKind::MajorRadius { curve } => {
                 let (SpatialCurveKind::Ellipse { center, major, .. }
                 | SpatialCurveKind::EllipticalArc { center, major, .. }) = self.curve(*curve)?.kind
@@ -2188,6 +2437,13 @@ impl Geometry<'_> {
                     return None;
                 };
                 Some(norm(sub(at(major)?, at(center)?)))
+            }
+            // The line's length less the point's distance from its other end,
+            // as the solver has it (mitcad#8106).
+            SpatialDimensionKind::Extension { line, end, point } => {
+                let ends = self.curve(*line)?.as_line()?;
+                let far = at(ends[1 - end.index()])?;
+                Some(norm(sub(at(ends[end.index()])?, far)) - norm(sub(at(*point)?, far)))
             }
             SpatialDimensionKind::MinorRadius { curve } => (self.minor)(*curve),
             SpatialDimensionKind::InPlane { dimension, normal } => {
@@ -2222,6 +2478,34 @@ impl<P> SpatialSketchDef<P> {
         }
     }
 
+    /// Gives `f` each value with its slot, in the order of
+    /// [`SpatialSketchDef::map_params`], without copying the sketch
+    /// (mitcad#6623). Every field is named, as in
+    /// [`SketchDef::visit_params`](crate::def::SketchDef::visit_params).
+    pub fn visit_params(&self, f: &mut dyn FnMut(&str, &P)) {
+        let SpatialSketchDef {
+            support: _,
+            frame: _,
+            points: _,
+            curves: _,
+            constraints: _,
+            dimensions,
+            texts: _,
+            planar,
+            patterns,
+        } = self;
+        for d in dimensions {
+            d.visit_value(f);
+        }
+        planar.visit_params(f);
+        for p in patterns {
+            for (slot, value) in p.slots().iter().zip(p.values()) {
+                f(slot, value);
+            }
+        }
+    }
+
+    // A value added here is added to `visit_params` too.
     pub fn map_params<Q, E>(
         &self,
         f: &mut dyn FnMut(&str, &P) -> Result<Q, E>,
@@ -2239,7 +2523,32 @@ impl<P> SpatialSketchDef<P> {
                 .collect::<Result<_, _>>()?,
             texts: self.texts.clone(),
             planar: self.planar.map_params(f)?,
+            patterns: self
+                .patterns
+                .iter()
+                .map(|p| p.map_value(f))
+                .collect::<Result<_, _>>()?,
         })
+    }
+
+    /// A Mirror or pattern by its id (mitcad#4707).
+    pub fn pattern(&self, id: ConstraintUid) -> Option<&SpatialPattern<P>> {
+        self.patterns.iter().find(|p| p.id == id)
+    }
+
+    /// The Mirrors and patterns that copy `entity` or whose copy it is
+    /// (mitcad#4707).
+    pub fn patterns_of(&self, entity: EntityUid) -> Vec<ConstraintUid> {
+        self.patterns
+            .iter()
+            .filter(|p| {
+                let (points, curves) = p.patterned(self);
+                points.contains(&entity)
+                    || curves.contains(&entity)
+                    || p.copy_ids().contains(&entity)
+            })
+            .map(|p| p.id)
+            .collect()
     }
 
     pub fn point(&self, id: EntityUid) -> Option<&SpatialPoint> {
@@ -2284,7 +2593,8 @@ impl<P> SpatialSketchDef<P> {
             .iter()
             .map(|c| c.id.0)
             .chain(self.dimensions.iter().map(|d| d.id.0))
-            .chain(self.planar.constraint_ids().map(|k| k.0));
+            .chain(self.planar.constraint_ids().map(|k| k.0))
+            .chain(self.patterns.iter().map(|p| p.id.0));
         ConstraintUid(used.max().map_or(1, |n| n + 1))
     }
 
@@ -2324,6 +2634,16 @@ impl<P> SpatialSketchDef<P> {
         self.constraints
             .iter()
             .filter_map(|c| c.kind.plane().filter(|p| p.is_outside()).map(|p| (c.id, p)))
+    }
+
+    /// Every source its curves and constraints name ([`sources_of`]).
+    pub fn sources(&self) -> Vec<&SpatialSource> {
+        sources_of(&self.curves, &self.constraints)
+    }
+
+    /// [`SpatialSketchDef::sources`], to change.
+    pub fn sources_mut(&mut self) -> Vec<&mut SpatialSource> {
+        sources_of_mut(&mut self.curves, &mut self.constraints)
     }
 
     /// The reference curves: each one's id and source.
@@ -2524,7 +2844,8 @@ impl<P> SpatialSketchDef<P> {
             if !entities.insert(c.id) {
                 return Err(twice(format!("the id {} is used twice", c.id.0)));
             }
-            let what = format!("{} c{}", c.type_name(), c.id.0);
+            // The ids only, no kind as a value (mitcad#5071).
+            let what = format!("c{}", c.id.0);
             for p in c.points() {
                 point(p, &what)?;
             }
@@ -2536,10 +2857,11 @@ impl<P> SpatialSketchDef<P> {
                 return Err(said_at(
                     "a reference curve's source is an edge, a sketch's curve or an Intersection \
                      Curve, not a point or a face",
+                    // What is wanted, without the kind found as a value
+                    // (mitcad#5051).
                     format!(
-                        "{what}: {source} is a {}; a reference curve's source is an edge, a \
-                         sketch's curve or an Intersection Curve",
-                        source.kind_name()
+                        "{what}: {source} is not a curve; a reference curve's source is an edge, \
+                         a sketch's curve or an Intersection Curve"
                     ),
                     source.places(),
                 ));
@@ -2567,16 +2889,9 @@ impl<P> SpatialSketchDef<P> {
                 )
             })
         };
-        // `said`: what the relation or dimension takes, in plain words.
-        let wrong = |said: &str, what: &str, c: &SpatialCurve, wanted: &str| {
-            Err(crate::said(
-                said,
-                format!("{what}: c{} is a {}, not {wanted}", c.id.0, c.type_name()),
-            ))
-        };
         let mut relations = BTreeSet::new();
         for c in &self.constraints {
-            let what = format!("{} ({})", c.id, c.kind.type_name());
+            let what = c.id.to_string();
             if !relations.insert(c.id) {
                 return Err(twice(format!("the id {} is used twice", c.id)));
             }
@@ -2628,9 +2943,8 @@ impl<P> SpatialSketchDef<P> {
                     return Err(said_at(
                         "an On Face relation's source is a face of a body, not a point or a curve",
                         format!(
-                            "{what}: {source} is a {}; an On Face relation's source is a face of \
-                             a body",
-                            source.kind_name()
+                            "{what}: {source} is not a face; an On Face relation's source is a \
+                             face of a body"
                         ),
                         source.places(),
                     ));
@@ -2638,18 +2952,24 @@ impl<P> SpatialSketchDef<P> {
                 SpatialConstraintKind::Align { line, .. } => {
                     let l = curve(*line, &what)?;
                     if l.as_line().is_none() {
-                        return wrong("an alignment takes a line", &what, l, "a line");
+                        // What the relation takes, without the curve's kind
+                        // as a value (mitcad#4840); the id in the detail.
+                        return Err(crate::said(
+                            "an alignment takes a line",
+                            format!("{what}: c{} is not a line", l.id.0),
+                        ));
                     }
                 }
                 SpatialConstraintKind::NormalAlign { curve: id, .. } => {
                     let r = curve(*id, &what)?;
                     if !r.is_round() || r.is_plane_bound() {
-                        return wrong(
+                        return Err(crate::said(
                             "a normal alignment takes an arc or circle with a free normal",
-                            &what,
-                            r,
-                            "an arc or circle with a free normal",
-                        );
+                            format!(
+                                "{what}: c{} is not an arc or circle with a free normal",
+                                r.id.0
+                            ),
+                        ));
                     }
                 }
                 SpatialConstraintKind::PointOn {
@@ -2752,10 +3072,10 @@ impl<P> SpatialSketchDef<P> {
                     }
                 }
                 SpatialConstraintKind::Parallel { a, b } => {
-                    self.check_directions(*a, *b, &what, "parallel")?;
+                    self.check_directions(*a, *b, &what, DirectionRelation::Parallel)?;
                 }
                 SpatialConstraintKind::Perpendicular { a, b } => {
-                    self.check_directions(*a, *b, &what, "perpendicular")?;
+                    self.check_directions(*a, *b, &what, DirectionRelation::Perpendicular)?;
                 }
                 SpatialConstraintKind::Symmetric { a, b, plane } => {
                     if a == b {
@@ -2800,11 +3120,35 @@ impl<P> SpatialSketchDef<P> {
                         ));
                     }
                 }
+                // Control polygon segments (mitcad#4706).
+                SpatialConstraintKind::SegmentAlign { segment, .. } => {
+                    self.check_segment(*segment, &what)?;
+                }
+                SpatialConstraintKind::SegmentAlignAlong {
+                    segment, direction, ..
+                } => {
+                    self.check_segment(*segment, &what)?;
+                    if !finite3(*direction) || (norm(*direction) - 1.0).abs() > 1e-9 {
+                        return Err(crate::said(
+                            "a direction is not of unit length",
+                            format!("{what}: the direction is not of unit length"),
+                        ));
+                    }
+                }
+                SpatialConstraintKind::SegmentParallel { segment, to } => {
+                    self.check_segment_to(*segment, *to, &what, SegmentRelation::Parallel)?;
+                }
+                SpatialConstraintKind::SegmentPerpendicular { segment, to } => {
+                    self.check_segment_to(*segment, *to, &what, SegmentRelation::Perpendicular)?;
+                }
+                SpatialConstraintKind::SegmentEqual { segment, to } => {
+                    self.check_segment_to(*segment, *to, &what, SegmentRelation::Equal)?;
+                }
                 _ => {}
             }
         }
         for d in &self.dimensions {
-            let what = format!("{} ({})", d.id, d.kind.type_name());
+            let what = d.id.to_string();
             if !relations.insert(d.id) {
                 return Err(twice(format!("the id {} is used twice", d.id)));
             }
@@ -2818,7 +3162,27 @@ impl<P> SpatialSketchDef<P> {
                 SpatialDimensionKind::Length { line } => {
                     let l = curve(*line, &what)?;
                     if l.as_line().is_none() {
-                        return wrong("a length dimension takes a line", &what, l, "a line");
+                        // What the dimension takes, without the curve's kind
+                        // as a value (mitcad#4840); the id in the detail.
+                        return Err(crate::said(
+                            "a length dimension takes a line",
+                            format!("{what}: c{} is not a line", l.id.0),
+                        ));
+                    }
+                }
+                SpatialDimensionKind::Extension { line, point: p, .. } => {
+                    let l = curve(*line, &what)?;
+                    let Some(ends) = l.as_line() else {
+                        return Err(crate::said(
+                            "an extension takes a line",
+                            format!("{what}: c{} is not a line", l.id.0),
+                        ));
+                    };
+                    if ends.contains(p) {
+                        return Err(crate::said(
+                            "an extension is measured from a point on the line that is not its end",
+                            format!("{what}: p{} is an end of c{}", p.0, l.id.0),
+                        ));
                     }
                 }
                 SpatialDimensionKind::Offset { a, b, .. } if a == b => {
@@ -2831,18 +3195,19 @@ impl<P> SpatialSketchDef<P> {
                 | SpatialDimensionKind::Diameter { curve: id } => {
                     let r = curve(*id, &what)?;
                     if !r.is_round() {
-                        return wrong(
+                        return Err(crate::said(
                             "a radius or diameter takes an arc or circle",
-                            &what,
-                            r,
-                            "an arc or circle",
-                        );
+                            format!("{what}: c{} is not an arc or circle", r.id.0),
+                        ));
                     }
                 }
                 SpatialDimensionKind::ArcLength { curve: id } => {
                     let r = curve(*id, &what)?;
                     if !matches!(r.kind, SpatialCurveKind::Arc { .. }) {
-                        return wrong("an arc length takes an arc", &what, r, "an arc");
+                        return Err(crate::said(
+                            "an arc length takes an arc",
+                            format!("{what}: c{} is not an arc", r.id.0),
+                        ));
                     }
                 }
                 SpatialDimensionKind::MajorRadius { curve: id }
@@ -2852,22 +3217,23 @@ impl<P> SpatialSketchDef<P> {
                         r.kind,
                         SpatialCurveKind::Ellipse { .. } | SpatialCurveKind::EllipticalArc { .. }
                     ) {
-                        return wrong(
+                        return Err(crate::said(
                             "a major or minor radius takes an ellipse",
-                            &what,
-                            r,
-                            "an ellipse",
-                        );
+                            format!("{what}: c{} is not an ellipse", r.id.0),
+                        ));
                     }
                 }
                 SpatialDimensionKind::SplineLength { curve: id } => {
                     let r = curve(*id, &what)?;
                     if !r.is_spline() {
-                        return wrong("a spline length takes a spline", &what, r, "a spline");
+                        return Err(crate::said(
+                            "a spline length takes a spline",
+                            format!("{what}: c{} is not a spline", r.id.0),
+                        ));
                     }
                 }
                 SpatialDimensionKind::Angle { a, b } => {
-                    self.check_directions(*a, *b, &what, "an angle")?;
+                    self.check_directions(*a, *b, &what, DirectionRelation::Angle)?;
                 }
                 SpatialDimensionKind::OffsetAlong { a, b, direction } => {
                     if a == b {
@@ -2885,6 +3251,13 @@ impl<P> SpatialSketchDef<P> {
                 }
                 SpatialDimensionKind::TangentMagnitude { curve: id, end } => {
                     self.check_tangent_end(*id, *end, &what)?;
+                }
+                // Control polygon segments (mitcad#4706).
+                SpatialDimensionKind::SegmentLength { segment } => {
+                    self.check_segment(*segment, &what)?;
+                }
+                SpatialDimensionKind::SegmentAngle { segment, to } => {
+                    self.check_segment_to(*segment, *to, &what, SegmentRelation::Angle)?;
                 }
                 _ => {}
             }
@@ -2914,6 +3287,13 @@ impl<P> SpatialSketchDef<P> {
                 }
             }
         }
+        // Mirrors and patterns (mitcad#4707).
+        for pattern in &self.patterns {
+            if !relations.insert(pattern.id) {
+                return Err(twice(format!("the id {} is used twice", pattern.id)));
+            }
+            pattern.check(self)?;
+        }
         Ok(())
     }
 
@@ -2925,39 +3305,98 @@ impl<P> SpatialSketchDef<P> {
         a: EntityUid,
         b: EntityUid,
         what: &str,
-        relation: &str,
+        relation: DirectionRelation,
     ) -> Result<(), String> {
         let direction = |id: EntityUid| {
             self.curve(id)
                 .filter(|c| c.as_line().is_some() || c.is_round())
         };
         let (Some(ca), Some(cb)) = (direction(a), direction(b)) else {
-            return Err(crate::said(
-                format!("{relation} takes two lines, or a line and an arc or circle (its normal)"),
-                format!(
-                    "{what}: {relation} takes two lines, or a line and an arc or circle (its \
-                     normal)"
-                ),
-            ));
+            let said = relation.takes();
+            return Err(crate::said(said, format!("{what}: {said}")));
         };
         if a == b {
-            return Err(crate::said(
-                format!("{relation} needs two different curves"),
-                format!("{what}: {relation} needs two different curves"),
-            ));
+            let said = relation.same();
+            return Err(crate::said(said, format!("{what}: {said}")));
         }
         if ca.is_plane_bound() && cb.is_plane_bound() {
             return Err(crate::said(
-                format!("{relation} cannot change two normals bound to the sketch's planes"),
+                relation.bound(),
                 format!("{what}: both normals are bound to frame axes"),
             ));
         }
         Ok(())
     }
 
+    /// Checks a control polygon segment against its spline (mitcad#4706,
+    /// `crate::polygon_segments`): a spline by control points with the two
+    /// points next to each other in its control list.
+    fn check_segment(&self, s: SegmentRef, what: &str) -> Result<(), String> {
+        let c = self.curve(s.curve);
+        let control = match c.map(|c| &c.kind) {
+            Some(SpatialCurveKind::Spline { control, .. }) => Some(control.as_slice()),
+            _ => None,
+        };
+        crate::polygon_segments::check_segment_of(what, s, c.map(SpatialCurve::type_name), control)
+            .map_err(|e| {
+                crate::said(
+                    "a control polygon segment is not between two consecutive control points \
+                     of its spline, in their order",
+                    e,
+                )
+            })
+    }
+
+    /// Checks what a segment relation refers to (mitcad#4706): a line, or
+    /// with `directions` also an arc's or circle's normal, or another
+    /// segment, not the same one.
+    fn check_segment_to(
+        &self,
+        segment: SegmentRef,
+        to: SegmentTo,
+        what: &str,
+        relation: SegmentRelation,
+    ) -> Result<(), String> {
+        self.check_segment(segment, what)?;
+        match to {
+            SegmentTo::Segment(other) => {
+                self.check_segment(other, what)?;
+                if other == segment {
+                    let said = relation.same();
+                    return Err(crate::said(said, format!("{what}: {said}")));
+                }
+                Ok(())
+            }
+            SegmentTo::Curve(id) => {
+                let directions = relation.directions();
+                let fits = self
+                    .curve(id)
+                    .is_some_and(|c| c.as_line().is_some() || (directions && c.is_round()));
+                if fits {
+                    return Ok(());
+                }
+                // The ids go only to `said`'s detail (mitcad#1644).
+                if directions {
+                    return Err(crate::said(
+                        relation.takes(),
+                        format!(
+                            "{what}: c{} is not a line, an arc or circle (its normal), or \
+                             another segment",
+                            id.0
+                        ),
+                    ));
+                }
+                Err(crate::said(
+                    relation.takes(),
+                    format!("{what}: c{} is not a line or another segment", id.0),
+                ))
+            }
+        }
+    }
+
     /// Whether a tangency or curvature continuity holds `curve` at its point `at` (or at a point
     /// coincident with it).
-    fn tangent_at(&self, curve: EntityUid, at: EntityUid) -> bool {
+    pub(crate) fn tangent_at(&self, curve: EntityUid, at: EntityUid) -> bool {
         let joined = |p: EntityUid| {
             p == at
                 || self.constraints.iter().any(|c| {
@@ -3297,6 +3736,10 @@ pub struct SpatialInputs {
     pub targets: BTreeMap<ConstraintUid, [f64; 3]>,
     pub curves: BTreeMap<EntityUid, SpatialReferenceCurve>,
     pub surfaces: BTreeMap<ConstraintUid, SpatialSurface>,
+    /// The planes, directions and axes of Mirrors and patterns that the
+    /// model finds (mitcad#4707): by pattern and the reference's place in
+    /// it, in local coordinates (a plane's origin and normal).
+    pub patterns: BTreeMap<(ConstraintUid, usize), SpatialLine>,
 }
 
 impl SpatialSketchDef {
@@ -3309,6 +3752,11 @@ impl SpatialSketchDef {
                 continue;
             };
             check_value(d.id, &d.kind, value(param))?;
+        }
+        // The distances and angles of patterns (mitcad#4707).
+        for pattern in &self.patterns {
+            let values = pattern.map_value(&mut |_, p| Ok::<f64, String>(value(*p)))?;
+            check_pattern_values(&values)?;
         }
         Ok(())
     }
@@ -3375,11 +3823,19 @@ impl SpatialSketchDef {
     ) -> Result<SpatialModel, SpatialFailure> {
         self.check_definition()
             .map_err(|e| SpatialFailure::new(SpatialFailureKind::Definition, e))?;
+        // Mirrors and patterns (mitcad#4707): each instance's map, and
+        // every copy started at the image of its original.
+        let patterns = self.pattern_maps(&mut *value, inputs)?;
+        let mut starts = PatternStarts::default();
+        for (pattern, maps) in &patterns {
+            pattern.starts(self, maps, &mut starts);
+        }
         let mut system = SpatialSystem::new();
         let mut point_of = BTreeMap::new();
         let mut point_owner = BTreeMap::new();
         for p in &self.points {
-            let id = system.add_point(p.at).map_err(|e| SpatialFailure {
+            let at = starts.points.get(&p.id).copied().unwrap_or(p.at);
+            let id = system.add_point(at).map_err(|e| SpatialFailure {
                 kind: SpatialFailureKind::Definition,
                 message: said_after("", &format!("p{}: ", p.id.0), &e.to_string()),
                 constraints: Vec::new(),
@@ -3409,9 +3865,13 @@ impl SpatialSketchDef {
                 .map(|d| (d.id, d.kind.clone()))
                 .collect(),
             frames: BTreeMap::new(),
+            segment_lines: BTreeMap::new(),
         };
         for c in &self.curves {
-            model.add_curve(c, inputs)?;
+            match starts.normals.get(&c.id) {
+                Some(n) => model.add_curve(&with_normal(c, *n), inputs)?,
+                None => model.add_curve(c, inputs)?,
+            }
         }
         // The kept planar records (mitcad#1550): inactive relations hold
         // nothing; patterns and offsets bind in the plane, and what their
@@ -3433,6 +3893,12 @@ impl SpatialSketchDef {
                 .or_insert_with_key(|axis| InPlaneIds::new(*axis));
             model.add_binding(b, sketch_plane)?;
         }
+        // Each copy bound to its original (mitcad#4707).
+        for (pattern, maps) in &patterns {
+            for b in pattern.bindings(self, maps, &starts) {
+                model.add_pattern_binding(pattern.id, &b)?;
+            }
+        }
         for d in self.dimensions.iter().filter(|d| applied(d.id)) {
             let Some(param) = d.value else {
                 continue;
@@ -3449,6 +3915,48 @@ impl SpatialSketchDef {
             model.add_dimension(d.id, &d.kind, v, &mut plane)?;
         }
         Ok(model)
+    }
+
+    /// Each Mirror's and pattern's maps of its instances (mitcad#4707): its
+    /// plane, directions or axes the sketch's frame's or found by the model
+    /// (`inputs`), its distances and angles `value`'s.
+    #[allow(clippy::type_complexity)]
+    fn pattern_maps<'a>(
+        &'a self,
+        value: &mut dyn FnMut(ParamId) -> Result<f64, String>,
+        inputs: &SpatialInputs,
+    ) -> Result<Vec<(&'a SpatialPattern, Vec<([u32; 3], SpatialMap)>)>, SpatialFailure> {
+        let mut all = Vec::new();
+        for pattern in &self.patterns {
+            let mut lines = Vec::new();
+            for (i, r) in pattern.refs().into_iter().enumerate() {
+                let found = r
+                    .frame_line()
+                    .or_else(|| inputs.patterns.get(&(pattern.id, i)).copied());
+                let Some(line) = found else {
+                    return Err(SpatialFailure {
+                        kind: SpatialFailureKind::Reference,
+                        message: crate::said(
+                            "a plane, direction or axis of a mirror or pattern was not found",
+                            format!("{}: its reference {} was not found", pattern.id, i + 1),
+                        ),
+                        constraints: vec![pattern.id],
+                        entities: Vec::new(),
+                    });
+                };
+                lines.push(line);
+            }
+            let maps = pattern
+                .maps(&lines, &mut |p| value(*p))
+                .map_err(|e| SpatialFailure {
+                    kind: SpatialFailureKind::Value,
+                    message: said_after("", &format!("{}: ", pattern.id), &e),
+                    constraints: vec![pattern.id],
+                    entities: Vec::new(),
+                })?;
+            all.push((pattern, maps));
+        }
+        Ok(all)
     }
 
     /// Writes a solve into the definition as the next solve's start: the
@@ -3598,6 +4106,125 @@ impl SpatialSketchDef {
     }
 }
 
+/// A copy arc or circle with a free normal starting at `normal`
+/// (mitcad#4707: the image of its original's).
+fn with_normal(c: &SpatialCurve, normal: [f64; 3]) -> SpatialCurve {
+    let mut c = c.clone();
+    if let SpatialCurveKind::Arc {
+        normal: n,
+        plane: None,
+        ..
+    }
+    | SpatialCurveKind::Circle {
+        normal: n,
+        plane: None,
+        ..
+    } = &mut c.kind
+    {
+        *n = normal;
+    }
+    c
+}
+
+/// A relation between two directions ([`SpatialSystem`]'s
+/// `check_directions`). Each refusal is one whole text per relation
+/// (mitcad#5100): a translation never gets the relation's English word as
+/// a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectionRelation {
+    Parallel,
+    Perpendicular,
+    Angle,
+}
+
+impl DirectionRelation {
+    /// Neither direction is a line, or an arc or circle (its normal).
+    fn takes(self) -> &'static str {
+        match self {
+            Self::Parallel => {
+                "a parallel relation takes two lines, or a line and an arc or circle (its normal)"
+            }
+            Self::Perpendicular => {
+                "a perpendicular relation takes two lines, or a line and an arc or circle (its \
+                 normal)"
+            }
+            Self::Angle => "an angle takes two lines, or a line and an arc or circle (its normal)",
+        }
+    }
+
+    /// Both directions are the same curve.
+    fn same(self) -> &'static str {
+        match self {
+            Self::Parallel => "a parallel relation needs two different curves",
+            Self::Perpendicular => "a perpendicular relation needs two different curves",
+            Self::Angle => "an angle needs two different curves",
+        }
+    }
+
+    /// Both directions are normals bound to the sketch's planes.
+    fn bound(self) -> &'static str {
+        match self {
+            Self::Parallel => {
+                "a parallel relation cannot change two normals bound to the sketch's planes"
+            }
+            Self::Perpendicular => {
+                "a perpendicular relation cannot change two normals bound to the sketch's planes"
+            }
+            Self::Angle => "an angle cannot change two normals bound to the sketch's planes",
+        }
+    }
+}
+
+/// A relation of a control polygon segment (mitcad#4706) with a curve or
+/// another segment ([`SpatialSystem`]'s `check_segment_to`); its refusals
+/// whole texts per relation, as [`DirectionRelation`]'s (mitcad#5100).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegmentRelation {
+    Parallel,
+    Perpendicular,
+    Equal,
+    Angle,
+}
+
+impl SegmentRelation {
+    /// Whether the relation also takes an arc's or circle's normal: all but
+    /// Equal, which compares lengths.
+    fn directions(self) -> bool {
+        !matches!(self, Self::Equal)
+    }
+
+    /// The segment is related to itself.
+    fn same(self) -> &'static str {
+        match self {
+            Self::Parallel => "a parallel relation needs two different segments",
+            Self::Perpendicular => "a perpendicular relation needs two different segments",
+            Self::Equal => "an equal relation needs two different segments",
+            Self::Angle => "an angle needs two different segments",
+        }
+    }
+
+    /// The other side is none of what the relation takes.
+    fn takes(self) -> &'static str {
+        match self {
+            Self::Parallel => {
+                "a parallel relation takes a control polygon segment with a line, an arc or \
+                 circle (its normal), or another segment"
+            }
+            Self::Perpendicular => {
+                "a perpendicular relation takes a control polygon segment with a line, an arc or \
+                 circle (its normal), or another segment"
+            }
+            Self::Equal => {
+                "an equal relation takes a control polygon segment with a line or another segment"
+            }
+            Self::Angle => {
+                "an angle takes a control polygon segment with a line, an arc or circle (its \
+                 normal), or another segment"
+            }
+        }
+    }
+}
+
 /// Checks a Symmetric or On Plane relation's plane (mitcad#1661): a face
 /// source is a face.
 fn check_plane(plane: &SpatialPlaneRef, what: &str) -> Result<(), String> {
@@ -3605,10 +4232,11 @@ fn check_plane(plane: &SpatialPlaneRef, what: &str) -> Result<(), String> {
         SpatialPlaneRef::Face(source) if !source.is_face() => Err(said_at(
             "the plane of a relation is a frame plane, a construction plane, a planar face or a \
              sketch's plane",
+            // What is wanted, without the kind found as a value
+            // (mitcad#5051).
             format!(
-                "{what}: {source} is a {}; a relation's plane is a frame plane, a construction \
-                 plane, a planar face or a sketch's plane",
-                source.kind_name()
+                "{what}: {source} is not a face; a relation's plane is a frame plane, a \
+                 construction plane, a planar face or a sketch's plane"
             ),
             source.places(),
         )),
@@ -3643,8 +4271,9 @@ fn check_value(id: ConstraintUid, kind: &SpatialDimensionKind, value: f64) -> Re
             _ => false,
         },
         SpatialDimensionKind::SplineLength { .. }
-        | SpatialDimensionKind::TangentMagnitude { .. } => true,
-        SpatialDimensionKind::Angle { .. } => {
+        | SpatialDimensionKind::TangentMagnitude { .. }
+        | SpatialDimensionKind::SegmentLength { .. } => true,
+        SpatialDimensionKind::Angle { .. } | SpatialDimensionKind::SegmentAngle { .. } => {
             if value <= 0.0 || value >= std::f64::consts::PI {
                 return Err(crate::said(
                     "an angle between two directions must be greater than 0° and less than 180°; \
@@ -3658,20 +4287,23 @@ fn check_value(id: ConstraintUid, kind: &SpatialDimensionKind, value: f64) -> Re
             false
         }
         SpatialDimensionKind::Offset { .. } | SpatialDimensionKind::OffsetAlong { .. } => false,
+        SpatialDimensionKind::Extension { .. } => {
+            if value < 0.0 {
+                return Err(crate::said(
+                    format!("a line's extension cannot be negative, got {value}"),
+                    format!("{id}: the extension cannot be negative, got {value}"),
+                ));
+            }
+            false
+        }
     };
     if positive && value <= SPATIAL_MIN_SEGMENT {
-        let name = match kind {
-            SpatialDimensionKind::InPlane { dimension, .. } => dimension.type_name(),
-            _ => kind.type_name(),
-        };
+        // The id names the dimension; its kind is no value (mitcad#5071).
         return Err(crate::said(
             format!(
                 "a dimension's value must be greater than {SPATIAL_MIN_SEGMENT} mm, got {value}"
             ),
-            format!(
-                "{id}: a {} must be greater than {SPATIAL_MIN_SEGMENT} mm, got {value}",
-                name.replace('_', " ")
-            ),
+            format!("{id}: the value must be greater than {SPATIAL_MIN_SEGMENT} mm, got {value}"),
         ));
     }
     Ok(())
@@ -3971,6 +4603,10 @@ pub struct SpatialModel {
     /// The planar stand-ins of each rotated plane's in-plane relations, by
     /// its key in the solver (mitcad#1661).
     frames: BTreeMap<usize, InPlaneIds>,
+    /// The lines that stand for the control polygon segments the relations
+    /// and driving dimensions name (mitcad#4706): between each segment's
+    /// two control points, no curve of the sketch's.
+    segment_lines: BTreeMap<SegmentRef, mitcad_solver::SpatialLineId>,
 }
 
 fn ids_text<T: fmt::Display>(ids: &[T]) -> String {
@@ -4076,6 +4712,51 @@ impl SpatialModel {
         }
     }
 
+    /// The solver line that stands for a control polygon segment, for
+    /// relation or dimension `owner` (mitcad#4706): made at its first use,
+    /// between the segment's two control points, with no unknowns of its
+    /// own.
+    fn segment_line(
+        &mut self,
+        s: SegmentRef,
+        owner: ConstraintUid,
+    ) -> Result<mitcad_solver::SpatialLineId, SpatialFailure> {
+        if let Some(line) = self.segment_lines.get(&s) {
+            return Ok(*line);
+        }
+        let (a, b) = (self.point(s.a), self.point(s.b));
+        let line = self
+            .system
+            .add_line(a, b)
+            .map_err(|e| Self::failure_about(owner, &e.to_string(), vec![owner], vec![s.curve]))?;
+        self.segment_lines.insert(s, line);
+        Ok(line)
+    }
+
+    /// The solver curve a segment relation refers to (mitcad#4706).
+    fn segment_to_curve(
+        &mut self,
+        to: SegmentTo,
+        owner: ConstraintUid,
+    ) -> Result<SolverCurve, SpatialFailure> {
+        match to {
+            SegmentTo::Curve(id) => self.solver_curve(id, owner),
+            SegmentTo::Segment(s) => Ok(SolverCurve::Line(self.segment_line(s, owner)?)),
+        }
+    }
+
+    /// The solver direction a segment relation refers to (mitcad#4706).
+    fn segment_to_dir(
+        &mut self,
+        to: SegmentTo,
+        owner: ConstraintUid,
+    ) -> Result<SpatialDir, SpatialFailure> {
+        match to {
+            SegmentTo::Curve(id) => self.solver_dir(id, owner),
+            SegmentTo::Segment(s) => Ok(SpatialDir::Line(self.segment_line(s, owner)?)),
+        }
+    }
+
     fn add_row(&mut self, c: SpatialConstraint, owner: RowOwner) -> Result<(), String> {
         let id = self.system.add_constraint(c).map_err(|e| e.to_string())?;
         self.rows.insert(id.index(), owner);
@@ -4154,7 +4835,7 @@ impl SpatialModel {
                 ..
             } => SolverCurve::Curve(
                 self.system
-                    .add_ellipse_along(points[0], points[1], *minor_radius, frame.normal)
+                    .add_ellipse_along(points[0], points[1], *minor_radius, frame.normal, None)
                     .map_err(|e| failed(e.to_string()))?,
             ),
             // Plane-bound, its minor radius solved (mitcad#1550).
@@ -4165,6 +4846,21 @@ impl SpatialModel {
             } => SolverCurve::Curve(
                 self.system
                     .add_ellipse(points[0], points[1], *minor_radius, normal.solver(), None)
+                    .map_err(|e| failed(e.to_string()))?,
+            ),
+            SpatialCurveKind::EllipticalArc {
+                minor_radius,
+                frame: Some(frame),
+                ..
+            } => SolverCurve::Curve(
+                self.system
+                    .add_ellipse_along(
+                        points[0],
+                        points[1],
+                        *minor_radius,
+                        frame.normal,
+                        Some([points[2], points[3]]),
+                    )
                     .map_err(|e| failed(e.to_string()))?,
             ),
             SpatialCurveKind::EllipticalArc {
@@ -4250,9 +4946,10 @@ impl SpatialModel {
                         .map_err(|e| e.to_string())?;
                     plane.curves.insert(u, id);
                 }
-                // A 3D sketch names no midpoints (mitcad#3356): none takes
-                // in-plane relations.
-                Ref::Mid(u) => {
+                // A 3D sketch names no midpoints (mitcad#3356) and no
+                // handles' tips (mitcad#6707): none takes in-plane
+                // relations.
+                Ref::Mid(u) | Ref::Tip(crate::spline_handles::HandleRef { curve: u, .. }) => {
                     return Err(crate::said(
                         "in-plane relations take lines, and arcs, circles and full ellipses \
                          in their plane (splines in the sketch plane)",
@@ -4293,7 +4990,7 @@ impl SpatialModel {
                     _ => return Err(not_spaced()),
                 }
             }
-            Ref::Mid(_) => return Err(not_spaced()),
+            Ref::Mid(_) | Ref::Tip(_) => return Err(not_spaced()),
         };
         plane.anchors.insert(r, anchor);
         Ok(())
@@ -4315,6 +5012,66 @@ impl SpatialModel {
         let row = planar_binding(ids, &b.kind).map_err(failed)?;
         self.add_in_plane(row, RowOwner::Relation(b.owner))
             .map_err(failed)
+    }
+
+    /// A copy's binding to its original as solver rows owned by its Mirror
+    /// or pattern (mitcad#4707).
+    fn add_pattern_binding(
+        &mut self,
+        owner: ConstraintUid,
+        b: &PatternBinding,
+    ) -> Result<(), SpatialFailure> {
+        let failed = |e: String| Self::failure_about(owner, &e, vec![owner], Vec::new());
+        let curve = |model: &Self, id: EntityUid| match model.solver_curve(id, owner)? {
+            SolverCurve::Curve(c) => Ok(c),
+            SolverCurve::Line(_) => Err(Self::failure_about(
+                owner,
+                &crate::said(
+                    "a copy of an arc, circle or spline is no such curve",
+                    format!("c{} is a line", id.0),
+                ),
+                vec![owner],
+                vec![id],
+            )),
+        };
+        let row = match *b {
+            PatternBinding::Point {
+                original,
+                copy,
+                map,
+                along,
+            } => SpatialConstraint::Image {
+                a: self.point(original),
+                b: self.point(copy),
+                map,
+                along,
+            },
+            PatternBinding::Radius { original, copy } => SpatialConstraint::Equal(
+                self.solver_curve(original, owner)?,
+                self.solver_curve(copy, owner)?,
+            ),
+            PatternBinding::Normal {
+                original,
+                copy,
+                map,
+            } => SpatialConstraint::ImageNormal {
+                a: curve(self, original)?,
+                b: curve(self, copy)?,
+                linear: map.linear,
+            },
+            PatternBinding::Tangent {
+                original,
+                copy,
+                end,
+                map,
+            } => SpatialConstraint::ImageTangent {
+                a: curve(self, original)?,
+                b: curve(self, copy)?,
+                end,
+                linear: map.linear,
+            },
+        };
+        self.add_row(row, RowOwner::Relation(owner)).map_err(failed)
     }
 
     fn add_relation(
@@ -4617,11 +5374,53 @@ impl SpatialModel {
                     dir: *direction,
                 })]
             }
+            // Control polygon segments (mitcad#4706): their stand-in lines.
+            SpatialConstraintKind::SegmentAlign {
+                segment,
+                axis,
+                sense,
+            } => vec![SpatialConstraint::Align {
+                line: self.segment_line(*segment, c.id)?,
+                axis: axis.solver(),
+                sense: sense.solver(),
+            }],
+            SpatialConstraintKind::SegmentAlignAlong {
+                segment,
+                direction,
+                sense,
+            } => vec![SpatialConstraint::Along(SpatialAlong::Line {
+                line: self.segment_line(*segment, c.id)?,
+                dir: *direction,
+                sense: sense.solver(),
+            })],
+            SpatialConstraintKind::SegmentParallel { segment, to } => {
+                let line = self.segment_line(*segment, c.id)?;
+                vec![SpatialConstraint::Parallel(
+                    SpatialDir::Line(line),
+                    self.segment_to_dir(*to, c.id)?,
+                )]
+            }
+            SpatialConstraintKind::SegmentPerpendicular { segment, to } => {
+                let line = self.segment_line(*segment, c.id)?;
+                vec![SpatialConstraint::Perpendicular(
+                    SpatialDir::Line(line),
+                    self.segment_to_dir(*to, c.id)?,
+                )]
+            }
+            SpatialConstraintKind::SegmentEqual { segment, to } => {
+                let line = self.segment_line(*segment, c.id)?;
+                vec![SpatialConstraint::Equal(
+                    SolverCurve::Line(line),
+                    self.segment_to_curve(*to, c.id)?,
+                )]
+            }
             SpatialConstraintKind::InPlaneFixed { entity } => {
                 self.shadow_refs(plane, &[*entity]).map_err(failed)?;
                 let row = match *entity {
                     Ref::Point(p) => PlanarRow::FixPoint(plane.point_id(p).map_err(failed)?),
-                    Ref::Curve(e) | Ref::Mid(e) => {
+                    Ref::Curve(e)
+                    | Ref::Mid(e)
+                    | Ref::Tip(crate::spline_handles::HandleRef { curve: e, .. }) => {
                         PlanarRow::FixEntity(plane.curve_id(e).map_err(failed)?)
                     }
                 };
@@ -4677,6 +5476,20 @@ impl SpatialModel {
                     )));
                 };
                 SpatialConstraint::Length { line: l, value }
+            }
+            SpatialDimensionKind::Extension { line, end, point } => {
+                let SolverCurve::Line(l) = self.solver_curve(*line, id)? else {
+                    return Err(failed(crate::said(
+                        "an extension takes a line",
+                        format!("c{} is not a line", line.0),
+                    )));
+                };
+                SpatialConstraint::Extension {
+                    line: l,
+                    end: end.index(),
+                    point: self.point(*point),
+                    value,
+                }
             }
             SpatialDimensionKind::Offset { a, b, axis } => SpatialConstraint::Offset {
                 a: self.point(*a),
@@ -4735,6 +5548,19 @@ impl SpatialModel {
                 let ids: &InPlaneIds = plane;
                 let row = planar_dimension(ids, dimension, value).map_err(failed)?;
                 return self.add_in_plane(row, owner).map_err(failed);
+            }
+            // Control polygon segments (mitcad#4706): their stand-in lines.
+            SpatialDimensionKind::SegmentLength { segment } => SpatialConstraint::Length {
+                line: self.segment_line(*segment, id)?,
+                value,
+            },
+            SpatialDimensionKind::SegmentAngle { segment, to } => {
+                let line = self.segment_line(*segment, id)?;
+                SpatialConstraint::Angle {
+                    a: SpatialDir::Line(line),
+                    b: self.segment_to_dir(*to, id)?,
+                    value,
+                }
             }
         };
         self.add_row(row, owner).map_err(failed)
@@ -5627,6 +6453,9 @@ pub struct SpatialSketchOutput {
     /// Symmetric or On Plane relation's plane found outside the sketch
     /// (mitcad#1661).
     pub surfaces: BTreeMap<ConstraintUid, SpatialSurface>,
+    /// The planes, directions and axes of Mirrors and patterns that the
+    /// model found (mitcad#4707), as [`SpatialInputs::patterns`].
+    pub patterns: BTreeMap<(ConstraintUid, usize), SpatialLine>,
     /// The solve; None unless the evaluation succeeded.
     pub solved: Option<SpatialSolved>,
     /// Why it failed; None when it succeeded.
@@ -5646,19 +6475,21 @@ impl SpatialSketchOutput {
             targets: BTreeMap::new(),
             references: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            patterns: BTreeMap::new(),
             solved: None,
             failure: Some(failure),
         }
     }
 
     /// What the evaluation built the sketch with: its attachments' targets,
-    /// reference curves and faces' surfaces (to build it again, e.g. for a
-    /// drag).
+    /// reference curves, faces' surfaces and patterns' planes, directions
+    /// and axes (to build it again, e.g. for a drag).
     pub fn inputs(&self) -> SpatialInputs {
         SpatialInputs {
             targets: self.targets.clone(),
             curves: self.references.clone(),
             surfaces: self.surfaces.clone(),
+            patterns: self.patterns.clone(),
         }
     }
 
@@ -5789,11 +6620,12 @@ impl SpatialSketchOutput {
                 start,
                 end,
                 normal,
+                frame,
             } => {
                 let c = local(*center)?;
                 let m = sub(local(*major)?, c);
                 let (a, u) = (norm(m), unit(m)?);
-                let n = normal.place([0.0, 0.0], 1.0);
+                let n = frame.map_or_else(|| normal.place([0.0, 0.0], 1.0), |f| f.normal);
                 let v = cross(n, u);
                 let minor_radius = match solved.curves.get(&id) {
                     Some(SolvedCurve::Ellipse { minor, .. }) => *minor,
@@ -5832,7 +6664,7 @@ impl SpatialSketchOutput {
         match entity {
             Ref::Point(id) => self.point(id).map(Curve3::Point),
             Ref::Curve(id) => self.curve(id),
-            Ref::Mid(_) => None,
+            Ref::Mid(_) | Ref::Tip(_) => None,
         }
     }
 

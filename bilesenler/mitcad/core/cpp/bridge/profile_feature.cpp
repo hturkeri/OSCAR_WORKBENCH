@@ -63,7 +63,11 @@ std::optional<geometry::Target> target(const TargetInput& input, const ShapeList
 
 geometry::ExtrudeSide side(const ExtrudeSideInput& input, const ShapeList& bodies) {
   geometry::ExtrudeSide result;
-  result.target = target(input.target, bodies);
+  // Side two as side one mirrored (mitcad#6958) has neither.
+  result.mirrored = is_mirrored(input.target);
+  if (!result.mirrored) {
+    result.target = target(input.target, bodies);
+  }
   result.distance = input.distance;
   result.taper = input.taper;
   if (input.thin) {
@@ -89,6 +93,8 @@ AxisOutput axis_output(const gp_Ax1& axis) {
 std::optional<geometry::Target> target_of(const TargetInput& input, const ShapeList& bodies) {
   return target(input, bodies);
 }
+
+bool is_mirrored(const TargetInput& input) { return input.kind == TargetKind::Mirrored; }
 
 std::optional<geometry::WallTapers> wall_tapers(bool selected, const rust::Vec<rust::String>& faces,
                                                 const rust::Vec<double>& tapers) {
@@ -127,6 +133,7 @@ geometry::ExtrudeFeatureSpec extrude_spec(rust::Str feature, const Frame& frame,
   if (input.two_sides) {
     spec.side2 = side(input.side2, bodies);
   }
+  spec.direction_by_offset = input.direction_by_offset;
   return spec;
 }
 
@@ -225,7 +232,8 @@ std::shared_ptr<geometry::Shape> hole_tool(rust::Str feature, const HoleInput& i
   }
   switch (input.extent) {
   case 1:
-    spec.extent = geometry::HoleExtent::ThroughAll;
+  case 4:
+    spec.extent = input.extent == 4 ? geometry::HoleExtent::ToNext : geometry::HoleExtent::ThroughAll;
     for (std::size_t i = 0; i < input.through; ++i) {
       spec.bodies.push_back(body_at(bodies, i));
     }
@@ -292,6 +300,12 @@ geometry::ThreadSpec thread_spec(rust::Str feature, const ThreadInput& input) {
   for (const std::uint8_t ends : input.undercut_ends) {
     spec.undercut_ends.push_back({(ends & 1U) != 0, (ends & 2U) != 0});
   }
+  // How the grooves meet it (mitcad#5242).
+  spec.undercut_flat_ends = input.undercut_flat_ends;
+  // Rounded crests and roots (mitcad#4160).
+  spec.rounding = input.rounding;
+  // Its faces whole (mitcad#4833).
+  spec.whole_faces = input.whole_faces;
   return spec;
 }
 

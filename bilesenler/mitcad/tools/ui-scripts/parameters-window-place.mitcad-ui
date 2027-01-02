@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MIT
+# The Parameters window's place, size and dragged column widths kept
+# (mitcad#6043, GitHub mitcad/Mitcad#1867) on parameters-window-place.json,
+# on a display split into two screens side by side, the design's window on
+# the left one:
+#   1. The first opening ever: the default size 1200 x 530, no dragged
+#      column widths.
+#   2. The window moved onto the right screen (1700,100) and resized to
+#      1100 x 600, Name's column dragged 60 px wider by its header's edge.
+#   3. Closed (its place, size and Name's width saved) and opened again:
+#      back at the same place and size with Name's dragged width, not
+#      centered over the design's window again.
+#   4. Moved to 1650,150 and left open (mitcad#6701, GitHub
+#      mitcad/Mitcad#1933): a new design opens its own Parameters window
+#      there by itself, and so does an existing design opened then, its
+#      table filled; the window of the design left goes with its tab
+#      (mitcad#6691). All are titled "Parameters": focus-dialog tells them
+#      apart by the design's name in the row under the title bar
+#      (mitcad#6769, mitcad#6873).
+#   5. MitCad quits with the window open, before the driver's end.
+# Run by tools/ui-parameters-window-place-test.sh, which then starts the
+# application again (parameters-window-place-left-open.mitcad-ui) and checks
+# the widths the windows logged.
+expect-ever 'View area'
+wait-idle
+
+# 1. The first opening ever.
+mark
+command solid.parameters
+wait-log '^Parameters dialog opened$'
+focus-dialog '^Parameters( |$)'
+wait-log '^Parameters window: open at the next design [(]as left[)]$'
+wait-log '^Parameters window opened at -?[0-9]+,-?[0-9]+ size 1200x530 [(]default size[)], wholly on a screen; dragged column widths: none$'
+wait-log '^Parameters edge of header name at '
+wait-idle
+
+# 2. Onto the right screen, another size, Name's column wider.
+# (wait-log reads no "TestDriver: " lines; step 3's "closed at 1700,100"
+# shows the move.)
+dialog-move 1700 100
+wait-idle
+mark
+dialog-resize 1100 600
+wait-log '^Parameters edge of header name at '
+wait-idle
+mark
+dialog-drag-logged '^Parameters edge of header name at ' 0 0 60 0
+wait-idle
+
+# 3. Closed and opened again.
+mark
+button '^OK$'
+focus-main
+expect-dialog-gone '^Parameters( |$)'
+wait-log '^Parameters window closed at 1700,100 size 1100x600; dragged column widths: name [0-9]+$'
+wait-log '^Parameters window: closed by the user, not reopened$'
+wait-idle
+mark
+command solid.parameters
+wait-log '^Parameters dialog opened$'
+focus-dialog '^Parameters( |$)'
+wait-log '^Parameters window opened at 1700,100 size 1100x600 [(]kept[)], wholly on a screen; dragged column widths: name [0-9]+$'
+wait-idle
+
+# 4. Left open at another place: a new design and an opened one have theirs.
+# "Parameters dialog opened" whichever opens it: the table left open
+# (mitcad#6701) or the one of the design hidden (mitcad#6691).
+dialog-move 1650 150
+wait-idle
+focus-main
+mark
+command file.new_design
+wait-log '^Document window created: ' 30
+wait-log '^Windows hidden with their design: parameters [(]parameters-window-place[)]$'
+wait-log '^Parameters dialog opened$'
+wait-log '^Parameters window opened at 1650,150 size 1100x600 [(]kept[)], wholly on a screen; dragged column widths: name [0-9]+$'
+focus-dialog '^Parameters — Untitled$'
+expect-dialog-gone '^Parameters — parameters-window-place$'
+wait-idle
+focus-main
+mark
+open-file '${MITCAD_TEST_WORK}/second.mitcad'
+wait-log '^Windows hidden with their design: parameters [(]Untitled[)]$' 30
+wait-log '^Parameters dialog opened$' 30
+wait-log '^Parameters window opened at 1650,150 size 1100x600 [(]kept[)], wholly on a screen; dragged column widths: name [0-9]+$'
+focus-dialog '^Parameters — second$'
+expect-parameter-cell Width 0 '^Width$' visible
+expect-dialog-gone '^Parameters — (Untitled|parameters-window-place)$'
+wait-idle
+expect-setting parameters/open true
+expect-never 'TestDriver: FAIL'
+
+# 5. Quit with the window open.
+focus-main
+mark
+command file.exit
+wait-log '^Document windows closed: empty process registry$' 20
+sleep 10000

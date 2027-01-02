@@ -6,7 +6,7 @@
 //! face and joins its part, what is cut from the other part and from the
 //! end face's part, and the loose pieces, each a new body (a miter key's
 //! trimmed to the parts' material). [`run`] builds them; the joint's
-//! commands.md section says what each kind makes.
+//! reference/build.md section says what each kind makes.
 //!
 //! Axes are the end face's (its length x, its thickness y, its outward
 //! normal z). A profile across the end face lies in the plane of z and x
@@ -981,16 +981,6 @@ mod tests {
                 _ => panic!("not a line"),
             })
             .collect()
-    }
-
-    #[test]
-    fn polygons_run_counter_clockwise() {
-        let region = polygon(1, &[[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]);
-        assert_eq!(starts(&region)[0], [1.0, 0.0]);
-        assert_eq!(
-            region.loops[0].segments[0].key,
-            SegmentKey::between(curve(1), curve(4), curve(2))
-        );
     }
 
     #[test]

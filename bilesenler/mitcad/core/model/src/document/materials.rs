@@ -23,7 +23,6 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::print_settings::hex_color;
 use super::{DocState, Document, ModelError, invalid};
 use crate::appearance::{Appearance, library_appearance};
 use crate::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
@@ -31,6 +30,20 @@ use crate::kernel::Kernel;
 use crate::material::{self, DEFAULT_MATERIAL, Material, MaterialChange};
 use crate::print_library::{BasedOn, ItemData, ItemKind};
 use crate::print_profile::{copy_name, new_item_name};
+
+/// A material's fields as the queries give them: not the slicers' user
+/// presets it was made of (mitcad#6767), which are the export's; with what
+/// it cuts like in words (mitcad#7215, `cuts_like`) when it has a group.
+pub(super) fn material_fields(material: &Material) -> Value {
+    let mut value = serde_json::to_value(material).expect("materials serialize");
+    if let Value::Object(fields) = &mut value {
+        fields.remove("user_presets");
+        if let Some(group) = material.machining.and_then(|m| m.group) {
+            fields.insert("cuts_like".to_owned(), json!(group.label()));
+        }
+    }
+    value
+}
 
 /// The material an entry of the bundled material dataset gives a new one
 /// (mitcad#1213): refused with `based_on`, or for an entry it has not.
@@ -95,16 +108,22 @@ pub struct DeletedMaterial {
 impl DocState {
     /// A material of the document or the built-in one by id; the
     /// document's takes the place of a built-in of the same id.
-    pub(crate) fn material(&self, id: &str) -> Option<&Material> {
+    #[doc(hidden)]
+    pub fn material(&self, id: &str) -> Option<&Material> {
         self.materials
             .iter()
             .find(|m| m.id == id)
             .or_else(|| material::built_in_material(id))
     }
 
-    /// An appearance of the library or of the design by id.
+    /// An appearance of the library or of the design by id; a library one
+    /// with the texture set the design embeds for it (mitcad#4092).
     pub(crate) fn look(&self, id: &str) -> Option<&Appearance> {
-        library_appearance(id).or_else(|| self.appearances.iter().find(|a| a.id == id))
+        self.library_looks
+            .iter()
+            .find(|a| a.id == id)
+            .or_else(|| library_appearance(id))
+            .or_else(|| self.appearances.iter().find(|a| a.id == id))
     }
 
     /// A material's own filament colour (a design or library file from
@@ -115,26 +134,25 @@ impl DocState {
     /// appearance: the colour is what the user wants printed) or when the
     /// material has none; else it joins the list, so that a file from
     /// before keeps the look it showed. The key goes: the colour is the
-    /// appearance's.
+    /// appearance's. A colour with an alpha (`#RRGGBBAA`, mitcad#6675) is
+    /// another one than the same without it or with another.
     pub(crate) fn adopt_filament_colour(&mut self, material: &mut Material, make_default: bool) {
         let Some(value) = material.filament.remove("filament_colour") else {
             return;
         };
-        let Some(color) = value.as_str().and_then(crate::print_files::hex_rgb) else {
+        let Some(look) = value.as_str().and_then(|hex| {
+            crate::print_files::filament_appearance(&material.id, &material.name, hex)
+        }) else {
             return;
         };
-        let hex = hex_color(color);
-        let found = material.appearance_list().into_iter().find(|id| {
-            self.look(id)
-                .is_some_and(|a| hex_color(a.display_color()) == hex)
-        });
+        let colour = look.filament_colour();
+        let found = material
+            .appearance_list()
+            .into_iter()
+            .find(|id| self.look(id).is_some_and(|a| a.filament_colour() == colour));
         let id = match found {
             Some(id) => id,
-            None => {
-                let look =
-                    crate::print_files::plastic_appearance(&material.id, &material.name, color);
-                self.add_item_appearance(&look)
-            }
+            None => self.add_item_appearance(&look),
         };
         material.add_appearance(&id);
         if make_default {
@@ -155,38 +173,60 @@ impl DocState {
         material.appearances = known;
     }
 
-    /// Copies the document materials `needed` (by id) from another
-    /// document's state: an id the target has with other fields gets a new
-    /// one (`id_1`, ...), a name taken another; returns the source's ids
-    /// with the copies' where they differ.
+    /// Copies the materials `needed` (by id) from another document's state:
+    /// one brought before (equal but for its id and a numbered name) is
+    /// found again; an id the target has with other fields gets a new one
+    /// (`id_1`, ...), a name taken a number (`Oak (2)`); returns the
+    /// source's ids with the copies' where they differ.
+    ///
+    /// A built-in is a material of either design too (mitcad#6283): the
+    /// source's own in a built-in's place does not take that place here,
+    /// where other bodies may be made of the built-in, and a built-in the
+    /// source names does not become the target's own in its place when
+    /// their values differ. `whole`: the copy is a design of its own (Save
+    /// Component as Design), whose materials keep the built-ins' places
+    /// they have in the source.
     pub fn copy_materials(
         &mut self,
         source: &DocState,
         needed: &BTreeSet<String>,
+        whole: bool,
     ) -> BTreeMap<String, String> {
         let mut mapped = BTreeMap::new();
         for id in needed {
-            let Some(theirs) = source.materials.iter().find(|m| &m.id == id) else {
+            let Some(theirs) = source.material(id) else {
                 continue;
             };
-            if self.materials.iter().any(|m| m == theirs) {
+            let built_in = !source.materials.iter().any(|m| &m.id == id);
+            if self
+                .material(id)
+                .is_some_and(|ours| ours == theirs || (built_in && ours.same_values(theirs)))
+            {
+                continue;
+            }
+            let same = |m: &Material| {
+                let mut other = theirs.clone();
+                other.id = m.id.clone();
+                other.name = m.name.clone();
+                *m == other && material::numbered_from(&m.name, &theirs.name)
+            };
+            if let Some(found) = self.materials.iter().find(|m| same(m)) {
+                mapped.insert(id.clone(), found.id.clone());
                 continue;
             }
             let mut copy = theirs.clone();
-            if self.materials.iter().any(|m| m.id == copy.id) {
+            if self.materials.iter().any(|m| m.id == copy.id)
+                || (!whole && material::built_in_material(id).is_some())
+            {
                 copy.id = (1..)
                     .map(|n| format!("{id}_{n}"))
-                    .find(|candidate| self.materials.iter().all(|m| &m.id != candidate))
+                    .find(|candidate| self.material(candidate).is_none())
                     .expect("a free id");
                 mapped.insert(id.clone(), copy.id.clone());
             }
-            if self.material_name_taken(&copy.name, &copy.id, None) {
-                let base = copy.name.clone();
-                copy.name = (1..)
-                    .map(|n| format!("{base} ({n})"))
-                    .find(|name| !self.material_name_taken(name, &copy.id, None))
-                    .expect("a free name");
-            }
+            copy.name = material::numbered_name(&copy.name, |name| {
+                self.material_name_taken(name, &copy.id, None)
+            });
             self.materials.push(copy);
         }
         mapped
@@ -247,13 +287,17 @@ impl<K: Kernel> Document<K> {
     /// copy: its source's, `made_from.rs`), else the nearest component's
     /// default up `path` (as [`Self::body_material`] takes it), else the
     /// root's, else steel; what it is made of once its own material is
-    /// cleared.
+    /// cleared. A rib or a spar has first the one its Wing Structure gives
+    /// it (mitcad#7196).
     pub fn inherited_material(
         &self,
         uid: BodyUid,
         path: Option<&[OccurrenceUid]>,
     ) -> (&Material, MaterialSource) {
-        if let Some(found) = self.made_from_material(uid) {
+        if let Some(found) = self
+            .structure_material(uid)
+            .or_else(|| self.made_from_material(uid))
+        {
             return (found, MaterialSource::Body);
         }
         let chain: Vec<ComponentUid> = match path {
@@ -322,7 +366,7 @@ impl<K: Kernel> Document<K> {
 
     /// The components the occurrences of `path` place, nearest the body
     /// first.
-    fn path_components_up(&self, path: &[OccurrenceUid]) -> Vec<ComponentUid> {
+    pub(super) fn path_components_up(&self, path: &[OccurrenceUid]) -> Vec<ComponentUid> {
         path.iter()
             .rev()
             .filter_map(|o| self.state.assembly.occurrence(*o).map(|o| o.component))
@@ -331,7 +375,7 @@ impl<K: Kernel> Document<K> {
 
     /// The first default material along `chain`, then the root's, else
     /// steel (for a body without a material of its own).
-    fn material_up(&self, mut chain: Vec<ComponentUid>) -> (&Material, MaterialSource) {
+    pub(super) fn material_up(&self, mut chain: Vec<ComponentUid>) -> (&Material, MaterialSource) {
         chain.push(ComponentUid::ROOT);
         for component in chain {
             if let Some(found) = self
@@ -381,6 +425,34 @@ impl<K: Kernel> Document<K> {
             return Some(look.as_str());
         }
         material.appearance.as_deref()
+    }
+
+    /// The appearance a body without one of its own shows from the
+    /// component whose default material it is made of (mitcad#6570): the
+    /// one chosen for that component ([`Self::component_appearance`]),
+    /// where the body's component is first placed. None when it has one of
+    /// its own (or its source's), a material of its own, or when its
+    /// component's default material came without a choice.
+    pub fn component_look(&self, uid: BodyUid) -> Option<&str> {
+        if self.state.component_appearances.is_empty() || self.body_appearance(uid).is_some() {
+            return None;
+        }
+        let path = self
+            .body_component(uid)
+            .filter(|c| !c.is_root())
+            .and_then(|c| crate::links::first_path(&self.state.assembly, c, None).ok());
+        match self.body_material(uid, path.as_deref()).1 {
+            MaterialSource::Component(c) => self.component_appearance(c),
+            _ => None,
+        }
+    }
+
+    /// The appearance a body shows in the view, the pictures, the shaded
+    /// drawing views and the files that keep looks: its own (or its
+    /// source's), else its component's ([`Self::component_look`]).
+    pub fn shown_appearance(&self, uid: BodyUid) -> Option<&str> {
+        self.body_appearance(uid)
+            .or_else(|| self.component_look(uid))
     }
 
     /// A component's default appearance (C0: the root's, mitcad#1055): the
@@ -662,7 +734,7 @@ impl<K: Kernel> Document<K> {
             built_in
                 .chain(own)
                 .map(|(m, built_in)| {
-                    let mut value = serde_json::to_value(m).expect("materials serialize");
+                    let mut value = material_fields(m);
                     value["built_in"] = json!(built_in);
                     value["class"] = json!(material::material_class(m).id());
                     // Print settings make it an FDM plastic (mitcad#1102).
@@ -705,7 +777,7 @@ impl<K: Kernel> Document<K> {
     /// occurrence `path` when given), its fields and where it comes from.
     pub fn body_material_json(&self, uid: BodyUid, path: Option<&[OccurrenceUid]>) -> Value {
         let (m, source) = self.body_material(uid, path);
-        let mut value = serde_json::to_value(m).expect("materials serialize");
+        let mut value = material_fields(m);
         match source {
             MaterialSource::Body => {
                 value["source"] = json!("body");
@@ -713,6 +785,13 @@ impl<K: Kernel> Document<K> {
                 // (mitcad#3103).
                 if let Some(holder) = self.material_holder(uid).filter(|h| *h != uid) {
                     value["made_from"] = json!(holder);
+                }
+                // The Wing Structure's, while the body has none of its own
+                // (mitcad#7196).
+                if self.body_attributes(uid).material.is_none()
+                    && self.structure_material(uid).is_some()
+                {
+                    value["given_by"] = json!(uid.feature);
                 }
             }
             MaterialSource::Component(c) => {
@@ -870,6 +949,7 @@ impl<K: Kernel> Document<K> {
                 filament: BTreeMap::new(),
                 slicer: BTreeMap::new(),
                 variants: Vec::new(),
+                user_presets: Default::default(),
                 appearances: Vec::new(),
                 based_on: None,
                 class: None,
@@ -877,6 +957,7 @@ impl<K: Kernel> Document<K> {
                 origin: None,
                 properties: Default::default(),
                 reference: None,
+                machining: None,
             },
         };
         new.id = match change.id.as_deref().map(str::trim) {
@@ -970,6 +1051,7 @@ impl<K: Kernel> Document<K> {
             state.materials.remove(i);
             if !keep {
                 for attributes in state.body_attributes.values_mut() {
+                    attributes.face_materials.retain(|_, m| m != id);
                     if attributes.material.as_deref() == Some(id) {
                         attributes.material = None;
                     }
@@ -987,6 +1069,11 @@ impl<K: Kernel> Document<K> {
                 state.component_materials.retain(|_, m| m != id);
                 // Its purge volumes set by hand (mitcad#758).
                 state.drop_purge_overrides_of(id);
+                // And its nozzles (mitcad#6676).
+                state.drop_nozzles_of_material(id);
+                // The CAM setups' stock and the tools' rows for it
+                // (mitcad#7215).
+                state.drop_cam_material(id);
             }
             Ok((label, (), false))
         })?;
@@ -1005,11 +1092,8 @@ impl<K: Kernel> Document<K> {
         Ok(())
     }
 
-    pub(super) fn check_material(
-        &self,
-        m: &Material,
-        own: Option<usize>,
-    ) -> Result<(), ModelError> {
+    #[doc(hidden)]
+    pub fn check_material(&self, m: &Material, own: Option<usize>) -> Result<(), ModelError> {
         m.check().map_err(invalid)?;
         if let Some(a) = &m.appearance
             && self.appearance(a).is_none()
@@ -1029,7 +1113,8 @@ impl<K: Kernel> Document<K> {
         Ok(())
     }
 
-    pub(super) fn custom_material_index(&self, id: &str) -> Result<usize, ModelError> {
+    #[doc(hidden)]
+    pub fn custom_material_index(&self, id: &str) -> Result<usize, ModelError> {
         self.state
             .materials
             .iter()

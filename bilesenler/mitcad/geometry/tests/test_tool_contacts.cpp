@@ -98,6 +98,38 @@ void distance_tests(const Shape& target) {
   CHECK(tool_contacts(tool(20 + 2e-6, 5), {&target}) == std::vector<ToolContact>({ToolContact::Apart}));
 }
 
+// Whether two bodies touch within a distance of the caller's (mitcad#6061):
+// the answer of their exact distance, either way round.
+void touch_within_tests(const Shape& target) {
+  const auto within = [&target](const Shape& other, double distance) {
+    const bool one = touch_within(target, other, distance);
+    CHECK(touch_within(other, target, distance) == one);
+    return one;
+  };
+  // A box over the target's top by 5e-5 mm, then by 5 mm.
+  const Shape hair = tool(20 + 5e-5, 5);
+  CHECK(within(hair, 1e-4));
+  CHECK(!within(hair, 1e-5));
+  const Shape above = tool(25, 5);
+  CHECK(!within(above, 1e-4));
+  CHECK(!within(above, 4.9));
+  CHECK(within(above, 5.1));
+  // On the plane of the top, over a hole of radius 2: its corners are
+  // 2 - 0.25 sqrt(2) = 1.646 mm from the hole's edge, the nearest face.
+  const Shape over_hole(BRepPrimAPI_MakeBox(gp_Pnt(7.75, 7.75, 20), 0.5, 0.5, 5).Shape());
+  CHECK(!within(over_hole, 1e-4));
+  CHECK(!within(over_hole, 1.6));
+  CHECK(within(over_hole, 1.7));
+  // Inside a hole without touching it (its box is within the target's), and
+  // inside the material, farther than the distance from every face.
+  const Shape in_hole(BRepPrimAPI_MakeBox(gp_Pnt(7.5, 7.5, 5), 1, 1, 5).Shape());
+  CHECK(!within(in_hole, 1e-4));
+  const Shape in_material(BRepPrimAPI_MakeBox(gp_Pnt(58, 49, 8), 2, 2, 2).Shape());
+  CHECK(within(in_material, 1e-4));
+  // The distance asked about is this question's alone.
+  CHECK(tool_contacts(hair, {&target}) == std::vector<ToolContact>({ToolContact::Apart}));
+}
+
 void concurrent_tests(const Shape& target) {
   std::array<int, 4> answers{};
   std::vector<std::thread> workers;
@@ -116,50 +148,20 @@ void concurrent_tests(const Shape& target) {
   CHECK(std::all_of(answers.begin(), answers.end(), [](bool correct) { return correct; }));
 }
 
-void repeated_query_comparison(const Shape& target) {
-  constexpr int samples = 21;
-  std::vector<std::unique_ptr<Shape>> fresh;
-  std::vector<std::unique_ptr<Shape>> tools;
-  for (int i = 0; i < samples; ++i) {
-    fresh.push_back(std::make_unique<Shape>(target.occt()));
-    tools.push_back(std::make_unique<Shape>(tool(20, 5 + i)));
-  }
-  std::vector<double> retained_times;
-  std::vector<double> fresh_times;
-  const auto measure = [](const Shape& candidate, const Shape& body) {
-    const auto start = std::chrono::steady_clock::now();
-    const auto result = tool_contacts(candidate, {&body});
-    const auto end = std::chrono::steady_clock::now();
-    CHECK(result == std::vector<ToolContact>({ToolContact::Touches}));
-    return std::chrono::duration<double, std::milli>(end - start).count();
-  };
-  // Alternate ordering, with wrapper construction and target meshing
-  // outside the measured queries. Geometry and quality are identical.
-  for (int i = 0; i < samples; ++i) {
-    if (i % 2 == 0) {
-      retained_times.push_back(measure(*tools[i], target));
-      fresh_times.push_back(measure(*tools[i], *fresh[i]));
-    } else {
-      fresh_times.push_back(measure(*tools[i], *fresh[i]));
-      retained_times.push_back(measure(*tools[i], target));
-    }
-  }
-  const auto median = [](std::vector<double> values) {
-    std::sort(values.begin(), values.end());
-    return values[values.size() / 2];
-  };
-  std::printf("Contact comparison: samples=%d retained_median_ms=%.6f fresh_median_ms=%.6f target_faces=%d\n",
-              samples, median(retained_times), median(fresh_times), target.face_count());
-}
-
 } // namespace
 
 MITCAD_BUNDLED_TEST(tool_contacts) {
   const Shape target = perforated_target();
   distance_tests(target);
+  touch_within_tests(target);
+  // The boxes of the target's faces are kept from one question to the next.
+  CHECK(tool_contacts(tool(20, 5), {&target}) == std::vector<ToolContact>({ToolContact::Touches}));
+  const auto kept = target.kept_contact_faces();
+  CHECK(kept != nullptr);
+  CHECK(tool_contacts(tool(20, 6), {&target}) == std::vector<ToolContact>({ToolContact::Touches}));
+  CHECK(target.kept_contact_faces() == kept);
   const Shape concurrent_target(target.occt());
   concurrent_tests(concurrent_target);
-  repeated_query_comparison(target);
   // A remesh changes display quality, not the immutable contact geometry.
   mitcad::io::MeshOptions coarse;
   coarse.linear_deflection = 0.2;

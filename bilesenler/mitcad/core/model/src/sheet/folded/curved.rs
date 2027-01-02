@@ -1078,16 +1078,16 @@ fn mitred_gores<K: Kernel>(
         let named = match &refused {
             Some(e) => format!(
                 "the body of face {picked} could not be split into its {segments} segments at \
-                 the planes of its {joints} mitre joints ({count} pieces; a split failed: {e})"
+                 the planes of its {joints} miter joints ({count} pieces; a split failed: {e})"
             ),
             None => format!(
                 "the body of face {picked} could not be split into its {segments} segments at \
-                 the planes of its {joints} mitre joints ({count} pieces)"
+                 the planes of its {joints} miter joints ({count} pieces)"
             ),
         };
         placed_at(
             vec![NoticePlace::face(picked.clone())],
-            "the elbow could not be cut into its segments at its mitre joints: the plane of a \
+            "the elbow could not be cut into its segments at its miter joints: the plane of a \
              joint also crosses another part of the body; split the body into its segments \
              first and convert each",
             named,
@@ -1478,9 +1478,33 @@ fn sheet_of<K: Kernel>(
     Ok(state)
 }
 
+/// The chart point at which a curved panel's development touches it: its
+/// chart's first boundary point, or on a roll where its Fixed Face is
+/// `picked` (mitcad#5792), the chart's coordinates of the point's foot on
+/// the front.
+pub(crate) fn touching(patch: &SheetPatch, picked: Option<V3>) -> Result<[f64; 2], String> {
+    let edge = patch
+        .regions
+        .iter()
+        .flat_map(|r| &r.loops)
+        .flat_map(|l| &l.edges)
+        .next()
+        .ok_or("the curved panel has no material")?;
+    if let (SheetEmbedding::Rolled(r), Some(p)) = (&patch.embedding, picked)
+        && let Some((chart, _)) = r.coordinates(p)
+    {
+        return Ok(chart);
+    }
+    edge.curve.point(edge.curve.range.first)
+}
+
 /// The front's model point and the chart's unit directions there, with the
 /// direction from the front to the back.
-fn tangent_frame(embedding: &SheetEmbedding, p: [f64; 2], thickness: f64) -> Option<[V3; 4]> {
+pub(crate) fn tangent_frame(
+    embedding: &SheetEmbedding,
+    p: [f64; 2],
+    thickness: f64,
+) -> Option<[V3; 4]> {
     match embedding {
         SheetEmbedding::Cylinder(_) => {
             let s = station(embedding, p[0], thickness);
@@ -1506,26 +1530,32 @@ fn tangent_frame(embedding: &SheetEmbedding, p: [f64; 2], thickness: f64) -> Opt
         SheetEmbedding::ObliqueCone(c) => c.tangent(p, thickness),
         // A Contour Roll's (mitcad#3126): along the roll and across it.
         SheetEmbedding::Rolled(r) => r.tangent(p),
+        // A sheet folded along a curved line (mitcad#6787).
+        SheetEmbedding::Creased(e) => e.tangent(p),
         // A Lofted Flange's chart is laid flat by its own module
-        // (mitcad#2512).
-        SheetEmbedding::Plane { .. } | SheetEmbedding::Lofted(_) => None,
+        // (mitcad#2512); so is a Swept Flange's (mitcad#6670).
+        SheetEmbedding::Plane { .. } | SheetEmbedding::Lofted(_) | SheetEmbedding::Swept(_) => None,
     }
 }
 
 /// The developed sheet of a body whose fixed panel is curved, for its Flat
 /// Pattern: the panel's chart (already its development) laid in the plane
-/// touching its front at the chart's first boundary point. None when the
-/// panel is flat; an error for a curved panel among other walls.
+/// touching its front at the chart's first boundary point, or a Contour
+/// Roll's at the point `picked` of the face picked as the Fixed Face
+/// (mitcad#5792), so that the blank lies in the plane touching that face
+/// there. None when the panel is flat; an error for a curved panel among
+/// other walls.
 pub(crate) fn developed(
     state: &SheetState,
     panel: PanelId,
     thickness: f64,
+    picked: Option<V3>,
 ) -> Option<Result<SheetState, String>> {
     let domain = SheetDomainRef::Panel(panel);
     let patch = state.charts.iter().find(|p| p.domain == domain)?;
     if matches!(
         patch.embedding,
-        SheetEmbedding::Plane { .. } | SheetEmbedding::Lofted(_)
+        SheetEmbedding::Plane { .. } | SheetEmbedding::Lofted(_) | SheetEmbedding::Swept(_)
     ) {
         return None;
     }
@@ -1533,14 +1563,22 @@ pub(crate) fn developed(
         if state.charts.len() != 1 || !state.bends.is_empty() {
             return Err("a curved panel is developed only as a sheet of its own".to_owned());
         }
-        let edge = patch
-            .regions
-            .iter()
-            .flat_map(|r| &r.loops)
-            .flat_map(|l| &l.edges)
-            .next()
-            .ok_or("the curved panel has no material")?;
-        let at = edge.curve.point(edge.curve.range.first)?;
+        let mut at = touching(patch, picked)?;
+        // A sheet folded along a curved line (mitcad#6787): where the fold
+        // leaves the middle of the line, or touching the picked face.
+        if let SheetEmbedding::Creased(e) = &patch.embedding {
+            at = match picked.and_then(|p| e.coordinates(p)) {
+                Some((chart, _)) => chart,
+                None => {
+                    let mut out = state.clone();
+                    out.charts[0].embedding = SheetEmbedding::Plane {
+                        front_frame: e.front_frame,
+                        front_to_back_sign: e.front_to_back_sign,
+                    };
+                    return Ok(out);
+                }
+            };
+        }
         let [origin, x, y, f] =
             tangent_frame(&patch.embedding, at, thickness).ok_or("the panel is flat")?;
         let front_frame = SketchFrame {

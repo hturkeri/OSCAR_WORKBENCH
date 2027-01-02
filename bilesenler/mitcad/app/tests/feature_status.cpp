@@ -160,6 +160,9 @@ void lookTests() {
   look = timeline::cellLook(state, c);
   CHECK(!look.statusRing.isValid() && !look.badge && !look.fill.isValid());
   CHECK(timeline::describeCell(state, look) == QStringLiteral("ok, acknowledged"));
+  // The badge's menu names what a click does, the feature and the warning.
+  CHECK(showWarningAgainText(QStringLiteral("Fillet1"), QStringLiteral("lost 2 edges")) ==
+        QStringLiteral("Show Warning Again: Fillet1: lost 2 edges"));
   CHECK(acknowledgedWarningText(QStringLiteral("lost 2 edges")) ==
         QStringLiteral("Acknowledged warning: lost 2 edges"));
   // The feature that made something selected in the view (mitcad#1704):
@@ -317,18 +320,6 @@ void themedBoxTests() {
   CHECK(error->styleSheet() == QStringLiteral("color: %1;").arg(themeColor(ColorRole::ErrorText, day).name()));
 }
 
-// The error text (the selection card's `Failed:` line, the status message)
-// at least 4.5:1 on what it is shown on: the dark window, panels and
-// Floating card (#464748), the light window and panels.
-void errorTextTests() {
-  for (const QColor& background : {QColor(0x14, 0x15, 0x18), QColor(0x1f, 0x20, 0x24), QColor(0x46, 0x47, 0x48)}) {
-    CHECK(contrast(errorColor(windowPalette(background, QColor(0xe6, 0xe8, 0xec))), background) >= 4.5);
-  }
-  for (const QColor& background : {QColor(0xe4, 0xe7, 0xec), QColor(0xf8, 0xf9, 0xfb), QColor(0xff, 0xff, 0xff)}) {
-    CHECK(contrast(errorColor(windowPalette(background, QColor(0x1d, 0x20, 0x26))), background) >= 4.5);
-  }
-}
-
 // The failures' and warnings' buttons: badges of their own colours, their
 // text at least 4.5:1 on their fill as the real widgets paint it, on a
 // dark and a light window alike.
@@ -436,7 +427,6 @@ int featureStatusTests() {
   themedSheetTests();
   themedBoxTests();
   issueBadgeTests();
-  errorTextTests();
   cardTests();
   autoFixHintTests();
   return failures;

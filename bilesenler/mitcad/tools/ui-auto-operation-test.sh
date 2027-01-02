@@ -5,7 +5,7 @@
 # check-all sources: app/framework/Numbers.cpp
 # check-all sources: app/framework/AutoOperationPolicy.hpp app/framework/Command.hpp
 # check-all sources: app/framework/ExtrudeStartPreference.cpp
-# check-all sources: core/model/src/document/auto_operation.rs core/model-api/src/lib.rs
+# check-all sources: core/model-commands/src/document/auto_operation.rs core/model-api/src/lib.rs
 # check-all sources: geometry/src/contact.cpp geometry/src/boolean.cpp tools/cli
 # Extrude's automatic operation (mitcad#289) for new features, and edits that keep
 # their stored operation (mitcad#868), through the real UI, on a
@@ -31,7 +31,6 @@
 #      started again on the block and its face's square alone: Extrude
 #      starts with New Body and the model chooses nothing, inward (OK: a
 #      new body inside the block) and, undone, outward (a new body on it).
-# tools/ui-windows-auto-operation-test.ps1 is the Windows counterpart.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-auto-operation-test.sh [screenshot.png]
@@ -157,7 +156,7 @@ ui_step "distance 10 mm"                 ui_type_in "Panel Extrude input distanc
 ui_expect_new "Extrude: automatic Operation = Join" "Join at once (10 mm typed)"
 ui_expect_new "Preview Extrude: ok" "previewed"
 ui_mark
-ui_step "New Body (one up from Join)"    ui_choose "Panel Extrude input operation" -1
+ui_step "New Body"                       ui_choose_text "Panel Extrude input operation" "New Body"
 ui_expect_new "Extrude: Operation = New Body" "New Body chosen"
 ui_expect_new "Extrude: operation chosen by hand" "the automatic choice is off"
 ui_mark

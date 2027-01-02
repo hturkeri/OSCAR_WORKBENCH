@@ -52,6 +52,15 @@ pub enum ErrorClass {
     /// the service runs without paid plans, so none may be made private
     /// (the service's `always_public`, mitcad#2386).
     AlwaysPublic,
+    /// The library version is a Pro or Enterprise subscriber's, and the
+    /// caller has no subscription that covers it (the service's
+    /// `subscription_required`, mitcad#6093); the level needed is in the
+    /// detail's `details.level`.
+    SubscriptionRequired,
+    /// The library version is for a newer MitCad than this one
+    /// (mitcad#7272): nothing of it is downloaded. The MitCad it needs is in
+    /// the detail's `mitcad`, the library's name in its `library`.
+    NeedsMitcad,
     /// A working copy or command that is not usable (no working copy at
     /// the folder, a path outside it, a broken state file).
     Invalid,

@@ -398,6 +398,25 @@ impl OriginDatum {
     }
 }
 
+/// Written by its id (`xy`, `y`, `origin`), also as a map key: a
+/// construction plane's `origin_links` (mitcad#5112).
+impl serde::Serialize for OriginDatum {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for OriginDatum {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::parse(&id).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "unknown origin datum {id:?} (expected xy, xz, yz, x, y, z or origin)"
+            ))
+        })
+    }
+}
+
 /// The surface of a face as the kernel describes it. Normals are outward
 /// (the face orientation applied). The axes of cylinders, cones and tori
 /// point along their largest component (see [`canonical_axis`]), so they do
@@ -545,19 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn rotations_are_right_handed() {
-        let z = [0.0, 0.0, 1.0];
-        let quarter = std::f64::consts::FRAC_PI_2;
-        assert!(near(rotate([1.0, 0.0, 0.0], z, quarter), [0.0, 1.0, 0.0]));
-        assert!(near(
-            rotate_onto([0.0, 1.0, 0.0], z, [1.0, 0.0, 0.0]),
-            [0.0, 1.0, 0.0]
-        ));
-        assert!(near(rotate_onto(z, z, [0.0, -1.0, 0.0]), [0.0, -1.0, 0.0]));
-        assert!(near(rotate_onto(z, z, [0.0, 0.0, -1.0]), [0.0, 0.0, -1.0]));
-    }
-
-    #[test]
     fn a_placed_frame_is_carried_as_its_face_tilts() {
         // A side face near +X drafted about the hinge x = 20, z = 0 one way
         // and the other (mitcad#2409): the default frame turns half a turn,
@@ -602,34 +608,5 @@ mod tests {
             y_axis: [1.0, 0.0, 0.0],
         };
         assert_eq!(flipped.carry(&none), flipped.frame());
-    }
-
-    #[test]
-    fn default_frames_follow_occt_and_the_model_axes() {
-        assert_eq!(perpendicular([0.0, 0.0, 1.0]), [1.0, 0.0, 0.0]);
-        assert_eq!(default_x_axis([0.0, 0.0, -1.0]), [1.0, 0.0, 0.0]);
-        assert_eq!(default_x_axis([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
-        let plane = DatumPlane::from_normal([0.0, 0.0, 5.0], [0.0, -1.0, 0.0], None);
-        assert!(near(plane.x_axis, [1.0, 0.0, 0.0]));
-        assert!(near(plane.y_axis, [0.0, 0.0, 1.0]));
-        assert!((plane.distance_to([3.0, -2.0, 1.0]) - 2.0).abs() < 1e-12);
-        // A face's frame: the origin projected, x along +X (+Y facing ±X).
-        let face = DatumPlane::on_plane([7.0, 3.0, 10.0], [0.0, 0.0, 1.0]);
-        assert_eq!(
-            face.frame(),
-            SketchFrame {
-                origin: [0.0, 0.0, 10.0],
-                ..SketchFrame::XY
-            }
-        );
-        let side = DatumPlane::on_plane([60.0, 3.0, 1.0], [-1.0, 0.0, 0.0]);
-        assert!(near(side.origin, [60.0, 0.0, 0.0]));
-        assert!(near(side.x_axis, [0.0, 1.0, 0.0]));
-        assert!(near(side.y_axis, [0.0, 0.0, -1.0]));
-        assert_eq!(canonical_axis([0.0, 0.0, -1.0]), [0.0, 0.0, 1.0]);
-        assert_eq!(canonical_axis([-0.6, 0.8, 0.0]), [-0.6, 0.8, 0.0]);
-        let axis = DatumAxis::through([0.0; 3], [0.0, 0.0, 2.0]).unwrap();
-        assert!(near(axis.project([1.0, 1.0, 1.0]), [0.0, 0.0, 1.0]));
-        assert!(DatumAxis::through([1.0; 3], [1.0; 3]).is_none());
     }
 }

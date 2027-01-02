@@ -16,21 +16,34 @@
 #      marked, not Pin:1 (in Frame:1) nor Bolt:1.
 #   4. Isolate from Pin:1's row: only Pin:1 marked, not Frame:1 that holds
 #      it. Frame:1 hidden by its eye: Pin:1 hidden with it keeps the marker.
-#   5. Preferences › Display › Browser Show eye: Right. The marker left of
+#   5. Preferences › Browser and Timeline › Browser Show eye: Right. The marker left of
 #      Pin:1's eye in the column, the name before it; Pin:1's eye lines up
 #      with the other rows' and a click on it hides Pin:1, the marker stays.
 #   6. Unisolate, and the eye back in Classic.
-# Run by tools/ui-browser-isolated-marker-test.sh (Linux) and
-# tools/ui-macos-browser-isolated-marker-test.sh (macOS).
+#   7. The Assembly Pose of Bolt:1 turned on without moving it: the arrows
+#      in the marker's place, their tooltip the click's result (mitcad#7377).
+# Run by tools/ui-browser-isolated-marker-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 window-resize 1260 860
 wait-idle
 sleep 300
+# The Browser opens folded or expanded as its height takes the rows: the
+# root's Notebook (mitcad#8137) made the design's rows one too many for the
+# Linux test window. So the same rows everywhere: folded by Collapse All, then
+# Frame:1 opened for Pin:1's row.
+expect-ever '^Browser opened (folded|expanded): ' 30
+mark
+context-menu-logged '^Browser Root at ' 'Collapse All'
+wait-log '^Browser collapsed all$' 10
+wait-idle
+mark
+click-logged '^Browser arrow Root/Frame:1 at '
+wait-log '^Browser Root/Frame:1/Pin:1 at ' 30
+wait-idle
 
 # 0. Nothing isolated.
 expect-ever '^Browser controls: activate classic, eye classic$'
-expect-ever '^Browser Root/Frame:1/Pin:1 at ' 30
 expect-ever '^Browser Root/Bolt:2 at '
 expect-never '^Browser isolated marker '
 capture frameEye '^Browser eye Root/Frame:1 at ([0-9]+),'
@@ -146,7 +159,7 @@ wait-idle
 
 # 5. The eye on the right: the marker left of it in the column.
 mark
-command tools.preferences.display
+command tools.preferences.browser
 focus-dialog '^(Preferences|Settings)$'
 expect-widget-property browserEyePlace currentIndex 0
 qt-choice browserEyePlace 'Right'
@@ -183,12 +196,19 @@ wait-log '^Unisolated$'
 wait-log '^Browser isolated marker Root/Frame:1/Pin:1: hidden$'
 wait-idle
 mark
-command tools.preferences.display
+command tools.preferences.browser
 focus-dialog '^(Preferences|Settings)$'
 qt-choice browserEyePlace 'Classic'
 key Return
 wait-log '^Preferences: browser show eye classic$'
 focus-main
 wait-log '^Browser controls: activate classic, eye classic$'
+wait-idle
+
+# 7. The Assembly Pose marker in its place.
+mark
+model-command '{"cmd": "set_assembly_pose", "occurrence": "Bolt:1", "on": true}'
+wait-log '^Browser assembly pose marker Root/Bolt:1: on$'
+wait-log '^Browser isolated marker Root/Bolt:1 tooltip "Click to turn off Assembly Pose and show the component as built"$'
 wait-idle
 expect-never 'Recompute failed|TestDriver: FAIL'

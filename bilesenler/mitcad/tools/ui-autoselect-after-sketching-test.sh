@@ -25,9 +25,8 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-autoselect-after-sketching.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-autoselect-after-sketching.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/autoselect-after-sketching.mitcad-ui
 # Panels remember their values, as for a user (ui-test-lib.sh turns that
 # off): the next new Extrude starts with Manual Profile Selection as the
@@ -39,7 +38,7 @@ ui_start_display
 
 # autoselect NAME [app arguments]: the script's steps in one layout, on a new
 # copy of the design in a folder of its own. The script ends with the
-# preference on again, as the next layout starts.
+# preference on again, as it starts.
 autoselect() {
   local name=$1
   shift
@@ -65,6 +64,11 @@ autoselect() {
   ui_expect_log 'TestDriver: done' "$name: Autoselect follows the preference, Extrude's picks as before"
 }
 
-autoselect "Floating" --chrome=floating
-autoselect "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  autoselect "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  autoselect "Docked" --chrome=docked
+fi
 ui_finish 'UI Show Autoselect after sketching'

@@ -14,9 +14,7 @@
 #      shows it.
 #   3. Both Classic again: the rows as at the start.
 # Run by tools/ui-browser-control-places-test.sh (Linux),
-# tools/ui-windows-browser-control-places-test.ps1 (Windows) and
-# tools/ui-macos-browser-control-places-test.sh (macOS), after
-# browser-control-places.mitcad-ui (the Floating layout's steps), whose
+# after browser-control-places.mitcad-ui (the Floating layout's steps), whose
 # Restore Defaults leaves both places Classic in the settings the runs share.
 expect-ever 'View area'
 wait-idle
@@ -57,7 +55,7 @@ expect-less ${frameRadio} ${longRadio}
 
 # 1. Activate on the right.
 mark
-command tools.preferences.display
+command tools.preferences.browser
 focus-dialog '^(Preferences|Settings)$'
 qt-choice browserActivatePlace 'Right'
 key Return
@@ -91,7 +89,7 @@ wait-idle
 
 # 2. The eye on the right too.
 mark
-command tools.preferences.display
+command tools.preferences.browser
 focus-dialog '^(Preferences|Settings)$'
 qt-choice browserEyePlace 'Right'
 key Return
@@ -125,7 +123,7 @@ wait-idle
 
 # 3. Both Classic again.
 mark
-command tools.preferences.display
+command tools.preferences.browser
 focus-dialog '^(Preferences|Settings)$'
 qt-choice browserActivatePlace 'Classic'
 qt-choice browserEyePlace 'Classic'

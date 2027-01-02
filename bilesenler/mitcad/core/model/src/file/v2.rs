@@ -11,18 +11,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{FORMAT, FileError, SINGLE_VERSION, VERSION, has_references, legacy_name};
-use crate::appearance::{Appearance, BASE_COLOR, ImageData, share_images, slot_name};
+use crate::appearance::{Appearance, BASE_COLOR, ImageData, Texture, share_images, slot_name};
 use crate::assembly::{
-    Assembly, ComponentDef, ExternalLink, Occurrence, ROOT_NAME, from_rows_straightened,
-    matrix_rows, saved_placement,
+    Assembly, ComponentDef, ExternalLink, LinkNaming, NestedLink, Occurrence, ROOT_NAME,
+    from_rows_straightened, matrix_rows, reopened_placement,
 };
 use crate::configurations::Configurations;
+use crate::document::BuiltPart;
 use crate::document::{
     Analysis, Annotation, BodyAttributes, Comment, DisplayState, DocState, ImageReference,
     NamedView, TimelineGroup, check_components,
 };
 use crate::expr::{
-    DEFAULT_DECIMALS, EvalContext, ParamId, ParamSpec, TableError, Unit, format_number,
+    DEFAULT_DECIMALS, EvalContext, ParamId, ParamKind, ParamSpec, TableError, Unit, format_number,
     is_newly_reserved, rename_names, value_to_expression,
 };
 use crate::expr::{ParamLimits, ParamType};
@@ -34,6 +35,7 @@ use crate::parameters::{Parameters, default_context, describe, slot_unit};
 use crate::policy::Policy;
 use crate::render_settings::RenderSettings;
 use crate::sketch::legacy::{LegacyShape, convert};
+use crate::source_failures::SourceFailure;
 use crate::topo::EdgeName;
 use crate::transform::Transform;
 use mitcad_sketch::internal::settle;
@@ -57,24 +59,101 @@ struct FileOut<'a> {
     // largest listed (the largest was deleted, mitcad#1320).
     #[serde(skip_serializing_if = "Option::is_none")]
     next_occurrence: Option<u32>,
+    // As that, for components (mitcad#6879).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_component: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_component: Option<ComponentUid>,
     features: Vec<FeatureOut<'a>>,
     // Edges the features have found, for their refusals after a reopen.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     found_edges: BTreeMap<FeatureUid, &'a BTreeSet<EdgeName>>,
+    // Where features' edges were when their names last found them
+    // (mitcad#4547), for a tie a later sketch change leaves.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    edge_places: BTreeMap<FeatureUid, &'a BTreeMap<EdgeName, [f64; 3]>>,
+    // The features that make the library components with Modeled Threads
+    // (mitcad#6716), when there are any: here and not in the features and
+    // links they are of, so that a MitCad without the choice opens the
+    // design.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    modeled_threads: Vec<FeatureUid>,
+    // The names linked designs gave the joints and other relationships made
+    // here for theirs (mitcad#7367), when there are any: here and not in
+    // the links, so that a MitCad without them opens the design.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    linked_feature_names: BTreeMap<FeatureUid, &'a str>,
+    // What failed in the linked designs when they were last read
+    // (mitcad#7658), by the features that hold their bodies, when anything
+    // did: here and not in the links, for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    linked_failures: BTreeMap<FeatureUid, &'a [SourceFailure]>,
+    // Which components of linked designs those have from libraries
+    // (mitcad#7679), when there are any components of linked designs: here
+    // for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    linked_library_parts: BTreeMap<ComponentUid, bool>,
+    // The files that linked designs link their components from in turn
+    // (mitcad#8096), null for their own: here for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    linked_nested_files: BTreeMap<ComponentUid, Option<&'a NestedLink>>,
+    // What linked components took beyond their designs' files (mitcad#8165),
+    // when any did: here for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    linked_through: BTreeMap<ComponentUid, &'a BTreeMap<String, String>>,
+    // How the components linked from design files were named (mitcad#7917),
+    // where that is known: here for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    linked_component_names: BTreeMap<ComponentUid, &'a LinkNaming>,
+    // The mass overrides in effect in the linked designs (mitcad#8185), by
+    // the linked component, when there are any: here for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    linked_masses: BTreeMap<ComponentUid, &'a [crate::document::LinkedMass]>,
+    // What the rows of copied library parts set (mitcad#8163), when there are
+    // any: here for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    library_row_dimensions: BTreeMap<ComponentUid, &'a [crate::document::RowDimension]>,
+    // The components with options that do not build, as they last built
+    // (mitcad#7978), when there are any: here for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    last_built_parts: &'a BTreeMap<FeatureUid, BuiltPart>,
+    // The extrusions up to an object that go by their offset, as before
+    // MitCad 0.97 (mitcad#7491, `extrude_directions.rs`): here and not in
+    // the features, so that a MitCad without the choice opens the design.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directions_by_offset: Option<Vec<FeatureUid>>,
+    // The extrusions of a face that an older design named by a piece though it
+    // was whole (W-847, `whole_profile_faces.rs`): here for the same reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    whole_profile_faces: Option<Vec<FeatureUid>>,
+    // The sweeps round closed paths with their sides in two faces, as before
+    // MitCad 0.97 (mitcad#7741, `sweep_starts.rs`): here for the same reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sweeps_with_older_start: Option<Vec<FeatureUid>>,
+    // The bodies' grain directions and directions down onto the print bed
+    // kept as the bodies lay before the features that move them
+    // (mitcad#7673, `document/body_directions.rs`), by the bodies' fields:
+    // here and not in the bodies, so that a MitCad without this opens the
+    // design.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    directions_before_moves: BTreeMap<BodyUid, Vec<&'static str>>,
     // The number the next feature takes where it is not one past the
     // largest listed (mitcad#1320).
     #[serde(skip_serializing_if = "Option::is_none")]
     next_feature: Option<u64>,
+    // The number the next parameter takes (mitcad#6566), when it is not one
+    // past the last one's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_parameter: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     bodies: Vec<BodyOut<'a>>,
     // Named views (U5), when there are any.
     #[serde(skip_serializing_if = "<[NamedView]>::is_empty")]
     views: &'a [NamedView],
-    // The Origin folder and Isolate (P9), when not the defaults.
-    #[serde(skip_serializing_if = "DisplayState::is_default")]
-    display: &'a DisplayState,
+    // The Origin folder and Isolate (P9), when not the defaults, or when
+    // the design has a display of its own (mitcad#7679).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display: Option<&'a DisplayState>,
     // Timeline groups (P9), when there are any.
     #[serde(skip_serializing_if = "<[TimelineGroup]>::is_empty")]
     groups: &'a [TimelineGroup],
@@ -177,16 +256,27 @@ struct FileOut<'a> {
     // Filament changes at print heights (mitcad#1596), when there are any.
     #[serde(skip_serializing_if = "<[crate::print_changes::ChangeSchedule]>::is_empty")]
     filament_changes: &'a [crate::print_changes::ChangeSchedule],
+    // Nozzles assigned to filaments by hand (mitcad#6676), when there are
+    // any, apart from the plates so that a build without them still opens
+    // the design.
+    #[serde(skip_serializing_if = "<[crate::print_nozzles::PlateNozzles]>::is_empty")]
+    nozzle_assignments: &'a [crate::print_nozzles::PlateNozzles],
     // The direction of gravity (mitcad#1713), when the design has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     gravity: &'a Option<crate::gravity::Gravity>,
     // CAM setups, their operations and the machines they use
     // (mitcad#1013), when there are any.
-    #[serde(skip_serializing_if = "crate::cam::CamState::is_empty")]
+    #[serde(
+        skip_serializing_if = "crate::cam::CamState::is_empty",
+        serialize_with = "write_cam"
+    )]
     cam: &'a crate::cam::CamState,
     // Sketch blocks (mitcad#2110), when there are any.
     #[serde(skip_serializing_if = "<[crate::sketch::block::SketchBlock]>::is_empty")]
     sketch_blocks: &'a [crate::sketch::block::SketchBlock],
+    // This Design's symbols (mitcad#6225), when there are any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    symbols: Vec<&'a mitcad_drafting::Symbol>,
     // The user parameters' groups (mitcad#2180), when there are any: every
     // group's path, also of those that hold no parameter, in their order.
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
@@ -197,10 +287,9 @@ struct FileOut<'a> {
     // Selection sets (mitcad#2192), when there are any.
     #[serde(skip_serializing_if = "<[crate::document::SelectionSet]>::is_empty")]
     selection_sets: &'a [crate::document::SelectionSet],
-    /// The sets' faces once more, as MitCad 0.81's named faces: scripts read
-    /// and edit this list (`document/named_faces.rs`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    named_faces: Vec<crate::document::NamedFaceFile>,
+    // Accepted overlaps (mitcad#7242), when there are any.
+    #[serde(skip_serializing_if = "<[crate::document::AcceptedOverlap]>::is_empty")]
+    accepted_overlaps: &'a [crate::document::AcceptedOverlap],
     // Point clouds with their points (mitcad#2240), when there are any.
     #[serde(skip_serializing_if = "<[crate::document::PointCloud]>::is_empty")]
     point_clouds: &'a [crate::document::PointCloud],
@@ -216,9 +305,23 @@ struct FileOut<'a> {
     // Construction sets (mitcad#2514), when there are any.
     #[serde(skip_serializing_if = "<[crate::document::ConstructionSet]>::is_empty")]
     construction_sets: &'a [crate::document::ConstructionSet],
+    // The order given to the browser's folders (mitcad#8211), when any were
+    // reordered.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    folder_order: &'a crate::document::FolderOrder,
+    // Simulation studies (mitcad#1335), when there are any.
+    #[serde(skip_serializing_if = "crate::simulation::SimulationState::is_empty")]
+    simulation: &'a crate::simulation::SimulationState,
     // Purchased items (mitcad#2913), when there are any.
     #[serde(skip_serializing_if = "<[crate::document::PurchasedItem]>::is_empty")]
     purchased_items: &'a [crate::document::PurchasedItem],
+    // The components' flow data with their sources (mitcad#7193), when
+    // there are any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flow: Option<Value>,
+    // The loudspeaker drivers' data (mitcad#7998), when there are any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loudspeakers: Option<Value>,
     // The decimals of masses, areas and volumes in Physical Properties and
     // title blocks (mitcad#3189), when not the automatic ones.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -249,12 +352,65 @@ struct FileOut<'a> {
     // there are any.
     #[serde(skip_serializing_if = "Option::is_none")]
     name_formulas: Option<Value>,
+    // The texture sets fetched for library appearances (mitcad#4092), when
+    // there are any; their images are in `images`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    library_textures: Vec<LibraryTextureFile>,
+    // Property values with their digits grouped by three (mitcad#4791),
+    // when on.
+    #[serde(skip_serializing_if = "is_false")]
+    thousands_separator: bool,
+    // Display States (mitcad#5530), when there are any: in the design for
+    // everyone who opens it, not per user as `display` is in a project.
+    #[serde(skip_serializing_if = "<[crate::document::SavedDisplay]>::is_empty")]
+    display_states: &'a [crate::document::SavedDisplay],
+    // Appearances that follow features' faces (mitcad#5754), when there
+    // are any: an appearance id by feature, of the features the file has.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    feature_appearances: BTreeMap<FeatureUid, &'a str>,
+    // Design Instructions for AI assistants (mitcad#5776), when there are
+    // any: Markdown text. Never an approval to share them, which stays
+    // with each user.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    design_instructions: &'a str,
+    // Export on Save (mitcad#7241), once something was chosen. Never a
+    // folder outside the design's own: that stays on each computer.
+    #[serde(skip_serializing_if = "crate::document::ExportOnSave::is_default")]
+    export_on_save: &'a crate::document::ExportOnSave,
+    // Mass property overrides (mitcad#5822), when there are any: of the
+    // bodies, components and occurrences the file has.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mass_overrides: Vec<crate::document::MassOverrideFile>,
+    // When components were made and copied, where no feature says so
+    // (mitcad#6671), when there are any, and the entry right after the
+    // marker when both are after the same feature.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    timeline_entries: Vec<crate::document::TimelineEntryFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    marker_before_entry: Option<OccurrenceUid>,
+    // The Notebook (mitcad#8137), when it says more than the comments and
+    // the annotations do: a build without it still opens the design and has
+    // the to-dos as comments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notebook: Option<crate::notebook::Notebook>,
+    // The file's last fields are [`StampOut`]'s.
+}
+
+/// The last fields of a design file, after the definition: what a save
+/// stamps on it.
+#[derive(Serialize)]
+struct StampOut<'a> {
     // The design's statistics (mitcad#1088), when anything of them is
     // known. Read apart from the definition (`file/mod.rs`, `load_parts`,
     // which takes it out before the unknown fields), so not in
     // `TOP_FIELDS`.
     #[serde(skip_serializing_if = "super::DesignStatistics::is_empty")]
     statistics: &'a super::DesignStatistics,
+    // The trial version that writes the file (mitcad#5973, `file/origin.rs`);
+    // a release writes none. Read apart from the definition like the
+    // statistics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    written_by: Option<super::origin::WrittenBy>,
     // The design's preview (mitcad#1539), when it has one: last, after
     // the definition. Read apart from it like the statistics.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -301,6 +457,14 @@ struct FlatPatternIn {
     // Its bends' order (mitcad#3124), when set.
     #[serde(default)]
     bend_order: Vec<crate::sheet::BendId>,
+    // Its frame seen from its Seen From side (mitcad#4967); left out by a
+    // Flat Pattern saved before, which keeps its frame.
+    #[serde(default)]
+    seen_side: bool,
+    // The face picked as its Fixed Face on a lofted flange's or a contour
+    // roll's sheet (mitcad#5792), when one was.
+    #[serde(default)]
+    face: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -309,6 +473,9 @@ struct ComponentOut<'a> {
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     created_by: Option<FeatureUid>,
+    // The area of New Components it was made for (mitcad#7513).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_for: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<&'a ExternalLink>,
     // The library it came from (mitcad#64).
@@ -333,6 +500,9 @@ struct ComponentOut<'a> {
     // The color chosen for it in the Browser (mitcad#3134).
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<u8>,
+    // The join tolerance a copy keeps of its design (mitcad#7119).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    join_tolerance: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -378,6 +548,13 @@ struct UnitsOut {
 #[derive(Serialize)]
 struct ParameterOut<'a> {
     name: &'a str,
+    /// Its number (mitcad#6566), where it is not one past the one before:
+    /// designs that link this one as a skeleton know the parameter by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u32>,
+    /// The linked design's parameter it follows (mitcad#6566).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked: Option<&'a crate::document::LinkedParameter>,
     expression: &'a str,
     unit: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -468,9 +645,22 @@ struct FeatureOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     visible: Option<bool>,
     /// How large a construction plane or axis is drawn, mm, where its
-    /// resize handles set it (mitcad#1748).
+    /// resize handles set it (mitcad#1748): a number, or a plane's
+    /// `[width, height]` (mitcad#8084).
     #[serde(skip_serializing_if = "Option::is_none")]
-    display_size: Option<f64>,
+    display_size: Option<crate::features::construction::DisplaySize>,
+    /// How far a construction plane's drawing is moved within the plane, mm
+    /// along its x and y axes (mitcad#8084); left out when not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_offset: Option<[f64; 2]>,
+    /// A construction plane or axis drawn at a size on the screen (Keep
+    /// Screen Size, mitcad#4634); left out when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    screen_size: bool,
+    /// The folder of its component's Sketches or Construction folder it is
+    /// in (mitcad#7754).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<&'a str>,
     /// What the importer that made it said (mitcad#170).
     #[serde(skip_serializing_if = "Option::is_none")]
     import_note: Option<&'a str>,
@@ -520,9 +710,21 @@ struct BodyOut<'a> {
     // The folder of the Bodies folder it is in (mitcad#1802).
     #[serde(skip_serializing_if = "Option::is_none")]
     folder: Option<&'a str>,
+    // The way its wood grain runs, in the body's own coordinates
+    // (mitcad#4366).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grain: Option<[f64; 3]>,
+    // The filament materials of single faces by face name (mitcad#5758).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    face_materials: Option<&'a BTreeMap<String, String>>,
+    // The relief of its appearances' height images in the 3D print
+    // (mitcad#6169); older versions refuse it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    print_appearance: Option<&'a crate::document::PrintAppearance>,
 }
 
-pub(super) fn save(state: &DocState) -> String {
+#[doc(hidden)]
+pub fn save(state: &DocState) -> String {
     save_with(state, &super::DesignStatistics::default(), None)
 }
 
@@ -544,7 +746,110 @@ pub(super) fn save_with_conversation(
     preview: Option<&super::DesignPreview>,
     conversation: Option<&Value>,
 ) -> String {
-    let (appearances, images) = appearances_out(&state.appearances);
+    save_with_shown(state, statistics, preview, conversation, None)
+}
+
+/// [`save_with_conversation`] by a document that knows which library
+/// looks its bodies show (mitcad#5654, mitcad#6411,
+/// `Document::looks_shown`): the set of a material's look that none shows
+/// is left out as one nothing names. None: not known, the materials' looks
+/// count as shown (a state read from a file alone).
+pub(super) fn save_with_shown(
+    state: &DocState,
+    statistics: &super::DesignStatistics,
+    preview: Option<&super::DesignPreview>,
+    conversation: Option<&Value>,
+    looks_shown: Option<&BTreeSet<String>>,
+) -> String {
+    let mut text = definition_text(state, looks_shown, false);
+    text.push_str(&stamp_text(statistics, preview, conversation));
+    text
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a definition was written as text on this thread.
+    pub(crate) static DEFINITIONS_WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The text of a design file up to its stamp ([`stamp_text`]), which ends
+/// it: the definition, the long part, which a save makes once and stamps
+/// once it knows whether the file changes (mitcad#7379). With
+/// `own_display` a display that hides nothing is written too (`{}`), for a
+/// project's design that had one (mitcad#7679).
+pub(super) fn definition_text(
+    state: &DocState,
+    looks_shown: Option<&BTreeSet<String>>,
+    own_display: bool,
+) -> String {
+    #[cfg(test)]
+    DEFINITIONS_WRITTEN.set(DEFINITIONS_WRITTEN.get() + 1);
+    let looks = library_looks_out(state, looks_shown);
+    let mut text = write_file(state, &looks, own_display, |file| {
+        serde_json::to_string_pretty(file).expect("the design file schema always serializes")
+    });
+    // The object stays open for the stamp's fields.
+    let open = text
+        .strip_suffix("\n}")
+        .expect("a design file is an object with fields")
+        .len();
+    text.truncate(open);
+    text
+}
+
+/// The end of a design file's text after its [`definition_text`]: the
+/// statistics, the trial that writes it, the preview and the conversation,
+/// those there are, and the closing of the file.
+pub(super) fn stamp_text(
+    statistics: &super::DesignStatistics,
+    preview: Option<&super::DesignPreview>,
+    conversation: Option<&Value>,
+) -> String {
+    let stamp = serde_json::to_string_pretty(&StampOut {
+        statistics,
+        written_by: super::origin::WrittenBy::this_program(),
+        preview,
+        conversation,
+    })
+    .expect("the design file schema always serializes");
+    // Laid out as the object it goes on with: `{}`, or a line per field.
+    match stamp.strip_prefix("{\n") {
+        Some(fields) => format!(",\n{fields}\n"),
+        None => "\n}\n".to_owned(),
+    }
+}
+
+/// The sets fetched for library appearances that the file keeps
+/// (mitcad#5142): those of the looks the design uses
+/// ([`DocState::library_looks_in_use`], read from the file as written
+/// without any set). A set whose look nothing uses any more stays in the
+/// open design (an undo can bring the look back) but not in the file, and
+/// its images go with it unless something else refers to them.
+fn library_looks_out<'a>(
+    state: &'a DocState,
+    looks_shown: Option<&BTreeSet<String>>,
+) -> Vec<&'a Appearance> {
+    if state.library_looks.is_empty() {
+        return Vec::new();
+    }
+    let rest = write_file(state, &[], false, |file| serde_json::to_value(file));
+    match rest {
+        Ok(rest) => state.library_looks_in_use(&rest, looks_shown),
+        // Never: the schema always serializes. Nothing is left out then.
+        Err(_) => state.library_looks.iter().collect(),
+    }
+}
+
+/// The definition of `state` as a design file has it, with the sets of
+/// `library_looks`, made into what `finish` makes of it.
+fn write_file<T>(
+    state: &DocState,
+    library_looks: &[&Appearance],
+    own_display: bool,
+    finish: impl FnOnce(&FileOut<'_>) -> T,
+) -> T {
+    let (appearances, library_textures, images) =
+        appearances_out(&state.appearances, library_looks);
     let parameters = &state.parameters;
     let context = parameters.context();
     let assembly = &state.assembly;
@@ -556,7 +861,9 @@ pub(super) fn save_with_conversation(
     // A parameter's form properties (mitcad#2691), the defaults for one
     // without.
     let no_form = FieldProperties::default();
+    let (timeline_entries, marker_before_entry) = state.timeline_entries_file();
     let form_of = |id: ParamId| state.parameter_forms.get(&id).unwrap_or(&no_form);
+    let (parameter_ids, next_parameter) = parameter_ids_out(parameters);
     let file = FileOut {
         format: FORMAT,
         // Version 3 only when base features refer to a project's B-rep store.
@@ -571,8 +878,11 @@ pub(super) fn save_with_conversation(
         },
         parameters: parameters
             .iter()
-            .map(|p| ParameterOut {
+            .zip(parameter_ids)
+            .map(|(p, id)| ParameterOut {
                 name: p.name(),
+                id,
+                linked: state.linked_parameters.get(&p.id()),
                 expression: p.expression(),
                 unit: p.unit().to_string(),
                 expression_units: p.expression_context().map(|context| UnitsOut {
@@ -608,6 +918,7 @@ pub(super) fn save_with_conversation(
                 uid: c.uid,
                 name: &c.name,
                 created_by: c.created_by,
+                created_for: c.created_for,
                 link: c.link.as_ref(),
                 library: c.library.as_ref(),
                 policy: c.policy,
@@ -616,6 +927,7 @@ pub(super) fn save_with_conversation(
                 missing_file: c.missing_file.as_deref(),
                 purchased: &c.purchased,
                 color: c.color,
+                join_tolerance: c.join_tolerance,
             })
             .collect(),
         occurrences: assembly
@@ -628,8 +940,8 @@ pub(super) fn save_with_conversation(
                 number: o.number,
                 // Never one that opening would refuse (mitcad#1664).
                 transform: {
-                    let placed = saved_placement(&o.transform);
-                    (!placed.is_identity()).then(|| matrix_rows(&placed))
+                    let placed = reopened_placement(&o.transform);
+                    (placed != Transform::IDENTITY).then(|| matrix_rows(&placed))
                 },
                 grounded: o.grounded,
                 visible: (!o.visible).then_some(false),
@@ -642,6 +954,7 @@ pub(super) fn save_with_conversation(
             })
             .collect(),
         next_occurrence: next_occurrence_out(assembly),
+        next_component: next_component_out(assembly),
         active_component: (!assembly.active.is_root()).then_some(assembly.active),
         features: state
             .features
@@ -658,13 +971,30 @@ pub(super) fn save_with_conversation(
                 component: f.component,
                 visible: state.feature_visibility.get(&f.uid).copied(),
                 display_size: state.datum_display_sizes.get(&f.uid).copied(),
+                display_offset: state.datum_display_offsets.get(&f.uid).copied(),
+                screen_size: state.datum_screen_sizes.contains(&f.uid),
+                folder: state.feature_folder(f),
                 import_note: state.import_notes.get(&f.uid).map(String::as_str),
                 acknowledged_warning: state.acknowledged_warnings.get(&f.uid).map(String::as_str),
                 split_pieces: state.split_pieces.get(&f.uid).map(|g| &g[..]),
-                def: f
-                    .def
-                    .map_params(&mut |_, id| Ok::<_, ()>(parameters.name(*id)))
-                    .expect("names never fail"),
+                def: {
+                    let mut def = f
+                        .def
+                        .map_params(&mut |_, id| Ok::<_, ()>(parameters.name(*id)))
+                        .expect("names never fail");
+                    // At the top level (mitcad#6716, mitcad#7491,
+                    // mitcad#7741, W-847).
+                    match &mut def {
+                        FeatureDef::DerivedPart(part) => part.modeled_threads = false,
+                        FeatureDef::Extrude(extrude) => {
+                            extrude.direction_by_offset = None;
+                            extrude.whole_profile_face = None;
+                        }
+                        FeatureDef::Sweep(sweep) => sweep.older_start = None,
+                        _ => {}
+                    }
+                    def
+                },
             })
             .collect(),
         found_edges: state
@@ -672,7 +1002,72 @@ pub(super) fn save_with_conversation(
             .iter()
             .filter_map(|f| state.found_edges.get(&f.uid).map(|edges| (f.uid, edges)))
             .collect(),
+        edge_places: state
+            .features
+            .iter()
+            .filter_map(|f| state.edge_places.get(&f.uid).map(|places| (f.uid, places)))
+            .collect(),
+        modeled_threads: modeled_threads_out(state),
+        linked_feature_names: state
+            .assembly
+            .components
+            .iter()
+            .filter_map(|c| c.link.as_ref()?.tree.as_ref())
+            .flat_map(|tree| &tree.features)
+            .filter_map(|row| Some((row.feature, row.name.as_deref()?)))
+            .collect(),
+        linked_failures: state
+            .assembly
+            .components
+            .iter()
+            .filter_map(|c| c.link.as_ref())
+            .filter(|link| !link.failures.is_empty())
+            .map(|link| (link.feature, link.failures.as_slice()))
+            .collect(),
+        linked_library_parts: state
+            .assembly
+            .components
+            .iter()
+            .filter_map(|c| c.link.as_ref()?.tree.as_ref())
+            .flat_map(|tree| &tree.components)
+            .filter_map(|made| Some((made.component, made.library?)))
+            .collect(),
+        linked_nested_files: state
+            .assembly
+            .components
+            .iter()
+            .filter_map(|c| c.link.as_ref()?.tree.as_ref())
+            .flat_map(|tree| &tree.components)
+            .filter_map(|made| Some((made.component, made.nested.as_ref()?.as_ref())))
+            .collect(),
+        linked_through: state.links_through(),
+        linked_component_names: state
+            .assembly
+            .components
+            .iter()
+            .filter_map(|c| Some((c.uid, c.link.as_ref()?.naming.as_ref()?)))
+            .collect(),
+        linked_masses: state
+            .assembly
+            .components
+            .iter()
+            .filter_map(|c| Some((c.uid, c.link.as_ref()?.masses.as_slice())))
+            .filter(|(_, masses)| !masses.is_empty())
+            .collect(),
+        library_row_dimensions: state
+            .assembly
+            .components
+            .iter()
+            .filter(|c| !c.row_dimensions.is_empty())
+            .map(|c| (c.uid, c.row_dimensions.as_slice()))
+            .collect(),
+        last_built_parts: &state.built_parts,
+        directions_by_offset: super::extrude_directions::written(state),
+        whole_profile_faces: super::whole_profile_faces::written(state),
+        sweeps_with_older_start: super::sweep_starts::written(state),
+        directions_before_moves: state.directions_to_write(),
         next_feature: next_feature_out(state),
+        next_parameter,
         bodies: state
             .body_names
             .iter()
@@ -697,11 +1092,16 @@ pub(super) fn save_with_conversation(
                         .filter(|faces| !faces.is_empty()),
                     transparent: attributes.is_some_and(|a| a.transparent),
                     folder: attributes.and_then(|a| a.folder.as_deref()),
+                    grain: attributes.and_then(|a| a.grain).map(|grain| grain.0),
+                    face_materials: attributes
+                        .map(|a| &a.face_materials)
+                        .filter(|faces| !faces.is_empty()),
+                    print_appearance: attributes.and_then(|a| a.print_appearance.as_ref()),
                 }
             })
             .collect(),
         views: &state.named_views,
-        display: &state.display,
+        display: (own_display || !state.display.is_default()).then_some(&state.display),
         groups: &state.groups,
         analyses: &state.analyses,
         appearances,
@@ -760,6 +1160,7 @@ pub(super) fn save_with_conversation(
             .drawings
             .iter()
             .filter(|d| assembly.exists(d.component))
+            .map(|d| &**d)
             .collect(),
         image_references: &state.image_references,
         tables: &state.tables,
@@ -769,9 +1170,11 @@ pub(super) fn save_with_conversation(
         next_comment_attachment: crate::document::next_attachment_out(state),
         print_plates: &state.print_plates,
         filament_changes: &state.filament_changes,
+        nozzle_assignments: &state.nozzle_assignments,
         gravity: &state.gravity,
         cam: &state.cam,
         sketch_blocks: &state.sketch_blocks,
+        symbols: state.symbols.iter().map(|s| &**s).collect(),
         parameter_groups: state.parameter_groups.paths(),
         parameter_group_properties: state
             .parameter_groups
@@ -791,13 +1194,27 @@ pub(super) fn save_with_conversation(
             })
             .collect(),
         selection_sets: &state.selection_sets,
-        named_faces: state.named_faces_file(),
+        accepted_overlaps: &state.accepted_overlaps,
         point_clouds: &state.point_clouds,
         decals: &state.decals,
         explode_views: &state.explode_views,
         drawing_book: &state.drawing_book,
         construction_sets: &state.construction_sets,
+        folder_order: &state.folder_order,
+        simulation: &state.simulation,
         purchased_items: &state.purchased_items,
+        flow: crate::flow_data::written(
+            &state.flow,
+            state
+                .flow_blocks()
+                .map(|(component, block)| (component.to_string(), block)),
+        ),
+        loudspeakers: crate::driver_data::written(
+            &state.drivers,
+            state
+                .driver_blocks()
+                .map(|(component, block)| (component.to_string(), block)),
+        ),
         physical_decimals: state.physical_decimals,
         property_forms: &state.property_forms,
         length_display: state.length_display,
@@ -807,14 +1224,28 @@ pub(super) fn save_with_conversation(
         sketch_angle_trim: state.sketch_angle_trim,
         assembly_positions: &state.assembly_positions,
         name_formulas: state.name_formulas.to_json(),
-        statistics,
-        preview,
-        conversation,
+        library_textures,
+        thousands_separator: state.thousands_separator,
+        display_states: &state.display_states,
+        feature_appearances: state
+            .feature_appearances
+            .iter()
+            .filter(|(uid, _)| state.entry(**uid).is_some())
+            .map(|(uid, look)| (*uid, look.as_str()))
+            .collect(),
+        design_instructions: &state.design_instructions,
+        export_on_save: &state.export_on_save,
+        mass_overrides: state
+            .mass_overrides
+            .iter()
+            .filter(|(target, _)| state.mass_target_exists(target))
+            .map(|(target, value)| crate::document::MassOverrideFile::of(target, value))
+            .collect(),
+        timeline_entries,
+        marker_before_entry,
+        notebook: state.notebook_out(),
     };
-    let mut json =
-        serde_json::to_string_pretty(&file).expect("the design file schema always serializes");
-    json.push('\n');
-    json
+    finish(&file)
 }
 
 /// The `next_comment` a file keeps (mitcad#1119): only with comments, and
@@ -833,6 +1264,28 @@ fn next_feature_out(state: &DocState) -> Option<u64> {
     (state.next_uid > largest.saturating_add(1)).then_some(state.next_uid)
 }
 
+/// The numbers the parameters keep in a file (mitcad#6566) and the one the
+/// next parameter takes. A user parameter, or a linked design's, has its
+/// number where it is not one past the parameter's before it; a feature's
+/// own parameter, which nothing outside the design knows, is numbered
+/// after the one before it when read. The next one's is given where it is
+/// not one past the last one's, so that a deleted parameter's is not given
+/// again.
+pub(super) fn parameter_ids_out(parameters: &Parameters) -> (Vec<Option<u32>>, Option<u32>) {
+    let mut next = 0u32;
+    let ids = parameters
+        .iter()
+        .map(|p| {
+            let raw = p.id().raw();
+            let kept = matches!(p.kind(), ParamKind::User | ParamKind::Linked) && raw != next;
+            next = if kept { raw } else { next }.saturating_add(1);
+            kept.then_some(raw)
+        })
+        .collect();
+    let after = parameters.table().next_id();
+    (ids, (after > next).then_some(after))
+}
+
 /// The `next_occurrence` a file keeps (mitcad#1320), as [`next_feature_out`]
 /// for occurrences.
 fn next_occurrence_out(assembly: &Assembly) -> Option<u32> {
@@ -843,6 +1296,18 @@ fn next_occurrence_out(assembly: &Assembly) -> Option<u32> {
         .max()
         .unwrap_or(0);
     (assembly.next_occurrence > largest.saturating_add(1)).then_some(assembly.next_occurrence)
+}
+
+/// The `next_component` a file keeps (mitcad#6879), as [`next_feature_out`]
+/// for components.
+fn next_component_out(assembly: &Assembly) -> Option<u32> {
+    let largest: u32 = assembly
+        .components
+        .iter()
+        .map(|c| c.uid.0)
+        .max()
+        .unwrap_or(0);
+    (assembly.next_component > largest.saturating_add(1)).then_some(assembly.next_component)
 }
 
 fn no_appearances(appearances: &[Appearance]) -> bool {
@@ -863,15 +1328,33 @@ struct ImageIn {
     data: ImageData,
 }
 
-/// The appearances as the file keeps them, and the file's `images`: as
-/// before mitcad#313 (each embedded image in its texture's `data`, no
-/// `images`) unless an image of a map other than the base colour is
-/// embedded or one image is embedded more than once; then each image is
-/// kept once in `images`, in the order of first use, and the textures
-/// refer to it by its digest (`image`).
-fn appearances_out(appearances: &[Appearance]) -> (Cow<'_, [Appearance]>, Vec<ImageOut>) {
+/// A texture set fetched for a library appearance (mitcad#4092) as the
+/// file keeps it: the library's id and the texture, its images by digest
+/// in `images`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LibraryTextureFile {
+    appearance: String,
+    texture: Texture,
+}
+
+/// The appearances as the file keeps them, the sets fetched for library
+/// appearances (mitcad#4092) and the file's `images`: as before
+/// mitcad#313 (each embedded image in its texture's `data`, no `images`)
+/// unless an image of a map other than the base colour is embedded, one
+/// image is embedded more than once or a library appearance has a set;
+/// then each image is kept once in `images`, in the order of first use,
+/// and the textures refer to it by its digest (`image`).
+fn appearances_out<'a>(
+    appearances: &'a [Appearance],
+    library_looks: &[&Appearance],
+) -> (
+    Cow<'a, [Appearance]>,
+    Vec<LibraryTextureFile>,
+    Vec<ImageOut>,
+) {
     let mut uses: HashMap<&str, usize> = HashMap::new();
-    let mut maps = false;
+    let mut maps = !library_looks.is_empty();
     for texture in appearances.iter().filter_map(|a| a.texture.as_ref()) {
         for (map, data) in texture.images() {
             *uses.entry(data.sha256()).or_default() += 1;
@@ -879,12 +1362,25 @@ fn appearances_out(appearances: &[Appearance]) -> (Cow<'_, [Appearance]>, Vec<Im
         }
     }
     if !maps && uses.values().all(|n| *n == 1) {
-        return (Cow::Borrowed(appearances), Vec::new());
+        return (Cow::Borrowed(appearances), Vec::new(), Vec::new());
     }
     let mut images: Vec<ImageOut> = Vec::new();
     let mut listed = HashSet::new();
     let mut out = appearances.to_vec();
-    for texture in out.iter_mut().filter_map(|a| a.texture.as_mut()) {
+    let mut library_textures: Vec<LibraryTextureFile> = library_looks
+        .iter()
+        .filter_map(|a| {
+            Some(LibraryTextureFile {
+                appearance: a.id.clone(),
+                texture: a.texture.clone()?,
+            })
+        })
+        .collect();
+    let textures = out
+        .iter_mut()
+        .filter_map(|a| a.texture.as_mut())
+        .chain(library_textures.iter_mut().map(|l| &mut l.texture));
+    for texture in textures {
         for slot in texture.slots_mut() {
             if let Some(data) = slot.data.take() {
                 let sha256 = data.sha256().to_owned();
@@ -898,7 +1394,50 @@ fn appearances_out(appearances: &[Appearance]) -> (Cow<'_, [Appearance]>, Vec<Im
             }
         }
     }
-    (Cow::Owned(out), images)
+    (Cow::Owned(out), library_textures, images)
+}
+
+/// A texture set fetched for a library appearance (mitcad#4092), read: the
+/// library's look with the texture, its images taken from the file's
+/// `images`; None for an id this version's library does not have (a newer
+/// version's look), which shows nothing of it.
+fn library_texture_in(
+    i: usize,
+    value: Value,
+    images: &HashMap<String, ImageData>,
+) -> Result<Option<Appearance>, FileError> {
+    let LibraryTextureFile {
+        appearance,
+        mut texture,
+    } = serde_json::from_value(value).map_err(|e| schema(format!("library_textures[{i}]: {e}")))?;
+    for slot in texture.slots_mut() {
+        let what = slot_name(slot.map);
+        let digest = slot.image.take().ok_or_else(|| {
+            invalid(format!(
+                "library_textures[{i}]: {what}: the image is not embedded"
+            ))
+        })?;
+        if slot.data.is_some() {
+            return Err(schema(format!(
+                "library_textures[{i}]: {what}: both `data` and `image`"
+            )));
+        }
+        *slot.data = Some(images.get(&digest).cloned().ok_or_else(|| {
+            invalid(format!(
+                "library_textures[{i}]: {what}: image {digest} is not in `images`"
+            ))
+        })?);
+    }
+    let Some(library) = crate::appearance::library_appearance(&appearance) else {
+        return Ok(None);
+    };
+    let look = Appearance {
+        texture: Some(texture),
+        ..library.clone()
+    };
+    look.check()
+        .map_err(|e| invalid(format!("library_textures[{i}]: {e}")))?;
+    Ok(Some(look))
 }
 
 /// The file's `images` by digest, each checked: a PNG or JPEG file of at
@@ -970,6 +1509,12 @@ fn appearance_in(
 #[serde(deny_unknown_fields)]
 struct ParameterIn {
     name: String,
+    // Its number (mitcad#6566); left out, one past the one before.
+    #[serde(default)]
+    id: Option<u32>,
+    // The linked design's parameter it follows (mitcad#6566).
+    #[serde(default)]
+    linked: Option<crate::document::LinkedParameter>,
     #[serde(default)]
     expression: Option<String>,
     #[serde(default)]
@@ -1106,6 +1651,15 @@ struct BodyIn {
     // The folder of the Bodies folder it is in (mitcad#1802).
     #[serde(default)]
     folder: Option<String>,
+    // The way its wood grain runs (mitcad#4366).
+    #[serde(default)]
+    grain: Option<[f64; 3]>,
+    // The filament materials of single faces (mitcad#5758).
+    #[serde(default)]
+    face_materials: BTreeMap<String, String>,
+    // The relief in the 3D print (mitcad#6169).
+    #[serde(default)]
+    print_appearance: Option<crate::document::PrintAppearance>,
 }
 
 fn visible() -> bool {
@@ -1119,6 +1673,8 @@ struct ComponentIn {
     name: String,
     #[serde(default)]
     created_by: Option<FeatureUid>,
+    #[serde(default)]
+    created_for: Option<u32>,
     #[serde(default)]
     link: Option<ExternalLink>,
     #[serde(default)]
@@ -1135,6 +1691,8 @@ struct ComponentIn {
     purchased: Vec<crate::document::PurchasedRow>,
     #[serde(default)]
     color: Option<u8>,
+    #[serde(default)]
+    join_tolerance: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1175,7 +1733,14 @@ struct FeatureIn {
     component: ComponentUid,
     visible: Option<bool>,
     /// How large a construction plane or axis is drawn (mitcad#1748).
-    display_size: Option<f64>,
+    display_size: Option<crate::features::construction::DisplaySize>,
+    /// How far a construction plane's drawing is moved (mitcad#8084).
+    display_offset: Option<[f64; 2]>,
+    /// Drawn at a size on the screen (Keep Screen Size, mitcad#4634).
+    screen_size: bool,
+    /// The folder of its component's Sketches or Construction folder it is
+    /// in (mitcad#7754).
+    folder: Option<String>,
     /// What the importer that made it said (mitcad#170).
     import_note: Option<String>,
     /// The text of its warning the user acknowledged (mitcad#1935).
@@ -1189,7 +1754,7 @@ struct FeatureIn {
     shapes: Option<Value>,
 }
 
-const TOP_FIELDS: [&str; 69] = [
+const TOP_FIELDS: &[&str] = &[
     "format",
     "version",
     "units",
@@ -1200,6 +1765,35 @@ const TOP_FIELDS: [&str; 69] = [
     "active_component",
     "features",
     "found_edges",
+    "edge_places",
+    // The library components with Modeled Threads (mitcad#6716).
+    "modeled_threads",
+    // The names linked designs gave their relationships (mitcad#7367).
+    "linked_feature_names",
+    // What failed in the linked designs (mitcad#7658).
+    "linked_failures",
+    // Which components of linked designs are from libraries (mitcad#7679).
+    "linked_library_parts",
+    // The files that linked designs link in turn (mitcad#8096).
+    "linked_nested_files",
+    // What linked components took beyond their designs' files (mitcad#8165).
+    "linked_through",
+    // How the linked components were named (mitcad#7917).
+    "linked_component_names",
+    // The mass overrides of the linked designs (mitcad#8185).
+    "linked_masses",
+    // What the rows of copied library parts set (mitcad#8163).
+    "library_row_dimensions",
+    // The components that do not build, as they last built (mitcad#7978).
+    "last_built_parts",
+    // The extrusions that go by their offset (mitcad#7491).
+    "directions_by_offset", // `extrude_directions::FIELD`
+    // The extrusions of a whole face named by a piece (W-847).
+    "whole_profile_faces", // `whole_profile_faces::FIELD`
+    // The sweeps with their sides in two faces (mitcad#7741).
+    "sweeps_with_older_start", // `sweep_starts::FIELD`
+    // The directions that follow their bodies' moves (mitcad#7673).
+    "directions_before_moves", // `body_directions::FIELD`
     "bodies",
     "marker",
     "views",
@@ -1259,8 +1853,14 @@ const TOP_FIELDS: [&str; 69] = [
     // The numbers the next feature and occurrence take (mitcad#1320).
     "next_feature",
     "next_occurrence",
+    // The number the next component takes (mitcad#6879).
+    "next_component",
+    // The number the next parameter takes (mitcad#6566).
+    "next_parameter",
     // Filament changes at print heights (mitcad#1596).
     "filament_changes",
+    // Nozzles assigned to filaments by hand (mitcad#6676).
+    "nozzle_assignments",
     // The direction of gravity (mitcad#1713).
     "gravity",
     // CAM setups, operations and machines (mitcad#1013).
@@ -1273,8 +1873,6 @@ const TOP_FIELDS: [&str; 69] = [
     "parameter_group_properties",
     // Selection sets (mitcad#2192).
     "selection_sets",
-    // The faces of the selection sets, as MitCad 0.81's named faces.
-    "named_faces",
     // Point clouds (mitcad#2240).
     "point_clouds",
     // Decals (mitcad#2244).
@@ -1285,6 +1883,10 @@ const TOP_FIELDS: [&str; 69] = [
     "drawing_book",
     // Construction sets (mitcad#2514).
     "construction_sets",
+    // The order of the browser's folders (mitcad#8211).
+    "folder_order",
+    // Simulation studies (mitcad#1335).
+    "simulation",
     // Purchased items (mitcad#2913).
     "purchased_items",
     // The decimals of masses, areas and volumes (mitcad#3189).
@@ -1304,6 +1906,33 @@ const TOP_FIELDS: [&str; 69] = [
     "assembly_positions",
     // The text formulas of component and body names (mitcad#3861).
     "name_formulas",
+    // The texture sets fetched for library appearances (mitcad#4092).
+    "library_textures",
+    // Property values with their digits grouped by three (mitcad#4791).
+    "thousands_separator",
+    // Display States (mitcad#5530).
+    "display_states",
+    // Appearances that follow features' faces (mitcad#5754).
+    "feature_appearances",
+    // Design Instructions for AI assistants (mitcad#5776).
+    "design_instructions",
+    // The Notebook (mitcad#8137).
+    "notebook",
+    // Export on Save (mitcad#7241).
+    "export_on_save",
+    // Mass property overrides (mitcad#5822).
+    "mass_overrides",
+    // This Design's symbols (mitcad#6225).
+    "symbols",
+    // When components were made and copied (mitcad#6671).
+    "timeline_entries",
+    "marker_before_entry",
+    // The components' flow data (mitcad#7193).
+    "flow",
+    // Accepted overlaps (mitcad#7242).
+    "accepted_overlaps",
+    // The loudspeaker drivers' data (mitcad#7998).
+    "loudspeakers",
 ];
 
 fn schema(message: impl Into<String>) -> FileError {
@@ -1336,6 +1965,59 @@ fn array(
         Some(_) => Err(schema(format!("\"{field}\" must be an array"))),
         None if required => Err(schema(format!("missing field `{field}`"))),
         None => Ok(Vec::new()),
+    }
+}
+
+/// The features that make the library components with Modeled Threads
+/// (mitcad#6716): their derived parts, and the base features of those linked
+/// with their components.
+fn modeled_threads_out(state: &DocState) -> Vec<FeatureUid> {
+    let linked: BTreeSet<FeatureUid> = state
+        .assembly
+        .components
+        .iter()
+        .filter_map(|c| c.link.as_ref())
+        .filter(|link| {
+            link.tree
+                .as_ref()
+                .and_then(|tree| tree.options.as_ref())
+                .is_some_and(|options| options.modeled_threads)
+        })
+        .map(|link| link.feature)
+        .collect();
+    state
+        .features
+        .iter()
+        .filter(|f| {
+            matches!(&f.def, FeatureDef::DerivedPart(part) if part.modeled_threads)
+                || linked.contains(&f.uid)
+        })
+        .map(|f| f.uid)
+        .collect()
+}
+
+/// Gives the components the features `made` make their Modeled Threads
+/// ([`modeled_threads_out`]).
+fn take_modeled_threads(
+    entries: &mut [Arc<FeatureEntry>],
+    assembly: &mut Assembly,
+    made: &BTreeSet<FeatureUid>,
+) {
+    for entry in entries.iter_mut().filter(|entry| made.contains(&entry.uid)) {
+        if matches!(entry.def, FeatureDef::DerivedPart(_))
+            && let FeatureDef::DerivedPart(part) = &mut Arc::make_mut(entry).def
+        {
+            part.modeled_threads = true;
+        }
+    }
+    let linked = assembly
+        .components
+        .iter_mut()
+        .filter_map(|c| c.link.as_mut())
+        .filter(|link| made.contains(&link.feature))
+        .filter_map(|link| link.tree.as_mut()?.options.as_mut());
+    for options in linked {
+        options.modeled_threads = true;
     }
 }
 
@@ -1395,17 +2077,49 @@ fn feature_in(i: usize, value: Value) -> Result<FeatureIn, FileError> {
     };
     let display_size = match fields.remove("display_size") {
         None => None,
-        Some(Value::Number(size)) => match size.as_f64() {
-            Some(size) if size.is_finite() && size > 0.0 => Some(size),
-            _ => {
+        Some(value) => {
+            let size: crate::features::construction::DisplaySize = serde_json::from_value(value)
+                .map_err(|_| {
+                    schema(format!(
+                        "features[{i}] ({name}): \"display_size\" must be a number of millimeters or [width, height]"
+                    ))
+                })?;
+            if !size.sides().iter().all(|s| s.is_finite() && *s > 0.0) {
                 return Err(schema(format!(
                     "features[{i}] ({name}): \"display_size\" must be greater than zero"
                 )));
             }
+            Some(size.simplified())
+        }
+    };
+    let display_offset = match fields.remove("display_offset") {
+        None => None,
+        Some(value) => match serde_json::from_value::<[f64; 2]>(value) {
+            Ok(offset) if offset.iter().all(|by| by.is_finite()) => {
+                Some(offset).filter(|by| by.iter().any(|v| *v != 0.0))
+            }
+            _ => {
+                return Err(schema(format!(
+                    "features[{i}] ({name}): \"display_offset\" must be two numbers of millimeters"
+                )));
+            }
         },
+    };
+    let screen_size = match fields.remove("screen_size") {
+        None => false,
+        Some(Value::Bool(value)) => value,
         Some(_) => {
             return Err(schema(format!(
-                "features[{i}] ({name}): \"display_size\" must be a number of millimetres"
+                "features[{i}] ({name}): \"screen_size\" must be true or false"
+            )));
+        }
+    };
+    let folder = match fields.remove("folder") {
+        None => None,
+        Some(Value::String(folder)) => Some(folder).filter(|f| !f.trim().is_empty()),
+        Some(_) => {
+            return Err(schema(format!(
+                "features[{i}] ({name}): \"folder\" must be a string"
             )));
         }
     };
@@ -1443,6 +2157,9 @@ fn feature_in(i: usize, value: Value) -> Result<FeatureIn, FileError> {
         component,
         visible,
         display_size,
+        display_offset,
+        screen_size,
+        folder,
         import_note,
         acknowledged_warning,
         split_pieces,
@@ -1490,10 +2207,16 @@ fn assembly_in(
                 crate::assembly::COMPONENT_COLORS - 1
             )));
         }
+        if c.join_tolerance.is_some_and(|t| !t.is_finite() || t < 0.0) {
+            return Err(schema(format!(
+                "components[{i}]: \"join_tolerance\" must be zero or a positive number"
+            )));
+        }
         assembly.components.push(ComponentDef {
             uid: c.uid,
             name: c.name,
             created_by: c.created_by,
+            created_for: c.created_for,
             link: c.link,
             library: c.library,
             policy: c.policy,
@@ -1503,6 +2226,13 @@ fn assembly_in(
             in_place: false,
             purchased: c.purchased,
             color: c.color,
+            join_tolerance: c.join_tolerance,
+            // Set from the file's `flow`.
+            flow: None,
+            // And from its `loudspeakers`.
+            driver: None,
+            // And from its `library_row_dimensions`.
+            row_dimensions: Vec::new(),
         });
     }
     for (i, o) in array(top, "occurrences", false)?.into_iter().enumerate() {
@@ -1554,6 +2284,15 @@ fn assembly_in(
             .ok_or_else(|| schema("\"next_occurrence\" must be a number from 1"))?;
         assembly.next_occurrence = assembly.next_occurrence.max(next);
     }
+    // The next component's alike (mitcad#6879).
+    if let Some(value) = top.remove("next_component") {
+        let next: u32 = value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| schema("\"next_component\" must be a number from 1"))?;
+        assembly.next_component = assembly.next_component.max(next);
+    }
     match top.remove("active_component") {
         None => {}
         Some(value) => {
@@ -1573,6 +2312,9 @@ pub(super) fn take_unknown_fields(value: &mut Value) -> Vec<String> {
     let Some(top) = value.as_object_mut() else {
         return Vec::new();
     };
+    // Which trial saved it last (mitcad#5973): known, no part of the
+    // definition, and nothing is lost when a save leaves it out.
+    top.remove(super::origin::FIELD);
     let unknown: Vec<String> = top
         .keys()
         .filter(|k| !TOP_FIELDS.contains(&k.as_str()))
@@ -1584,11 +2326,63 @@ pub(super) fn take_unknown_fields(value: &mut Value) -> Vec<String> {
     unknown
 }
 
+/// The kind of the input that marks an operation in the file whose tool is
+/// kept at a distance from its Boundary (mitcad#6938).
+const CONTAINMENT_MARK: &str = "tool_containment";
+
+/// The entries of the list `key` of an object in JSON; none without it.
+fn entries<'a>(value: &'a mut Value, key: &str) -> std::slice::IterMut<'a, Value> {
+    match value.get_mut(key) {
+        Some(Value::Array(list)) => list.iter_mut(),
+        _ => Default::default(),
+    }
+}
+
+/// The operations of a CAM section in JSON.
+fn cam_operations(cam: &mut Value) -> impl Iterator<Item = &mut Map<String, Value>> {
+    entries(cam, "setups")
+        .flat_map(|setup| entries(setup, "operations"))
+        .filter_map(Value::as_object_mut)
+}
+
+/// Writes the CAM section. A MitCad older than the Tool Containment and the
+/// Additional Offset would ignore the two fields and cut up to the Boundary
+/// itself, the tool past it: an operation with one of them gets an input of
+/// a kind such a MitCad does not know, so that it opens the design without
+/// its CAM and says why ([`take_cam`]). [`read_cam`] takes the mark away.
+fn write_cam<S: serde::Serializer>(
+    cam: &&crate::cam::CamState,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut operations = cam.setups.iter().flat_map(|s| &s.operations);
+    if !operations.any(|o| o.tool_containment.is_some() || o.boundary_offset.is_some()) {
+        return cam.serialize(serializer);
+    }
+    let mut value = serde_json::to_value(cam).map_err(serde::ser::Error::custom)?;
+    for operation in cam_operations(&mut value) {
+        if ["tool_containment", "boundary_offset"]
+            .iter()
+            .any(|field| operation.contains_key(*field))
+            && let Value::Array(inputs) = operation
+                .entry("inputs")
+                .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            inputs.push(serde_json::json!({"kind": CONTAINMENT_MARK}));
+        }
+    }
+    value.serialize(serializer)
+}
+
 /// Reads a design file's CAM section (mitcad#1013) and checks it as a
 /// whole: a value it cannot decode is a schema error, a section that
 /// decodes but is wrong (two operations with one id) an invalid one; the
 /// message says what is wrong without naming the section.
-fn read_cam(value: Value) -> Result<crate::cam::CamState, FileError> {
+fn read_cam(mut value: Value) -> Result<crate::cam::CamState, FileError> {
+    for operation in cam_operations(&mut value) {
+        if let Some(Value::Array(inputs)) = operation.get_mut("inputs") {
+            inputs.retain(|i| i["kind"] != CONTAINMENT_MARK);
+        }
+    }
     let mut cam =
         serde_json::from_value::<crate::cam::CamState>(value).map_err(|e| schema(e.to_string()))?;
     cam.check().map_err(invalid)?;
@@ -1635,7 +2429,10 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut straightened = Vec::new();
-    let (assembly, occurrence_visible_when) = assembly_in(&mut top, &mut straightened)?;
+    let (mut assembly, occurrence_visible_when) = assembly_in(&mut top, &mut straightened)?;
+    // Two occurrences of one component with one number, as an older Replace
+    // Component left them (mitcad#6555).
+    let renumbered = assembly.renumber_repeated();
     let features = array(&mut top, "features", true)?
         .into_iter()
         .enumerate()
@@ -1690,9 +2487,30 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         .enumerate()
         .map(|(i, a)| appearance_in(i, a, &images))
         .collect::<Result<Vec<_>, FileError>>()?;
+    // The sets fetched for library appearances (mitcad#4092), each id once.
+    let mut library_looks: Vec<Appearance> = Vec::new();
+    for (i, value) in array(&mut top, "library_textures", false)?
+        .into_iter()
+        .enumerate()
+    {
+        let Some(look) = library_texture_in(i, value, &images)? else {
+            continue;
+        };
+        if library_looks.iter().any(|l| l.id == look.id) {
+            return Err(invalid(format!(
+                "library_textures[{i}]: {} is listed more than once",
+                look.id
+            )));
+        }
+        library_looks.push(look);
+    }
     // One copy of each image, also of one embedded twice in an older file.
     let mut shared = HashMap::new();
-    for texture in appearances.iter_mut().filter_map(|a| a.texture.as_mut()) {
+    for texture in appearances
+        .iter_mut()
+        .chain(library_looks.iter_mut())
+        .filter_map(|a| a.texture.as_mut())
+    {
         share_images(texture, &mut shared);
     }
     let render = match top.remove("render") {
@@ -2042,6 +2860,34 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             )));
         }
     }
+    // Nozzles assigned to filaments by hand (mitcad#6676): each entry
+    // valid, one per plate, of a plate the design has. A material the
+    // design no longer has is kept (nothing prints with it).
+    let nozzle_assignments = array(&mut top, "nozzle_assignments", false)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let own = serde_json::from_value::<crate::print_nozzles::PlateNozzles>(n)
+                .map_err(|e| schema(format!("nozzle_assignments[{i}]: {e}")))?;
+            own.check()
+                .map_err(|e| invalid(format!("nozzle_assignments[{i}]: {e}")))?;
+            Ok(own)
+        })
+        .collect::<Result<Vec<_>, FileError>>()?;
+    for (i, own) in nozzle_assignments.iter().enumerate() {
+        if nozzle_assignments[..i].iter().any(|n| n.plate == own.plate) {
+            return Err(invalid(format!(
+                "nozzle_assignments[{i}]: a plate is listed more than once"
+            )));
+        }
+        if let Some(plate) = own.plate.as_deref()
+            && !print_plates.iter().any(|p| p.id == plate)
+        {
+            return Err(invalid(format!(
+                "nozzle_assignments[{i}]: there is no print plate {plate}"
+            )));
+        }
+    }
     // The direction of gravity (mitcad#1713): a unit vector, and what it
     // was taken from.
     let gravity = match top.remove("gravity") {
@@ -2082,6 +2928,21 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         group_paths.iter().map(String::as_str),
     )
     .map_err(|e| invalid(format!("parameter_groups: {e}")))?;
+    // Simulation studies (mitcad#1335): read tolerantly as CAM's, so that
+    // fields a newer MitCad adds are ignored; each study's own values
+    // checked. A body or a face that is gone is kept: the study's check
+    // reports it.
+    let simulation = match top.remove("simulation") {
+        None | Some(Value::Null) => crate::simulation::SimulationState::default(),
+        Some(value) => {
+            let simulation = serde_json::from_value::<crate::simulation::SimulationState>(value)
+                .map_err(|e| schema(format!("simulation: {e}")))?;
+            simulation
+                .check()
+                .map_err(|e| invalid(format!("simulation: {e}")))?;
+            simulation
+        }
+    };
     // Their form properties (mitcad#2691), by path; set once the
     // parameters are there.
     let group_properties: BTreeMap<String, GroupPropertiesIn> =
@@ -2101,6 +2962,17 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         .collect::<Result<Vec<_>, _>>()?;
     crate::sketch::block::check_blocks(&sketch_blocks)
         .map_err(|e| invalid(format!("sketch_blocks: {e}")))?;
+    // This Design's symbols (mitcad#6225): ids and names once each.
+    let symbols = array(&mut top, "symbols", false)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            mitcad_drafting::Symbol::from_json(value)
+                .map(std::sync::Arc::new)
+                .map_err(|e| damaged(e, format!("symbols[{i}]")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    crate::symbol_library::check_symbols(&symbols).map_err(|e| damaged(e, "symbols".to_owned()))?;
     // Selection sets (mitcad#2192): names once each; members whose items
     // are gone are left out once the state is read.
     let selection_sets = array(&mut top, "selection_sets", false)?
@@ -2122,37 +2994,28 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             )));
         }
     }
-    // Named faces of MitCad 0.81, which become selection sets once the state
-    // is read. None when the file has no such list.
-    let named_faces = top
-        .contains_key("named_faces")
-        .then(|| array(&mut top, "named_faces", false))
-        .transpose()?
-        .map(|items| {
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(i, value)| {
-                    serde_json::from_value::<crate::document::NamedFaceFile>(value)
-                        .map_err(|e| schema(format!("named_faces[{i}]: {e}")))?
-                        .checked()
-                        .map_err(|e| invalid(format!("named_faces[{i}]: {e}")))
-                })
-                .collect::<Result<Vec<_>, _>>()
+    // Accepted overlaps (mitcad#7242): each number once; one whose body is
+    // gone loads and says so.
+    let accepted_overlaps = array(&mut top, "accepted_overlaps", false)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let overlap = serde_json::from_value::<crate::document::AcceptedOverlap>(value)
+                .map_err(|e| schema(format!("accepted_overlaps[{i}]: {e}")))?;
+            overlap
+                .check()
+                .map_err(|e| invalid(format!("accepted_overlaps[{i}]: {e}")))?;
+            Ok(overlap)
         })
-        .transpose()?;
-    for (i, named) in named_faces.iter().flatten().enumerate() {
-        if named_faces
-            .iter()
-            .flatten()
-            .take(i)
-            .any(|n| n.name == named.name)
-        {
-            return Err(invalid(format!(
-                "named_faces[{i}]: named face {} is listed more than once",
-                named.name
-            )));
-        }
+        .collect::<Result<Vec<_>, FileError>>()?;
+    let mut numbers = BTreeSet::new();
+    if let Some(i) = accepted_overlaps
+        .iter()
+        .position(|overlap| overlap.id == 0 || !numbers.insert(overlap.id))
+    {
+        return Err(invalid(format!(
+            "accepted_overlaps[{i}]: an accepted overlap needs a number of its own"
+        )));
     }
     // Decals (mitcad#2244): their faces are found when they are asked for,
     // so one whose face is gone loads and says why.
@@ -2182,10 +3045,13 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         .into_iter()
         .enumerate()
         .map(|(i, value)| {
-            let view = serde_json::from_value::<crate::explode::ExplodeView>(value)
+            let mut view = serde_json::from_value::<crate::explode::ExplodeView>(value)
                 .map_err(|e| schema(format!("explode_views[{i}]: {e}")))?;
             view.check()
                 .map_err(|e| invalid(format!("explode_views[{i}]: {e}")))?;
+            // The steps of a file written before their identities
+            // (mitcad#7285) get theirs.
+            view.number_steps();
             Ok(view)
         })
         .collect::<Result<Vec<_>, FileError>>()?;
@@ -2222,6 +3088,13 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     crate::document::check_construction_sets(&construction_sets).map_err(invalid)?;
+    // The order of the browser's folders (mitcad#8211).
+    let folder_order: crate::document::FolderOrder = match top.remove("folder_order") {
+        None => BTreeMap::new(),
+        Some(value) => {
+            serde_json::from_value(value).map_err(|e| schema(format!("folder_order: {e}")))?
+        }
+    };
     // Purchased items (mitcad#2913): kept as written; their expressions are
     // worked out when they are listed, so one the parameters do not work
     // out loads.
@@ -2233,6 +3106,20 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
                 .map_err(|e| schema(format!("purchased_items[{i}]: {e}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // The components' flow data (mitcad#7193): kept as written; what is in
+    // a block is looked at when it is read, so an unknown key or a value the
+    // parameters do not work out loads.
+    let flow = match top.remove("flow") {
+        None => Default::default(),
+        Some(value) => crate::flow_data::read(value)
+            .map_err(|e| damaged("the design's flow data are damaged".to_owned(), e))?,
+    };
+    // The loudspeaker drivers' data (mitcad#7998): kept as written likewise.
+    let drivers = match top.remove("loudspeakers") {
+        None => Default::default(),
+        Some(value) => crate::driver_data::read(value)
+            .map_err(|e| damaged("the design's driver data are damaged".to_owned(), e))?,
+    };
     // The decimals of masses, areas and volumes (mitcad#3189); none: the
     // automatic texts, as in designs saved before.
     let physical_decimals = match top.remove("physical_decimals") {
@@ -2349,6 +3236,105 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             )
         })?,
     };
+    // Property values with their digits grouped by three (mitcad#4791);
+    // off in designs saved before.
+    let thousands_separator = match top.remove("thousands_separator") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => on,
+        Some(value) => {
+            return Err(damaged(
+                "the thousands separator of property values is damaged: true or false".to_owned(),
+                format!("thousands_separator: {value}"),
+            ));
+        }
+    };
+    // Display States (mitcad#5530): names once each; none in designs saved
+    // before.
+    let display_states = array(&mut top, "display_states", false)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let saved = serde_json::from_value::<crate::document::SavedDisplay>(value)
+                .map_err(|e| schema(format!("display_states[{i}]: {e}")))?;
+            saved
+                .check()
+                .map_err(|e| invalid(format!("display_states[{i}]: {e}")))?;
+            Ok(saved)
+        })
+        .collect::<Result<Vec<_>, FileError>>()?;
+    for (i, saved) in display_states.iter().enumerate() {
+        if display_states[..i].iter().any(|s| s.name == saved.name) {
+            return Err(invalid(format!(
+                "display_states[{i}]: display state {} is listed more than once",
+                saved.name
+            )));
+        }
+    }
+    // Appearances that follow features' faces (mitcad#5754): an appearance
+    // id by feature; none in designs saved before. The features are
+    // checked once they are read, below.
+    let feature_appearances: BTreeMap<FeatureUid, String> = match top.remove("feature_appearances")
+    {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(value) => serde_json::from_value(value)
+            .map_err(|e| schema(format!("feature_appearances: {e}")))?,
+    };
+    // Design Instructions for AI assistants (mitcad#5776): text as
+    // `set_design_instructions` keeps it; none in designs saved before.
+    let design_instructions = match top.remove("design_instructions") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => {
+            let text = crate::document::normalized_instructions(&text);
+            crate::document::check_instructions(&text).map_err(|e| {
+                damaged(
+                    "the design's instructions for AI assistants are damaged".to_owned(),
+                    format!("design_instructions: {e}"),
+                )
+            })?;
+            text
+        }
+        Some(_) => {
+            return Err(damaged(
+                "the design's instructions for AI assistants are damaged: text".to_owned(),
+                "design_instructions: not a text".to_owned(),
+            ));
+        }
+    };
+    // The Notebook (mitcad#8137): tied to the comments and the annotations
+    // below; a design saved before gets a line for each comment.
+    let notebook = match top.remove("notebook") {
+        None | Some(Value::Null) => crate::notebook::Notebook::default(),
+        Some(value) => crate::notebook::read(value).map_err(|e| {
+            damaged(
+                "the design's Notebook is damaged".to_owned(),
+                format!("notebook: {e}"),
+            )
+        })?,
+    };
+    // Export on Save (mitcad#7241): off in designs saved before. A format
+    // or an option this MitCad does not know stays as it is, unwritten; a
+    // folder is checked when a file is written, not here.
+    let export_on_save: crate::document::ExportOnSave = match top.remove("export_on_save") {
+        None | Some(Value::Null) => Default::default(),
+        Some(value) => serde_json::from_value(value).map_err(|e| {
+            damaged(
+                "the design's Export on Save settings are damaged".to_owned(),
+                format!("export_on_save: {e}"),
+            )
+        })?,
+    };
+    // Mass property overrides (mitcad#5822): none in designs saved before;
+    // their targets are checked once the features are read, below.
+    let mass_overrides = array(&mut top, "mass_overrides", false)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            serde_json::from_value::<crate::document::MassOverrideFile>(entry)
+                .map_err(|e| schema(format!("mass_overrides[{i}]: {e}")))?
+                .read()
+                .map_err(|e| invalid(format!("mass_overrides[{i}]: {e}")))
+        })
+        .collect::<Result<Vec<_>, FileError>>()?;
     // Drawings (mitcad#707): definitions only; their views are projected
     // when they are asked for, so one whose subject is gone loads and says
     // why.
@@ -2356,8 +3342,14 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         .into_iter()
         .enumerate()
         .map(|(i, d)| {
-            let drawing = serde_json::from_value::<crate::drawing::def::Drawing>(d)
+            let mut drawing = serde_json::from_value::<crate::drawing::def::Drawing>(d)
                 .map_err(|e| schema(format!("drawings[{i}]: {e}")))?;
+            // A drawing of before brought up to date (mitcad#4734): its
+            // sheets' lines, arcs, texts and hatches into their paper
+            // spaces. That fails only for a drafting whose chunk files are
+            // not read yet, which a file of the older form does not have;
+            // the items then stay as read, and the check below judges them.
+            let _ = drawing.upgrade_drafting();
             drawing
                 .check()
                 .map_err(|e| invalid(format!("drawings[{i}]: {e}")))?;
@@ -2434,6 +3426,21 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
                 .ok_or_else(|| schema("\"marker\" must be a feature count"))?,
         ),
     };
+    // When components were made and copied (mitcad#6671): none in designs
+    // saved before; their features and occurrences are checked below.
+    let timeline_entries = array(&mut top, "timeline_entries", false)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            serde_json::from_value::<crate::document::TimelineEntryFile>(value)
+                .map_err(|e| schema(format!("timeline_entries[{i}]: {e}")))
+        })
+        .collect::<Result<Vec<_>, FileError>>()?;
+    let marker_before_entry: Option<OccurrenceUid> = match top.remove("marker_before_entry") {
+        None => None,
+        Some(value) => serde_json::from_value(value)
+            .map_err(|e| schema(format!("marker_before_entry: {e}")))?,
+    };
     // The number the next feature takes, kept where the largest was
     // deleted (mitcad#1320); older files have none.
     let next_feature: u64 = match top.remove("next_feature") {
@@ -2479,7 +3486,29 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             ),
         }
     }
-    let renamed = load_parameters(&mut state, context, &parameters, &features, &mut warnings)?;
+    // The number the next parameter takes (mitcad#6566); older files have
+    // none.
+    let next_parameter: u32 = match top.remove("next_parameter") {
+        None => 0,
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| crate::ids::leaves_reserve(*n))
+            .ok_or_else(|| {
+                damaged(
+                    "the numbering of the parameters is damaged".to_owned(),
+                    format!("next_parameter: {value}"),
+                )
+            })?,
+    };
+    let renamed = load_parameters(
+        &mut state,
+        context,
+        &parameters,
+        next_parameter,
+        &features,
+        &mut warnings,
+    )?;
     load_group_properties(&mut state, group_properties, &renamed, &mut warnings)?;
 
     // Uids first, so references can tell a missing feature from a later
@@ -2552,11 +3581,36 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             state.feature_visibility.insert(f.uid, visible);
         }
         // Only a construction plane's or axis's display size is kept
-        // (mitcad#1748); one on another feature is left out.
+        // (mitcad#1748); one on another feature is left out, and so is a
+        // width and a height on an axis, which has one length, and a shift
+        // on anything but a plane (mitcad#8084).
+        let plane = matches!(
+            entries.last().expect("pushed above").def,
+            FeatureDef::ConstructionPlane(_)
+        );
         if let Some(size) = f.display_size
             && crate::document::has_display_size(&entries.last().expect("pushed above").def)
+            && (plane || matches!(size, crate::features::construction::DisplaySize::Square(_)))
         {
             state.datum_display_sizes.insert(f.uid, size);
+        }
+        if let Some(offset) = f.display_offset
+            && plane
+        {
+            state.datum_display_offsets.insert(f.uid, offset);
+        }
+        // Keep Screen Size too (mitcad#4634), only on a plane or an axis.
+        if f.screen_size
+            && crate::document::has_display_size(&entries.last().expect("pushed above").def)
+        {
+            state.datum_screen_sizes.insert(f.uid);
+        }
+        // A folder (mitcad#7754) only on a sketch or construction geometry.
+        if let Some(folder) = &f.folder
+            && crate::document::FeatureFolderKind::of(&entries.last().expect("pushed above").def)
+                .is_some()
+        {
+            state.feature_folders.insert(f.uid, folder.clone());
         }
         if let Some(text) = &f.suppressed_when {
             state.bindings.suppressed_when.insert(f.uid, text.clone());
@@ -2580,6 +3634,129 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         found.retain(|uid, edges| feature_uids.contains(uid) && !edges.is_empty());
         state.found_edges = Arc::new(found);
     }
+    if let Some(value) = top.remove("edge_places") {
+        let mut places: crate::recompute::EdgePlaces =
+            serde_json::from_value(value).map_err(|e| schema(format!("edge_places: {e}")))?;
+        places.retain(|uid, places| feature_uids.contains(uid) && !places.is_empty());
+        state.edge_places = Arc::new(places);
+    }
+    if let Some(value) = top.remove("modeled_threads") {
+        let made: BTreeSet<FeatureUid> =
+            serde_json::from_value(value).map_err(|e| schema(format!("modeled_threads: {e}")))?;
+        take_modeled_threads(&mut entries, &mut assembly, &made);
+    }
+    if let Some(value) = top.remove("linked_feature_names") {
+        let mut names: BTreeMap<FeatureUid, String> = serde_json::from_value(value)
+            .map_err(|e| schema(format!("linked_feature_names: {e}")))?;
+        let rows = assembly
+            .components
+            .iter_mut()
+            .filter_map(|c| c.link.as_mut()?.tree.as_mut())
+            .flat_map(|tree| tree.features.iter_mut());
+        for row in rows {
+            row.name = names.remove(&row.feature);
+        }
+    }
+    if let Some(value) = top.remove("linked_failures") {
+        let mut failures: BTreeMap<FeatureUid, Vec<SourceFailure>> =
+            serde_json::from_value(value).map_err(|e| schema(format!("linked_failures: {e}")))?;
+        for link in assembly
+            .components
+            .iter_mut()
+            .filter_map(|c| c.link.as_mut())
+        {
+            link.failures = failures.remove(&link.feature).unwrap_or_default();
+        }
+    }
+    if let Some(value) = top.remove("linked_library_parts") {
+        let parts: BTreeMap<ComponentUid, bool> = serde_json::from_value(value)
+            .map_err(|e| schema(format!("linked_library_parts: {e}")))?;
+        let made = assembly
+            .components
+            .iter_mut()
+            .filter_map(|c| c.link.as_mut()?.tree.as_mut())
+            .flat_map(|tree| tree.components.iter_mut());
+        for made in made {
+            made.library = parts.get(&made.component).copied();
+        }
+    }
+    if let Some(value) = top.remove("linked_nested_files") {
+        let mut files: BTreeMap<ComponentUid, Option<NestedLink>> =
+            serde_json::from_value(value)
+                .map_err(|e| schema(format!("linked_nested_files: {e}")))?;
+        let made = assembly
+            .components
+            .iter_mut()
+            .filter_map(|c| c.link.as_mut()?.tree.as_mut())
+            .flat_map(|tree| tree.components.iter_mut());
+        for made in made {
+            made.nested = files.remove(&made.component);
+        }
+    }
+    if let Some(value) = top.remove("linked_component_names") {
+        let mut names: BTreeMap<ComponentUid, LinkNaming> = serde_json::from_value(value)
+            .map_err(|e| schema(format!("linked_component_names: {e}")))?;
+        for component in &mut assembly.components {
+            if let Some(link) = component.link.as_mut() {
+                link.naming = names.remove(&component.uid);
+            }
+        }
+    }
+    if let Some(value) = top.remove("linked_masses") {
+        let mut masses: BTreeMap<ComponentUid, Vec<crate::document::LinkedMass>> =
+            serde_json::from_value(value).map_err(|e| schema(format!("linked_masses: {e}")))?;
+        for component in &mut assembly.components {
+            if let Some(link) = component.link.as_mut() {
+                link.masses = masses.remove(&component.uid).unwrap_or_default();
+            }
+        }
+    }
+    if let Some(value) = top.remove("library_row_dimensions") {
+        let mut dimensions: BTreeMap<ComponentUid, Vec<crate::document::RowDimension>> =
+            serde_json::from_value(value)
+                .map_err(|e| schema(format!("library_row_dimensions: {e}")))?;
+        for component in &mut assembly.components {
+            component.row_dimensions = dimensions.remove(&component.uid).unwrap_or_default();
+        }
+    }
+    if let Some(value) = top.remove("last_built_parts") {
+        let built: BTreeMap<FeatureUid, BuiltPart> =
+            serde_json::from_value(value).map_err(|e| schema(format!("last_built_parts: {e}")))?;
+        // One without its part or its design has nothing to follow.
+        let is_part = |uid: FeatureUid| {
+            entries
+                .iter()
+                .any(|e| e.uid == uid && matches!(e.def, FeatureDef::DerivedPart(_)))
+        };
+        state.built_parts = built
+            .into_iter()
+            .filter(|(part, built)| is_part(*part) && library_sources.get(built.source).is_some())
+            .collect();
+    }
+    if let Some(value) = top.remove(super::extrude_directions::FIELD) {
+        let listed: BTreeSet<FeatureUid> = serde_json::from_value(value)
+            .map_err(|e| schema(format!("{}: {e}", super::extrude_directions::FIELD)))?;
+        super::extrude_directions::take(&mut entries, &listed);
+    }
+    if let Some(value) = top.remove(super::whole_profile_faces::FIELD) {
+        let listed: BTreeSet<FeatureUid> = serde_json::from_value(value)
+            .map_err(|e| schema(format!("{}: {e}", super::whole_profile_faces::FIELD)))?;
+        super::whole_profile_faces::take(&mut entries, &listed);
+    }
+    if let Some(value) = top.remove(super::sweep_starts::FIELD) {
+        let listed: BTreeSet<FeatureUid> = serde_json::from_value(value)
+            .map_err(|e| schema(format!("{}: {e}", super::sweep_starts::FIELD)))?;
+        super::sweep_starts::take(&mut entries, &listed);
+    }
+    let before_moves: BTreeMap<BodyUid, BTreeSet<String>> =
+        match top.remove(crate::document::body_directions::FIELD) {
+            Some(value) => serde_json::from_value(value)
+                .map_err(|e| schema(format!("{}: {e}", crate::document::body_directions::FIELD)))?,
+            None => BTreeMap::new(),
+        };
+    // Regions saved without the link their feature's path has
+    // (mitcad#7083).
+    crate::document::profile_links::link_saved_profiles(&mut entries);
     assembly.check(&feature_uids).map_err(invalid)?;
     // Placements a little off a rotation, straightened (mitcad#1664).
     for uid in straightened {
@@ -2588,6 +3765,18 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
              to a rotation and a translation",
             assembly.occurrence_name(uid)
         ));
+    }
+    match renumbered {
+        0 => {}
+        1 => warnings.push(
+            "an occurrence had the same number as an earlier one of its component \
+             and has been given the next free number"
+                .to_owned(),
+        ),
+        plural_count => warnings.push(format!(
+            "{plural_count} occurrences had the same numbers as earlier ones of their components \
+             and have been given the next free numbers"
+        )),
     }
     // (The features by uid: a search per check made loading a large
     // design quadratic in its features, mitcad#841.)
@@ -2626,6 +3815,13 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
     state.library_sources = library_sources;
     state.features = entries;
     state.assembly = assembly;
+    if let Some(value) = top.remove("linked_through") {
+        let through: BTreeMap<ComponentUid, BTreeMap<String, String>> =
+            serde_json::from_value(value).map_err(|e| schema(format!("linked_through: {e}")))?;
+        for (component, links) in through {
+            state.set_link_through(component, links);
+        }
+    }
 
     for (i, p) in parameters.iter().enumerate() {
         if let Some(owner) = p.owner.filter(|o| !uids.contains(o)) {
@@ -2671,6 +3867,22 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
                 "bodies[{i}]: {face} is no face name in face_appearance_exprs"
             )));
         }
+        // Each face's filament material a face name and a known material
+        // (mitcad#5758).
+        if let Some(face) = body
+            .face_materials
+            .keys()
+            .find(|face| face.parse::<crate::topo::FaceName>().is_err())
+        {
+            return Err(invalid(format!(
+                "bodies[{i}]: {face} is no face name in face_materials"
+            )));
+        }
+        if let Some(id) = body.face_materials.values().find(|id| !known_material(id)) {
+            return Err(invalid(format!(
+                "bodies[{i}]: unknown material {id} in face_materials"
+            )));
+        }
         if let Some(face) = body
             .print_bed_face
             .as_deref()
@@ -2696,6 +3908,24 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
                 "bodies[{i}]: a body has print_bed_face or print_down, not both"
             )));
         }
+        // A grain direction of a length (mitcad#4366).
+        let grain = body
+            .grain
+            .map(|grain| {
+                crate::document::PrintDown::of(grain).ok_or_else(|| {
+                    invalid(format!(
+                        "bodies[{i}]: grain must be a direction with a length"
+                    ))
+                })
+            })
+            .transpose()?;
+        // A print appearance within its limits (mitcad#6169).
+        let mut print_appearance = body.print_appearance;
+        if let Some(print) = &mut print_appearance {
+            print
+                .check()
+                .map_err(|e| invalid(format!("bodies[{i}]: print_appearance: {e}")))?;
+        }
         let attributes = BodyAttributes {
             visible: body.visible,
             material: body.material,
@@ -2709,11 +3939,17 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             face_appearance_exprs: body.face_appearance_exprs,
             transparent: body.transparent,
             folder: body.folder.filter(|f| !f.trim().is_empty()),
+            grain,
+            face_materials: body.face_materials,
+            print_appearance,
         };
         if !attributes.is_default() {
             state.body_attributes.insert(body.uid, attributes);
         }
     }
+    // The directions of a design saved before mitcad#7673 are on the bodies
+    // as these lie.
+    state.directions_as_read(&before_moves);
     state.marker = match marker {
         Some(m) if m > state.features.len() => {
             return Err(invalid(format!(
@@ -2724,6 +3960,15 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         Some(m) => m,
         None => state.features.len(),
     };
+    state
+        .take_timeline_entries_file(timeline_entries, marker_before_entry)
+        .map_err(|detail| {
+            damaged(
+                "the timeline's entries of made and copied components do not fit the design"
+                    .to_owned(),
+                detail,
+            )
+        })?;
     // One past the largest uid listed, or the file's `next_feature` when it
     // is past that (mitcad#1320): a deleted last feature's uid stays unused.
     state.next_uid = state
@@ -2828,6 +4073,7 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         }
     }
     state.appearances = appearances;
+    state.library_looks = library_looks;
     // Materials (mitcad#640): each id once; components' defaults of
     // components the file has, by materials it knows.
     for (i, material) in materials.iter().enumerate() {
@@ -2896,20 +4142,24 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
     state.comments = file_comments;
     state.next_comment = next_comment;
     state.next_attachment = next_attachment;
+    state.take_notebook(notebook);
     state.purge_volumes = purge_volumes;
     state.print_plates = print_plates;
     state.filament_changes = filament_changes;
+    state.nozzle_assignments = nozzle_assignments;
     state.gravity = gravity;
     state.cam = cam;
     state.sketch_blocks = sketch_blocks;
+    state.symbols = symbols;
+    state.accepted_overlaps = accepted_overlaps;
     state.selection_sets = selection_sets;
-    if let Some(named) = named_faces {
-        warnings.extend(state.adopt_named_faces(named));
-    }
     state.prune_selection_sets();
     state.decals = decals;
-    // Explode views (mitcad#2113): of components that exist, their steps'
-    // occurrences where their paths say.
+    // Explode views (mitcad#2113): of components that exist, the
+    // occurrences their steps move where their paths say. What a step takes
+    // its direction or axis from may be gone (deleted, or moved out of the
+    // view's component): the edits keep such a path, and the step says that
+    // its geometry is gone (mitcad#6658).
     for (i, view) in explode_views.iter().enumerate() {
         if !state.assembly.exists(view.component) {
             return Err(invalid(format!(
@@ -2918,12 +4168,7 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             )));
         }
         for step in &view.steps {
-            for path in step
-                .occurrences
-                .iter()
-                .chain(step.direction.iter().map(|d| &d.occurrence))
-                .chain(step.axis.iter().map(|d| &d.occurrence))
-            {
+            for path in step.moved_paths() {
                 crate::joints::path_component(&state.assembly, view.component, &path.0)
                     .map_err(|e| invalid(format!("explode_views[{i}] ({}): {e}", view.name)))?;
             }
@@ -2933,6 +4178,8 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
     state.drawing_book = drawing_book;
     state.construction_sets = construction_sets;
     state.purchased_items = purchased_items;
+    state.take_read_flow(flow, &mut warnings);
+    state.take_read_drivers(drivers, &mut warnings);
     state.physical_decimals = physical_decimals;
     state.property_forms = property_forms;
     state.sketch_length_decimals = sketch_length_decimals;
@@ -2948,7 +4195,38 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
         }
     }
     state.name_formulas = name_formulas;
+    for (uid, appearance) in &feature_appearances {
+        if state.entry(*uid).is_none() {
+            return Err(invalid(format!(
+                "feature_appearances: there is no feature {uid}"
+            )));
+        }
+        if appearance.trim().is_empty() {
+            return Err(invalid(format!(
+                "feature_appearances: the appearance of {uid} is empty"
+            )));
+        }
+    }
+    state.feature_appearances = feature_appearances;
+    for (i, (target, value)) in mass_overrides.into_iter().enumerate() {
+        if !state.mass_target_exists(&target) {
+            return Err(invalid(format!(
+                "mass_overrides[{i}]: the body, component or occurrence does not exist"
+            )));
+        }
+        if state.mass_overrides.insert(target, value).is_some() {
+            return Err(invalid(format!(
+                "mass_overrides[{i}]: its target is listed more than once"
+            )));
+        }
+    }
+    state.thousands_separator = thousands_separator;
+    state.display_states = display_states;
+    state.design_instructions = design_instructions;
+    state.export_on_save = export_on_save;
     state.prune_construction_sets();
+    state.take_read_folder_order(folder_order);
+    state.simulation = simulation;
     for (i, drawing) in drawings.iter().enumerate() {
         if !state.assembly.exists(drawing.component) {
             return Err(invalid(format!(
@@ -2957,7 +4235,7 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
             )));
         }
     }
-    state.drawings = drawings;
+    state.drawings = drawings.into_iter().map(Into::into).collect();
     state.image_references = image_references;
     state.point_clouds = point_clouds;
     state.render = render;
@@ -3051,6 +4329,8 @@ pub(super) fn load(value: Value) -> Result<(DocState, Vec<String>), FileError> {
                 .unwrap_or(crate::sheet::SheetReferenceSide::Front),
             shown: f.shown,
             bend_order: f.bend_order,
+            seen_side: f.seen_side,
+            face: f.face,
         };
         if state.flat_patterns.insert(f.body, def).is_some() {
             return Err(invalid(format!(
@@ -3118,6 +4398,7 @@ fn free_library_appearance_ids(state: &mut DocState, warnings: &mut Vec<String>)
     }));
     ids.extend(state.materials.iter().flat_map(|m| m.appearance_list()));
     ids.extend(state.component_appearances.values().cloned());
+    ids.extend(state.feature_appearances.values().cloned());
     let mut names: BTreeSet<String> = library()
         .iter()
         .chain(&state.appearances)
@@ -3155,6 +4436,7 @@ fn free_library_appearance_ids(state: &mut DocState, warnings: &mut Vec<String>)
             material.appearances.iter_mut().for_each(follow);
         }
         state.component_appearances.values_mut().for_each(follow);
+        state.feature_appearances.values_mut().for_each(follow);
         let quoted: Vec<(String, String)> = ['\'', '"']
             .into_iter()
             .map(|q| (format!("{q}{old}{q}"), format!("{q}{new}{q}")))
@@ -3333,6 +4615,7 @@ fn load_parameters(
     state: &mut DocState,
     context: EvalContext,
     parameters: &[ParameterIn],
+    next_parameter: u32,
     features: &[FeatureIn],
     warnings: &mut Vec<String>,
 ) -> Result<HashMap<String, String>, FileError> {
@@ -3349,8 +4632,20 @@ fn load_parameters(
     let mut renamed = HashMap::new();
     let mut seen = HashSet::new();
     let mut specs = Vec::with_capacity(parameters.len());
+    // The number the next one takes when it has none of its own
+    // (mitcad#6566). One that does not increase (a file put together from
+    // two) is numbered on from the one before it.
+    let mut next_id = 0u32;
     for (i, p) in parameters.iter().enumerate() {
         let at = |message: String| invalid(format!("parameters[{i}]: {message}"));
+        let id = p.id.map_or(next_id, |id| id.max(next_id));
+        if !crate::ids::leaves_reserve(id) {
+            return Err(damaged(
+                "the numbering of the parameters is damaged".to_owned(),
+                format!("parameters[{i}].id: {id}"),
+            ));
+        }
+        next_id = id + 1;
         if p.name.is_empty() {
             return Err(at("the name is empty".to_owned()));
         }
@@ -3424,16 +4719,18 @@ fn load_parameters(
             values: p.values.clone(),
             value_type,
         };
-        specs.push((
-            spec.with_comment(&p.comment)
-                .with_expression_context(expression_context)
-                .with_limits(limits),
-            p.owner,
-        ));
+        let mut spec = spec
+            .with_comment(&p.comment)
+            .with_expression_context(expression_context)
+            .with_limits(limits);
+        if p.linked.is_some() && p.owner.is_none() {
+            spec.kind = ParamKind::Linked;
+        }
+        specs.push((ParamId::from_raw(id), spec, p.owner));
     }
     // The expressions use the new names.
     if !renamed.is_empty() {
-        for (spec, _) in &mut specs {
+        for (_, spec, _) in &mut specs {
             spec.expression = rename_names(&spec.expression, &renamed);
         }
     }
@@ -3444,7 +4741,8 @@ fn load_parameters(
     };
     // They look values up in the design's tables (mitcad#667).
     let tables = state.tables.source();
-    state.parameters = Parameters::build_with_tables(context, specs, tables).map_err(|e| {
+    let built = Parameters::build_saved(context, specs, next_parameter, tables);
+    state.parameters = built.map_err(|e| {
         let name = match &e {
             TableError::InvalidName(name)
             | TableError::ReservedName(name)
@@ -3461,6 +4759,16 @@ fn load_parameters(
             None => invalid(format!("parameters: {e}")),
         }
     })?;
+    // The linked designs' parameters (mitcad#6566) with what they follow.
+    for p in parameters.iter().filter(|p| p.owner.is_none()) {
+        if let Some(linked) = &p.linked
+            && let Some(id) = state
+                .parameters
+                .find(renamed.get(&p.name).unwrap_or(&p.name))
+        {
+            state.linked_parameters.insert(id, linked.clone());
+        }
+    }
     // The form properties (mitcad#2691); a favourite of an older file
     // (P9) is published.
     for (i, p) in parameters.iter().enumerate() {

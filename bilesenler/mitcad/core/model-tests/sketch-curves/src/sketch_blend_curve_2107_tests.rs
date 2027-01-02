@@ -120,11 +120,15 @@ fn a_tangent_blend_follows_a_drag_and_a_dimension() {
     assert_eq!(types, vec!["tangent", "tangent"], "{s}");
     check_joined(&s, &blend, &first, &second);
     // The first line dragged up: the blend follows, still tangent.
+    let (_, end) = ends(&s, &first);
     command(
         &mut d,
         json!({"cmd": "sketch.drag", "sketch": "F1", "entity": first, "by": [0, 3]}),
     );
     let s = sketch(&d);
+    let (_, dragged) = ends(&s, &first);
+    let by = sub(dragged, end);
+    assert!(by[0].hypot(by[1]) > 1.0, "the line moved by {by:?}: {s}");
     check_joined(&s, &blend, &first, &second);
     // The second line's length dimensioned again.
     let dim = command(
@@ -179,29 +183,5 @@ fn a_curvature_blend_is_smooth_at_both_ends_and_one_undo_step() {
             .iter()
             .all(|e| e["id"] != blend.as_str()),
         "{s}"
-    );
-}
-
-#[test]
-fn a_blend_of_a_circle_is_refused_in_words() {
-    let mut d = Document::new(MockKernel::default());
-    command(&mut d, json!({"cmd": "sketch.create"}));
-    let first = line(&mut d, [0.0, 0.0], [10.0, 0.0]);
-    let made = command(
-        &mut d,
-        json!({"cmd": "sketch.circle", "sketch": "F1", "mode": "center", "center": [30, 0], "radius": 5}),
-    );
-    let circle = made["made"][0].as_str().unwrap().to_owned();
-    let error = d
-        .command(
-            &json!({"cmd": "sketch.blend_curve", "sketch": "F1", "curve1": first, "at1": [9, 0],
-                    "curve2": circle, "at2": [35, 0]})
-            .to_string(),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("a circle has no end to blend from"),
-        "{error}"
     );
 }

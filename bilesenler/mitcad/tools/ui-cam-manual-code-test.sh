@@ -3,7 +3,7 @@
 # check-all sources: app/cam/CamManualCode.cpp app/cam/CamManualCode.hpp app/cam/MainWindowCam.cpp
 # check-all sources: app/browser/BrowserController.cpp app/browser/BrowserPanel.cpp
 # check-all sources: app/framework/CommandPanel.cpp app/framework/CommandSession.cpp
-# check-all sources: core/cam/src/turning core/model/src/cam tools/cli
+# check-all sources: core/cam/src/turning core/model/src/cam core/model-cam/src/cam tools/cli
 # check-all sources: tools/ui-scripts/cam-manual-code.mitcad-ui tools/ui-scripts/cam-turning.json
 # A lathe setup's manual G-code in the setup panel and the Browser
 # (mitcad#2506, mitcad#2532, app/COMMANDS.md "Turning in the CNC group"),
@@ -23,10 +23,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-manual-code.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-manual-code.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-manual-code.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-turning.json" --save "$WORK/cam-manual-code.mitcad" > "$WORK/cli.log" 2>&1 ||

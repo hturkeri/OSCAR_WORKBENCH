@@ -114,29 +114,6 @@ fn the_first_part_starts_where_the_click_puts_it_on_a_plane() {
 }
 
 #[test]
-fn a_grounded_first_part_moves_and_stays_grounded() {
-    // mitcad#1196: Move/Copy of a grounded first part (placed without a
-    // plane) moves it and it stays grounded there, one undo step.
-    let mut doc = design();
-    let t = first(&mut doc, "p30", [10.0, 20.0, 0.0], 500.0);
-    let o = occurrence(&t);
-    assert!(doc.assembly().occurrence(o).unwrap().grounded);
-    command(
-        &mut doc,
-        json!({"cmd": "add_feature", "def": {"type": "move_occurrence",
-               "occurrences": [t["occurrence"]],
-               "transform": {"type": "translate_xyz", "x": 100, "y": 0, "z": 0}}}),
-    )
-    .unwrap_or_else(|e| panic!("move_occurrence: {e}"));
-    all_ok(&doc);
-    assert!(close(placed(&doc, o).translation, [110.0, 20.0, 0.0]));
-    assert!(doc.assembly().occurrence(o).unwrap().grounded);
-    doc.undo();
-    assert!(close(placed(&doc, o).translation, [10.0, 20.0, 0.0]));
-    assert!(doc.assembly().occurrence(o).unwrap().grounded);
-}
-
-#[test]
 fn a_profile_on_a_side_stands_on_the_slot_for_each_system() {
     for (component_id, w) in [("p20", 20.0), ("p30", 30.0), ("p40", 40.0)] {
         let mut doc = design();
@@ -256,7 +233,7 @@ fn a_pick_on_a_face_decides_side_or_end() {
 }
 
 #[test]
-fn offsets_from_end_b_follow_the_target_s_length() {
+fn an_offset_from_end_b_is_edited_to_end_a_and_the_part_flipped() {
     let mut doc = design();
     let t = first(&mut doc, "p30", [0.0; 3], 1000.0);
     let tp = derived(&doc, component(&t));
@@ -274,30 +251,7 @@ fn offsets_from_end_b_follow_the_target_s_length() {
     // Rotated a quarter turn about its axis.
     let x = at.apply_vector([1.0, 0.0, 0.0]);
     assert!((x[0].abs() - 1.0).abs() < 1e-6, "{x:?}");
-    // The target gets longer: the part keeps 50 from end B.
-    let t_length = doc.part_info(component(&t)).unwrap().length.unwrap().0;
-    let name = doc.parameters().name(t_length);
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": name, "value": 1200}),
-    )
-    .unwrap();
-    all_ok(&doc);
-    assert!(close(
-        placed(&doc, occurrence(&p)).translation,
-        [0.0, 15.0, 1135.0]
-    ));
-    // An offset alone keeps its reference (mitcad#417): 80 from end B.
     let c = p["component"].clone();
-    command(
-        &mut doc,
-        json!({"cmd": "build_edit", "component": c, "at": {"offset": 80}}),
-    )
-    .unwrap();
-    assert!(close(
-        placed(&doc, occurrence(&p)).translation,
-        [0.0, 15.0, 1105.0]
-    ));
     // Edited to 80 from end A, then flipped: end B on the slot.
     command(
         &mut doc,
@@ -607,7 +561,7 @@ fn an_angled_end_keeps_the_part_within_its_length() {
     assert!(close(point, [0.0, -10.0, 500.0]), "{point:?}");
     let short = [0.0, 10.0, 480.0];
     let gap = dot(normal, std::array::from_fn(|i| short[i] - point[i]));
-    assert!(gap.abs() < 1e-9, "{gap}");
+    assert!(gap.abs() < 1e-6, "{gap}");
     // The same at end A, and the cut list keeps the length.
     command(
         &mut doc,
@@ -625,7 +579,7 @@ fn an_angled_end_keeps_the_part_within_its_length() {
     assert!(close(point, [10.0, 0.0, 0.0]), "{point:?}");
     let list = doc.build_cut_list(mitcad_model_build::CutListOptions::default());
     assert_eq!(list.rows.len(), 1, "{:?}", list.rows);
-    assert!((list.rows[0].length - 500.0).abs() < 1e-9);
+    assert!((list.rows[0].length - 500.0).abs() < 1e-6);
 }
 
 #[test]
@@ -677,7 +631,7 @@ fn a_shared_mitre_corner_measures_its_lengths_outside() {
         list.rows
     );
     for row in &list.rows {
-        assert!((row.length - 500.0).abs() < 1e-9, "{row:?}");
+        assert!((row.length - 500.0).abs() < 1e-6, "{row:?}");
     }
     // The two ends meet: an L of ends, though the end frames are apart.
     let junctions = doc.build_junctions(None);

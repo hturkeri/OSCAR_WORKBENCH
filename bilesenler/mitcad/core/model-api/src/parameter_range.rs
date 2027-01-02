@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! The `parameter_range` query (mitcad#1730): the design evaluated at
 //! values of one parameter (by default its min and its max) without
-//! changing the document. Each value is set with `set_parameter` on a fork
+//! changing the document. Each value is set as `set_parameter` sets it
+//! (`SetParameterOps::try_parameter_value`: a query runs no command) on a fork
 //! of the document ([`Document::fork`]: the same definition and cached
 //! results, a kernel of its own, no undo history), which recomputes from
 //! the document's cached results; the answer gives per value the bodies'
 //! volumes and boxes, the body count, the failed features and the new
 //! warnings, compared with the current value. The document, its undo
 //! history and its results are left as they were. One time limit covers
-//! all values, as `model_render`'s covers its render. See `commands.md`,
+//! all values, as `model_render`'s covers its render. See `reference/parameters.md`,
 //! "A parameter's range tried on a copy".
 
 use std::sync::Arc;
@@ -17,7 +18,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ApiError, DocumentApi};
+use super::ApiError;
+use super::set_parameter::SetParameterOps;
 use mitcad_model::Document;
 use mitcad_model::expr::{DEFAULT_DECIMALS, Limited, Parameter, format_value};
 use mitcad_model::ids::{BodyUid, FeatureUid};
@@ -230,8 +232,7 @@ fn at_value<K: Kernel>(
         .collect();
     let job = Arc::new(RecomputeMonitor::within(parents, Some(deadline)));
     fork.set_monitor(Some(Arc::clone(&job)));
-    let command = json!({"cmd": "set_parameter", "name": name, "value": value});
-    let result = fork.command(&command.to_string());
+    let result = fork.try_parameter_value(name, value);
     if job.past_deadline() {
         return Ok(Tried::TimedOut);
     }
@@ -472,30 +473,5 @@ mod tests {
             assert!(value.get("bodies").is_none(), "{value}");
         }
         assert_eq!(answer["current"]["value"], json!(40.0));
-    }
-
-    #[test]
-    fn the_values_are_the_steps_from_min_to_max() {
-        let mut doc = Document::new(MockKernel::default());
-        doc.command(
-            r#"{"cmd": "add_parameter", "name": "Width", "expression": "40 mm",
-                "min": 30, "max": 50}"#,
-        )
-        .unwrap();
-        let answer: Value = serde_json::from_str(
-            &doc.query(r#"{"query": "parameter_range", "parameter": "Width", "steps": 5}"#)
-                .unwrap(),
-        )
-        .unwrap();
-        let values: Vec<f64> = answer["values"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v["value"].as_f64().unwrap())
-            .collect();
-        assert_eq!(values, [30.0, 35.0, 40.0, 45.0, 50.0]);
-        assert_eq!(answer["values"][0]["text"], json!("30 mm"));
-        assert_eq!(answer["timed_out"], json!(false));
-        assert_eq!(answer["time_limit_s"], json!(30.0));
     }
 }

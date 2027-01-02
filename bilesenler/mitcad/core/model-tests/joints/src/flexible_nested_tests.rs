@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Flexible subassemblies, the follow-ups of mitcad#1805, with the mock
-//! kernel: flexible occurrences nested in each other, a joint inside a
-//! flexible occurrence animated for it alone, its own joint values carried
-//! over by copies, contact sets stopping a joint driven inside it, a
-//! sketch on a part inside it seeing the part where it has it, and a
-//! motion link of a flexible occurrence's component that couples a joint
-//! inside a flexible occurrence of its own.
+//! kernel: flexible occurrences nested in each other, a flexible
+//! occurrence's own joint values carried over by copies, contact sets
+//! stopping a joint driven inside it, and a sketch on a part inside it
+//! seeing the part where it has it.
 //!
 //! A Frame holds a Hinge (Hinge:1, grounded in the Frame and flexible
 //! there) whose Arm turns on a pin at the Hinge's origin (Joint1, the
@@ -14,7 +12,7 @@
 //! 200 along x. The components have no bodies there: the joints are on
 //! fixed points of their coordinates.
 
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+use std::f64::consts::FRAC_PI_2;
 
 use serde_json::{Value, json};
 
@@ -23,6 +21,7 @@ use mitcad_model::datum::Vec3;
 use mitcad_model::features::SketchPlane;
 use mitcad_model::ids::{BodyUid, ComponentUid, OccurrenceUid};
 use mitcad_model::joints::Motion;
+use mitcad_model::kernel::Curve3;
 use mitcad_model::test_support::{extrude, num};
 use mitcad_model::testing::MockKernel;
 use mitcad_model::transform::Transform;
@@ -59,9 +58,8 @@ struct Frames {
     hinge: OccurrenceUid,
     /// Arm:1, placed in the Hinge.
     arm: OccurrenceUid,
-    /// Joint1 (the Hinge's) and Joint2 (the Frame's).
+    /// Joint1, the Hinge's.
     joint1: String,
-    joint2: String,
 }
 
 impl Frames {
@@ -153,7 +151,6 @@ fn frames(link: bool) -> Frames {
         hinge,
         arm,
         joint1: uid(&joint1),
-        joint2: uid(&joint2),
     };
     assert_near(frames.tip(f1), [50.0, 0.0, 0.0], "Frame:1's arm");
     assert_near(frames.tip(f2), [250.0, 0.0, 0.0], "Frame:2's arm");
@@ -164,6 +161,18 @@ fn frames(link: bool) -> Frames {
 fn flexible_occurrences_nest() {
     let mut f = frames(false);
     f.flex_first();
+    // Animate Joint's frames for Frame:1 move its arm alone, a quarter turn.
+    let poses = query(
+        &f.doc,
+        json!({"query": "joint_poses", "joint": "Joint1", "occurrence": "Frame:1",
+               "motion": "rz", "values": [FRAC_PI_2]}),
+    );
+    let shown = poses["frames"][0]["placements"].as_array().unwrap();
+    assert_eq!(shown.len(), 1, "{poses}");
+    let arm = format!("{}/{}/{}", f.f1, f.hinge, f.arm);
+    assert_eq!(shown[0]["path"], arm, "{poses}");
+    let x_along_y = shown[0]["transform"][1][0].as_f64().unwrap();
+    assert!((x_along_y - 1.0).abs() < 1e-9, "{poses}");
     // Joint1 moves inside Frame:1 through Hinge:1, both flexible: driven
     // for Frame:1 alone.
     run(
@@ -228,42 +237,6 @@ fn flexible_occurrences_nest() {
 }
 
 #[test]
-fn a_joint_inside_a_flexible_occurrence_animates_for_it_alone() {
-    let mut f = frames(false);
-    f.flex_first();
-    let poses = query(
-        &f.doc,
-        json!({"query": "joint_poses", "joint": "Joint1", "occurrence": "Frame:1",
-               "motion": "rz", "values": [FRAC_PI_2]}),
-    );
-    let frames = poses["frames"].as_array().unwrap();
-    assert_eq!(frames.len(), 1, "{poses}");
-    let placements = frames[0]["placements"].as_array().unwrap();
-    let path = format!("{}/{}/{}", f.f1, f.hinge, f.arm);
-    assert_eq!(placements.len(), 1, "{poses}");
-    assert_eq!(placements[0]["path"], path, "{poses}");
-    // The arm turned a quarter: its x axis along the design's y.
-    let m = &placements[0]["transform"];
-    assert!((m[1][0].as_f64().unwrap() - 1.0).abs() < 1e-9, "{m}");
-    let rz = frames[0]["values"][&f.joint1]["rz"].as_f64().unwrap();
-    assert!((rz - FRAC_PI_2).abs() < 1e-9, "{poses}");
-    // Nothing changed.
-    assert_near(f.tip(f.f1), [50.0, 0.0, 0.0], "Frame:1's arm");
-
-    // Only inside a flexible occurrence.
-    let refused = f
-        .doc
-        .query(
-            &json!({"query": "joint_poses", "joint": "Joint1", "occurrence": "Frame:2",
-                    "motion": "rz", "values": [1.0]})
-            .to_string(),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("Frame:2 is not flexible"), "{refused}");
-}
-
-#[test]
 fn copies_keep_a_flexible_occurrence_s_own_values() {
     let mut f = frames(false);
     f.flex_first();
@@ -313,28 +286,6 @@ fn copies_keep_a_flexible_occurrence_s_own_values() {
     assert_near(f.tip(f.f2), [250.0, 0.0, 0.0], "Frame:2's arm stayed");
 }
 
-#[test]
-fn a_link_naming_a_flexible_occurrence_comes_along_into_the_parent() {
-    let mut f = frames(true);
-    f.flex_first();
-    // The Frame's Crank driven for Frame:1 alone: the Frame's link turns
-    // its Hinge:1's arm with it there, through both flexible occurrences.
-    run(
-        &mut f.doc,
-        json!({"cmd": "drive_joint", "joint": "Joint2", "occurrence": "Frame:1",
-               "values": {"rz": "45 deg"}}),
-    );
-    let c = FRAC_PI_4.cos() * 50.0;
-    assert_near(f.tip(f.f1), [c, c, 0.0], "Frame:1's arm follows its crank");
-    assert_near(f.tip(f.f2), [250.0, 0.0, 0.0], "Frame:2's arm stayed");
-    assert!((f.flexible_rz(&f.joint2) - FRAC_PI_4).abs() < 1e-9);
-    assert!((f.flexible_rz(&f.joint1) - FRAC_PI_4).abs() < 1e-6);
-    // The link itself holds where the Frame has it.
-    let joints = query(&f.doc, json!({"query": "joints"}));
-    let link = &joints["links"][0];
-    assert_eq!(link["solved"], true, "{link}");
-}
-
 // Contact sets and linked geometry: blocks of the mock kernel are 10 x 10
 // x 5 at their component's origin, and its overlap of two bodies is that
 // of their placed boxes.
@@ -353,12 +304,59 @@ fn block_in(doc: &mut Document<MockKernel>) -> (BodyUid, String) {
     (BodyUid::new(uid, 0), format!("{uid}:end({region})"))
 }
 
+/// The mock's projected face: the 10 mm square of a block's top, in its
+/// component's coordinates.
+fn square() -> Vec<Curve3> {
+    let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            Curve3::Line {
+                start: [a[0], a[1], 5.0],
+                end: [b[0], b[1], 5.0],
+            }
+        })
+        .collect()
+}
+
+/// The corners of a sketch's only projection (its lines' ends), rounded and
+/// sorted.
+fn projected(doc: &Document<MockKernel>, sketch: &Value) -> Vec<[f64; 2]> {
+    let s = query(doc, json!({"query": "sketch", "uid": sketch}));
+    let ids = s["projections"][0]["entities"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no projection: {s}"));
+    let round = |v: &Value| (v.as_f64().unwrap() * 1e6).round() / 1e6 + 0.0;
+    let mut at: Vec<[f64; 2]> = Vec::new();
+    for e in s["entities"].as_array().unwrap() {
+        if e["type"] != "line" || !ids.contains(&e["id"]) {
+            continue;
+        }
+        for end in ["start", "end"] {
+            let p = &e["geometry"][end];
+            at.push([round(&p[0]), round(&p[1])]);
+        }
+    }
+    at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    at.dedup();
+    at
+}
+
+fn assert_corners(found: &[[f64; 2]], wanted: &[[f64; 2]], what: &str) {
+    let close = found.len() == wanted.len()
+        && found
+            .iter()
+            .zip(wanted)
+            .all(|(a, b)| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+    assert!(close, "{what}: {found:?}, not {wanted:?}");
+}
+
 #[test]
 fn a_sketch_on_a_part_inside_flexible_occurrences_sees_it_where_they_have_it() {
     let mut f = frames(false);
     f.flex_first();
     // A block on the Arm, and a sketch of the root on its top face seen
-    // through Frame:1 and Hinge:1.
+    // through Frame:1 and Hinge:1, that face projected into it.
     let arm_component = f.doc.assembly().occurrence(f.arm).unwrap().component;
     f.doc.activate_component(arm_component).unwrap();
     let (body, face) = block_in(&mut f.doc);
@@ -371,6 +369,19 @@ fn a_sketch_on_a_part_inside_flexible_occurrences_sees_it_where_they_have_it() {
                "occurrence": path}),
     )["uid"]
         .clone();
+    *f.doc.kernel().curves.borrow_mut() = square();
+    run(
+        &mut f.doc,
+        json!({"cmd": "sketch.project", "sketch": sketch, "source": face, "body": body,
+               "linked": true, "occurrence": path}),
+    );
+    // The sketch's coordinates are the design's x and y, turned or not:
+    // its frame's origin is the design's, laid on the face.
+    assert_corners(
+        &projected(&f.doc, &sketch),
+        &[[0.0, 0.0], [0.0, 10.0], [10.0, 0.0], [10.0, 10.0]],
+        "the arm's face as the Hinge has it",
+    );
     let origin = |doc: &Document<MockKernel>| -> Vec3 {
         let s = query(doc, json!({"query": "sketch", "uid": sketch}));
         let o = s["frame"]["origin"]
@@ -379,16 +390,35 @@ fn a_sketch_on_a_part_inside_flexible_occurrences_sees_it_where_they_have_it() {
         std::array::from_fn(|i| o[i].as_f64().unwrap())
     };
     let before = origin(&f.doc);
-    // Joint1 driven for Frame:1: the sketch turns with the arm about the
-    // pin, the design's z axis.
+    // Joint1 driven for Frame:1: the projected face turns with the arm
+    // about the pin, the design's z axis. By 30 degrees (x, y) goes to
+    // (c x - y / 2, x / 2 + c y) with c = sqrt 3 / 2: (10, 0) to (8.660, 5),
+    // (10, 10) to (3.660, 13.660) and (0, 10) to (-5, 8.660).
+    run(
+        &mut f.doc,
+        json!({"cmd": "drive_joint", "joint": "Joint1", "occurrence": "Frame:1",
+               "values": {"rz": "30 deg"}}),
+    );
+    let c = 10.0 * (3.0_f64.sqrt() / 2.0);
+    assert_corners(
+        &projected(&f.doc, &sketch),
+        &[[-5.0, c], [0.0, 0.0], [c - 5.0, c + 5.0], [c, 5.0]],
+        "the arm's face turned with it",
+    );
+    // By 90 degrees its corners stay four (mitcad#7154), and the sketch
+    // stays on the face.
     run(
         &mut f.doc,
         json!({"cmd": "drive_joint", "joint": "Joint1", "occurrence": "Frame:1",
                "values": {"rz": "90 deg"}}),
     );
-    let after = origin(&f.doc);
+    assert_corners(
+        &projected(&f.doc, &sketch),
+        &[[-10.0, 0.0], [-10.0, 10.0], [0.0, 0.0], [0.0, 10.0]],
+        "the arm's face turned with it",
+    );
     assert_near(
-        after,
+        origin(&f.doc),
         [-before[1], before[0], before[2]],
         "the sketch on the arm turned with it",
     );

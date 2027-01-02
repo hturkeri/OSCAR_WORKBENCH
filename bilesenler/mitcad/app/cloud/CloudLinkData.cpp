@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CloudLinkData.hpp"
+#include "../mcp/LogNames.hpp"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -46,6 +47,13 @@ QString socketName() {
   }
   return socketNameFor(QSettings().fileName(), user,
                        QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
+}
+
+QString startSocketName() {
+  QString name = socketName();
+  // The key is the name's end, a folder may stand before it.
+  const qsizetype at = name.lastIndexOf(QStringLiteral("mitcad-links-"));
+  return name.replace(at, qsizetype(12), QStringLiteral("mitcad-start"));
 }
 
 Received readForwarded(const QByteArray& bytes) {
@@ -164,7 +172,8 @@ QString copyLicenceLine(const QString& licence) {
 QString copyPanelLog(const QStringList& paths, const QString& selected) {
   return QStringLiteral("Cloud link panel: shown, %1 designs (%2), selected %3")
       .arg(paths.size())
-      .arg(paths.join(QStringLiteral(" | ")), selected.isEmpty() ? QStringLiteral("none") : selected);
+      .arg(logname::file(paths).join(QStringLiteral(" | ")),
+           selected.isEmpty() ? QStringLiteral("none") : logname::file(selected));
 }
 
 QString cloudOffLessonText() {
@@ -184,6 +193,24 @@ bool lessonQuestionShown(bool ask, bool courseTrusted) { return ask || !courseTr
 
 QString confirmLessonDetail(const QString& author, const QString& service, const QString& course) {
   return confirmFrom(author, service) + QLatin1Char('\n') + confirmLessonWhat(course);
+}
+
+QString cloudOffComponentText() {
+  return tr("This link opens a component from MitCad Cloud, which is off. Turn it on in Preferences › MitCad Cloud "
+            "(Connect to MitCad Cloud), then open the link again.");
+}
+
+QString missingComponentText(const QString& code) {
+  if (code == QLatin1String("library_missing")) {
+    return tr("The Community library no longer has the component's library.");
+  }
+  if (code == QLatin1String("version_missing")) {
+    return tr("The Community library does not offer this version of the component's library.");
+  }
+  if (code == QLatin1String("component_missing")) {
+    return tr("This version of the library does not have the component.");
+  }
+  return {};
 }
 
 } // namespace mitcad::links

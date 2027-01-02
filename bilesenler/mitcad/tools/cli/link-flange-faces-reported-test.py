@@ -48,9 +48,11 @@ import subprocess
 import sys
 import threading
 
+import test_time_scale
+
 DESIGN = "433c0f95"  # the reported sheet metal bracket
 SKIP = "link flange faces reported: skipped"
-TIMEOUT = 600
+TIMEOUT = test_time_scale.limit(600)
 PROTOCOL = "2025-11-25"
 
 SAME = 1e-6  # mm, mm2 (relative above 1): the same face, read twice
@@ -196,7 +198,7 @@ def planar_faces(opened, feature, body):
     normal (`measure`), area and box (`faces`)."""
     prefix = f"{feature}:import("
     faces = {}
-    for face in opened.query({"query": "faces", "body": body, "geometry": True}):
+    for face in opened.query({"query": "faces", "body": body, "geometry": True, "most": 100000}):
         if face.get("surface") != "plane":
             continue
         name = next((n for n in face["names"] if n.startswith(prefix) and n.endswith(")")), None)

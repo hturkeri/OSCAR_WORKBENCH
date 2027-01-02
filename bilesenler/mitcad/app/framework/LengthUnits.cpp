@@ -211,6 +211,10 @@ QString volumeInUnit(double cubicMillimetres, const QString& unit) {
          unitName(unit) + QChar(0x00B3);
 }
 
+QString turnInDegrees(double degrees) {
+  return plainDecimal(degrees, std::abs(degrees) < 1.0 ? 2 : 1) + QChar(0x00B0);
+}
+
 QString coordinateInUnit(double millimetres, const QString& unit) {
   return plainDecimal(millimetres / lengthUnitSize(unit), decimalsFor(unit, 1));
 }
@@ -251,6 +255,67 @@ double curvatureInUnit(double perMillimetre, int power, const QString& unit) {
   return perMillimetre * std::pow(lengthUnitSize(unit), power);
 }
 
+QString fieldNumberInUnit(double millimetres, const QString& unit) {
+  return plainDecimal(millimetres / lengthUnitSize(unit), 4);
+}
+
+QString fieldLengthInUnit(double millimetres, const QString& unit) {
+  return fieldNumberInUnit(millimetres, unit) + QLatin1Char(' ') + unitName(unit);
+}
+
+QString lengthToRead(double millimetres, const QString& unit) {
+  return fieldNumberInUnit(millimetres, unit) + kNoBreakSpace + unitName(unit);
+}
+
+QString unitsJoined(QString text, const char* places) {
+  for (const char* place = places; *place != '\0'; ++place) {
+    const QString number = QLatin1Char('%') + QString(QLatin1Char(*place));
+    text.replace(number + QLatin1Char(' '), number + kNoBreakSpace);
+  }
+  return text;
+}
+
+int decimalsInUnit(int millimetreDecimals, const QString& unit) {
+  const int more = static_cast<int>(std::ceil(std::log10(lengthUnitSize(unit)) - 1e-9));
+  return std::clamp(millimetreDecimals + more, 0, 12);
+}
+
+QString feedUnit(const QString& unit) { return unitName(unit) + QStringLiteral("/min"); }
+
+QString feedPerTurnUnit(const QString& unit) { return unitName(unit) + QStringLiteral("/rev"); }
+
+QString feedInUnit(double millimetresPerMinute, const QString& unit) {
+  return fieldNumberInUnit(millimetresPerMinute, unit) + kNoBreakSpace + feedUnit(unit);
+}
+
+QString roundedFeedInUnit(double millimetresPerMinute, const QString& unit, const QLocale& locale) {
+  const auto rounded = [](double value, int decimals) {
+    const double scale = std::pow(10.0, decimals);
+    return std::round(value * scale) / scale;
+  };
+  const double value = millimetresPerMinute / lengthUnitSize(unit);
+  int decimals = decimalsInUnit(0, unit);
+  const double shown = rounded(value, decimals);
+  while (decimals > 0 && std::abs(rounded(shown, decimals - 1) - shown) < 1e-9) {
+    --decimals;
+  }
+  return locale.toString(shown, 'f', decimals) + kNoBreakSpace + feedUnit(unit);
+}
+
+QString feedPerTurnInUnit(double millimetres, const QString& unit) {
+  return QString::number(millimetres / lengthUnitSize(unit), 'g', 4) + kNoBreakSpace + feedPerTurnUnit(unit);
+}
+
+QString surfaceSpeedUnit(const QString& unit) {
+  return knownUnit(unit) && !metric(unit) ? QStringLiteral("ft/min") : QStringLiteral("m/min");
+}
+
+QString surfaceSpeedInUnit(double metresPerMinute, const QString& unit, const QLocale& locale) {
+  const QString label = surfaceSpeedUnit(unit);
+  const bool feet = label == QLatin1String("ft/min");
+  return locale.toString(feet ? metresPerMinute / 0.3048 : metresPerMinute, 'f', feet ? 0 : 1) + kNoBreakSpace + label;
+}
+
 QString fractionalLengthText(double millimetres, LengthDisplay display) {
   // Counted in 64ths of an inch, exactly up to 2^53.
   constexpr double kLargest = 9.0e15;
@@ -289,17 +354,54 @@ QString fractionalLengthText(double millimetres, LengthDisplay display) {
   return text;
 }
 
-QString lengthInUnit(double millimetres, const LengthFormat& format) {
+namespace {
+
+// The design's own text of a length, without the other unit.
+QString designLength(double millimetres, const LengthFormat& format) {
   const QString fractional = fractionalLengthText(millimetres, format.display);
   return fractional.isEmpty() ? lengthInUnit(millimetres, format.unit) : fractional;
 }
 
+// A signed component in the design's unit alone (componentLengthInUnit).
+QString designComponent(double millimetres, const LengthFormat& format, double kept);
+
+// Beside the other unit, a decimal inch design's own inches have at least 3
+// decimals as the other unit's inches do ("1.000 in (25.4 mm)"); more where
+// the design shows more ("0.0315 in"). Any other text as it is.
+QString paddedInches(const QString& shown, const LengthFormat& format) {
+  if (format.display != LengthDisplay::Decimal || format.unit != QLatin1String("in") ||
+      !shown.endsWith(QStringLiteral(" in"))) {
+    return shown;
+  }
+  QString number = shown.left(shown.size() - 3);
+  const qsizetype point = number.indexOf(QLatin1Char('.'));
+  if (point < 0) {
+    number += QLatin1Char('.');
+  }
+  const qsizetype decimals = point < 0 ? 0 : number.size() - point - 1;
+  for (qsizetype i = decimals; i < 3; ++i) {
+    number += QLatin1Char('0');
+  }
+  return number + QStringLiteral(" in");
+}
+
+} // namespace
+
+QString lengthInUnit(double millimetres, const LengthFormat& format) {
+  const QString shown = designLength(millimetres, format);
+  return format.otherUnit
+             ? withOtherUnit(paddedInches(shown, format), otherUnitLength(millimetres, format.unit))
+             : shown;
+}
+
 QString areaInUnit(double squareMillimetres, const LengthFormat& format) {
-  return areaInUnit(squareMillimetres, format.unit);
+  const QString shown = areaInUnit(squareMillimetres, format.unit);
+  return format.otherUnit ? withOtherUnit(shown, otherUnitArea(squareMillimetres, format.unit)) : shown;
 }
 
 QString volumeInUnit(double cubicMillimetres, const LengthFormat& format) {
-  return volumeInUnit(cubicMillimetres, format.unit);
+  const QString shown = volumeInUnit(cubicMillimetres, format.unit);
+  return format.otherUnit ? withOtherUnit(shown, otherUnitVolume(cubicMillimetres, format.unit)) : shown;
 }
 
 QString coordinateInUnit(double millimetres, const LengthFormat& format) {
@@ -307,11 +409,56 @@ QString coordinateInUnit(double millimetres, const LengthFormat& format) {
 }
 
 QString componentLengthInUnit(double millimetres, const LengthFormat& format, double kept) {
+  const QString shown = designComponent(millimetres, format, kept);
+  if (!format.otherUnit) {
+    return shown;
+  }
+  // Below what is kept the component is zero in both units.
+  const bool zero = !std::isfinite(millimetres) || std::abs(millimetres) < kept;
+  return withOtherUnit(paddedInches(shown, format), otherUnitLength(zero ? 0.0 : millimetres, format.unit));
+}
+
+QString otherLengthUnit(const QString& unit) {
+  return knownUnit(unit) && !metric(unit) ? QStringLiteral("mm") : QStringLiteral("in");
+}
+
+QString otherUnitLength(double millimetres, const QString& unit) {
+  if (otherLengthUnit(unit) == QLatin1String("mm")) {
+    return lengthInUnit(millimetres, QStringLiteral("mm"));
+  }
+  QString number = QString::number(millimetres / 25.4, 'f', 3);
+  if (number == QStringLiteral("-0.000")) {
+    number = QStringLiteral("0.000");
+  }
+  return number + QStringLiteral(" in");
+}
+
+QString otherUnitArea(double squareMillimetres, const QString& unit) {
+  return areaInUnit(squareMillimetres, otherLengthUnit(unit));
+}
+
+QString otherUnitVolume(double cubicMillimetres, const QString& unit) {
+  return volumeInUnit(cubicMillimetres, otherLengthUnit(unit));
+}
+
+QString withOtherUnit(const QString& shown, const QString& other) { return QStringLiteral("%1 (%2)").arg(shown, other); }
+
+QString withoutOtherUnit(const QString& text) {
+  static const QRegularExpression dual(
+      QStringLiteral("^(.*\\S) \\(-?\\d+(?:\\.\\d+)? (?:in|mm)[\\x{00B2}\\x{00B3}]?\\)$"),
+      QRegularExpression::DotMatchesEverythingOption);
+  const QRegularExpressionMatch match = dual.match(text);
+  return match.hasMatch() ? match.captured(1) : text;
+}
+
+namespace {
+
+QString designComponent(double millimetres, const LengthFormat& format, double kept) {
   if (!std::isfinite(millimetres) || std::abs(millimetres) < kept) {
     // Below what is kept: zero, without a sign.
-    return lengthInUnit(0.0, format);
+    return designLength(0.0, format);
   }
-  const QString shown = lengthInUnit(millimetres, format);
+  const QString shown = designLength(millimetres, format);
   // Shown as zero: the fractional text's whole count of 64ths is 0, the
   // decimal one's number is 0.
   const bool fractional = format.display != LengthDisplay::Decimal;
@@ -332,5 +479,7 @@ QString componentLengthInUnit(double millimetres, const LengthFormat& format, do
   }
   return plainDecimal(value, 12) + QLatin1Char(' ') + unit;
 }
+
+} // namespace
 
 } // namespace mitcad

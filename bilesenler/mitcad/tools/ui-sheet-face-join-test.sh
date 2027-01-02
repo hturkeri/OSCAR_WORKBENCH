@@ -27,7 +27,7 @@ SHOT=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-sheet-face-join.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-sheet-face-join.XXXXXX") || exit 2
 FILE=$WORK/join.mitcad
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 
@@ -118,7 +118,7 @@ ui_focus_main
 ui_mark
 ui_step "OK (Enter)"                       ui_key Return
 ui_expect_new "Edited F7" "edited"
-tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -q "F7.*error" && ui_fail "the edited joined face failed"
+grep -q "Recompute failed" < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") && ui_fail "the edited joined face failed"
 echo "ok   the joined face still evaluates"
 
 echo "--- 3. A block as the target"

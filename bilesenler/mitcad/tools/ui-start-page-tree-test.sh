@@ -4,18 +4,20 @@
 # check-all sources: app/projects/ProjectBrowserData.cpp app/projects/ProjectsTree.cpp core/vcs tools/cli
 # check-all sources: tools/ui-scripts/start-page.json tools/ui-scripts/start-page-tree.mitcad-ui
 # check-all sources: tools/ui-scripts/start-page-tree-again.mitcad-ui
-# The Start page's Tree / Cards toggle (mitcad#2093) through the real UI,
+# The Start page's Tree / Cards choice (mitcad#2093) through the real UI,
 # the shared input scripts tools/ui-scripts/start-page-tree*.mitcad-ui
 # (also run by tools/ui-windows-start-page-tree-test.ps1 and
 # tools/ui-macos-start-page-tree-test.sh) on one Local project of the
 # projects folder, Shop, with plate at its top, parts/gear and
 # parts/sub/pin, in two starts of MitCad with the Start page at launch:
-#   1. start-page-tree: Tree shows Shop's folders, choosing parts and then
-#      parts/sub in it shows their cards, pin's card opens it; Cards goes
-#      back to the breadcrumb view at the same folder; Tree again;
-#   2. start-page-tree-again: after the restart Tree at parts/sub; the
-#      arrow keys walk and fold the tree, Enter goes into a folder's cards
-#      and Enter opens gear.
+#   1. start-page-tree: Shop shows in Tree with nothing remembered
+#      (mitcad#7844), choosing parts and then parts/sub in it shows their
+#      cards, pin's card opens it; in a narrow window Cards goes to the
+#      breadcrumb view at the same folder; Tree again;
+#   2. start-page-tree-again, Docked with the text at 150 %: after the
+#      restart Tree at parts/sub; Space chooses Cards and Tree, the arrow
+#      keys walk and fold the tree, Enter goes into a folder's cards and
+#      Enter opens gear.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-start-page-tree-test.sh
@@ -25,9 +27,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-start-page-tree.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-start-page-tree.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 
 # The project (as tools/ui-start-page-test.sh makes Shop).
 command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2; exit 2; }
@@ -66,17 +68,20 @@ run_script() {
 }
 
 export MITCAD_START_PAGE=1
-run_script tree start-page-tree.mitcad-ui
-ui_expect_log 'Start page tree: Shop | Shop/parts/ | Shop/parts/sub/ (current Shop)' 'Tree shows the project'"'"'s folders'
+run_script tree start-page-tree.mitcad-ui --chrome=floating
+ui_expect_log 'Start page tree: Shop | Shop/parts/ | Shop/parts/sub/ (current Shop)' \
+  'Tree, the first view, shows the project'"'"'s folders'
 ui_expect_log 'Start page place: Shop/parts/sub/ (0 folders, 1 designs)' 'the inner folder chosen in the tree'
 ui_expect_log 'Start page chosen: open pin.mitcad' 'its card opens its design'
 ui_expect_log 'Start page browse view: cards' 'Cards goes back to the breadcrumb view'
 ui_expect_log 'Start page crumb Shop/parts/sub/ at ' 'at the same folder'
 
-run_script again start-page-tree-again.mitcad-ui
-ui_expect_log 'Start page tree: Shop | Shop/parts/ | Shop/parts/sub/ (current Shop/parts/sub/)' \
-  'Tree at the same folder after the restart'
-ui_expect_log 'Start page tree folded: Shop/parts/' 'Left folds a folder'
-ui_expect_log 'Start page tree unfolded: Shop/parts/' 'Right unfolds it'
-ui_expect_log 'Start page chosen: open gear.mitcad' 'Enter opens a design from the tree'"'"'s folder'
+if ui_layout_part docked; then
+  run_script again start-page-tree-again.mitcad-ui --chrome=docked
+  ui_expect_log 'Start page tree: Shop | Shop/parts/ | Shop/parts/sub/ (current Shop/parts/sub/)' \
+    'Tree at the same folder after the restart'
+  ui_expect_log 'Start page tree folded: Shop/parts/' 'Left folds a folder'
+  ui_expect_log 'Start page tree unfolded: Shop/parts/' 'Right unfolds it'
+  ui_expect_log 'Start page chosen: open gear.mitcad' 'Enter opens a design from the tree'"'"'s folder'
+fi
 ui_finish 'UI Start page Tree / Cards: the project'"'"'s folders as a tree, its cards, the keyboard and the choice after a restart'

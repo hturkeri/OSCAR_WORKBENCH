@@ -42,6 +42,7 @@
 #include "../framework/ChromeStyle.hpp"
 #include "../framework/Command.hpp"
 #include "../framework/CommandRegistry.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/FloatingLayout.hpp"
 #include "../framework/GlassCard.hpp"
@@ -62,6 +63,7 @@
 #include "ChatController.hpp"
 #include "ChatPanel.hpp"
 #include "../framework/UiSizes.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -216,7 +218,11 @@ void MainWindow::askChat(const QString& text, const QString& context, bool attac
   for (const QByteArray& picture : pictures) {
     given.append(agent::ChatAgent::Picture{QStringLiteral("image/png"), picture, QString()});
   }
-  m_chat->send(text, false, attachView, false, context, given);
+  // The agent's privacy notice comes before its first message, also one that
+  // the panel's field did not send (mitcad#8137): Continue sends it.
+  m_chatPanel->ask([this, text, context, attachView, given] {
+    m_chat->send(text, false, attachView, false, context, given);
+  });
 }
 
 void MainWindow::endChatAsk(const QString& form) {
@@ -303,7 +309,8 @@ void MainWindow::createChat() {
       // As ui_screenshot gives it to an agent.
       return mcpScreenshot({{QStringLiteral("max_size"), 1024}}).value(QStringLiteral("image_base64")).toString().toLatin1();
     } catch (const std::exception& error) {
-      qInfo().noquote() << QStringLiteral("Chat: no picture of the view: %1").arg(QString::fromUtf8(error.what()));
+      qInfo().noquote() << QStringLiteral("Chat: no picture of the view: %1")
+                               .arg(logname::text(QString::fromUtf8(error.what())));
       return {};
     }
   };
@@ -324,29 +331,28 @@ void MainWindow::createChat() {
     return saveConversationToModel(snapshot, where, error);
   };
   // The open comments (mitcad#1119), shortened to what the agent needs:
-  // the full comment is in mitcad://comments.
+  // the full comment is in mitcad://comments. Only those the user
+  // approved for AI assistants, as approved now (mitcad#5776).
   host.comments = [this]() -> QJsonArray {
-    if (modelBusy()) {
-      return {};
-    }
     QJsonArray open;
-    try {
-      const QJsonArray comments =
-          query({{QStringLiteral("query"), QStringLiteral("comments")}, {QStringLiteral("status"), QStringLiteral("open")}})
-              .toObject()
-              .value(QStringLiteral("comments"))
-              .toArray();
-      for (const QJsonValue& value : comments) {
-        const QJsonObject comment = value.toObject();
-        open.append(QJsonObject{{QStringLiteral("id"), comment.value(QStringLiteral("id"))},
-                                {QStringLiteral("text"), comment.value(QStringLiteral("text"))},
-                                {QStringLiteral("label"), comment.value(QStringLiteral("label"))},
-                                {QStringLiteral("author"), comment.value(QStringLiteral("author"))}});
+    const QJsonArray comments = agentComments().value(QStringLiteral("comments")).toArray();
+    for (const QJsonValue& value : comments) {
+      const QJsonObject comment = value.toObject();
+      if (!comment.contains(QStringLiteral("text"))) {
+        continue; // waiting for review: never attached
       }
-    } catch (const std::exception& error) {
-      qInfo().noquote() << QStringLiteral("Chat: no comments: %1").arg(QString::fromUtf8(error.what()));
+      open.append(QJsonObject{{QStringLiteral("id"), comment.value(QStringLiteral("id"))},
+                              {QStringLiteral("text"), comment.value(QStringLiteral("text"))},
+                              {QStringLiteral("label"), comment.value(QStringLiteral("label"))},
+                              {QStringLiteral("author"), comment.value(QStringLiteral("author"))}});
     }
     return open;
+  };
+  // The chat's Instructions view and the review (mitcad#5776).
+  host.instructions = [this] { return agentInstructionsView(); };
+  host.reviewContent = [this] { showAgentContentReview(); };
+  host.linkItems = [this](const QString& words) {
+    return linkItems({{QStringLiteral("text"), words}, {QStringLiteral("limit"), 40}});
   };
   // The assistants connected to this window (mitcad#1297): the indicator
   // already leaves the chat's own agent out.
@@ -435,7 +441,7 @@ void MainWindow::createChat() {
     // Where its width grip is, for UI tests: "Chat card edge at x,y" (main
     // window coordinates) when it moved.
     new PlaceWatcher(card, [card, logged = QString()]() mutable {
-      if (!card->isVisible() || !card->isWidthAdjustable()) {
+      if (!uiPlacesLogged() || !card->isVisible() || !card->isWidthAdjustable()) {
         return;
       }
       const QPoint at = GlassCard::mapToHost(card, card->widthGripCenter());
@@ -570,7 +576,7 @@ bool MainWindow::saveConversationToModel(const QJsonObject& snapshot, QString* w
     *error = tr("Save the design first, then save its conversation with it.");
     return false;
   }
-  if (modelBusy()) {
+  if (!documentFreeNow()) {
     *error = tr("The design is still being computed. Save the conversation again when it is done.");
     return false;
   }
@@ -591,7 +597,7 @@ bool MainWindow::saveConversationToModel(const QJsonObject& snapshot, QString* w
         m_document->set_design_conversation(rust::Str(before.data(), before.size()));
       } catch (const std::exception& e) {
         qWarning().noquote() << QStringLiteral("Chat: the design's saved conversation was not put back: %1")
-                                    .arg(modelText(e));
+                                    .arg(logname::text(modelText(e)));
       }
       return false;
     }
@@ -624,6 +630,10 @@ bool MainWindow::saveConversationToModel(const QJsonObject& snapshot, QString* w
     sheetWarning(this, tr("Save Conversation to Model"),
                  tr("Choose a place outside projects: a design in a project never holds its conversation, so that "
                     "no project version and nothing sent from the project holds it."));
+  }
+  if (!documentFreeNow()) { // a job began while the dialog was open
+    *error = tr("The design is still being computed. Save the conversation again when it is done.");
+    return false;
   }
   try {
     m_document->save_design_copy_with_conversation(rustStr(m_filePath.toUtf8()), rustStr(path.toUtf8()),

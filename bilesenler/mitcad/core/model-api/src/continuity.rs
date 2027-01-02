@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! The `edge_continuity` query (mitcad#2521, see `commands.md`, "Continuity
+//! The `edge_continuity` query (mitcad#2521, see `reference/construction-measure.md`, "Continuity
 //! analysis"): how smoothly a body's faces meet across its edges, for
 //! Inspect › Continuity Analysis. Each edge is sampled along its length
 //! between its two faces on the exact geometry (`Kernel::edge_continuity`):
 //! the gap between them (G0), the angle between their normals (G1) and the
-//! difference of their normal curvatures across it (G2) and of how fast
-//! those change across it (G3, asked with `curvature_rate`), the worst values
+//! difference of their normal curvatures across it (G2), the worst values
 //! with where they are, and the class each edge reaches within the
 //! tolerances. Bodies are taken where they are placed in the design (an
 //! occurrence's body as that occurrence places it), so points are in design
@@ -33,12 +32,11 @@ pub(crate) const DEFAULT_GAP: f64 = 0.01;
 pub(crate) const DEFAULT_ANGLE: f64 = 0.1;
 pub(crate) const DEFAULT_CURVATURE: f64 = 2.0;
 /// The classes in the order they are counted and reported.
-const CLASSES: [ContinuityClass; 6] = [
+const CLASSES: [ContinuityClass; 5] = [
     ContinuityClass::None,
     ContinuityClass::G0,
     ContinuityClass::G1,
     ContinuityClass::G2,
-    ContinuityClass::G3,
     ContinuityClass::Unmeasured,
 ];
 
@@ -57,9 +55,6 @@ pub(crate) struct ContinuityQuery {
     angle: f64,
     #[serde(default = "default_curvature")]
     curvature: f64,
-    /// The G3 tolerance (percent); left out, an edge reaches `g2` at most.
-    #[serde(default)]
-    curvature_rate: Option<f64>,
 }
 
 /// One body of the query: its uid, the occurrence that places it (a path
@@ -100,7 +95,6 @@ pub(crate) fn spec_of(
     gap: f64,
     angle: f64,
     curvature: f64,
-    curvature_rate: Option<f64>,
 ) -> Result<ContinuitySpec, ApiError> {
     if !(1..=MOST_SAMPLES).contains(&samples) {
         return Err(ApiError(format!(
@@ -118,17 +112,11 @@ pub(crate) fn spec_of(
     if !(curvature.is_finite() && curvature >= 0.0) {
         return Err(ApiError(format!("curvature: 0 % or more, got {curvature}")));
     }
-    if let Some(rate) = curvature_rate
-        && !(rate.is_finite() && rate >= 0.0)
-    {
-        return Err(ApiError(format!("curvature_rate: 0 % or more, got {rate}")));
-    }
     Ok(ContinuitySpec {
         samples,
         gap,
         angle: angle.to_radians(),
         curvature: curvature / 100.0,
-        rate: curvature_rate.map(|rate| rate / 100.0),
     })
 }
 
@@ -145,29 +133,18 @@ pub(crate) fn query<K: Kernel>(
     doc: &Document<K>,
     query: &ContinuityQuery,
 ) -> Result<Value, ApiError> {
-    let spec = spec_of(
-        query.samples,
-        query.gap,
-        query.angle,
-        query.curvature,
-        query.curvature_rate,
-    )?;
+    let spec = spec_of(query.samples, query.gap, query.angle, query.curvature)?;
     if query.bodies.is_empty() {
         return Err(ApiError(
             "bodies names the bodies whose edges are measured; it is empty".to_owned(),
         ));
     }
     let mut edges = Vec::new();
-    let mut counts: BTreeMap<&'static str, usize> = CLASSES
-        .iter()
-        // Told apart only when asked for.
-        .filter(|class| **class != ContinuityClass::G3 || spec.rate.is_some())
-        .map(|class| (class.as_str(), 0))
-        .collect();
+    let mut counts: BTreeMap<&'static str, usize> =
+        CLASSES.iter().map(|class| (class.as_str(), 0)).collect();
     let mut worst_gap: f64 = 0.0;
     let mut worst_angle: f64 = 0.0;
     let mut worst_curvature: f64 = 0.0;
-    let mut worst_rate: f64 = 0.0;
     for (index, item) in query.bodies.iter().enumerate() {
         let mut fields = json!({"body": item.body.to_string()});
         if let Some(occurrence) = &item.occurrence {
@@ -208,19 +185,13 @@ pub(crate) fn query<K: Kernel>(
                 value["angle_at"] = json!(at(edge.angle_at));
                 value["curvature_at"] = json!(at(edge.curvature_at));
             }
-            if let (true, Some(rate)) = (measured_here && spec.rate.is_some(), edge.rate) {
-                worst_rate = worst_rate.max(edge.rate_share);
-                value["curvature_rate"] = json!(rate);
-                value["curvature_rate_percent"] = json!(edge.rate_share * 100.0);
-                value["curvature_rate_at"] = json!(at(edge.rate_at));
-            }
             if let Some(path) = &occurrence {
                 value["occurrence"] = json!(path);
             }
             edges.push(value);
         }
     }
-    let mut answer = json!({
+    Ok(json!({
         "samples": spec.samples,
         "gap": query.gap,
         "angle": query.angle,
@@ -232,12 +203,7 @@ pub(crate) fn query<K: Kernel>(
             "angle": worst_angle.to_degrees(),
             "curvature_percent": worst_curvature * 100.0,
         },
-    });
-    if let Some(rate) = query.curvature_rate {
-        answer["curvature_rate"] = json!(rate);
-        answer["worst"]["curvature_rate_percent"] = json!(worst_rate * 100.0);
-    }
-    Ok(answer)
+    }))
 }
 
 #[cfg(test)]
@@ -246,29 +212,15 @@ mod tests {
 
     #[test]
     fn settings_are_checked_and_converted() {
-        let spec = spec_of(16, 0.01, 0.1, 2.0, None).unwrap();
+        let spec = spec_of(16, 0.01, 0.1, 2.0).unwrap();
         assert_eq!(spec.samples, 16);
         assert!((spec.angle - 0.1_f64.to_radians()).abs() < 1e-15);
         assert!((spec.curvature - 0.02).abs() < 1e-15);
-        assert!(spec_of(0, 0.01, 0.1, 2.0, None).is_err());
-        assert!(spec_of(MOST_SAMPLES + 1, 0.01, 0.1, 2.0, None).is_err());
-        assert!(spec_of(16, -0.1, 0.1, 2.0, None).is_err());
-        assert!(spec_of(16, 0.01, 90.0, 2.0, None).is_err());
-        assert!(spec_of(16, 0.01, 0.1, f64::NAN, None).is_err());
-        assert!(spec_of(16, 0.0, 0.0, 0.0, None).is_ok());
-        assert_eq!(spec.rate, None);
-        let rated = spec_of(16, 0.01, 0.1, 2.0, Some(5.0)).unwrap();
-        assert!((rated.rate.unwrap() - 0.05).abs() < 1e-15);
-        assert!(spec_of(16, 0.01, 0.1, 2.0, Some(-1.0)).is_err());
-    }
-
-    #[test]
-    fn classes_are_ordered_and_named() {
-        assert!(ContinuityClass::None < ContinuityClass::G0);
-        assert!(ContinuityClass::G0 < ContinuityClass::G1);
-        assert!(ContinuityClass::G1 < ContinuityClass::G2);
-        assert!(ContinuityClass::G2 < ContinuityClass::G3);
-        let words: Vec<&str> = CLASSES.iter().map(|class| class.as_str()).collect();
-        assert_eq!(words, ["none", "g0", "g1", "g2", "g3", "unmeasured"]);
+        assert!(spec_of(0, 0.01, 0.1, 2.0).is_err());
+        assert!(spec_of(MOST_SAMPLES + 1, 0.01, 0.1, 2.0).is_err());
+        assert!(spec_of(16, -0.1, 0.1, 2.0).is_err());
+        assert!(spec_of(16, 0.01, 90.0, 2.0).is_err());
+        assert!(spec_of(16, 0.01, 0.1, f64::NAN).is_err());
+        assert!(spec_of(16, 0.0, 0.0, 0.0).is_ok());
     }
 }

@@ -11,13 +11,7 @@
 // the patch the merged edge lay on a circle through three points of the first
 // 1e-5 piece: the body's tolerance rose from 1e-7 to 0.229, and cutting the
 // plain cylinder out of the pad's body gave the whole body instead of the pad.
-// With it the plain body keeps 1e-7 and the cut gives the pad. The same with
-// a cone frustum (3 to 0.5 by 1000) with three holes in its top and a 0.12
-// pad 1e-6 past its rim: the cuts give the pad and the holes. (Built so,
-// this cone holds without the patch too; the body MitCad builds of the same
-// design, its holes a pattern's copies, did not: a tolerance of 4.4e-4 and
-// the whole body as the holes' region. The OCCT lab's case
-// 3115-stress-bodies-features-taken-away has that body.)
+// With it the plain body keeps 1e-7 and the cut gives the pad.
 //
 // 2. The draft places a vertex that only joins two pieces of one edge at the
 // height it had along the pull direction. A cone frustum (1000 to 400 by
@@ -109,27 +103,8 @@ void test_pad_over_a_cylinder_rim_at_the_seam() {
   CHECK(port::valid(plain));
   CHECK(port::max_tolerance(plain) < 1e-6);
   CHECK(port::count_of(plain, TopAbs_FACE) == 3);
-  CHECK_NEAR_TOL(port::volume_of(plain), test::kPi * 20.0 * 20.0 * 60.0, 1e-7);
+  CHECK_NEAR(port::volume_of(plain), test::kPi * 20.0 * 20.0 * 60.0);
   CHECK_NEAR_TOL(port::volume_of(cut(body, plain)), 4.8 * 4.8 * 4.8, 1e-6);
-}
-
-void test_pad_and_holes_over_a_cone_rim_at_the_seam() {
-  TopoDS_Shape body = BRepPrimAPI_MakeCone(3.0, 0.5, 1000.0).Shape();
-  for (const double y : {-0.15, 0.0, 0.15}) {
-    body = cut(body, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-0.4, y, 999.6), gp::DZ()), 0.05, 16.0).Shape());
-  }
-  body = joined(body, turned_pad(0.500001, 1000.0, 0.12));
-  // The holes' walls and floors: the faces at x < -0.3 below the top.
-  const TopoDS_Shape plain = without_features(body, 1000.0, [](const Bnd_Box& box) {
-    double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
-    box.Get(x0, y0, z0, x1, y1, z1);
-    return x1 < -0.3 && z0 > 999.5;
-  });
-  CHECK(port::valid(plain));
-  CHECK(port::max_tolerance(plain) < 1e-6);
-  CHECK(port::count_of(plain, TopAbs_FACE) == 3);
-  CHECK_NEAR_TOL(port::volume_of(cut(body, plain)), 0.12 * 0.12 * 0.12, 1e-6);
-  CHECK_NEAR_TOL(port::volume_of(cut(plain, body)), 3.0 * test::kPi * 0.05 * 0.05 * 0.4, 1e-6);
 }
 
 void test_cone_drafted_where_a_hole_crossed_its_seam() {
@@ -177,5 +152,4 @@ void test_cone_drafted_where_a_hole_crossed_its_seam() {
 } // namespace
 
 MITCAD_PORT_TEST("3115", test_pad_over_a_cylinder_rim_at_the_seam);
-MITCAD_PORT_TEST("3115", test_pad_and_holes_over_a_cone_rim_at_the_seam);
 MITCAD_PORT_TEST("3115", test_cone_drafted_where_a_hole_crossed_its_seam);

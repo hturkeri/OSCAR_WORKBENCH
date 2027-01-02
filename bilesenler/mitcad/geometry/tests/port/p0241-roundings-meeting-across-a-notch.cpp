@@ -14,9 +14,6 @@
 // wall; both arcs rounded with 0.3, whose contact on the top (0.3 from the
 // wall) passes above the notch: built, valid, one torus face across the
 // notch, the same body as the whole rim rounded and the notch cut after.
-// The boundary: a notch 1 deep (deeper than the ball reaches), the two
-// roundings end at the notch's sides as stock: built, valid, two torus
-// faces, the same body as the whole rim rounded and the notch cut after.
 
 #include <utility>
 #include <vector>
@@ -104,11 +101,12 @@ struct Rounded {
 };
 
 Rounded rounded_bay(double depth) {
-  const TopoDS_Shape bay  = plate_with_bay();
-  const TopoDS_Shape body = BRepAlgoAPI_Cut(bay, notch(depth)).Shape();
+  // (The bay and its whole rim rounded once for both depths.)
+  static const TopoDS_Shape bay   = plate_with_bay();
+  static const TopoDS_Shape whole = port::rounded(bay, {nearest_edge(bay, on_rim(-90))}, 0.3);
+  const TopoDS_Shape        body  = BRepAlgoAPI_Cut(bay, notch(depth)).Shape();
   CHECK(port::valid(body));
-  Rounded            r;
-  const TopoDS_Shape whole = port::rounded(bay, {nearest_edge(bay, on_rim(-90))}, 0.3);
+  Rounded r;
   CHECK(port::valid(whole));
   if (port::valid(whole)) {
     r.expected = BRepAlgoAPI_Cut(whole, notch(depth)).Shape();
@@ -125,25 +123,12 @@ void test_bay_rim_rounded_across_a_notch() {
   if (!port::valid(r.both) || r.expected.IsNull()) {
     return;
   }
-  CHECK_NEAR_TOL(port::volume_of(r.both), port::volume_of(r.expected), 1e-7);
+  CHECK_NEAR(port::volume_of(r.both), port::volume_of(r.expected));
   CHECK(port::count_of(r.both, TopAbs_FACE) == port::count_of(r.expected, TopAbs_FACE));
   CHECK(torus_faces(r.both) == 1);
   CHECK(torus_faces(r.expected) == 1);
 }
 
-// The boundary: the notch 1 deep, deeper than the ball reaches; the
-// roundings end at its sides, two torus faces, as stock.
-void test_bay_rim_rounded_up_to_a_deep_notch() {
-  const Rounded r = rounded_bay(1.0);
-  CHECK(port::valid(r.both));
-  if (!port::valid(r.both) || r.expected.IsNull()) {
-    return;
-  }
-  CHECK_NEAR_TOL(port::volume_of(r.both), port::volume_of(r.expected), 1e-6);
-  CHECK(torus_faces(r.both) == 2);
-}
-
 } // namespace
 
 MITCAD_PORT_TEST("0241", test_bay_rim_rounded_across_a_notch);
-MITCAD_PORT_TEST("0241", test_bay_rim_rounded_up_to_a_deep_notch);

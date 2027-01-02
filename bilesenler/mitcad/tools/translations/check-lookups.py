@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Every text the interface looks up is translated in that context (mitcad#2755).
 
-The command walk (tools/ui-command-walk-test.sh, its Windows and macOS twins)
+The command walk (tools/ui-command-walk.sh, its Windows and macOS twins)
 records every translation lookup MitCad makes while it walks the interface
 (MITCAD_RECORD_LOOKUPS, app/framework/Language.cpp): the context, the source
 text, the disambiguation and whether the language's catalogue found it in
@@ -50,13 +50,15 @@ Run with `python3 -I`.
 """
 
 import argparse
+import concurrent.futures
 import os
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 # Qt's own contexts: Qt's catalogue of the language translates them (the
 # list of the language start test, tools/ui-language-start-log.sh and
-# tools/ui-windows-language-start-test.ps1, and those Qt asks beyond it).
+# tools/ui-windows-language-test.ps1, and those Qt asks beyond it).
 QT_CONTEXTS = frozenset((
     "QShortcut", "QKeySequence", "QFileDialog", "QFileSystemModel", "QAbstractFileIconProvider",
     "QProgressBar", "QGuiApplication", "QPlatformTheme", "QDialogButtonBox", "QMessageBox",
@@ -67,7 +69,7 @@ QT_CONTEXTS = frozenset((
     # Asked by Qt in the command walk in English (mitcad#2755), where the
     # start test's list does not leave them out: a tab's close button,
     # file and image errors, a socket's.
-    "CloseButton", "QIODevice", "QImageWriter", "QLocalSocket", "QNativeSocketEngine",
+    "CloseButton", "QIODevice", "QImageWriter", "QLocalSocket", "QNativeSocketEngine", "QTgaFile",
 ))
 # A library's own contexts (the keychain's, QtKeychain, mitcad#3145): its
 # texts are not MitCad's, as in the language start test.
@@ -218,22 +220,53 @@ def check(lookups, catalogues, written=None):
 
 
 # The sources whose texts the application may look up: MitCad's own (app/,
-# the model's names in core/), not the catalogues, builds or tests' caches.
+# the model's names in core/), not the catalogues, builds or caches, nor the
+# tests' sources (app/tests, each crate's tests/, the model's test crates):
+# a text only a test writes is never looked up, and they are a third of the
+# files (mitcad#7683).
 SOURCE_SUFFIXES = (".cpp", ".hpp", ".h", ".mm", ".rs", ".json")
-SKIPPED_FOLDERS = frozenset(("build", "target", ".git", "__pycache__", "translations"))
+SKIPPED_FOLDERS = frozenset(("build", "target", ".git", "__pycache__", "translations",
+                             "tests", "model-tests", "model-testkit"))
+# How many source files are read at a time. The time goes to waiting for the
+# file system, not to computing, so this is not a count of cores.
+SOURCE_READERS = 16
 
 
-def source_text(root):
-    """Every source file under root/app and root/core, joined."""
-    parts = []
-    for top in ("app", "core"):
-        for current, folders, names in os.walk(os.path.join(root, top)):
-            folders[:] = sorted(name for name in folders if name not in SKIPPED_FOLDERS)
-            for name in sorted(names):
-                if name.endswith(SOURCE_SUFFIXES):
-                    with open(os.path.join(current, name), encoding="utf-8", errors="replace") as f:
-                        parts.append(f.read())
-    return "\n".join(parts)
+def source_folder(folder):
+    """(source files, folders to go on in) of one folder, each a path."""
+    files = []
+    folders = []
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                if entry.name not in SKIPPED_FOLDERS:
+                    folders.append(entry.path)
+            elif entry.name.endswith(SOURCE_SUFFIXES):
+                files.append(entry.path)
+    return files, folders
+
+
+def read_source(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def source_texts(root):
+    """Every source file under root/app and root/core, each one text, in the
+    order of their paths.
+
+    The folders are listed and the files read side by side (mitcad#7683): on
+    a node that reads the tree over the network and has not read it yet, each
+    of the thousands of files waits for the server a few times. Read one after
+    the other, the check took 39 and 49 s there for 8 s of computing."""
+    files = []
+    folders = [path for path in (os.path.join(root, top) for top in ("app", "core")) if os.path.isdir(path)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=SOURCE_READERS) as pool:
+        while folders:
+            level = list(pool.map(source_folder, folders))
+            files.extend(path for found, _ in level for path in found)
+            folders = [path for _, deeper in level for path in deeper]
+        return list(pool.map(read_source, sorted(files)))
 
 
 def literal(text):
@@ -241,19 +274,38 @@ def literal(text):
     return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
 
 
-def writer(corpus_of):
+def writer(texts_of):
     """written() for check(): whether the sources write a text as a whole
     string literal, between its quotes (escaped, or as it is in a raw
-    literal); `corpus_of` gives the sources' text, read once when first
+    literal); `texts_of` gives the sources' texts, read once when first
     asked. The text met elsewhere does not count: a comment that quotes a
     tooltip the code no longer writes, or a longer literal that holds it,
-    would keep a stale lookup failing (mitcad#3978)."""
-    corpus = []
+    would keep a stale lookup failing (mitcad#3978).
+
+    The pieces of each source between two quotes are kept as a set, read
+    once (mitcad#6038): a text without a quote and a line end is written
+    exactly when it is one of them. Searched for in the sources' 140 MB
+    instead, twice for each stale lookup (about 50 of them), the search
+    was most of the check's time after mitcad#5990. A text with a quote or
+    a line end (a raw literal's) is still searched for in the sources
+    joined, as before."""
+    pieces = set()
+    texts = []
 
     def written(text):
-        if not corpus:
-            corpus.append(corpus_of())
-        return '"%s"' % literal(text) in corpus[0] or '"%s"' % text in corpus[0]
+        if not texts:
+            texts.append(texts_of())
+            for source in texts[0]:
+                pieces.update(source.split('"')[1:-1])
+        for form in (literal(text), text):
+            if '"' in form or "\n" in form:
+                if len(texts) == 1:
+                    texts.append("\n".join(texts[0]))
+                if '"%s"' % form in texts[1]:
+                    return True
+            elif form in pieces:
+                return True
+        return False
     return written
 
 
@@ -298,9 +350,20 @@ def read(path):
         return f.read()
 
 
+def read_catalogue(path):
+    return parse_catalogue(read(path))
+
+
 def read_catalogues(folder):
+    """Each catalogue read once. The files are parsed side by side, one
+    process each (mitcad#5990: parsing the languages' 40 MB one after the
+    other was most of the check's time)."""
     codes = parse_languages(read(os.path.join(folder, "languages.txt")))
-    return {code: parse_catalogue(read(os.path.join(folder, "mitcad_%s.ts" % code))) for code in codes}
+    paths = [os.path.join(folder, "mitcad_%s.ts" % code) for code in codes]
+    if len(codes) < 2:
+        return {code: read_catalogue(path) for code, path in zip(codes, paths)}
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        return dict(zip(codes, pool.map(read_catalogue, paths)))
 
 
 # The planted catalogues of the self-test: fi and de translate every text of
@@ -417,11 +480,30 @@ def self_test():
     # comment kept a replaced tooltip's lookup failing).
     sources = ('tr("Marked nowhere");\nconst char* kTwo = "Two\\nlines";\nlet raw = r#"Raw "quoted" text"#;\n'
                '/// Gone text of an old tooltip\ntr("Gone text, now longer");\n')
-    written = writer(lambda: sources)
+    written = writer(lambda: [sources])
     expect(written("Marked nowhere") and written("Two\nlines") and written('Raw "quoted" text'),
            "the sources' literals were not found")
     expect(not written("Gone text") and not written("Marked"),
            "a text met in a comment or inside a longer literal was taken as written")
+    # The sources as several files (mitcad#6038): each file's literals are
+    # found, a line of the second file's that continues the first file's
+    # open quote too (as in the sources joined), code before a quote not.
+    several = writer(lambda: ['tr("First file");\nauto open = "', 'Continued";\ntr("Second file");\n'])
+    expect(several("First file") and several("Second file") and several("\nContinued") and
+           not several("tr("), "the literals of several source files were not told apart")
+    # The sources read from a tree (mitcad#7683): every folder of app/ and
+    # core/ at any depth, but no test's source, catalogue or other file.
+    with tempfile.TemporaryDirectory() as root:
+        for path, text in (("app/Top.cpp", "top"), ("app/a/b/Deep.hpp", "deep"), ("core/model/src/lib.rs", "model"),
+                           ("app/tests/unit/Test.cpp", "test"), ("core/model/tests/it.rs", "test"),
+                           ("core/model-tests/api/it.rs", "test"), ("app/translations/old.cpp", "catalogue"),
+                           ("app/a/notes.md", "notes"), ("tools/Tool.cpp", "tool")):
+            os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+            with open(os.path.join(root, path), "w", encoding="utf-8") as f:
+                f.write(text)
+        texts = source_texts(root)
+        expect(texts == ["top", "deep", "model"], "the sources read from a tree were %r" % texts)
+
     gone = {("MainWindow", "Gone text", ""): "-", ("MainWindow", "Marked nowhere", ""): "-",
             ("MainWindow", "Two\nlines", ""): "-", ("MainWindow", "Open", ""): "-"}
     problems, stale = check(gone, complete, written)
@@ -498,11 +580,11 @@ def main():
         print("translation lookups: %s" % error)
         return 1
     if not listed:
-        print("translation lookups: %s holds no lookup: run the command walk (tools/ui-command-walk-test.sh), "
+        print("translation lookups: %s holds no lookup: run the command walk (tools/ui-command-walk.sh), "
               "which writes it, and commit it" % path)
         return 1
     root = os.path.dirname(os.path.dirname(os.path.abspath(args.translations)))
-    problems, stale = check(listed, catalogues, writer(lambda: source_text(root)))
+    problems, stale = check(listed, catalogues, writer(lambda: source_texts(root)))
     for problem in problems:
         print(problem)
     if stale:

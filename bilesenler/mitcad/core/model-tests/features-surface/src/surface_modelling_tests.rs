@@ -89,41 +89,6 @@ fn rectangle_and_chain() -> (Document<MockKernel>, FeatureUid, RegionKey, [Strin
     (doc, sketch, region, [a, b])
 }
 
-fn sides(feature: &str, region: &RegionKey) -> Vec<String> {
-    region
-        .segments()
-        .map(|s| format!("{feature}:side({s})"))
-        .collect()
-}
-
-#[test]
-fn a_surface_extrusion_of_a_profile_is_its_walls_without_caps() {
-    let (mut doc, sketch, region, _) = rectangle_and_chain();
-    let uid = add(
-        &mut doc,
-        json!({"type": "extrude", "profiles": [{"sketch": sketch, "region": region}],
-               "extent": {"type": "distance", "distance": 15}, "operation": "new_body",
-               "surface": true}),
-    );
-    ok(&doc, uid);
-    let sheet = body("F2.b0");
-    assert_eq!(kind(&doc, sheet), BodyKind::Sheet);
-    let mut found = faces(&doc, sheet);
-    found.sort();
-    let mut expected = sides("F2", &region);
-    expected.sort();
-    assert_eq!(found, expected);
-    assert_eq!(doc.bodies().len(), 1);
-    assert_eq!(
-        specs(&doc, "open_faces"),
-        ["open_faces(F2: start,end,mid of 6 faces)"]
-    );
-    assert!(matches!(
-        &doc.feature(uid).unwrap().def,
-        mitcad_model::features::FeatureDef::Extrude(e) if e.surface
-    ));
-}
-
 #[test]
 fn a_surface_extrusion_sweeps_open_curves_and_profiles_into_two_bodies() {
     let (mut doc, sketch, region, [a, b]) = rectangle_and_chain();
@@ -161,6 +126,34 @@ fn a_surface_extrusion_sweeps_open_curves_and_profiles_into_two_bodies() {
     );
     ok(&doc, uid);
     assert_eq!(faces(&doc, body("F2.b0")), [format!("F2:side({a})")]);
+}
+
+/// Signed distances of a surface extrusion of curves reach the kernel as
+/// they are (mitcad#7000); ends that meet or cross are refused in words.
+#[test]
+fn a_surface_extrusion_of_curves_takes_a_negative_side_distance() {
+    let (mut doc, sketch, _, [a, _]) = rectangle_and_chain();
+    let two_sides = |d1: f64, d2: f64| {
+        json!({"type": "extrude", "curves": {"sketch": sketch, "curves": [a]},
+               "extent": {"type": "two_sides", "signed": true,
+                          "side1": {"type": "distance", "distance": d1},
+                          "side2": {"type": "distance", "distance": d2}},
+               "operation": "new_body", "surface": true})
+    };
+    for (d1, d2) in [(10.0, -4.0), (-4.0, 10.0)] {
+        let uid = add(&mut doc, two_sides(d1, d2));
+        ok(&doc, uid);
+        let made = specs(&doc, &format!("extrude_sheet({uid}: "));
+        assert_eq!(made.len(), 1, "{made:?}");
+        assert!(
+            made[0].ends_with(&format!("along [0, 0, 1] {d1} back {d2})")),
+            "{made:?}"
+        );
+    }
+    for (d1, d2) in [(4.0, -4.0), (4.0, -10.0)] {
+        let error = refused(&mut doc, two_sides(d1, d2));
+        assert!(error.contains("the two sides overlap"), "{error}");
+    }
 }
 
 #[test]
@@ -254,13 +247,51 @@ fn a_surface_sweep_sweeps_curves_along_the_path() {
     assert!(spec[0].ends_with("end scale 2)"), "{spec:?}");
     doc.undo();
 
-    let error = refused(
+    // The solid sweep's options too (mitcad#6975).
+    let uid = add(
         &mut doc,
         json!({"type": "sweep", "curves": {"sketch": sketch, "curves": [a]},
-               "path": {"sketch": path, "curves": [rail]}, "twist_angle": "10 deg",
+               "path": {"sketch": path, "curves": [rail]}, "twist_angle": 0.5,
                "operation": "new_body", "surface": true}),
     );
-    assert!(error.contains("takes no twist"), "{error}");
+    ok(&doc, uid);
+    let spec = specs(&doc, "sweep_sheet");
+    assert!(spec.last().unwrap().ends_with(" twist 0.5"), "{spec:?}");
+}
+
+#[test]
+fn a_surface_sweep_of_curves_follows_a_fixed_binormal() {
+    // (mitcad#6994) The binormal reaches the kernel's sweep of the curves
+    // as a unit vector; without one nothing is said of it.
+    let (mut doc, sketch, _, [a, b]) = rectangle_and_chain();
+    let path = doc.add_sketch(SketchPlane::Xz).unwrap().uid;
+    let rail = line(&mut doc, path, [40.0, 0.0], [70.0, 30.0]);
+    let sweep = |extra: Option<[f64; 3]>| {
+        let mut value = json!({"type": "sweep", "curves": {"sketch": sketch, "curves": [a, b]},
+               "path": {"sketch": path, "curves": [rail]},
+               "operation": "new_body", "surface": true});
+        if let Some(binormal) = extra {
+            value["binormal"] = json!(binormal);
+        }
+        value
+    };
+    let uid = add(&mut doc, sweep(Some([0.0, 0.0, 2.0])));
+    ok(&doc, uid);
+    let spec = specs(&doc, "sweep_sheet");
+    assert_eq!(spec.len(), 1);
+    assert!(spec[0].ends_with(" binormal 0 0 1"), "{spec:?}");
+    doc.undo();
+
+    let uid = add(&mut doc, sweep(None));
+    ok(&doc, uid);
+    let spec = specs(&doc, "sweep_sheet");
+    assert!(!spec.last().unwrap().contains("binormal"), "{spec:?}");
+
+    // Not with the parallel orientation, as a solid sweep.
+    let mut parallel = sweep(Some([0.0, 0.0, 1.0]));
+    parallel["orientation"] = json!("parallel");
+    let error = refused(&mut doc, parallel);
+    assert!(error.contains("perpendicular orientation"), "{error}");
 }
 
 #[test]
@@ -336,13 +367,21 @@ fn a_trim_previews_its_extended_tool_past_the_body() {
     b.doc.add_feature(&trim, None).unwrap();
     assert_eq!(b.doc.kernel().count("extended_tool"), made);
     b.doc.undo();
-    // Not extended, or by sketch curves: no extended tool.
+    // By sketch curves (mitcad#4509): the curves swept as the trim sweeps
+    // them, which Extend Trimming Tool lengthens where they fall short.
     let line = line(&mut b.doc, b.sketch, [-10.0, 20.0], [70.0, 20.0]);
+    let by_line = json!({"type": "trim_surface", "body": walls,
+                         "tool": {"sketch": b.sketch, "curves": [line]}, "keep": [[0, 30, 5]]});
+    b.doc.preview_add(&def(by_line.clone()), None).unwrap();
+    let tool = b.doc.preview_tool().expect("the swept curves");
+    assert_eq!(tool.history, "extended_tool(body,true)");
+    // Not extended: no extended tool.
+    let mut plain_line = by_line;
+    plain_line["extend"] = json!(false);
     for tool in [
         json!({"type": "trim_surface", "body": walls, "tool": face, "extend": false,
                "keep": [[0, 30, 5]]}),
-        json!({"type": "trim_surface", "body": walls,
-               "tool": {"sketch": b.sketch, "curves": [line]}, "keep": [[0, 30, 5]]}),
+        plain_line,
     ] {
         b.doc.preview_add(&def(tool), None).unwrap();
         assert!(b.doc.preview_tool().is_none());
@@ -596,6 +635,40 @@ fn a_trim_keeps_the_pieces_the_points_pick() {
     );
 }
 
+/// Keep All Pieces (mitcad#8120): no keep points, saved with the design;
+/// neither with keep points nor with nothing said about the pieces.
+#[test]
+fn a_trim_keeps_all_pieces_without_points() {
+    let (mut b, walls) = block_and_walls();
+    let uid = add(
+        &mut b.doc,
+        json!({"type": "trim_surface", "body": walls, "tool": "xz", "keep_all": true}),
+    );
+    ok(&b.doc, uid);
+    let spec = "trim_surface(plane, all pieces, extend true)";
+    assert_eq!(specs(&b.doc, "trim_surface").last().unwrap(), spec);
+    let saved = b.doc.to_json();
+    let mut loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
+    assert_eq!(loaded.to_json(), saved);
+    loaded.recompute();
+    ok(&loaded, uid);
+    assert_eq!(specs(&loaded, "trim_surface").last().unwrap(), spec);
+    for (value, expected) in [
+        (
+            json!({"type": "trim_surface", "body": walls, "tool": "xz", "keep_all": true,
+                   "keep": [[0, 30, 5]]}),
+            "leave out the keep points",
+        ),
+        (
+            json!({"type": "trim_surface", "body": walls, "tool": "xz"}),
+            "no point picks",
+        ),
+    ] {
+        let error = refused(&mut b.doc, value);
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
 #[test]
 fn untrim_restores_a_face_as_a_new_body_or_in_place() {
     let (mut b, walls) = block_and_walls();
@@ -801,7 +874,7 @@ fn a_boundary_surface_fills_a_loop_or_runs_through_a_network() {
         ),
         (
             json!({"type": "boundary_surface", "u": [curve(&l1), {"sketch": sketch, "curves": [l3], "continuity": "g1"}]}),
-            "only with crossing curves",
+            "pick the face it meets",
         ),
         (
             json!({"type": "boundary_surface", "boundary": [{"sketch": sketch, "curves": [l1], "body": walls}, curve(&l2)]}),

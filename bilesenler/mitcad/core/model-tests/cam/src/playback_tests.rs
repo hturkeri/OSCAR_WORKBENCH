@@ -154,6 +154,19 @@ fn a_session_gives_the_stock_anywhere_as_changes() {
         // from it.
         shown = expand(&runs(&whole["heights"]));
     }
+    // In finer units than a micrometre: the same heights.
+    let fine = query(
+        &doc,
+        json!({"query": "cam_playback", "setup": 1, "max_nodes": 20000, "per_mm": 100_000,
+                                   "at": {"done": 7, "fraction": 1.0}}),
+    );
+    let fine = expand(&runs(&fine["heights"]));
+    assert_eq!(fine.len(), shown.len());
+    assert!(
+        fine.iter()
+            .zip(&shown)
+            .all(|(fine, micrometres)| (fine - 100 * micrometres).abs() <= 50)
+    );
     // At the end something was cut; the tip is the last move's end.
     let end = query(
         &doc,
@@ -165,40 +178,6 @@ fn a_session_gives_the_stock_anywhere_as_changes() {
         end["remaining"].is_object(),
         "the material left over the part"
     );
-}
-
-#[test]
-fn a_change_to_the_design_makes_a_new_session() {
-    let mut doc = part();
-    let a = query(
-        &doc,
-        json!({"query": "cam_playback", "setup": 1, "max_nodes": 20000}),
-    );
-    let b = query(
-        &doc,
-        json!({"query": "cam_playback", "setup": 1, "max_nodes": 20000,
-                               "session": a["session"]}),
-    );
-    assert_eq!(a["session"], b["session"]);
-    assert_eq!(b["full"], json!(false));
-    command(
-        &mut doc,
-        json!({"cmd": "cam_operation_edit", "operation": 3, "changes": {"depths": {"bottom": -3}}}),
-    );
-    let c = query(
-        &doc,
-        json!({"query": "cam_playback", "setup": 1, "max_nodes": 20000,
-                               "session": a["session"]}),
-    );
-    assert_ne!(c["session"], a["session"]);
-    assert_eq!(c["full"], json!(true));
-    // Another grid: a new session too.
-    let d = query(
-        &doc,
-        json!({"query": "cam_playback", "setup": 1, "max_nodes": 10000,
-                               "session": c["session"]}),
-    );
-    assert_ne!(d["session"], c["session"]);
 }
 
 /// The toolpaths kept at a revision (S4d) are those computed afresh: the
@@ -421,112 +400,6 @@ fn a_lathe_session_gives_the_turned_section_anywhere_as_changes() {
     );
 }
 
-/// The whole answer's stock (`heights`), expanded: a milling setup's
-/// heights or a lathe setup's outer radii then inner.
-fn whole(answer: &Value) -> Vec<i64> {
-    let h = &answer["heights"];
-    if h.is_object() {
-        let mut v = expand(&runs(&h["outer"]));
-        v.extend(expand(&runs(&h["inner"])));
-        v
-    } else {
-        expand(&runs(h))
-    }
-}
-
-fn ids(answer: &Value) -> Vec<u64> {
-    answer["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["id"].as_u64().unwrap())
-        .collect()
-}
-
-/// Simulate of some operations: from the stock the operations left out
-/// before the last one chosen leave (as Post takes them as cut), the end
-/// is the whole setup's; from the raw stock it starts from the raw stock;
-/// the moves are the selection's timeline's.
-fn selections_end_as_the_whole_setup(doc: &Document<MockKernel>, chosen: &[usize], earlier: usize) {
-    let all = query(doc, json!({"query": "cam_playback", "setup": 1}));
-    let id = ids(&all);
-    let picked: Vec<u64> = chosen.iter().map(|&k| id[k]).collect();
-    let from_earlier = query(
-        doc,
-        json!({"query": "cam_playback", "setup": 1, "operations": picked}),
-    );
-    assert_eq!(
-        from_earlier["full"],
-        json!(true),
-        "a selection is its own session"
-    );
-    assert_eq!(ids(&from_earlier), picked);
-    assert_eq!(from_earlier["selection"]["start"], json!("earlier"));
-    assert_eq!(from_earlier["selection"]["earlier_cut"], json!(earlier));
-    assert_eq!(whole(&from_earlier), whole(&all), "the whole setup's end");
-    let timeline = query(
-        doc,
-        json!({"query": "cam_timeline", "setup": 1, "operations": picked}),
-    );
-    let timed: usize = timeline["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["moves"].as_array().unwrap().len())
-        .sum();
-    assert_eq!(from_earlier["moves"].as_u64(), Some(timed as u64));
-    let raw = query(
-        doc,
-        json!({"query": "cam_playback", "setup": 1, "operations": picked, "start": "raw"}),
-    );
-    assert_eq!(raw["selection"]["earlier_cut"], json!(0));
-    // At the start: the stock as the left-out operations leave it, or the
-    // raw stock (the selection may end the same from either).
-    let start = query(
-        doc,
-        json!({"query": "cam_playback", "setup": 1, "operations": picked, "at": {"done": 0}}),
-    );
-    let raw_start = query(
-        doc,
-        json!({"query": "cam_playback", "setup": 1, "operations": picked, "start": "raw", "at": {"done": 0}}),
-    );
-    assert_ne!(whole(&start), whole(&raw_start));
-}
-
-#[test]
-fn a_selection_plays_from_the_stock_the_left_out_operations_leave() {
-    // The 6 mm facing alone, after the 10 mm facing.
-    selections_end_as_the_whole_setup(&part(), &[1], 1);
-    // The lathe's finish alone (facing and roughing cut first), and the
-    // facing with the finish (the roughing between them cut first).
-    let lathe = turned();
-    selections_end_as_the_whole_setup(&lathe, &[2], 2);
-    selections_end_as_the_whole_setup(&lathe, &[0, 2], 1);
-}
-
-#[test]
-fn a_selection_is_refused_in_simulates_words() {
-    let mut doc = part();
-    let all = query(&doc, json!({"query": "cam_playback", "setup": 1}));
-    let id = ids(&all);
-    let refused =
-        |doc: &Document<MockKernel>, q: Value| doc.query(&q.to_string()).unwrap_err().to_string();
-    let e = refused(
-        &doc,
-        json!({"query": "cam_playback", "setup": 1, "operations": [999]}),
-    );
-    assert!(e.contains("to simulate"), "{e}");
-    command(
-        &mut doc,
-        json!({"cmd": "cam_operation_edit", "operation": id[1], "changes": {"suppressed": true}}),
-    );
-    let e = refused(
-        &doc,
-        json!({"query": "cam_playback", "setup": 1, "operations": [id[1]]}),
-    );
-    assert!(e.contains("unsuppress one to simulate it"), "{e}");
-}
-
 /// The problems of a session's answer (simulation S5): kind, operation id,
 /// index and last.
 fn problems(answer: &Value) -> Vec<(String, u64, u64, u64)> {
@@ -615,7 +488,8 @@ fn a_holder_or_the_spindle_in_the_stock_is_a_problem_at_its_move() {
     // T3 2 mm out of the spindle, Facing 2 from -1 to -2.5: simulated
     // alone from the raw stock its spindle nose (60 mm across) comes 0.5 mm
     // below the stock's top beside its passes; from what Facing 1 leaves
-    // (all of it at -1) it is clear.
+    // (all of it at -1) it misses it by 0.5 mm, a near miss within the
+    // holder clearance (idea HA1), not a hit.
     let mut doc = part();
     let ops = query(
         &doc,
@@ -671,8 +545,13 @@ fn a_holder_or_the_spindle_in_the_stock_is_a_problem_at_its_move() {
         let message = hit["message"].as_str().unwrap();
         assert!(message.ends_with(words), "{holder:?}: {message}");
         let earlier = simulate(&doc, "earlier");
+        let near = holders(&earlier);
         assert!(
-            holders(&earlier).is_empty(),
+            !near.is_empty()
+                && near.iter().all(|h| h["message"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("comes within 1 mm of the stock.")),
             "{holder:?}: {}",
             earlier["problems"]
         );
@@ -743,4 +622,112 @@ fn a_rapid_that_cuts_only_when_its_operation_runs_alone_is_found() {
                "operations": [drill], "start": "raw"}),
     );
     assert_eq!(kinds(&raw), ["rapid"], "{}", raw["problems"]);
+}
+
+/// The `compare` of a playback answer at a place (S6).
+fn compared(
+    doc: &Document<MockKernel>,
+    session: Option<u64>,
+    done: usize,
+    compare: Value,
+) -> Value {
+    let mut q = json!({"query": "cam_playback", "setup": 1, "max_nodes": 20000,
+                       "at": {"done": done}, "compare": compare});
+    if let Some(s) = session {
+        q["session"] = json!(s);
+    }
+    query(doc, q)
+}
+
+#[test]
+fn the_stock_is_compared_with_the_part_anywhere_as_changes() {
+    // The box's top is 1 under the stock's; Facing 2 goes 1.5 into it.
+    let doc = part();
+    let first = compared(&doc, None, 0, json!({}));
+    let session = first["session"].as_u64().unwrap();
+    assert_eq!(first["leftover"], json!({"value": 0.0, "agreed": true}));
+    let c = &first["compare"];
+    assert_eq!(c["part"], json!(true));
+    assert_eq!(c["leftover"], json!(0.0));
+    assert_eq!(c["tolerance"], json!(0.05));
+    // Before the cut: 1 left over the top, nothing gouged.
+    let report = &c["report"];
+    assert!(report["worst_gouge"].is_null());
+    let left = report["worst_left"]["value"].as_f64().unwrap();
+    assert!(left >= 1.0 - 1e-9, "{report}");
+    let mut shown = expand(&runs(&c["classes"]));
+    // Forwards and back: the changes applied give what a new answer gives
+    // whole.
+    let total = first["moves"].as_u64().unwrap() as usize;
+    for done in [total / 3, total, 2, total] {
+        let step = compared(&doc, Some(session), done, json!({}));
+        apply(&mut shown, &runs(&step["compare"]["runs"]));
+        let whole = compared(&doc, None, done, json!({}));
+        assert_eq!(
+            shown,
+            expand(&runs(&whole["compare"]["classes"])),
+            "at {done}"
+        );
+        shown = expand(&runs(&whole["compare"]["classes"]));
+    }
+    // At the end: the top gouged 1.5 deep (Gouge = 4).
+    let end = compared(&doc, Some(session), total, json!({}));
+    let gouge = &end["compare"]["report"]["worst_gouge"];
+    assert!(
+        (gouge["value"].as_f64().unwrap() - 1.5).abs() < 1e-6,
+        "{gouge}"
+    );
+    assert!(shown.contains(&4));
+    // Another leftover: classes whole again; 1.0 expected at the start is
+    // within over the top.
+    let start = compared(&doc, Some(session), 0, json!({"leftover": 1.0}));
+    assert!(start["compare"]["classes"].is_array());
+    let area = &start["compare"]["report"]["area"];
+    assert!(
+        area["within"].as_f64().unwrap() >= 40.0 * 30.0 - 1e-6,
+        "{area}"
+    );
+    // Stock to Model at a point 0.4 over the box's top, between nodes.
+    let top = first["grid"]["top"].as_f64().unwrap() - 1.0;
+    let origin = first["grid"]["origin"].as_array().unwrap();
+    let (x, y) = (
+        origin[0].as_f64().unwrap() + 2.0 + 17.3,
+        origin[1].as_f64().unwrap() + 2.0 + 11.7,
+    );
+    let probe = compared(&doc, Some(session), 0, json!({"point": [x, y, top + 0.4]}));
+    let s2m = &probe["compare"]["stock_to_model"];
+    assert!(
+        (s2m["distance"].as_f64().unwrap() - 0.4).abs() < 1e-6,
+        "{s2m}"
+    );
+    assert_eq!(s2m["judged"], json!(true));
+}
+
+#[test]
+fn a_canceled_comparison_keeps_nothing_and_the_next_answer_is_whole() {
+    let doc = &mut part();
+    // The session, without a comparison.
+    let first = query(
+        doc,
+        json!({"query": "cam_playback", "setup": 1, "max_nodes": 20000, "at": {"done": 0}}),
+    );
+    let session = first["session"].as_u64().unwrap();
+    let total = first["moves"].as_u64().unwrap() as usize;
+    let ask = json!({"query": "cam_playback", "setup": 1, "max_nodes": 20000,
+                     "at": {"done": total}, "session": session, "compare": {}});
+    let monitor = std::sync::Arc::new(mitcad_model::RecomputeMonitor::new());
+    monitor.cancel();
+    doc.set_monitor(Some(monitor));
+    let refused = doc.query(&ask.to_string()).unwrap_err().to_string();
+    assert!(refused.contains("canceled"), "{refused}");
+    doc.set_monitor(None);
+    // The session was kept, and the stock the canceled answer had with it
+    // was not taken as given.
+    let next = query(doc, ask);
+    assert_eq!(next["session"], json!(session));
+    assert_eq!(next["full"], json!(true));
+    assert!(next["heights"].is_array(), "{next}");
+    let whole = compared(doc, None, total, json!({}));
+    assert_eq!(next["compare"]["classes"], whole["compare"]["classes"]);
+    assert_eq!(next["compare"]["report"], whole["compare"]["report"]);
 }

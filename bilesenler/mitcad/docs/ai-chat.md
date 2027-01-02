@@ -367,11 +367,29 @@ the same way (the history keeps each call as before;
 
 - **Selection** (on by default): the selected items go with the message,
   as `ui_state` gives them to an agent, so "round these edges" knows which.
-- **Comments** (on by default): the design's open comments go with the
+- **To-dos** (on by default): the design's open to-dos go with the
   message, each with its id, text, target and author, so "do the
-  comments" knows what to do. The agent addresses each one with a short
-  note after its change, in the same undo step; you resolve them in the
-  Comments panel ([MCP: Comments for agents](mcp.md#comments-for-agents)).
+  to-dos" knows what to do. The agent addresses each one with a short
+  note after its change, in the same undo step; they are then **To check**, and
+  you accept them or send them back in Open To-dos
+  ([MCP: Comments for agents](mcp.md#comments-for-agents)).
+  Only to-dos and replies you approved go (mitcad#5776): the others
+  stay out until you approve them in **Review AI Assistant Content…**.
+  They are checked again when the message is sent, also a message
+  queued while the agent works, so one revoked meanwhile stays out.
+- **Instructions** (the button in the chat's header): shows the
+  project's and the design's instructions for AI assistants with their
+  status (approved, waiting for review, disabled, none) and **Review
+  Content…**; only approved instructions reach the agent
+  ([MCP: AI assistant content](mcp.md#ai-assistant-content-instructions-approvals-and-their-limits)).
+- **`[[`** or **`@`** in the message lists the design's items as you type:
+  components, features, parameters, Named Places, pages, to-dos. Choose one
+  and the message has a link to it, `[[Rib 3]]`. The assistant gets which item
+  it is; a page's text goes only as far as you approved it.
+- **Plan** and **Run** on a page of the Notebook, and **Run** in Open To-dos,
+  start a message here: a plan written into the page as to-dos, or the open
+  to-dos worked through one by one
+  ([MCP: The Notebook for agents](mcp.md#the-notebook-for-agents)).
 - **View**: a picture of the view goes with the message.
 - **Attach File…** (the button beside **View**), or a picture, an SVG
   drawing or a PDF file dropped or pasted on the message field: your own
@@ -426,7 +444,9 @@ pictures on your computer before they wait above the field, so that
 every agent that reads pictures can read them:
 
 - **WebP**: the photo decoded (the first frame of an animated one), and
-  scaled down to 4096 pixels on its longer side when it is larger.
+  scaled down to 4096 pixels on its longer side when it is larger. A
+  whole WebP file of only a few dozen bytes (a one-pixel picture) is read
+  too (mitcad#5589).
 - **SVG**: the drawing rendered on white at 200 dots per inch of its own
   size (an A4 sheet in millimetres becomes 1654 × 2339 pixels), its
   longer side at least 1600 and at most 4096 pixels: 2.5 mm dimension and
@@ -462,9 +482,9 @@ needs Qt's WebP image plugin and PDF Qt PDF; a build without them says
 so when such a file is attached.
 
 To keep a picture in the design as well, right-click its thumbnail
-(mitcad#3438). **Add Comment with Picture…** opens **Add Comment** with
-the picture among the comment's images; pick what the comment is on (or
-**Whole Design**), write the comment and click OK. **Insert as Image
+(mitcad#3438). **Add To-do with Picture…** opens **Add To-do** with
+the picture among the to-do's images; pick what the to-do is on (or
+**Whole Design**), write it and click OK. **Insert as Image
 Reference…** opens **Image Reference** with the picture as its image;
 pick a plane or a planar face and click OK. Each adds one undo step, and
 only when you click OK: cancel the panel and the design stays as it was.
@@ -784,8 +804,20 @@ Codex's `config.toml`:
  "features.web_search_request": false, "web_search": "disabled"}
 ```
 
-`mcp_servers` names MitCad's bridge alone, so that your other MCP
-servers are not started. Codex has no setting that removes its
+Codex merges the thread's `mcp_servers` with the table of your
+`config.toml` (a reported run of Codex 0.177.4 started every server of
+the user's beside the bridge, mitcad#5208), so naming the bridge alone
+does not keep your other MCP servers out. The chat therefore reads
+`config.toml` (in `CODEX_HOME`, else `~/.codex`) and gives each server
+named there under `mcp_servers` again, its own table with
+`"enabled": false`, which Codex reads as "do not start this server"
+(the whole table, so that the entry is complete whether Codex merges a
+server's table or replaces it). Your file is not changed. A server that
+starts all the same (one Codex adds itself, such as its apps server, one
+from another configuration layer, or a Codex that does not know
+`enabled`) is named once per conversation in a warning in the panel:
+its tools are not MitCad's, and the panel's **Approvals** do not apply to
+them. Codex has no setting that removes its
 `apply_patch` tool; the read-only sandbox keeps it from changing files,
 and a request to change one is declined. Codex asks nothing itself
 (`approvalPolicy` `never`): the approvals are MitCad's, enforced by its
@@ -809,6 +841,16 @@ ended 5 seconds later, the process is ended and the next message resumes
 the thread. Codex names its threads itself: the conversation goes on
 with the thread id that `thread/start` returns.
 
+The chat's bridge always gets into MitCad's listener, also when 8
+assistants connected from elsewhere take all of its client slots
+([mcp.md](mcp.md), mitcad#5208). A bridge refused for that answers Codex's
+`initialize` with the words "8 assistants are working in MitCad",
+and the panel's notice names that cause. When the conversation ends (the
+window closes, the design or the model changes, **New Conversation**),
+Codex's input is closed and it has 3 s to end before it is ended, also
+when its window is gone meanwhile or MitCad quits. Claude Code and a custom
+command are ended the same way (mitcad#6469).
+
 The protocol messages were checked against the JSON Schema that `codex
 app-server generate-json-schema` writes for codex-cli 0.157.1 (its
 stable API, without `--experimental`), and the configuration keys
@@ -819,10 +861,11 @@ change of the protocol touches that file and its tests only.
 What only a run with a real, signed-in Codex can show (the schema does
 not say it):
 
-- whether `mcp_servers` in the thread's `config` replaces the table of
-  your `config.toml` or is merged with it (Codex layers the overrides
-  over your configuration; another MCP server's start is logged as
-  `other_mcp_server`, a key Codex ignores as `config_warning`);
+- that `"enabled": false` in the thread's `config` keeps a server of
+  your `config.toml` from starting (the thread's `mcp_servers` is merged
+  with yours, as the reported run of Codex 0.177.4 showed; another MCP
+  server's start is logged as `other_mcp_server` and named in the panel,
+  a key Codex ignores as `config_warning`);
 - that the built-in tools are really gone from the thread (shell,
   `view_image`, web search) and which tools of newer features are on by
   default;
@@ -855,6 +898,12 @@ paragraph of its own) as the system prompt. Each message is a streamed request w
 - an OpenAI-compatible endpoint: `POST <address>/chat/completions` with
   `Authorization: Bearer <key>` when a key is kept, `stream: true` and the
   tools as `function`s; the tool calls stream in pieces by their index.
+  A call's `extra_content` (a Gemini model's
+  `google.thought_signature`, which the service requires back) is joined
+  across the call's chunks and goes back unchanged on that call alone in
+  every later request, also after the conversation is reopened; it is
+  never part of the call's arguments or the panel's rows, and a call that
+  came without one stays without one.
 
 Each call the model asks for goes to the listener as a `tools/call`; its
 result goes back to the model (pictures too for the Anthropic API; text
@@ -935,3 +984,7 @@ format and the tool calls' group rows (`tool_groups`). The panel, the processes 
 (`app/agent/ChatAgent.hpp`: `ClaudeCodeAgent`, `CodexAgent`, `ApiAgent`
 for the API endpoints and local models and `AcpAgent` for a custom
 command), so that the panel does not change with an agent's protocol.
+What the three that are programs share is their base class, `ProgramAgent`
+(mitcad#6469): the process started, its lines read into the chat logic's
+stream, a turn that does not stop ended, and the program's time to end by
+itself.

@@ -8,10 +8,16 @@
 // value without one. The Materials and Appearances windows only manage the
 // libraries.
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
+
+#include <gp_Dir.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 
 #include <QApplication>
 #include <QColor>
@@ -33,12 +39,17 @@
 
 #include "../browser/Bindings.hpp"
 #include "../browser/DocumentHost.hpp"
+#include "../browser/DocumentSnapshot.hpp"
 #include "../browser/LibraryPicker.hpp"
 #include "../framework/Appearances.hpp"
+#include "../framework/InputPicks.hpp"
+#include "../framework/ModelShapes.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../print/AppearancePicker.hpp"
 #include "../print/MaterialMenuChoices.hpp"
 #include "../print/MaterialTargets.hpp"
 #include "../print/PrintLibrary.hpp"
+#include "AppearanceRow.hpp"
 #include "CommandFactories.hpp"
 #include "CommandSupport.hpp"
 #include "MaterialBinding.hpp"
@@ -75,6 +86,7 @@ bool isExpressionKey(const QString& key) { return key.startsWith(QLatin1Char('='
 // from their folders once, not at every refresh).
 struct MaterialCache {
   QVector<LibraryItem> items; // the Material tool's
+  QVector<LibraryItem> dataset; // the bundled dataset's, which its search finds (mitcad#7235)
   QJsonArray designMaterials;
   QJsonArray bodies; // rows of the `bodies` query
   QVector<Appearance> appearances;
@@ -87,6 +99,8 @@ struct MaterialCache {
   // lists are read again.
   QStringList targets;
   bool targetOthers = false;
+  QHash<QString, QString> componentNames; // by uid, as the Browser names them (mitcad#7662)
+  QStringList targetsNamed;               // the row note's targets by name, for its tooltip
 };
 
 const DocumentHost* hostOf(const CommandContext& context) { return dynamic_cast<const DocumentHost*>(&context); }
@@ -108,9 +122,21 @@ void readCache(MaterialCache& cache, const CommandContext& context, bool materia
     cache.designMaterials = context.queryArray(QStringLiteral("materials"));
     if (materials) {
       cache.items = queryLibraryItems(context, QStringLiteral("material"), cache.project);
+      cache.dataset = queryDatasetItems(context, cache.items);
     }
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Material tools: %1").arg(QString::fromUtf8(e.what()));
+    qWarning().noquote() << QStringLiteral("Material tools: %1").arg(logname::text(QString::fromUtf8(e.what())));
+  }
+  try {
+    // The Material tool's row note names them.
+    const QJsonObject components =
+        materials ? context.queryObject({{QStringLiteral("query"), QStringLiteral("components")}}) : QJsonObject();
+    for (const QJsonValue& value : components.value(QStringLiteral("components")).toArray()) {
+      const QString uid = str(value.toObject(), "uid");
+      cache.componentNames.insert(uid, shownComponentName(uid, str(value.toObject(), "name")));
+    }
+  } catch (const std::exception&) {
+    // The targets are counted, or named without their component.
   }
   QJsonObject configure;
   QJsonArray parameters;
@@ -209,6 +235,13 @@ bool inDesign(const LibraryItem& item) {
   return !item.designId().isEmpty() && (!isBuiltIn(item) || usedByDesign(item));
 }
 
+// The item a key names, a library's, the design's or the bundled
+// dataset's (mitcad#7235).
+const LibraryItem* itemOfKey(const MaterialCache& cache, const QString& key) {
+  const LibraryItem* item = findItem(cache.items, key);
+  return item != nullptr ? item : findItem(cache.dataset, key);
+}
+
 // The item a key names; Default: the material the picked bodies take
 // from the body they were made from (mitcad#3158), else the root's
 // default material.
@@ -217,7 +250,7 @@ const LibraryItem* materialItem(const MaterialCache& cache, const QString& key) 
     const DefaultTaken taken = takenByDefault(cache);
     return findDesignCopy(cache.items, taken.material.isEmpty() ? cache.rootDefault : taken.material);
   }
-  return findItem(cache.items, key);
+  return itemOfKey(cache, key);
 }
 
 // Default named by the root's default material: "Default (Steel)".
@@ -258,7 +291,7 @@ QString materialName(const MaterialCache& cache, const QString& key) {
   if (isExpressionKey(key)) {
     return unquotedText(key.mid(1));
   }
-  const LibraryItem* item = findItem(cache.items, key);
+  const LibraryItem* item = itemOfKey(cache, key);
   return item != nullptr ? item->shownName() : key;
 }
 
@@ -346,10 +379,21 @@ QVector<PickerEntry> materialEntries(const MaterialCache& cache) {
     PickerEntry entry{item->key(), item->shownName(), materialSection(*item),
                       colorSwatch(item->displayColor, kSwatch * 2), QString()};
     // A built-in material is also found by its stored English name
-    // (mitcad#1689).
+    // (mitcad#1689), one made from a European grade by the grade's number
+    // and American counterpart (mitcad#7235).
     if (entry.name != item->name) {
-      entry.search = item->name;
+      entry.search = item->name + QLatin1Char(' ');
     }
+    entry.search += item->otherNames;
+    entries.append(entry);
+  }
+  // The bundled dataset's materials below them, only when a search finds
+  // them (mitcad#7235): choosing one makes it in the design.
+  for (const LibraryItem& item : cache.dataset) {
+    PickerEntry entry{item.key(), item.name, placeName(item.place), colorSwatch(item.displayColor, kSwatch * 2),
+                      item.name};
+    entry.search = item.otherNames;
+    entry.onlyFound = true;
     entries.append(entry);
   }
   return entries;
@@ -388,7 +432,7 @@ QString materialResult(const MaterialCache& cache, const QString& key, const Lib
     const DefaultTaken taken = takenByDefault(cache);
     return quotedText(taken.material.isEmpty() ? cache.rootDefault : taken.material);
   }
-  const LibraryItem* item = findItem(cache.items, key);
+  const LibraryItem* item = itemOfKey(cache, key);
   if (item == nullptr) {
     return QString();
   }
@@ -401,6 +445,36 @@ QString materialResult(const MaterialCache& cache, const QString& key, const Lib
     *copy = item;
   }
   return quotedText(item->name);
+}
+
+// The design's material of one of the bundled dataset (mitcad#7235), by its
+// id: the one made of it before (by its name and source), else a new one,
+// whose command goes to `commands`.
+QString datasetMaterial(const LibraryItem& item, const CommandContext& model, QJsonArray& commands) {
+  const QJsonObject entry = item.row.value(QStringLiteral("item")).toObject();
+  QStringList taken;
+  try {
+    for (const QJsonValue& value : model.queryArray(QStringLiteral("materials"))) {
+      const QJsonObject material = value.toObject();
+      if (str(material, "name") == item.name &&
+          material.value(QStringLiteral("reference")) == entry.value(QStringLiteral("reference"))) {
+        return str(material, "id");
+      }
+      taken << str(material, "id");
+    }
+  } catch (const std::exception&) {
+    // Read again by the commands, which say what is wrong.
+  }
+  // Its id: the entry's, in one word.
+  const QString base = QString(item.id).replace(QLatin1Char('/'), QLatin1Char('-'));
+  QString id = base;
+  for (int next = 2; taken.contains(id); ++next) {
+    id = QStringLiteral("%1-%2").arg(base).arg(next);
+  }
+  commands.append(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("create_material")},
+                              {QStringLiteral("id"), id},
+                              {QStringLiteral("dataset"), item.id}});
+  return id;
 }
 
 // A binding's result as a key: the design's material it names by id, else
@@ -887,8 +961,10 @@ void editInWindow(const ToolKind& kind, const std::shared_ptr<MaterialCache>& ca
   if (host == nullptr || windowOf(model) == nullptr) {
     return;
   }
-  // Default and an expression are none of the window's.
-  const bool own = !current.isEmpty() && current != defaultKey() && !isExpressionKey(current);
+  // Default, an expression and a material of the dataset not made yet are
+  // none of the window's.
+  const bool own = !current.isEmpty() && current != defaultKey() && !isExpressionKey(current) &&
+                   findItem(cache->dataset, current) == nullptr;
   const QString key = own ? current : QString();
   const QString name = !own ? QStringLiteral("nothing")
                        : kind.material ? materialName(*cache, key)
@@ -931,9 +1007,10 @@ void openPicker(const ToolKind& kind, const QString& command, QVector<PickerEntr
       QStringLiteral("input_") + input);
 }
 
-// What the targets have now, for the row under them: "3 bodies: PLA Basic,
-// 1 body: PETG".
-QString materialsNow(const MaterialCache& cache, const CommandState& state, const CommandContext& context) {
+// What the targets have now, for the row under them: "Body1 in Bracket: PLA
+// Basic", "3 bodies: PLA Basic, 1 body: PETG"; the names of several are kept
+// for its tooltip (mitcad#7662).
+QString materialsNow(MaterialCache& cache, const CommandState& state, const CommandContext& context) {
   QVector<TargetState> targets;
   QStringList seen;
   for (const SelectionItem& item : state.items(QStringLiteral("bodies"))) {
@@ -945,6 +1022,7 @@ QString materialsNow(const MaterialCache& cache, const CommandState& state, cons
     TargetState target;
     if (item.kind == SelectKind::Component) {
       target.component = true;
+      target.name = cache.componentNames.value(item.owner);
       target.what = QObject::tr("Default");
       for (const QJsonValue& value : cache.designMaterials) {
         if (value.toObject().value(QStringLiteral("components")).toArray().contains(item.owner)) {
@@ -952,7 +1030,11 @@ QString materialsNow(const MaterialCache& cache, const CommandState& state, cons
         }
       }
     } else {
-      const QString expression = str(bodyRow(cache, item.owner), "material_expr");
+      const QJsonObject row = bodyRow(cache, item.owner);
+      target.name = str(row, "name");
+      // The query names no component for the root's bodies.
+      target.in = cache.componentNames.value(row.value(QStringLiteral("component")).toString(QStringLiteral("C0")));
+      const QString expression = str(row, "material_expr");
       OptionMapping mapping;
       if (!expression.isEmpty()) {
         target.what = OptionMapping::parse(expression, &mapping) ? QObject::tr("varies with %1").arg(mapping.option)
@@ -975,6 +1057,7 @@ QString materialsNow(const MaterialCache& cache, const CommandState& state, cons
     }
     targets.append(target);
   }
+  cache.targetsNamed = targetsListed(targets);
   return targetsSummary(targets);
 }
 
@@ -1064,12 +1147,50 @@ QString sharedMaterial(const MaterialCache& cache, const CommandState& state) {
   return item != nullptr ? item->key() : QString();
 }
 
-// The appearance the targets share (a face's own, else its body's).
+// The appearance that follows a feature's faces (mitcad#5754), as the
+// bodies' rows list it where it paints faces; empty when none does.
+QString featureLook(const MaterialCache& cache, const QString& feature) {
+  for (const QJsonValue& row : cache.bodies) {
+    for (const QJsonValue& entry : row.toObject().value(QStringLiteral("face_appearances")).toArray()) {
+      if (str(entry.toObject(), "feature") == feature) {
+        return str(entry.toObject(), "appearance");
+      }
+    }
+  }
+  return QString();
+}
+
+// Whether a feature has faces on the bodies at the marker, as its Timeline
+// hover shows them (the `feature_faces` query, mitcad#5754): what
+// Appearance's Faces takes of it.
+bool hasFeatureFaces(const CommandContext& context, const QString& feature) {
+  try {
+    const QJsonArray bodies =
+        context.queryObject({{QStringLiteral("query"), QStringLiteral("feature_faces")}, {QStringLiteral("uid"), feature}})
+            .value(QStringLiteral("bodies"))
+            .toArray();
+    return std::any_of(bodies.begin(), bodies.end(), [](const QJsonValue& on) {
+      return !on.toObject().value(QStringLiteral("faces")).toArray().isEmpty();
+    });
+  } catch (const std::exception&) {
+    return false; // not a feature of the model
+  }
+}
+
+// The appearance the targets share (a face's own, else its body's; a
+// feature's that its faces follow).
 QString sharedAppearance(const MaterialCache& cache, const CommandState& state) {
   QStringList looks;
   const QStringList inputs{QStringLiteral("bodies"), QStringLiteral("faces")};
   for (const QString& input : inputs) {
     for (const SelectionItem& item : state.items(input)) {
+      if (item.kind == SelectKind::Feature) {
+        const QString look = featureLook(cache, item.owner);
+        if (!looks.contains(look)) {
+          looks << look;
+        }
+        continue;
+      }
       const QJsonObject body = bodyRow(cache, item.owner);
       // A copy that takes its source's appearance has none of its own
       // (mitcad#3158): Default.
@@ -1097,6 +1218,242 @@ QString sharedAppearance(const MaterialCache& cache, const CommandState& state) 
   return looks.first().isEmpty() ? defaultKey() : looks.first();
 }
 
+// ---------------------------------------------------------------------------
+// The Appearance tool's Grain (mitcad#4366): which way the picked bodies'
+// wood grain runs, along their faces' longer sides or along a picked
+// straight edge, axis or sketch line, sent as `set_body_grain` with the
+// line's direction in each body's own coordinates. A copy, not a link: the
+// direction is taken when OK is pressed.
+
+const QString kGrain = QStringLiteral("grain");
+const QString kGrainLine = QStringLiteral("grain_direction");
+const QString kGrainLonger = QStringLiteral("longer");
+const QString kGrainAlongLine = QStringLiteral("line");
+const QString kGrainAsSet = QStringLiteral("as_set");
+
+// The Grain choices' labels, for the catalogues (their lists are made
+// before the language is installed).
+[[maybe_unused]] const char* const kGrainChoiceNames[] = {QT_TRANSLATE_NOOP("Choice", "Along the Longer Side"),
+                                                          QT_TRANSLATE_NOOP("Choice", "Along the Body's Z Axis"),
+                                                          QT_TRANSLATE_NOOP("Choice", "Along an Edge or Axis"),
+                                                          QT_TRANSLATE_NOOP("Choice", "As Set")};
+
+// The chosen appearance's texture: of one appearance (not Default, nor one
+// that varies with an option); null without one.
+const AppearanceTexture* chosenTexture(const MaterialCache& cache, const ToolKind& kind, const CommandState& state) {
+  if (varies(kind, state)) {
+    return nullptr;
+  }
+  const QString key = state.choice(QStringLiteral("value"));
+  if (key.isEmpty() || key == defaultKey()) {
+    return nullptr;
+  }
+  const Appearance* found = findAppearance(cache.appearances, key);
+  return found != nullptr && found->hasTexture ? &found->texture : nullptr;
+}
+
+// Whether the chosen appearance follows the body's grain direction: its
+// texture lies along the grain, or around an axis (the turned metals,
+// mitcad#8222).
+bool grainLook(const MaterialCache& cache, const ToolKind& kind, const CommandState& state) {
+  const AppearanceTexture* texture = chosenTexture(cache, kind, state);
+  return texture != nullptr && (texture->grain || texture->rings);
+}
+
+// The picked bodies, each by its first pick (whose occurrence places it in
+// the design).
+Selection pickedBodies(const CommandState& state) {
+  Selection bodies;
+  QStringList seen;
+  for (const SelectionItem& item : state.items(QStringLiteral("bodies"))) {
+    if (item.kind == SelectKind::Body && !seen.contains(item.owner)) {
+      seen << item.owner;
+      bodies << item;
+    }
+  }
+  return bodies;
+}
+
+// Whether a body is a Build panel's: its Grain is set in its own panel,
+// which also drives the cut list and Nest Parts.
+bool panelBody(const MaterialCache& cache, const QString& uid) {
+  return bodyRow(cache, uid).value(QStringLiteral("build_panel")).toBool();
+}
+
+// The picked bodies whose grain the tool sets: not a Build panel's.
+Selection grainBodies(const MaterialCache& cache, const CommandState& state) {
+  Selection bodies;
+  for (const SelectionItem& item : pickedBodies(state)) {
+    if (!panelBody(cache, item.owner)) {
+      bodies << item;
+    }
+  }
+  return bodies;
+}
+
+// The Grain row is shown: the appearance runs along the grain and bodies
+// are picked.
+bool grainShown(const MaterialCache& cache, const ToolKind& kind, const CommandState& state) {
+  return grainLook(cache, kind, state) && !pickedBodies(state).isEmpty();
+}
+
+// Whether a picked body has a grain direction of its own: Grain then offers
+// As Set, which leaves each as it is.
+bool ownGrainPicked(const MaterialCache& cache, const CommandState& state) {
+  for (const SelectionItem& item : grainBodies(cache, state)) {
+    if (bodyRow(cache, item.owner).value(QStringLiteral("grain_own")).toBool()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Without a direction a texture around an axis runs round the body's Z
+// (mitcad#8222), one along the grain along each face's longer side.
+Choices grainChoices(const MaterialCache& cache, const ToolKind& kind, const CommandState& state) {
+  const AppearanceTexture* texture = chosenTexture(cache, kind, state);
+  const bool rings = texture != nullptr && texture->rings;
+  Choices choices{{kGrainLonger, rings ? QStringLiteral("Along the Body's Z Axis")
+                                       : QStringLiteral("Along the Longer Side")},
+                  {kGrainAlongLine, QStringLiteral("Along an Edge or Axis")}};
+  if (ownGrainPicked(cache, state)) {
+    choices.append({kGrainAsSet, QStringLiteral("As Set")});
+  }
+  return choices;
+}
+
+// What Grain opens on for the picked bodies: As Set when one has a grain
+// of its own, so that nothing changes until it is chosen.
+void openGrain(const MaterialCache& cache, CommandState& state) {
+  state.setChoice(kGrain, ownGrainPicked(cache, state) ? kGrainAsSet : kGrainLonger);
+}
+
+// Where an occurrence path ("O1/O4") places its component in the design;
+// the identity for the root's ("").
+gp_Trsf occurrenceWorld(const QString& path, const CommandContext& context) {
+  gp_Trsf found;
+  if (path.isEmpty()) {
+    return found;
+  }
+  eachOccurrence(context, [&found, &path](const QJsonObject& node, const QString& at) {
+    if (at == path) {
+      found = trsfOf(node.value(QStringLiteral("world")).toArray());
+    }
+  });
+  return found;
+}
+
+// Where a picked body lies in the design: placed by its pick's occurrence;
+// one picked without an occurrence (in the Browser) where the design first
+// places it.
+gp_Trsf bodyPlacement(const SelectionItem& body, const CommandContext& context) {
+  if (!body.occurrence.isEmpty()) {
+    return occurrenceWorld(body.occurrence, context);
+  }
+  try {
+    const QJsonArray placed =
+        context.query({{QStringLiteral("query"), QStringLiteral("instances")}, {QStringLiteral("hidden"), true}})
+            .toArray();
+    for (const QJsonValue& value : placed) {
+      const QJsonObject instance = value.toObject();
+      if (instance.value(QStringLiteral("body")).toString() == body.owner) {
+        return trsfOf(instance.value(QStringLiteral("transform")).toArray());
+      }
+    }
+  } catch (const std::exception&) {
+    // Not placed: its own coordinates are the design's.
+  }
+  return gp_Trsf();
+}
+
+// A straight line's direction in the design: an edge or a sketch line as
+// its occurrence places it (axisOf reads the placed shape), a datum axis
+// (an origin axis too) moved from its component by the occurrence it is
+// picked in.
+std::optional<gp_Dir> grainLineDirection(const SelectionItem& line, const CommandContext& context) {
+  const auto axis = axisOf(line, context);
+  if (!axis) {
+    return std::nullopt;
+  }
+  gp_Dir direction = axis->second;
+  if (line.kind == SelectKind::Axis && !line.occurrence.isEmpty()) {
+    direction.Transform(occurrenceWorld(line.occurrence, context));
+  }
+  return direction;
+}
+
+// A direction of the design in a body's own coordinates, as
+// `set_body_grain` takes it (numbers within 1e-12 of zero are zero).
+QJsonArray grainAlong(const gp_Dir& design, const gp_Trsf& placement) {
+  gp_Vec along(design);
+  along.Transform(placement.Inverted());
+  QJsonArray numbers;
+  for (const double c : {along.X(), along.Y(), along.Z()}) {
+    numbers.append(std::abs(c) < 1e-12 ? 0.0 : c);
+  }
+  return numbers;
+}
+
+// The Grain's commands, for the tool's one undo step: `set_body_grain` for
+// each picked body that is no Build panel's, along the picked line or (no
+// `along`) along the longer sides again; none while the row is hidden or
+// on As Set. `error` says what is missing.
+QJsonArray grainCommands(const MaterialCache& cache, const ToolKind& kind, const CommandState& state,
+                         const CommandContext& context, QString& error) {
+  QJsonArray commands;
+  const QString grain = state.choice(kGrain);
+  const Selection bodies = grainBodies(cache, state);
+  if (!grainShown(cache, kind, state) || grain == kGrainAsSet || bodies.isEmpty()) {
+    return commands;
+  }
+  std::optional<gp_Dir> direction;
+  if (grain == kGrainAlongLine) {
+    const Selection& line = state.items(kGrainLine);
+    if (line.isEmpty()) {
+      error = QObject::tr("Pick a straight edge, axis or sketch line for the grain.");
+      return commands;
+    }
+    direction = grainLineDirection(line.first(), context);
+    if (!direction) {
+      error = QObject::tr("The grain runs along a straight edge, axis or sketch line: pick one.");
+      return commands;
+    }
+  }
+  for (const SelectionItem& body : bodies) {
+    QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("set_body_grain")}, {QStringLiteral("uid"), body.owner}};
+    if (direction) {
+      command.insert(QStringLiteral("along"), grainAlong(*direction, bodyPlacement(body, context)));
+    }
+    commands.append(command);
+  }
+  return commands;
+}
+
+// The Grain and Grain Direction rows, below Bodies and Faces.
+QVector<InputDef> grainInputs(const std::shared_ptr<MaterialCache>& cache, const ToolKind& kind) {
+  InputDef grain = choiceInput(kGrain, QObject::tr("Grain"), {}, kGrainLonger);
+  grain.withTooltip(QObject::tr("Which way the wood grain or the metal's marks run on the picked bodies"))
+      .withChoices([cache, kind](const CommandState& state) { return grainChoices(*cache, kind, state); })
+      .withVisible([cache, kind](const CommandState& state) { return grainShown(*cache, kind, state); })
+      .withRowNote([cache](const CommandState& state, const CommandContext&) {
+        for (const SelectionItem& item : pickedBodies(state)) {
+          if (panelBody(*cache, item.owner)) {
+            return QObject::tr("A Build panel's grain is set in its own panel");
+          }
+        }
+        return QString();
+      });
+  InputDef line = selectionInput(kGrainLine, QObject::tr("Grain Direction"),
+                                 SelectKind::Axis | SelectKind::Edge | SelectKind::SketchCurve, 0, 1);
+  line.withTooltip(QObject::tr("A straight edge, axis or sketch line the grain runs along, or turned marks run round"))
+      .withAccepts([](const SelectionItem& item) { return isStraightLine(item); })
+      .withVisible([cache, kind](const CommandState& state) {
+        return grainShown(*cache, kind, state) && state.choice(kGrain) == kGrainAlongLine &&
+               !grainBodies(*cache, state).isEmpty();
+      });
+  return {grain, line};
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1116,10 +1473,15 @@ CommandDef materialCommand(const CommandContext& context) {
 
   InputDef material = choiceInput(QStringLiteral("material"), QObject::tr("Material"), {}, QString());
   material.withTooltip(QObject::tr("The material: the design's or a library's"))
-      .withChoices([cache](const CommandState&) {
+      .withChoices([cache](const CommandState& state) {
         Choices choices{{defaultKey(), defaultMaterialName(*cache)}};
         for (const LibraryItem& item : cache->items) {
           choices.append({item.key(), item.shownName()});
+        }
+        for (const LibraryItem& item : cache->dataset) {
+          if (item.key() == state.choice(QStringLiteral("material"))) {
+            choices.append({item.key(), item.name});
+          }
         }
         return choices;
       })
@@ -1128,6 +1490,7 @@ CommandDef materialCommand(const CommandContext& context) {
                   [cache, kind](const CommandState& state, const CommandContext& model) {
                     // Read again: a window may have added one (mitcad#1059).
                     cache->items = queryLibraryItems(model, QStringLiteral("material"), cache->project);
+                    cache->dataset = queryDatasetItems(model, cache->items);
                     openPicker(kind, QStringLiteral("solid.material"), materialEntries(*cache), cache, state, model);
                   })
       .withOnChange([cache](CommandState& state, const CommandContext&) {
@@ -1177,6 +1540,9 @@ CommandDef materialCommand(const CommandContext& context) {
       })
       .withRowNote([cache](const CommandState& state, const CommandContext& model) {
         return materialsNow(*cache, state, model);
+      })
+      .withRowNoteTip([cache](const CommandState&, const CommandContext&) {
+        return inputPicksTooltip(cache->targetsNamed, QString());
       })
       .withOnChange([cache, kind](CommandState& state, const CommandContext&) {
         noteTargets(*cache, state);
@@ -1275,6 +1641,10 @@ CommandDef materialCommand(const CommandContext& context) {
       // A library's material is copied into the design first, in the same
       // undo step; the expression names it by its name.
       for (const LibraryItem* copy : std::as_const(copies)) {
+        if (isDatasetItem(*copy)) {
+          datasetMaterial(*copy, model, commands); // made under the name the expression gives
+          continue;
+        }
         QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("set_body_material")},
                             {QStringLiteral("uid"), bodyUids.first()}};
         nameItem(command, *copy, cache->project, QStringLiteral("material"));
@@ -1290,13 +1660,18 @@ CommandDef materialCommand(const CommandContext& context) {
       if (key.isEmpty()) {
         return Built::failure(QObject::tr("Choose a material."), QStringLiteral("material"));
       }
-      const LibraryItem* item = key == defaultKey() ? nullptr : findItem(cache->items, key);
+      const LibraryItem* item = key == defaultKey() ? nullptr : itemOfKey(*cache, key);
       if (key != defaultKey() && item == nullptr) {
         return Built::failure(QObject::tr("Choose a material."), QStringLiteral("material"));
       }
-      const auto named = [&item, &cache](QJsonObject command) {
+      // One of the bundled dataset (mitcad#7235) is made in the design
+      // first, in the same undo step.
+      const QString made = item != nullptr && isDatasetItem(*item) ? datasetMaterial(*item, model, commands) : QString();
+      const auto named = [&item, &cache, &made](QJsonObject command) {
         if (item == nullptr) {
           command.insert(QStringLiteral("material"), QJsonValue());
+        } else if (!made.isEmpty()) {
+          command.insert(QStringLiteral("material"), made);
         } else {
           // A library's material is copied into the design in the same undo
           // step (the command's `library`).
@@ -1305,7 +1680,7 @@ CommandDef materialCommand(const CommandContext& context) {
         return command;
       };
       // The material's appearance replaces the bodies'; with Keep
-      // appearances set by hand, the model keeps those (commands.md,
+      // appearances set by hand, the model keeps those (reference/app-and-agents.md,
       // Materials).
       // An appearance chosen among the material's (mitcad#1055) goes as
       // `appearance_id`, in the place of `appearance`.
@@ -1348,7 +1723,7 @@ CommandDef materialCommand(const CommandContext& context) {
       return lines.join(QLatin1Char('\n'));
     }
     const QString key = state.choice(QStringLiteral("material"));
-    const LibraryItem* item = key == defaultKey() ? nullptr : findItem(cache->items, key);
+    const LibraryItem* item = key == defaultKey() ? nullptr : itemOfKey(*cache, key);
     const QString chosen = chosenLook(*cache, state);
     const QString look = chosen.isEmpty() ? materialLook(*cache, key) : chosen;
     const bool keep = chosen.isEmpty() && state.checked(QStringLiteral("keep_appearance")) &&
@@ -1369,7 +1744,7 @@ CommandDef materialCommand(const CommandContext& context) {
       lines << QStringLiteral("Default material of %1: %2")
                    .arg(componentName(component, model), item == nullptr ? QStringLiteral("none") : id);
     }
-    if (item != nullptr) {
+    if (item != nullptr && !isDatasetItem(*item)) {
       rememberRecentMaterial(item->place, item->key());
     }
     return lines.join(QLatin1Char('\n'));
@@ -1412,8 +1787,18 @@ CommandDef appearanceCommand(const CommandContext& context) {
 
   // Appearances also go to single faces (mitcad#53), overriding their
   // body's; Default takes a face's own away.
-  InputDef bodies = selectionInput(QStringLiteral("bodies"), QObject::tr("Bodies"), SelectKind::Body, 0, 0);
-  InputDef faces = selectionInput(QStringLiteral("faces"), QObject::tr("Faces"), SelectKind::Face, 0, 0);
+  InputDef bodies = selectionInput(QStringLiteral("bodies"), QObject::tr("Bodies"), SelectKind::Body, 0, 0)
+                        .withTooltip(QObject::tr("The bodies that take the appearance"));
+  // A feature clicked on the Timeline goes in too (mitcad#5754, GitHub
+  // mitcad/Mitcad#1794): the faces it makes or changes take the appearance,
+  // now and after every edit of it, as its hover shows them; only a feature
+  // that has such faces, not a construction curve.
+  InputDef faces =
+      selectionInput(QStringLiteral("faces"), QObject::tr("Faces"), SelectKind::Face | SelectKind::Feature, 0, 0)
+          .withTooltip(QObject::tr("Faces, or Timeline features whose faces follow it; Default takes theirs away"))
+          .withAccepts([&context](const SelectionItem& item) {
+            return item.kind != SelectKind::Feature || (!isFeatureCurve(item) && hasFeatureFaces(context, item.owner));
+          });
   const auto targetsChanged = [cache, kind](CommandState& state, const CommandContext&) {
     noteTargets(*cache, state);
     loadBinding(kind, *cache, state);
@@ -1421,12 +1806,19 @@ CommandDef appearanceCommand(const CommandContext& context) {
       state.setChoice(QStringLiteral("value"), sharedAppearance(*cache, state));
     }
   };
-  bodies.withOnChange(targetsChanged);
+  bodies.withOnChange([targetsChanged, cache](CommandState& state, const CommandContext& model) {
+    targetsChanged(state, model);
+    // The picked bodies' grain (mitcad#4366).
+    openGrain(*cache, state);
+  });
   faces.withOnChange(targetsChanged);
   def.inputs.clear();
   def.inputs << value;
   def.inputs << bindingInputs(kind, cache);
   def.inputs << bodies << faces;
+  // Which way the bodies' wood grain runs (mitcad#4366): shown for an
+  // appearance laid along the grain.
+  def.inputs << grainInputs(cache, kind);
   def.enabled = [&context] { return hasBodies(context); };
   def.init = [cache, kind](CommandState& state, const CommandContext& model) {
     readCache(*cache, model, false);
@@ -1436,20 +1828,34 @@ CommandDef appearanceCommand(const CommandContext& context) {
     if (state.choice(QStringLiteral("value")).isEmpty()) {
       state.setChoice(QStringLiteral("value"), sharedAppearance(*cache, state));
     }
+    openGrain(*cache, state);
   };
-  def.build = [name = def.name, cache, kind](const CommandState& state, const CommandContext&) {
+  def.build = [name = def.name, cache, kind](const CommandState& state, const CommandContext& model) {
     Built result;
     QJsonArray commands;
     QStringList owners;
     QHash<QString, QJsonArray> faceNames;
+    // Features whose faces follow the appearance (mitcad#5754).
+    QJsonArray features;
     for (const SelectionItem& item : state.items(QStringLiteral("faces"))) {
+      if (item.kind == SelectKind::Feature) {
+        if (!features.contains(QJsonValue(item.owner))) {
+          features.append(item.owner);
+        }
+        continue;
+      }
       if (!owners.contains(item.owner)) {
         owners << item.owner;
       }
       faceNames[item.owner].append(item.name);
     }
-    if (owners.isEmpty() && state.items(QStringLiteral("bodies")).isEmpty()) {
+    if (owners.isEmpty() && features.isEmpty() && state.items(QStringLiteral("bodies")).isEmpty()) {
       return Built::failure(QObject::tr("Select bodies or faces"), QStringLiteral("bodies"));
+    }
+    if (!features.isEmpty() && varies(kind, state)) {
+      return Built::failure(QObject::tr("An appearance that varies with an option goes to bodies and single faces: "
+                                        "remove the features from Faces, or choose one appearance."),
+                            QStringLiteral("faces"));
     }
     // One appearance, or an expression of an option (the fx).
     QString field = QStringLiteral("appearance");
@@ -1479,11 +1885,30 @@ CommandDef appearanceCommand(const CommandContext& context) {
                                   {QStringLiteral("faces"), faceNames.value(owner)},
                                   {field, given}});
     }
+    // The features' faces follow it, found again after every edit of them;
+    // Default takes the link away (mitcad#5754).
+    if (!features.isEmpty()) {
+      commands.append(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("set_feature_appearance")},
+                                  {QStringLiteral("features"), features},
+                                  {QStringLiteral("appearance"), given}});
+    }
+    // The bodies' grain in the same undo step (mitcad#4366).
+    QString grainError;
+    const QJsonArray grain = grainCommands(*cache, kind, state, model, grainError);
+    if (!grainError.isEmpty()) {
+      return Built::failure(grainError, kGrainLine);
+    }
+    for (const QJsonValue& command : grain) {
+      commands.append(command);
+    }
     result.def = {{QStringLiteral("commands"), commands}, {QStringLiteral("label"), name}};
     return result;
   };
   def.describe = [cache, kind](const CommandState& state, const CommandContext&) {
-    const auto faceCount = state.items(QStringLiteral("faces")).size();
+    const Selection& picked = state.items(QStringLiteral("faces"));
+    const auto featureCount = std::count_if(picked.begin(), picked.end(),
+                                            [](const SelectionItem& item) { return item.kind == SelectKind::Feature; });
+    const auto faceCount = static_cast<qsizetype>(picked.size()) - static_cast<qsizetype>(featureCount);
     const QString key = state.choice(QStringLiteral("value"));
     const QString shown = varies(kind, state) ? bindingOf(kind, *cache, state, nullptr)
                           : key == defaultKey() ? QString()
@@ -1496,12 +1921,82 @@ CommandDef appearanceCommand(const CommandContext& context) {
       qDebug().noquote() << QStringLiteral("Appearance tool: recent %1")
                                 .arg(recentAppearances().join(QStringLiteral(", ")));
     }
-    return QStringLiteral("Appearance %1 for %2 body(ies)%3")
-        .arg(shown)
-        .arg(state.items(QStringLiteral("bodies")).size())
-        .arg(faceCount > 0 ? QStringLiteral(", %1 face(s)").arg(faceCount) : QString());
+    QString line = QStringLiteral("Appearance %1 for %2 body(ies)%3")
+                       .arg(shown)
+                       .arg(state.items(QStringLiteral("bodies")).size())
+                       .arg(faceCount > 0 ? QStringLiteral(", %1 face(s)").arg(faceCount) : QString());
+    // The features whose faces follow it (mitcad#5754).
+    if (featureCount > 0) {
+      line += QStringLiteral(", %1 feature(s)").arg(featureCount);
+    }
+    // The grain the bodies got (mitcad#4366): its choice and how many
+    // bodies it was sent for.
+    if (grainShown(*cache, kind, state)) {
+      line += QStringLiteral("\nAppearance tool: grain %1 for %2 body(ies)")
+                  .arg(state.choice(kGrain))
+                  .arg(state.choice(kGrain) == kGrainAsSet ? 0 : grainBodies(*cache, state).size());
+    }
+    return line;
   };
   return def;
+}
+
+// ---------------------------------------------------------------------------
+// The tool's appearance row in another command's panel (mitcad#6169,
+// AppearanceRow.hpp)
+
+QString defaultAppearanceKey() { return defaultKey(); }
+
+AppearanceRow appearanceRow(const QString& command, const QString& input, const QString& log,
+                            std::function<QString()> defaultName) {
+  const auto cache = std::make_shared<MaterialCache>();
+  const ToolKind kind{false, input, log, QStringLiteral("bodies")};
+  AppearanceRow row;
+  row.input = choiceInput(input, QObject::tr("Appearance"), {}, QString())
+                  .withTooltip(QObject::tr("The appearance the picked bodies and faces have"));
+  row.input
+      .withChoices([cache](const CommandState&) {
+        Choices choices{{defaultKey(), QCoreApplication::translate("Choice", "Default")}};
+        for (const Appearance& look : cache->appearances) {
+          choices.append({look.id, look.name});
+        }
+        return choices;
+      })
+      .withChoiceTile(
+          [cache, kind, shown = std::move(defaultName)](const CommandState& state) {
+            ChoiceTile tile = valueTile(kind, *cache, state);
+            const QString key = state.choice(kind.value);
+            if (key.isEmpty()) {
+              tile.title = QObject::tr("Several appearances");
+            } else if (key == defaultKey()) {
+              // The look that shows, the material's, by its own name.
+              if (const QString name = shown ? shown() : QString(); !name.isEmpty()) {
+                tile.title = name;
+                tile.detail = QObject::tr("From the material");
+                for (const Appearance& look : cache->appearances) {
+                  if (look.name == name) {
+                    tile.image = appearanceSwatch(look, kTileSwatch);
+                    break;
+                  }
+                }
+              }
+            }
+            return tile;
+          },
+          kTileSwatch)
+      .withButton(QObject::tr("Choose…"), QObject::tr("Choose the appearance"),
+                  [cache, kind, command](const CommandState& state, const CommandContext& model) {
+                    const QString materialClass = targetsMaterialClass(*cache, state, model);
+                    openPicker(kind, command, appearanceEntries(*cache, false, materialClass), cache, state, model);
+                  });
+  row.read = [cache](const CommandContext& model) { readCache(*cache, model, false); };
+  row.shared = [cache](const Selection& bodies, const Selection& faces) {
+    CommandState picks;
+    picks.setItems(QStringLiteral("bodies"), bodies);
+    picks.setItems(QStringLiteral("faces"), faces);
+    return sharedAppearance(*cache, picks);
+  };
+  return row;
 }
 
 } // namespace mitcad::cmd

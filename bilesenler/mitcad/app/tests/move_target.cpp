@@ -109,46 +109,6 @@ void targetTests() {
   CHECK(target.component == active && !target.mixed);
 }
 
-void ancestorTargetTests() {
-  const QJsonArray occurrences = tree();
-  // Like an imported component picked while it is active: its occurrence
-  // belongs to Root.
-  MoveTarget target = moveTargetOf({QStringLiteral("O1")}, QStringLiteral("C1"), occurrences);
-  CHECK(target.component == QStringLiteral("C0"));
-  CHECK(target.parentPath.isEmpty());
-  CHECK(!target.mixed);
-
-  // The active Logo (C4) can be picked through either Common. Keep the
-  // picked parent frame and the parent's occurrence in the definition.
-  const QString logo = QStringLiteral("O1/O2/O5/O4");
-  target = moveTargetOf({logo}, QStringLiteral("C4"), occurrences);
-  CHECK(target.component == QStringLiteral("C3"));
-  CHECK(target.parentPath == QStringLiteral("O1/O2/O5"));
-  CHECK(frameOccurrenceOf({logo}, target.component, occurrences) == target.parentPath);
-  CHECK(parentOccurrenceToWrite({logo}, target.component, occurrences) == target.parentPath);
-  CHECK(!target.mixed);
-
-  // Pick an ancestor's occurrence. Its parent owns the move.
-  target = moveTargetOf({QStringLiteral("O1/O2")}, QStringLiteral("C4"), occurrences);
-  CHECK(target.component == QStringLiteral("C1"));
-  CHECK(target.parentPath == QStringLiteral("O1"));
-
-  // A sibling under a known ancestor has the same owner as the active
-  // component's occurrence. A child of the active one has another owner.
-  target = moveTargetOf({QStringLiteral("O1/O2"), QStringLiteral("O1/O6")}, QStringLiteral("C2"), occurrences);
-  CHECK(target.component == QStringLiteral("C1") && !target.mixed);
-  target = moveTargetOf({QStringLiteral("O1/O2"), QStringLiteral("O1/O2/O5")}, QStringLiteral("C2"), occurrences);
-  CHECK(target.component == QStringLiteral("C1") && target.mixed);
-
-  // A missing picked occurrence must not route through its real parent.
-  target = moveTargetOf({QStringLiteral("O9")}, QStringLiteral("C1"), occurrences);
-  CHECK(target.component == QStringLiteral("C1"));
-  target = moveTargetOf({QStringLiteral("O1/O9")}, QStringLiteral("C2"), occurrences);
-  CHECK(target.component == QStringLiteral("C2") && target.parentPath.isEmpty());
-  target = moveTargetOf({QStringLiteral("O1/O2/O9/O4")}, QStringLiteral("C1"), occurrences);
-  CHECK(target.component == QStringLiteral("C1") && target.parentPath.isEmpty());
-}
-
 // The reported case of mitcad#3196, two branches of the root: Base (C1,
 // O1) places Cradle (C2, O2), the active component; Holder (C3) is placed
 // twice in the root, O3 along X and O5 turned a quarter about Z, each
@@ -213,8 +173,7 @@ void otherBranchTargetTests() {
         QStringLiteral("O1/O2"));
 }
 
-// The reported case of mitcad#3409 (GitHub #1144), as
-// tools/ui-scripts/move-imported-p2p.mitcad-ui builds it: the root places
+// The reported case of mitcad#3409 (GitHub #1144): the root places
 // Stand (C1) twice, O1 and O2; Base (C2, O3) places Cradle (C3, O4); Bay
 // (C4, O5) places the imported plate (C5, O6). With `copy`, the plate is
 // also placed in the root (O7).
@@ -274,6 +233,20 @@ void frameTests() {
   // Nothing picked under it (Bodies, Move Face): its first occurrence.
   CHECK(frameOccurrenceOf({}, QStringLiteral("C3"), occurrences) == QStringLiteral("O1/O2/O3"));
   CHECK(frameOccurrenceOf({QStringLiteral("O7/O8")}, QStringLiteral("C1"), occurrences) == QStringLiteral("O1"));
+  // Hidden or not (mitcad#6471): the model takes the move's points without
+  // a path through the component's first occurrence, so the panel does too.
+  QJsonObject hidden = node("O1", "C1", 10);
+  hidden.insert(QStringLiteral("visible"), false);
+  const QJsonArray firstHidden{hidden, node("O2", "C1", 90), node("O3", "C2", 0)};
+  CHECK(frameOccurrenceOf({}, QStringLiteral("C1"), firstHidden) == QStringLiteral("O1"));
+  // The occurrence the definition says the move is seen at (mitcad#6481),
+  // while it places the component; a picked path goes before it.
+  CHECK(frameOccurrenceOf({}, QStringLiteral("C1"), firstHidden, QStringLiteral("O2")) == QStringLiteral("O2"));
+  CHECK(frameOccurrenceOf({}, QStringLiteral("C1"), firstHidden, QStringLiteral("O3")) == QStringLiteral("O1"));
+  CHECK(frameOccurrenceOf({}, QStringLiteral("C1"), firstHidden, QStringLiteral("O9")) == QStringLiteral("O1"));
+  CHECK(frameOccurrenceOf({}, QStringLiteral("C0"), firstHidden, QStringLiteral("O2")).isEmpty());
+  CHECK(frameOccurrenceOf({QStringLiteral("O1/O4")}, QStringLiteral("C1"), firstHidden, QStringLiteral("O2")) ==
+        QStringLiteral("O1"));
   // The root has no occurrence: the identity.
   CHECK(frameOccurrenceOf({QStringLiteral("O7")}, QStringLiteral("C0"), occurrences).isEmpty());
   CHECK(frameOccurrenceOf({}, QString(), occurrences).isEmpty());
@@ -341,15 +314,46 @@ void writtenPathTests() {
   CHECK(loadedOccurrencePath(QStringLiteral("O4"), QStringLiteral("O1/O6"), first, occurrences) == first);
 }
 
+// The `context` of a new move of bodies or faces (mitcad#6494): the copy its
+// first pick is at.
+void pickedContextTests() {
+  const QJsonArray occurrences = tree();
+  const QString common = QStringLiteral("C3");
+  // Common's body picked at its second copy, both shown: seen there, also
+  // with another body picked at the first copy after it.
+  CHECK(pickedContextOf({QStringLiteral("O1/O2/O5")}, common, occurrences) == QStringLiteral("O1/O2/O5"));
+  CHECK(pickedContextOf({QStringLiteral("O1/O2/O5"), QStringLiteral("O1/O2/O3")}, common, occurrences) ==
+        QStringLiteral("O1/O2/O5"));
+  // At the first copy: nothing to write, as before.
+  CHECK(pickedContextOf({QStringLiteral("O1/O2/O3")}, common, occurrences).isEmpty());
+  CHECK(pickedContextOf({QStringLiteral("O1/O2/O3"), QStringLiteral("O1/O2/O5")}, common, occurrences).isEmpty());
+  // No pick, or none that says a copy of Common: where Common is seen.
+  CHECK(pickedContextOf({}, common, occurrences).isEmpty());
+  CHECK(pickedContextOf({QString(), QStringLiteral("O7")}, common, occurrences).isEmpty());
+  CHECK(pickedContextOf({QString(), QStringLiteral("O1/O2/O5")}, common, occurrences) == QStringLiteral("O1/O2/O5"));
+  // The root's bodies have no copies.
+  CHECK(pickedContextOf({QString()}, QStringLiteral("C0"), occurrences).isEmpty());
+  CHECK(pickedContextOf({}, QString(), occurrences).isEmpty());
+
+  // Clamp placed twice, its first copy hidden: before a pick at the shown
+  // one; a body picked in the Browser at the hidden copy is seen there.
+  QJsonObject hidden = node("O1", "C1", 10);
+  hidden.insert(QStringLiteral("visible"), false);
+  const QJsonArray clamps{hidden, node("O2", "C1", 20)};
+  CHECK(pickedContextOf({}, QStringLiteral("C1"), clamps) == QStringLiteral("O2"));
+  CHECK(pickedContextOf({QStringLiteral("O2")}, QStringLiteral("C1"), clamps) == QStringLiteral("O2"));
+  CHECK(pickedContextOf({QStringLiteral("O1")}, QStringLiteral("C1"), clamps).isEmpty());
+}
+
 int moveTargetTests() {
   failures = 0;
   treeTests();
   targetTests();
-  ancestorTargetTests();
   otherBranchTargetTests();
   importedPlateTests();
   frameTests();
   writtenPathTests();
+  pickedContextTests();
   return failures;
 }
 

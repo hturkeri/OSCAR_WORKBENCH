@@ -11,10 +11,13 @@
 
 #include <qtkeychain/keychain.h>
 
+#include "../mcp/LogNames.hpp"
+
 namespace mitcad::keychain {
 namespace {
 
-const QString kService = storedApplicationName() + QStringLiteral(" live updates");
+// Asked each time: a trial's stored name is known only once main() runs.
+QString serviceName() { return storedApplicationName() + QStringLiteral(" live updates"); }
 
 // The entry's text: the user name and the password together.
 QString encode(const BrokerCredentials& credentials) {
@@ -38,7 +41,7 @@ std::optional<BrokerCredentials> decode(const QString& text) {
 
 void read(const QString& key, QObject* context,
           std::function<void(Read result, const BrokerCredentials& credentials, const QString& error)> done) {
-  auto* job = new QKeychain::ReadPasswordJob(kService);
+  auto* job = new QKeychain::ReadPasswordJob(serviceName());
   job->setAutoDelete(true);
   job->setInsecureFallback(false);
   job->setKey(key);
@@ -71,7 +74,7 @@ void read(const QString& key, QObject* context,
 
 void write(const QString& key, const BrokerCredentials& credentials, QObject* context,
            std::function<void(const QString& error)> done) {
-  auto* job = new QKeychain::WritePasswordJob(kService);
+  auto* job = new QKeychain::WritePasswordJob(serviceName());
   job->setAutoDelete(true);
   job->setInsecureFallback(false);
   job->setKey(key);
@@ -82,14 +85,14 @@ void write(const QString& key, const BrokerCredentials& credentials, QObject* co
                          finished->error() == QKeychain::NoError ? QString() : finished->errorString();
                      qInfo().noquote() << (error.isEmpty()
                                                ? QStringLiteral("Keychain: saved %1").arg(key)
-                                               : QStringLiteral("Keychain: save %1 failed (%2)").arg(key, error));
+                                               : QStringLiteral("Keychain: save %1 failed (%2)").arg(key, logname::text(error)));
                      done(error);
                    });
   job->start();
 }
 
 void remove(const QString& key, QObject* context, std::function<void(const QString& error)> done) {
-  auto* job = new QKeychain::DeletePasswordJob(kService);
+  auto* job = new QKeychain::DeletePasswordJob(serviceName());
   job->setAutoDelete(true);
   job->setInsecureFallback(false);
   job->setKey(key);
@@ -102,7 +105,7 @@ void remove(const QString& key, QObject* context, std::function<void(const QStri
                                                : finished->errorString();
                      qInfo().noquote() << (error.isEmpty()
                                                ? QStringLiteral("Keychain: removed %1").arg(key)
-                                               : QStringLiteral("Keychain: remove %1 failed (%2)").arg(key, error));
+                                               : QStringLiteral("Keychain: remove %1 failed (%2)").arg(key, logname::text(error)));
                      done(error);
                    });
   job->start();

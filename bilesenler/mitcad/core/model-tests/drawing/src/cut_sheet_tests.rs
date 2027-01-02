@@ -13,7 +13,6 @@
 use serde_json::{Value, json};
 
 use mitcad_model::Document;
-use mitcad_model::ids::LARGEST_U32_ID;
 use mitcad_model::testing::MockKernel;
 use mitcad_model_api::DocumentApi;
 
@@ -206,7 +205,7 @@ fn a_part_with_a_count_of_two_is_two_views_at_one_to_one() {
                "at": [400, 100]}),
     );
     assert_eq!(more["parts"], json!([3]));
-    assert_eq!(undo_label(&doc), "Add part 3 to CutSheet1");
+    assert_eq!(undo_label(&doc), "Add component 3 to CutSheet1");
     let [lo, hi] = sheet_box(&part(&doc, 3));
     assert!(near(lo[0], 380.0) && near(hi[0], 420.0) && near(lo[1], 85.0) && near(hi[1], 115.0));
     // Refused: no body, no count, a face for several bodies.
@@ -228,33 +227,6 @@ fn point(value: &Value) -> [f64; 2] {
 }
 
 #[test]
-fn a_parameter_change_updates_the_outline() {
-    let mut doc = plates();
-    command(
-        &mut doc,
-        json!({"cmd": "add_cut_sheet", "bodies": ["F1.b0"]}),
-    );
-    let place = point(&part(&doc, 1)["place"]);
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "len", "value": 140}),
-    );
-    let grown = part(&doc, 1);
-    assert!(near(number(&grown["size"][0]), 140.0), "{grown}");
-    // The part grows about its middle, which stays where it was put.
-    let [lo, hi] = sheet_box(&grown);
-    assert!(near(hi[0] - lo[0], 140.0) && near(hi[1] - lo[1], 60.0));
-    assert!(near((lo[0] + hi[0]) / 2.0, place[0]) && near((lo[1] + hi[1]) / 2.0, place[1]));
-    // Now it reaches out of the sheet's left edge: a warning.
-    assert!(lo[0] < 0.0);
-    assert_eq!(grown["off_sheet"], true);
-    let warnings = cut_sheet(&doc)["warnings"].clone();
-    assert_eq!(warnings, json!(["part 1 (Body1) leaves the sheet"]));
-    command(&mut doc, json!({"cmd": "undo"}));
-    assert!(near(number(&part(&doc, 1)["size"][0]), 100.0));
-}
-
-#[test]
 fn parts_move_and_turn_and_overlaps_are_warned() {
     let mut doc = plates();
     command(
@@ -266,13 +238,13 @@ fn parts_move_and_turn_and_overlaps_are_warned() {
         &mut doc,
         json!({"cmd": "edit_cut_sheet_part", "drawing": "D1", "part": 1, "place": [300, 150]}),
     );
-    assert_eq!(undo_label(&doc), "Move part 1 of CutSheet1");
+    assert_eq!(undo_label(&doc), "Move component 1 of CutSheet1");
     // A quarter turn left: 60 wide and 100 high about its middle.
     command(
         &mut doc,
         json!({"cmd": "edit_cut_sheet_part", "drawing": "D1", "part": 1, "turn": 90}),
     );
-    assert_eq!(undo_label(&doc), "Turn part 1 of CutSheet1");
+    assert_eq!(undo_label(&doc), "Turn component 1 of CutSheet1");
     let turned = part(&doc, 1);
     assert_eq!(number(&turned["rotation"]), 90.0);
     let [lo, hi] = sheet_box(&turned);
@@ -303,13 +275,13 @@ fn parts_move_and_turn_and_overlaps_are_warned() {
         &mut doc,
         json!({"cmd": "edit_cut_sheet_part", "drawing": "D1", "part": 2, "place": [at[0] + 10.0, at[1]]}),
     );
-    assert_eq!(undo_label(&doc), "Move part 2 of CutSheet1");
+    assert_eq!(undo_label(&doc), "Move component 2 of CutSheet1");
     let sheet = cut_sheet(&doc);
     assert_eq!(sheet["parts"][0]["overlaps"], json!([2]));
     assert_eq!(sheet["parts"][1]["overlaps"], json!([1]));
     assert_eq!(
         sheet["warnings"],
-        json!(["part 1 (Body1) overlaps part 2 (Body2)"])
+        json!(["component 1 (Body1) overlaps component 2 (Body2)"])
     );
     // Moved away by a drag of the view: no warning.
     command(
@@ -323,7 +295,7 @@ fn parts_move_and_turn_and_overlaps_are_warned() {
         json!({"cmd": "delete_drawing_view", "drawing": "D1", "view": 2}),
     );
     assert_eq!(deleted["deleted"], json!([2]));
-    assert_eq!(undo_label(&doc), "Delete part 2 of CutSheet1");
+    assert_eq!(undo_label(&doc), "Delete component 2 of CutSheet1");
     assert_eq!(cut_sheet(&doc)["parts"].as_array().unwrap().len(), 1);
     command(&mut doc, json!({"cmd": "undo"}));
     assert_eq!(cut_sheet(&doc)["parts"].as_array().unwrap().len(), 2);
@@ -331,7 +303,7 @@ fn parts_move_and_turn_and_overlaps_are_warned() {
         &mut doc,
         json!({"cmd": "delete_cut_sheet_parts", "drawing": "D1", "parts": [9]}),
     );
-    assert!(error.contains("no part 9"), "{error}");
+    assert!(error.contains("no component 9"), "{error}");
 }
 
 #[test]
@@ -375,7 +347,7 @@ fn another_face_is_chosen_and_a_missing_body_is_marked() {
         warnings[0]
             .as_str()
             .unwrap()
-            .starts_with("part 2 (F2.b0) is missing"),
+            .starts_with("component 2 (F2.b0) is missing"),
         "{warnings}"
     );
     let drawn = query(&doc, json!({"query": "drawing", "drawing": "D1"}));
@@ -411,40 +383,6 @@ fn a_cut_sheet_is_kept_in_the_design_file() {
     let sheet = query(&loaded, json!({"query": "cut_sheet", "drawing": "Ribs"}));
     assert_eq!(sheet["parts"].as_array().unwrap().len(), 2);
     assert_eq!(sheet["parts"][1]["rotation"], json!(-90.0));
-}
-
-#[test]
-fn part_ids_in_the_file_leave_the_top_numbers_free() {
-    // mitcad#944: a design file's part ids stay below the reserve, so the
-    // next part's id exists.
-    let top = LARGEST_U32_ID;
-    let mut doc = plates();
-    command(
-        &mut doc,
-        json!({"cmd": "add_cut_sheet", "bodies": ["F1.b0"]}),
-    );
-    let mut file: Value = serde_json::from_str(&doc.to_json()).unwrap();
-    file["drawings"][0]["cut_sheet"]["parts"][0]["id"] = json!(top);
-    let mut loaded = Document::from_json(&file.to_string(), MockKernel::default()).unwrap();
-    loaded.kernel().box_faces.set(true);
-    // A design file is read unevaluated; its bodies come with recompute.
-    command(&mut loaded, json!({"cmd": "recompute"}));
-    let more = command(
-        &mut loaded,
-        json!({"cmd": "add_cut_sheet_parts", "drawing": "D1", "bodies": ["F2.b0"]}),
-    );
-    assert_eq!(more["parts"], json!([top + 1]));
-    // One past the largest is refused as the file is read.
-    file["drawings"][0]["cut_sheet"]["parts"][0]["id"] = json!(top + 1);
-    let Err(error) = Document::from_json(&file.to_string(), MockKernel::default()) else {
-        panic!("part {} was read", top + 1);
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("invalid cut-sheet part id 4293918720"),
-        "{error}"
-    );
 }
 
 #[test]

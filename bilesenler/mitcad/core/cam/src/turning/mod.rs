@@ -39,6 +39,8 @@ use crate::CamError;
 use crate::program::{Coolant, SpindleDirection};
 
 pub mod check;
+// Drilling on the spindle's axis, the part turning.
+pub mod drill;
 pub mod lathe;
 pub mod ops;
 pub mod post;
@@ -56,7 +58,9 @@ pub mod turret;
 // Finishing into undercuts: the plunge modes (mitcad#2503).
 pub mod plunge;
 // A turning tool's insert and holder from their ISO codes (mitcad#2502).
+pub mod codes;
 pub mod insert;
+pub mod outline;
 // A contour from a table of points (a points profile).
 pub mod points;
 // A turning program's stock at any place, and its timeline, for
@@ -67,7 +71,11 @@ pub mod timeline;
 #[cfg(test)]
 mod axes_tests;
 #[cfg(test)]
+mod drill_tests;
+#[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod tap_tests;
 #[cfg(test)]
 mod tests;
 // Live tools on the sub-spindle and its machine data (mitcad#2375).
@@ -130,6 +138,7 @@ pub use check::{
 // LinuxCNC on a lathe (mitcad#2425).
 pub use check::{Control, check_program_as};
 pub use drawn::{TurretShown, ZoneShown, turret_shown, zones_shown};
+pub use drill::{DrillOp, DrilledHole, Pecking, TapOp, drill, in_drilled, tap};
 pub use lathe::{Lathe, LatheAxes, MillTurn, StationBody, SubBody, SubSpindle, TurretBody};
 pub use live::{LiveOp, LiveSide, LiveSim, simulate_live};
 pub use ops::{
@@ -150,7 +159,7 @@ pub use profile::{PV, TurnPart};
 pub use solid::{SolidSim, Voxels, simulate_solid};
 // The 3D stock against a revolved section (mitcad#2816).
 pub use solid::{SolidTarget, simulate_solid_against};
-pub use stock::{TurnStock, TurnedStock, simulate_turning};
+pub use stock::{TurnStock, TurnedStock, bores_entered, simulate_turning};
 pub use tool::{TurningTool, TurningToolKind};
 pub use turret::turret_hits;
 // A turning tool's insert and holder (mitcad#2502).
@@ -158,6 +167,9 @@ pub use insert::{
     Hand, HolderCode, InsertCode, InsertGeometry, ReadInsert, ToolOutline, TypedInsert,
     parse_holder, parse_insert,
 };
+// The other lathe tools' codes and pictures.
+pub use codes::{CodeKind, LatheCode, parse_lathe_code};
+pub use outline::{OutlineHolder, grooving_outline, threading_outline};
 // LinuxCNC with a remapped T word (mitcad#2804).
 pub use post::{LinuxCncTurningRemappedT, TRemap};
 
@@ -183,6 +195,12 @@ pub enum TurnMove {
     /// A threading move, synchronised with the spindle: `lead` mm per
     /// revolution (G32).
     Thread { to: PXZ, lead: f64 },
+    /// Tapping on the spindle's axis, `pitch` mm per revolution. Always two
+    /// of them, one after the other: in to the thread's end, where the
+    /// spindle reverses, and straight back to where it started. A post
+    /// writes both as its one synchronised tapping block (LinuxCNC's
+    /// G33.1) or refuses them; never as plain feeds.
+    Tap { to: PXZ, pitch: f64 },
 }
 
 impl TurnMove {
@@ -191,7 +209,8 @@ impl TurnMove {
             TurnMove::Rapid { to }
             | TurnMove::Line { to, .. }
             | TurnMove::Arc { to, .. }
-            | TurnMove::Thread { to, .. } => to,
+            | TurnMove::Thread { to, .. }
+            | TurnMove::Tap { to, .. } => to,
         }
     }
 
@@ -201,6 +220,7 @@ impl TurnMove {
             TurnMove::Rapid { .. } => None,
             TurnMove::Line { feed, .. } | TurnMove::Arc { feed, .. } => Some(feed),
             TurnMove::Thread { lead, .. } => Some(lead),
+            TurnMove::Tap { pitch, .. } => Some(pitch),
         }
     }
 }
@@ -680,6 +700,16 @@ impl TurningProgram {
                 }
                 None => {}
             }
+            // On the axis a constant surface speed is the spindle's fastest.
+            if matches!(op.tool.kind, TurningToolKind::Drill { .. })
+                && !matches!(op.spindle, TurnSpindle::Rpm { .. })
+            {
+                return Err(CamError::new(format!(
+                    "{}: drilling on center turns at a constant speed.",
+                    op.name
+                )));
+            }
+            drill::check_tapping(op)?;
             if !matches!(op.path.moves.first(), None | Some(TurnMove::Rapid { .. })) {
                 return Err(CamError::new(format!(
                     "The toolpath of {} must start with a rapid.",
@@ -731,8 +761,17 @@ impl TurningProgram {
         for (i, op) in self.operations.iter().enumerate() {
             // A live station's cutter is part of its tool.
             let cutter = |o: &TurningProgramOp| o.live.as_ref().map(|l| l.cutter.clone());
+            // A tap's drill is its hole's, not the tap's: one tap may cut a
+            // taper pipe thread and a straight one (mitcad#7230).
+            let held = |o: &TurningProgramOp| {
+                let mut tool = o.tool.clone();
+                if let TurningToolKind::Tap { drill, .. } = &mut tool.kind {
+                    *drill = 0.0;
+                }
+                tool
+            };
             let other = self.operations[..i].iter().find(|o| {
-                o.tool.number == op.tool.number && (o.tool != op.tool || cutter(o) != cutter(op))
+                o.tool.number == op.tool.number && (held(o) != held(op) || cutter(o) != cutter(op))
             });
             if other.is_some() {
                 return Err(CamError::new(format!(

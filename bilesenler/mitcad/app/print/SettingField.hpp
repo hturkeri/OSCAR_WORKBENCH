@@ -12,6 +12,7 @@
 
 class QEvent;
 class QComboBox;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -29,7 +30,8 @@ namespace mitcad {
 // | Number            | a number field with its unit               |
 // | Percent           | a number field with `%`                    |
 // | Number or percent | a number field with a [unit \| %] box      |
-// | Choice            | a drop-down of plain names                 |
+// | Choice            | a drop-down of plain names, a pattern's   |
+// |                   | with its icon (mitcad#7112)                |
 // | Colour            | a field-wide button: its swatch, the picker  |
 // | Text              | a text field                               |
 // | Outline           | `256 × 256 mm` and Edit…                   |
@@ -44,13 +46,18 @@ namespace mitcad {
 // shows the name another slicer of the Bambu Studio family gives
 // (slicerPresetOf), which the export uses then, else None.
 //
+// The Make tab's body card shows its fields too, narrower (setCompact,
+// mitcad#7719).
+//
 // Values are in the key's own unit and range (printRange). Every field is
 // a real input of the same width; an unset one is empty with the grey
 // placeholder "Slicer default" (a drop-down too) and stays empty when it
 // is opened: Enter on an empty field sets nothing. A value is committed
 // when Enter is pressed or the field is left after a change (a choice and
 // a colour at once); ↺ beside
-// the field clears a set value; a refusal shows under the field. Drop-downs
+// the field clears a set value (in a design's copy of a library item it
+// goes back to the library's value: setLibraryValue); a refusal shows under
+// the field. Drop-downs
 // and spin boxes take the mouse wheel only while they have the keyboard. The field
 // commits nothing itself: `committed` gives the value (null: clear) to the
 // window, which runs the model command and shows the value it then has.
@@ -95,12 +102,32 @@ public:
   // A small grey hint after the field (mitcad#655: the value Update would
   // bring), its tooltip saying where it comes from; empty hides it.
   void setHint(const QString& hint, const QString& tooltip = QString());
+  QString hint() const;
+  // The field of a design's copy of a library item (mitcad#7111;
+  // `compared` false: as without one): ↺ shows for a `changed` value only
+  // and goes back to `library`, the library's (null: it sets none; one
+  // slicer's field: that slicer's name), as `tooltip` says; a drop-down, the
+  // color picker and an outline's Edit… then offer Slicer default, which
+  // clears.
+  void setLibraryValue(bool compared, bool changed = false, const QJsonValue& library = QJsonValue(),
+                       const QString& tooltip = QString());
   // Whether a set value shows ↺ (Property Sets: only a value of the level
   // shown).
   void setClearable(bool clearable);
   // A refusal shown under the field (the model's, or typed text that is
   // not a value of the key); empty hides it.
   void setError(const QString& message);
+  // Choices that cannot be used now (mitcad#7719: patterns that do not work
+  // at 100 % infill), grayed in the list with `reason` as their tooltip; one
+  // that is set stays shown. Empty: none. Logs "Setting <key> grayed: Grid,
+  // Gyroid" (or none) when they change.
+  void setGrayed(const QStringList& values, const QString& reason);
+  // A warning under the field about the value it has: what is wrong and what
+  // to do; empty hides it. Logs "Setting <key> warns: <text>".
+  void setWarning(const QString& message);
+  // As wide as where it stands, not as a settings form's column: for the
+  // Make card. No room is kept for ↺.
+  void setCompact();
   // Gives the field the keyboard (an unset drop-down opens its list).
   void startEditing();
   // Where a click edits the field, and ↺ (null while hidden): for the
@@ -128,6 +155,8 @@ private:
   // one, else reports why not.
   void commitTyped();
   void commit(const QJsonValue& value);
+  // Clears a set value; an unset field shows itself again.
+  void clearValue();
   // One slicer's field: the value with this slicer's entry `name` (empty:
   // taken out), committed when it changes.
   void commitPreset(const QString& name);
@@ -148,6 +177,12 @@ private:
   bool m_dirty = false;   // typed since shown
   bool m_readOnly = false;
   bool m_clearable = true;
+  bool m_compared = false;   // a design's copy of a library item (setLibraryValue)
+  bool m_changed = false;    // ... its value is not the library's
+  QJsonValue m_library;      // ... the library's value, which ↺ sets
+  bool m_compact = false;    // setCompact
+  QStringList m_grayed;      // the choices grayed (setGrayed)
+  QHBoxLayout* m_fieldRow = nullptr; // the field and ↺
   QWidget* m_editor = nullptr;
   QToolButton* m_clear = nullptr;
   QLineEdit* m_line = nullptr;
@@ -161,6 +196,7 @@ private:
   QLineEdit* m_outline = nullptr;  // an outline, read only (Edit… changes it)
   QPushButton* m_edit = nullptr;   // outline's Edit…
   QLabel* m_message = nullptr;     // a refusal
+  QLabel* m_warning = nullptr;     // what is wrong with the value it has (setWarning)
   QLabel* m_hint = nullptr;        // the value Update would bring
   QLabel* m_overrideMark = nullptr; // own values of bodies or components below
 };

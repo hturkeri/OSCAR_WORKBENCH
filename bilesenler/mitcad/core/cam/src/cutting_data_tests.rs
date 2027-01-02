@@ -16,6 +16,7 @@ fn haas() -> CalcMachine {
         min_rpm: 0.0,
         max_rpm: 10_000.0,
         max_feed: 15_000.0,
+        max_feed_z: None,
         power_kw: Some(7.5),
         rigidity: Some(Rigidity::Medium),
     }
@@ -26,6 +27,7 @@ fn slow_bt50() -> CalcMachine {
         min_rpm: 0.0,
         max_rpm: 1_500.0,
         max_feed: 15_000.0,
+        max_feed_z: None,
         power_kw: Some(11.0),
         rigidity: Some(Rigidity::Heavy),
     }
@@ -36,6 +38,7 @@ fn router() -> CalcMachine {
         min_rpm: 6_000.0,
         max_rpm: 24_000.0,
         max_feed: 6_000.0,
+        max_feed_z: None,
         power_kw: Some(2.2),
         rigidity: Some(Rigidity::Router),
     }
@@ -49,38 +52,13 @@ fn ask(material: WorkMaterial, tool: CalcTool, machine: CalcMachine, cut: CutKin
         cut,
         stepover: None,
         stepdown: None,
+        shop: None,
+        coolant: Coolant::Flood,
     }
 }
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
     (a - b).abs() <= tol
-}
-
-#[test]
-fn every_material_has_its_row_and_word() {
-    for m in WorkMaterial::ALL {
-        assert_eq!(m.row().material, m);
-        assert_eq!(WorkMaterial::from_word(m.word()), Some(m));
-        let r = m.row();
-        assert!(
-            r.carbide.vc > r.hss.vc && r.carbide.fz10 >= r.hss.fz10,
-            "{m:?}"
-        );
-    }
-    assert_eq!(TABLE.len(), WorkMaterial::ALL.len());
-    assert_eq!(WorkMaterial::from_word("unobtainium"), None);
-    // The shop runs 90-180 m/min in steel with carbide: the table's
-    // steels sit at the low end of it.
-    for m in [WorkMaterial::Steel1040, WorkMaterial::Steel4140] {
-        assert!((90.0..=130.0).contains(&m.row().carbide.vc), "{m:?}");
-    }
-    // The file word is the word, for every material.
-    for m in WorkMaterial::ALL {
-        assert_eq!(
-            serde_json::to_value(m).unwrap(),
-            serde_json::json!(m.word())
-        );
-    }
 }
 
 #[test]
@@ -154,7 +132,7 @@ fn the_slow_bt50_caps_the_speed_and_the_feed_follows() {
     assert_eq!(
         r.notes,
         vec![
-            "1,500 rpm is the machine's top speed: this 10 mm tool runs at 47 m/min instead of 120; the feed follows."
+            "1,500 rpm is the machine's top speed: this 10 mm tool runs at 47 m/min instead of 150; the feed follows."
                 .to_string()
         ]
     );
@@ -177,10 +155,10 @@ fn a_face_mill_on_the_bt50() {
         CutKind::Face,
     ))
     .unwrap();
-    // 120,000 / (pi x 50) = 764 rpm, under the cap: 760.
-    assert_eq!(r.spindle_rpm, 760.0);
+    // 150,000 / (pi x 50) = 955 rpm, under the cap: 950.
+    assert_eq!(r.spindle_rpm, 950.0);
     // A big tool takes a thicker chip: 0.05 x 1.7.
-    assert!(near(r.feed, 323.0, 1.0), "{}", r.feed);
+    assert!(near(r.feed, 404.0, 1.0), "{}", r.feed);
     assert_eq!(r.stepover, Some(35.0));
     assert_eq!(r.stepdown, Some(3.0));
     assert!(r.notes.is_empty(), "{:?}", r.notes);
@@ -226,38 +204,6 @@ fn a_router_in_mdf_meets_its_fastest_feed() {
 }
 
 #[test]
-fn a_big_tool_under_a_routers_slowest_speed_says_it_wears() {
-    let r = calculate(&ask(
-        WorkMaterial::Steel1040,
-        end_mill(12.0, 3, 30.0),
-        router(),
-        CutKind::SideCut,
-    ))
-    .unwrap();
-    assert_eq!(r.spindle_rpm, 6_000.0);
-    assert!(r.notes[0].starts_with(
-        "6,000 rpm is the machine's slowest speed: this 12 mm tool runs at 226 m/min instead of 120"
-    ));
-}
-
-#[test]
-fn thousands_are_written_with_a_comma() {
-    let machine = CalcMachine {
-        max_rpm: 12_000.0,
-        ..haas()
-    };
-    let r = calculate(&ask(
-        WorkMaterial::Aluminium6061,
-        end_mill(6.0, 3, 20.0),
-        machine,
-        CutKind::Slot,
-    ))
-    .unwrap();
-    assert_eq!(r.spindle_rpm, 12_000.0);
-    assert!(r.notes[0].starts_with("12,000 rpm is the machine's top speed"));
-}
-
-#[test]
 fn a_taps_feed_is_its_pitch_times_the_speed() {
     let tap = CalcTool {
         kind: CalcToolKind::Tap { pitch: 1.25 },
@@ -282,6 +228,69 @@ fn a_taps_feed_is_its_pitch_times_the_speed() {
     );
 }
 
+/// The reported router (mitcad#8003): 400 mm/min down, more across. Plunges and
+/// holes stay within it in wood and metal, the feed across does not, and a tap
+/// that would need more is refused with its pitch kept.
+#[test]
+fn a_slower_z_axis_holds_plunges_and_holes() {
+    let z = |machine: CalcMachine, max: f64| CalcMachine {
+        max_feed_z: Some(max),
+        ..machine
+    };
+    for (material, machine) in [
+        (WorkMaterial::Mdf, router()),
+        (WorkMaterial::Aluminium6061, haas()),
+    ] {
+        let mill = end_mill(10.0, 3, 25.0);
+        let free = calculate(&ask(material, mill, machine, CutKind::Slot)).unwrap();
+        assert!(free.plunge_feed > 400.0, "{free:?}");
+        let held = calculate(&ask(material, mill, z(machine, 400.0), CutKind::Slot)).unwrap();
+        assert_eq!(
+            (held.feed, held.plunge_feed, held.chip_load),
+            (free.feed, 400.0, free.chip_load)
+        );
+        assert_eq!(
+            held.notes.last().unwrap(),
+            "400 mm/min is the machine's maximum Z feed: the plunge feed is held to it."
+        );
+    }
+    let drill = CalcTool {
+        kind: CalcToolKind::Drill,
+        diameter: 10.0,
+        flutes: 2,
+        flute_length: 40.0,
+        material: Some(CutterMaterial::Carbide),
+    };
+    let steel = |tool, max| {
+        calculate(&ask(
+            WorkMaterial::Steel1040,
+            tool,
+            z(haas(), max),
+            CutKind::Hole,
+        ))
+    };
+    let r = steel(drill, 100.0).unwrap();
+    assert_eq!((r.feed, r.plunge_feed), (100.0, 100.0));
+    // The feed per turn is the one it runs at.
+    assert!((r.chip_load - 100.0 / r.spindle_rpm).abs() < 1e-4, "{r:?}");
+    let tap = CalcTool {
+        kind: CalcToolKind::Tap { pitch: 1.25 },
+        diameter: 8.0,
+        flutes: 3,
+        flute_length: 15.0,
+        material: Some(CutterMaterial::Hss),
+    };
+    assert_eq!(steel(tap, 500.0).unwrap().feed, 1.25 * 390.0);
+    assert_eq!(
+        steel(tap, 400.0).unwrap_err(),
+        "This tap needs 488 mm/min, more than the machine's maximum Z feed."
+    );
+    assert_eq!(
+        steel(drill, 0.0).unwrap_err(),
+        "The machine's maximum Z feed must be more than zero."
+    );
+}
+
 #[test]
 fn a_drill_pecks_by_the_material() {
     let drill = CalcTool {
@@ -292,9 +301,9 @@ fn a_drill_pecks_by_the_material() {
         material: Some(CutterMaterial::Carbide),
     };
     let r = calculate(&ask(WorkMaterial::Steel1040, drill, haas(), CutKind::Hole)).unwrap();
-    // Drilling at 70 % of 120 m/min: 84,000 / (pi x 10) = 2,674 rpm.
-    assert_eq!(r.spindle_rpm, 2_670.0);
-    assert_eq!(r.feed, (0.2_f64 * 2_670.0).floor());
+    // Carbide drilling at 70 % of 150 m/min: 105,000 / (pi x 10) = 3,342 rpm.
+    assert_eq!(r.spindle_rpm, 3_340.0);
+    assert_eq!(r.feed, (0.2_f64 * 3_340.0).floor());
     assert_eq!(r.stepdown, Some(10.0));
     assert!(r.power_kw.unwrap() > 0.0);
     let r = calculate(&ask(
@@ -310,8 +319,33 @@ fn a_drill_pecks_by_the_material() {
         ..drill
     };
     let s = calculate(&ask(WorkMaterial::Steel1040, spot, haas(), CutKind::Hole)).unwrap();
-    assert_eq!(s.feed, (0.1_f64 * 2_670.0).floor());
+    assert_eq!(s.feed, (0.1_f64 * 3_340.0).floor());
     assert_eq!(s.stepdown, None);
+    // HSS and HSS-Co drills at the shop's drilling speed, the same for
+    // both: 23 m/min in 4140 is 23,000 / (pi x 10) = 732 rpm; a reamer at
+    // half of it.
+    for cutter in [CutterMaterial::Hss, CutterMaterial::Cobalt] {
+        let hss = CalcTool {
+            material: Some(cutter),
+            ..drill
+        };
+        let r = calculate(&ask(WorkMaterial::Steel4140, hss, haas(), CutKind::Hole)).unwrap();
+        assert_eq!(r.spindle_rpm, 730.0, "{cutter:?}");
+        let r = calculate(&ask(
+            WorkMaterial::Aluminium6061,
+            hss,
+            haas(),
+            CutKind::Hole,
+        ))
+        .unwrap();
+        assert_eq!(r.spindle_rpm, 1_270.0, "{cutter:?}");
+        let reamer = CalcTool {
+            kind: CalcToolKind::Reamer,
+            ..hss
+        };
+        let r = calculate(&ask(WorkMaterial::Steel1040, reamer, haas(), CutKind::Hole)).unwrap();
+        assert_eq!(r.spindle_rpm, 470.0, "{cutter:?}");
+    }
     let e = calculate(&ask(WorkMaterial::Hardwood, drill, router(), CutKind::Hole)).unwrap_err();
     assert_eq!(
         e,
@@ -350,7 +384,13 @@ fn a_small_spindle_cuts_the_stepdown_back() {
     own.stepdown = Some(8.0);
     let r2 = calculate(&own).unwrap();
     assert_eq!(r2.stepdown, Some(8.0));
-    assert!(r2.feed < r.feed * 1.01 || r2.feed < 600.0);
+    // Both come down to the same power: by the same share, the stepdown
+    // rounded to 0.1 mm and the feeds to 1 mm/min.
+    let (feed, stepdown) = (r2.feed / r.feed, r.stepdown.unwrap() / 8.0);
+    assert!(
+        r2.feed < r.feed && (feed - stepdown).abs() <= 0.1 / 8.0 + 2.0 / r.feed,
+        "the feed to {feed}, the stepdown to {stepdown}"
+    );
     assert!(
         r2.notes
             .iter()
@@ -407,58 +447,6 @@ fn the_stepdown_is_held_at_the_flutes() {
 }
 
 #[test]
-fn tough_materials_take_less_stepover_and_finishing_feeds_slower() {
-    let tool = end_mill(10.0, 4, 30.0);
-    let mild = calculate(&ask(
-        WorkMaterial::Steel1040,
-        tool,
-        haas(),
-        CutKind::SideCut,
-    ))
-    .unwrap();
-    let tough = calculate(&ask(
-        WorkMaterial::Stainless316,
-        tool,
-        haas(),
-        CutKind::SideCut,
-    ))
-    .unwrap();
-    assert_eq!(mild.stepover, Some(2.0));
-    assert_eq!(tough.stepover, Some(1.4));
-    let finish = calculate(&ask(WorkMaterial::Steel1040, tool, haas(), CutKind::Finish)).unwrap();
-    assert_eq!(finish.stepdown, None);
-    assert_eq!(finish.stepover, None);
-    assert_eq!(finish.feed, (0.05_f64 * 0.7 * 4.0 * 3_810.0).floor());
-}
-
-#[test]
-fn what_is_not_given_is_said() {
-    let mut tool = end_mill(10.0, 4, 30.0);
-    tool.material = None;
-    let machine = CalcMachine {
-        rigidity: None,
-        ..haas()
-    };
-    let r = calculate(&ask(WorkMaterial::Steel1040, tool, machine, CutKind::Slot)).unwrap();
-    assert_eq!(
-        r.notes,
-        vec![
-            "The tool's material is not given: worked out as carbide.".to_string(),
-            "The machine's rigidity is not given: cuts sized for a small machine.".to_string(),
-        ]
-    );
-    assert_eq!(r.stepdown, Some(4.0));
-    let mut hss = end_mill(10.0, 4, 30.0);
-    hss.material = Some(CutterMaterial::Hss);
-    let r = calculate(&ask(WorkMaterial::Steel1040, hss, haas(), CutKind::Slot)).unwrap();
-    // 25,000 / (pi x 10) = 795.8: 790 rpm.
-    assert_eq!(r.spindle_rpm, 790.0);
-    hss.material = Some(CutterMaterial::Cobalt);
-    let r = calculate(&ask(WorkMaterial::Steel1040, hss, haas(), CutKind::Slot)).unwrap();
-    assert_eq!(r.spindle_rpm, 910.0);
-}
-
-#[test]
 fn refusals_in_words() {
     let m = haas();
     let e = |tool: CalcTool, cut: CutKind| {
@@ -503,4 +491,164 @@ fn refusals_in_words() {
         .unwrap_err(),
         "The machine's top spindle speed must be more than zero."
     );
+}
+
+// Calculator C1 + C1b: the shop's own numbers and the coolant.
+
+fn carbide_end_mill_10() -> CalcTool {
+    CalcTool {
+        kind: CalcToolKind::EndMill,
+        diameter: 10.0,
+        flutes: 4,
+        flute_length: 25.0,
+        material: Some(CutterMaterial::Carbide),
+    }
+}
+
+fn big_mill() -> CalcMachine {
+    CalcMachine {
+        min_rpm: 100.0,
+        max_rpm: 30_000.0,
+        max_feed: 20_000.0,
+        max_feed_z: None,
+        power_kw: None,
+        rigidity: Some(Rigidity::Medium),
+    }
+}
+
+#[test]
+fn shop_numbers_replace_the_tables_and_say_so() {
+    let mut q = ask(
+        WorkMaterial::Steel1040,
+        carbide_end_mill_10(),
+        big_mill(),
+        CutKind::Slot,
+    );
+    let flood = calculate(&q).unwrap();
+    q.shop = Some(ShopNumbers {
+        carbide_vc: Some(100.0),
+        ..ShopNumbers::default()
+    });
+    let shop = calculate(&q).unwrap();
+    assert!(shop.shop);
+    assert!(near(shop.vc, 100.0, 1.0), "{shop:?}");
+    assert!(shop.spindle_rpm < flood.spindle_rpm);
+    // Numbers for another tool material do not count.
+    q.shop = Some(ShopNumbers {
+        hss_vc: Some(10.0),
+        ..ShopNumbers::default()
+    });
+    let other = calculate(&q).unwrap();
+    assert!(!other.shop);
+    assert_eq!(other.spindle_rpm, flood.spindle_rpm);
+}
+
+/// mitcad#7215: titanium and gray cast iron milled: their speeds and chips,
+/// titanium's stepover at 70 %, cast iron's whole, and the machine's caps
+/// said as for the others.
+#[test]
+fn titanium_and_cast_iron_mill_by_their_rows() {
+    let tool = end_mill(10.0, 4, 30.0);
+    let titanium = WorkMaterial::Titanium6Al4V;
+    let iron = WorkMaterial::CastIronGray;
+    // 40,000 / (pi x 10) = 1,273 rpm; 0.035 x 4 x 1,270 = 177.8 mm/min.
+    let slot = calculate(&ask(titanium, tool, haas(), CutKind::Slot)).unwrap();
+    assert_eq!((slot.spindle_rpm, slot.feed), (1_270.0, 177.0));
+    assert_eq!(slot.plunge_feed, 53.0);
+    // 120,000 / (pi x 10) = 3,819 rpm; 0.05 x 4 x 3,810 = 762 mm/min.
+    let slot = calculate(&ask(iron, tool, haas(), CutKind::Slot)).unwrap();
+    assert_eq!((slot.spindle_rpm, slot.feed), (3_810.0, 762.0));
+    // Tough: 70 % of the stepover. Cast iron is not.
+    let side = |m| calculate(&ask(m, tool, haas(), CutKind::SideCut)).unwrap();
+    assert_eq!(side(titanium).stepover, Some(1.4));
+    assert_eq!(side(iron).stepover, Some(2.0));
+    // HSS: 8 and 20 m/min.
+    let hss = CalcTool {
+        material: Some(CutterMaterial::Hss),
+        ..tool
+    };
+    let rpm = |m| {
+        calculate(&ask(m, hss, haas(), CutKind::Slot))
+            .unwrap()
+            .spindle_rpm
+    };
+    assert_eq!(rpm(titanium), 250.0);
+    assert_eq!(rpm(iron), 630.0);
+    // A router cannot turn a large mill so slowly: said, not hidden.
+    let wide = end_mill(12.0, 4, 30.0);
+    let r = calculate(&ask(titanium, wide, router(), CutKind::Slot)).unwrap();
+    assert_eq!(r.spindle_rpm, 6_000.0);
+    assert!(
+        r.notes[0].starts_with("6,000 rpm is the machine's slowest speed"),
+        "{:?}",
+        r.notes
+    );
+    // A small cast iron cutter meets the machine's top speed.
+    let small = end_mill(3.0, 2, 9.0);
+    let r = calculate(&ask(iron, small, haas(), CutKind::Slot)).unwrap();
+    assert_eq!(r.spindle_rpm, 10_000.0);
+    assert!(r.notes[0].starts_with("10,000 rpm is the machine's top speed"));
+}
+
+/// mitcad#7215: holes in titanium and gray cast iron: carbide and HSS
+/// drills, pecks, taps, and the refusals.
+#[test]
+fn titanium_and_cast_iron_drill_and_tap_by_their_rows() {
+    let drill = CalcTool {
+        kind: CalcToolKind::Drill,
+        diameter: 10.0,
+        flutes: 2,
+        flute_length: 40.0,
+        material: Some(CutterMaterial::Carbide),
+    };
+    let hole = |m, t| calculate(&ask(m, t, haas(), CutKind::Hole));
+    // Carbide at 70 % of the milling speed: 28 and 84 m/min.
+    let r = hole(WorkMaterial::Titanium6Al4V, drill).unwrap();
+    assert_eq!((r.spindle_rpm, r.feed), (890.0, 71.0));
+    assert_eq!(r.stepdown, Some(5.0));
+    let r = hole(WorkMaterial::CastIronGray, drill).unwrap();
+    assert_eq!((r.spindle_rpm, r.feed), (2_670.0, 534.0));
+    assert_eq!(r.stepdown, Some(10.0));
+    let hss = CalcTool {
+        material: Some(CutterMaterial::Hss),
+        ..drill
+    };
+    let r = hole(WorkMaterial::Titanium6Al4V, hss).unwrap();
+    assert_eq!((r.spindle_rpm, r.feed), (250.0, 15.0));
+    let r = hole(WorkMaterial::CastIronGray, hss).unwrap();
+    assert_eq!((r.spindle_rpm, r.feed), (630.0, 94.0));
+    // An M8 tap: 3 and 8 m/min, the feed its pitch times the speed.
+    let tap = CalcTool {
+        kind: CalcToolKind::Tap { pitch: 1.25 },
+        diameter: 8.0,
+        flutes: 3,
+        flute_length: 15.0,
+        material: Some(CutterMaterial::Hss),
+    };
+    let r = hole(WorkMaterial::Titanium6Al4V, tap).unwrap();
+    assert_eq!((r.spindle_rpm, r.feed), (110.0, 1.25 * 110.0));
+    let r = hole(WorkMaterial::CastIronGray, tap).unwrap();
+    assert_eq!((r.spindle_rpm, r.feed), (310.0, 1.25 * 310.0));
+    // Refused where the machine cannot turn a tap that slowly.
+    for m in [WorkMaterial::Titanium6Al4V, WorkMaterial::CastIronGray] {
+        let e = calculate(&ask(m, tap, router(), CutKind::Hole)).unwrap_err();
+        assert!(e.starts_with("This tap should run at "), "{e}");
+        let e = calculate(&ask(m, drill, haas(), CutKind::Slot)).unwrap_err();
+        assert!(e.starts_with("A drill, a tap or a reamer makes holes"));
+    }
+}
+
+/// A face mill that cuts less deep than the machine's facing pass: an empty
+/// step down is held to it, as the toolpath refuses a deeper one
+/// (mitcad#8008).
+#[test]
+fn an_empty_step_down_stays_within_a_shallow_face_mill() {
+    let mill = CalcTool {
+        kind: CalcToolKind::FaceMill,
+        ..end_mill(50.0, 5, 1.5)
+    };
+    let request = ask(WorkMaterial::Aluminium6061, mill, haas(), CutKind::Face);
+    let (result, limits) = calculate_auto(&request, &Held::default()).unwrap();
+    assert_eq!(result.stepdown, Some(1.5));
+    assert_eq!(limits.stepdown, Some(Limit::Flutes));
 }

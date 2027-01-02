@@ -23,6 +23,8 @@ struct GraphicsCard {
   QString vendor;      // "NVIDIA", "Intel", "AMD", or "vendor 0x1234"
   QString driver;      // the kernel driver ("nvidia", "i915"); empty: none named
   bool bootDisplay = false; // the card the firmware started the display on
+  QString address{};        // its PCI address, "0000:01:00.0"; empty: not PCI
+  QString ids{};            // its PCI vendor and device, "10DE:1C8D"
 };
 
 struct GraphicsEnvironment {
@@ -40,7 +42,8 @@ struct GraphicsEnvironment {
 // as on many ARM boards, has only its driver), in the order of their
 // numbers.
 // The vendor comes from device/vendor (or device/uevent's PCI_ID), the
-// driver from device/uevent's DRIVER, the boot display from
+// driver, the PCI address and the PCI ids from device/uevent's DRIVER,
+// PCI_SLOT_NAME and PCI_ID, the boot display from
 // device/boot_vga. Nothing when the folder does not exist (not Linux).
 std::vector<GraphicsCard> graphicsCards(const QString& drmRoot);
 
@@ -52,5 +55,37 @@ GraphicsEnvironment graphicsEnvironment();
 // offload: __NV_PRIME_RENDER_OFFLOAD=1, __GLX_VENDOR_LIBRARY_NAME=nvidia;
 // scaling: Qt's from the screen".
 QString graphicsEnvironmentDescription(const GraphicsEnvironment& environment);
+
+// NVIDIA's driver in two halves (mitcad#3155): the kernel module the
+// running kernel loaded and the libraries a process loads for OpenGL and
+// EGL (libEGL_nvidia, libnvidia-glcore, ...), whose file names carry their
+// version. An update installs new libraries at once, but the running
+// kernel keeps its module until the computer restarts; until then NVIDIA's
+// libraries refuse the card (no EGL device, no GLX context), and OpenGL
+// falls back to the software renderer without a word of why.
+
+// The kernel module's version from the text of /sys/module/nvidia/version
+// ("580.178.04") or /proc/driver/nvidia/version ("NVRM version: NVIDIA
+// UNIX x86_64 Kernel Module  580.178.04  ...", also "... Open Kernel Module
+// for x86_64  580.178.04 ..."); empty when the text names none.
+QString nvidiaKernelModuleVersion(const QString& text);
+
+// The version an NVIDIA library's file name carries: "580.196.07" of
+// ".../libnvidia-glcore.so.580.196.07" or ".../libEGL_nvidia.so.580.196.07";
+// empty for any other file (Mesa's, a soname such as "libEGL_nvidia.so.0").
+QString nvidiaLibraryVersion(const QString& path);
+
+// What is wrong when the libraries' versions are not the kernel module's,
+// in words for the start-up log, e.g. "NVIDIA's kernel module is
+// 580.178.04, but its graphics libraries are 580.196.07: ..."; empty when
+// they agree, or when either is unknown (no NVIDIA module, no NVIDIA
+// library loaded).
+QString nvidiaDriverMismatch(const QString& kernelModule, const QStringList& libraryVersions);
+
+// The current process's: the module's version read from /sys or /proc, and
+// the versions of the NVIDIA libraries loaded so far (Linux; elsewhere
+// empty). Called after the start-up's graphics check, which has loaded the
+// EGL vendors' libraries by then.
+QString currentNvidiaDriverMismatch();
 
 } // namespace mitcad

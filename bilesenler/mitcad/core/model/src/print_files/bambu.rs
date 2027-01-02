@@ -13,13 +13,16 @@ use std::fmt::Write as _;
 use roxmltree::Document;
 use serde_json::{Map, Value, json};
 
+use super::parents::{self, Blocks};
 use super::source::{self, JsonSource, kept_value};
+use super::user_preset::{self, UserPreset};
 use super::{
-    ExportOutput, Filled, Imported, Layers, Shared, defs_in, dialect_texts, fill_overrides,
-    filled_warnings, read_flat, slot_values, xml_escape,
+    ExportOutput, Filled, Imported, KeyedWarning, Layers, Shared, defs_in, dialect_texts,
+    fill_overrides, filled_warnings, read_flat, slot_values, xml_escape,
 };
 use crate::document::PrintFrom;
 use crate::print_keys::{self, Dialect, Kind, PrintSet};
+use crate::print_nozzles::{ImportedNozzles, MAX_NOZZLES, MAX_VOLUME, assignment_of};
 
 pub(super) const PROJECT_FILE: &str = "Metadata/project_settings.config";
 pub(super) const MODEL_SETTINGS: &str = "Metadata/model_settings.config";
@@ -30,7 +33,9 @@ pub(super) const NAMESPACE: (&str, &str) =
     ("BambuStudio", "http://schemas.bambulab.com/package/2021");
 
 /// The version an export names: one the family's loaders take as a
-/// project of theirs (see the key map's documentation).
+/// project of theirs (see the key map's documentation). A newer one does
+/// not take away their notice of a file without settings, which goes by
+/// the missing settings (mitcad#6372).
 pub(super) const VERSION: &str = "02.00.00.00";
 
 /// Which member of the family wrote a project, by its `Application`
@@ -177,6 +182,9 @@ pub(super) fn read_project(
                 "the per-object settings of {objects} objects (they do not target MitCad's bodies)"
             ));
         }
+        if dialect == Dialect::BambuStudio {
+            read_nozzles(&document, &map, &mut out);
+        }
         let plates = document
             .descendants()
             .filter(|n| n.has_tag_name("plate"))
@@ -193,6 +201,176 @@ pub(super) fn read_project(
             .push("settings by height ranges of objects".to_owned());
     }
     Ok(out)
+}
+
+/// How a Bambu Studio plate says which nozzle each filament prints with
+/// (mitcad#6676): the mode, the extruder of each filament (from 1) and
+/// each one's nozzle volume type by its number, the lists separated by
+/// spaces with an entry per filament of the project. The slicer keeps the
+/// mode's name in the project's settings under the same key, where the
+/// lists are `filament_map` and `filament_volume_map`: a plate's own go
+/// before them.
+const NOZZLE_MODE: &str = "filament_map_mode";
+const PLATE_NOZZLES: &str = "filament_maps";
+const PLATE_VOLUMES: &str = "filament_volume_maps";
+/// The mode of nozzles chosen by hand.
+const BY_HAND: &str = "Manual";
+
+/// Reads the plates' nozzle assignments (mitcad#6676) into `out.nozzles`:
+/// of each plate in [`BY_HAND`] mode, every filament's nozzle and volume
+/// type, a number out of range as the slicer takes it (nozzle 1, volume
+/// type 0). A plate with another mode than the project's own has nothing
+/// to keep per filament and is reported.
+fn read_nozzles(document: &Document<'_>, map: &Map<String, Value>, out: &mut Imported) {
+    let project = entry(map, NOZZLE_MODE, 0);
+    let mut other = false;
+    let mut unread = false;
+    for (index, plate) in document
+        .descendants()
+        .filter(|n| n.has_tag_name("plate"))
+        .enumerate()
+    {
+        let text = |key: &str| {
+            plate
+                .children()
+                .filter(|n| n.has_tag_name("metadata"))
+                .find(|n| n.attribute("key") == Some(key))
+                .and_then(|n| n.attribute("value"))
+                .map(str::trim)
+        };
+        let Some(mode) = text(NOZZLE_MODE) else {
+            continue;
+        };
+        if mode != BY_HAND {
+            if mode != "Auto" && Some(mode) != project.as_deref().map(str::trim) {
+                other = true;
+            }
+            continue;
+        }
+        let numbers = |key: &str| -> Option<Vec<i64>> {
+            text(key)?
+                .split_whitespace()
+                .map(|n| n.parse().ok())
+                .collect()
+        };
+        let Some(nozzles) = numbers(PLATE_NOZZLES).filter(|n| !n.is_empty()) else {
+            unread = true;
+            continue;
+        };
+        let volumes = numbers(PLATE_VOLUMES).unwrap_or_default();
+        out.nozzles.push(ImportedNozzles {
+            number: text("plater_id")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(index + 1),
+            name: text("plater_name").unwrap_or_default().to_owned(),
+            filaments: nozzles
+                .iter()
+                .take(out.materials.len())
+                .enumerate()
+                .map(|(i, nozzle)| {
+                    let nozzle = u32::try_from(*nozzle)
+                        .ok()
+                        .filter(|n| (1..=MAX_NOZZLES).contains(n))
+                        .unwrap_or(1);
+                    let volume = volumes
+                        .get(i)
+                        .and_then(|v| u32::try_from(*v).ok())
+                        .filter(|v| *v <= MAX_VOLUME)
+                        .unwrap_or(0);
+                    (i, nozzle, volume)
+                })
+                .collect(),
+        });
+    }
+    if other {
+        out.report.left_out.push(
+            "the way some plates choose their nozzles (another one than the project's)".to_owned(),
+        );
+    }
+    if unread {
+        out.report.left_out.push(
+            "the nozzle assignments of some plates (they give no nozzle for the filaments)"
+                .to_owned(),
+        );
+    }
+}
+
+/// A plate's nozzles of the written filament slots (mitcad#6676).
+#[derive(Debug, PartialEq, Eq)]
+struct PlateMaps {
+    nozzles: Vec<u32>,
+    volumes: Vec<u32>,
+}
+
+/// The nozzle and volume type of every written filament slot by a plate's
+/// assignments (mitcad#6676). They name filaments, a material and perhaps
+/// its appearance, which a slot is: the project's own place of a slot's
+/// filament ([`filament_sources`]) does not tell two filaments of one
+/// preset apart. None for another slicer, for a plate without assignments
+/// and for one none of whose filaments (of `parts`) has one, which is a
+/// warning. A filament the plate prints without an assignment goes to
+/// nozzle 1, as the slicer reads a missing entry, with a warning; a slot
+/// the plate does not print takes the same without one. `extruders`: how
+/// many the printer has, when it is known.
+fn plate_maps(
+    shared: &Shared<'_>,
+    plate: &super::ExportPlate<'_>,
+    parts: &[usize],
+    extruders: Option<usize>,
+    warnings: &mut Vec<String>,
+) -> Option<PlateMaps> {
+    if shared.dialect != Dialect::BambuStudio || plate.nozzles.is_empty() {
+        return None;
+    }
+    let found: Vec<_> = shared
+        .slot_settings
+        .iter()
+        .map(|s| assignment_of(plate.nozzles, &s.material, s.appearance.as_deref()))
+        .collect();
+    let printed: BTreeSet<usize> = parts.iter().flat_map(|&i| shared.part_slots(i)).collect();
+    let without = printed.iter().filter(|&&s| found[s].is_none()).count();
+    if without == printed.len() {
+        if !printed.is_empty() {
+            warnings.push(
+                "the nozzle assignments are not sent: they are for other filaments than the \
+                 bodies print with; assign the nozzles again in Plate Settings"
+                    .to_owned(),
+            );
+        }
+        return None;
+    }
+    if without > 0 {
+        warnings.push(
+            "a filament has no nozzle assigned while the others of its plate have: it is sent \
+             to nozzle 1; choose its nozzle in Plate Settings"
+                .to_owned(),
+        );
+    }
+    let nozzles: Vec<u32> = found.iter().map(|a| a.map_or(1, |a| a.nozzle)).collect();
+    if extruders.is_some_and(|n| printed.iter().any(|&s| nozzles[s] as usize > n)) {
+        warnings.push(
+            "a filament is assigned to a nozzle the printer does not have: choose another \
+             nozzle in Plate Settings"
+                .to_owned(),
+        );
+    }
+    Some(PlateMaps {
+        nozzles,
+        volumes: found.iter().map(|a| a.map_or(0, |a| a.volume)).collect(),
+    })
+}
+
+/// The project's own way to choose the nozzles as the one text the slicer
+/// reads (mitcad#6676). The import keeps it with each filament by its
+/// name, so [`material_keys`] writes a list of one entry per slot, which
+/// the slicer does not read as a mode; in a project with a plate's own
+/// assignments it is the mode of the other plates and must stay as it was.
+fn project_mode(config: &mut Map<String, Value>) {
+    if let Some(Value::Array(items)) = config.get(NOZZLE_MODE)
+        && let Some(first) = items.first().cloned()
+    {
+        config.insert(NOZZLE_MODE.to_owned(), first);
+    }
 }
 
 /// A printer's block as the file gives it, written back to this slicer
@@ -279,6 +457,7 @@ fn read_preset_into(
     }
     let notes = out.report.filaments.len();
     let printers = out.printers.len();
+    let read = out.count();
     read_flat(
         dialect,
         &JsonSource(&*map),
@@ -301,6 +480,13 @@ fn read_preset_into(
     for note in &mut out.report.filaments[notes..] {
         note.missing.clone_from(&inherits);
     }
+    // A user preset whose base is not filled in (mitcad#6767): its system
+    // preset was not found.
+    let user = user_preset::is_user_preset(map).then(|| UserPreset {
+        own: user_preset::own_keys(map).collect(),
+        ..UserPreset::default()
+    });
+    out.set_user_preset(read, user.as_ref());
     Ok(())
 }
 
@@ -393,7 +579,10 @@ fn list_of(key: &str, existing: Option<&Value>, text: String, warnings: &mut Vec
 /// temperature is set: every plate's from the bed temperature, the first
 /// layer's from the first layer's bed temperature (else the bed
 /// temperature).
-fn plate_fallback(key: &str, filament: &BTreeMap<String, (Value, PrintFrom)>) -> Option<Value> {
+pub(super) fn plate_fallback(
+    key: &str,
+    filament: &BTreeMap<String, (Value, PrintFrom)>,
+) -> Option<Value> {
     let get = |k: &str| filament.get(k).map(|(v, _)| v.clone());
     if key.ends_with("plate_temp_initial_layer") {
         get("first_layer_bed_temperature").or_else(|| get("bed_temperature"))
@@ -528,10 +717,9 @@ fn source_of(sources: &[Option<usize>], slot: usize) -> Option<usize> {
 /// entries, or `preset` (those of the slicer's own preset of the printer,
 /// mitcad#2207) when it has more: a printer named only by its preset
 /// keeps one nozzle diameter, and the slicer loads the preset's
-/// extruders. The family's loaders (read 21.11.2026: Bambu Studio,
+/// extruders. The family's loaders (as of 21.11.2026: Bambu Studio,
 /// OrcaSlicer and QIDI Studio alike) keep the multiplier as a list per
-/// extruder and count the matrix's tables by its length
-/// (`PresetBundle::update_multi_material_filament_presets`); a list
+/// extruder and count the matrix's tables by its length; a list
 /// shorter than the extruders crashes Bambu Studio 2.9's slicing of a
 /// two-extruder printer.
 fn write_purge(
@@ -598,10 +786,11 @@ fn manual_changes_only(
     })
 }
 
-/// Whether parts (indices) print with one filament slot at most.
+/// Whether parts (indices) print with one filament slot at most, their
+/// painted faces' included (mitcad#4348).
 fn one_filament(shared: &Shared<'_>, parts: impl Iterator<Item = usize>) -> bool {
     parts
-        .map(|i| shared.slots[i])
+        .flat_map(|i| shared.part_slots(i))
         .collect::<BTreeSet<usize>>()
         .len()
         <= 1
@@ -643,11 +832,10 @@ const DEFAULT_DIAMETER: &str = "1.75";
 
 /// Writes `filament_diameter` with an entry per filament slot (mitcad#1596)
 /// when no slot set it: OrcaSlicer (and the family) count a project's
-/// filaments by that list (`ToolOrdering`: `num_filaments =
-/// filament_diameter.size()`; `emit_custom_gcode_per_print_z`: a print
-/// of one filament when it has one entry), and a project of one entry
+/// filaments by that list's length (a print of one filament when it has
+/// one entry), and a project of one entry
 /// takes a filament change at a height as a colour change, whose G-code
-/// the family's export leaves out ("inserting color gcode is removed"):
+/// the family's export leaves out:
 /// the change went missing. A list of another length is fitted (its
 /// first entry for the slots it lacks).
 fn filament_count_written(config: &mut Map<String, Value>, slots: usize) {
@@ -675,7 +863,7 @@ const CHANGE_GCODE: &str = "change_filament_gcode";
 /// (mitcad#1596): M600, the filament change of Marlin and of PrusaSlicer's
 /// default colour change, but not at the first filament of the print (the
 /// family's slicers run this G-code there too, with `previous_extruder`
-/// -1 in their `GCode::set_extruder`).
+/// -1).
 const MANUAL_CHANGE_GCODE: &str =
     "{if previous_extruder > -1}{if previous_extruder != next_extruder}M600{endif}{endif}";
 
@@ -731,7 +919,7 @@ const RESET_E: &str = "G92 E0";
 
 /// Whether a G-code text has a line that resets the extruder's position,
 /// as OrcaSlicer's and PrusaSlicer's check of a printer's layer G-code
-/// reads one (`Print::validate`, the expression
+/// reads one (the expression
 /// `^[ \t]*[gG]92[ \t]*[eE](0(\.0*)?|\.0+)[ \t]*(;.*)?$` on each line):
 /// `G92 E0`, `g92 e0.0`, `G92 E.0 ; reset`.
 fn resets_e(gcode: &str) -> bool {
@@ -769,7 +957,7 @@ fn resets_e(gcode: &str) -> bool {
 /// does not say), the slicers ask the printer's layer G-code to reset the
 /// extruder's position at each layer, so that the position does not lose
 /// floating point accuracy, and OrcaSlicer refuses a project without
-/// (`Print::validate`: "Add G92 E0 to layer_gcode"). When neither the
+/// ("Add G92 E0 to layer_gcode"). When neither the
 /// before nor the after layer change G-code resets it, the export writes
 /// `G92 E0` as the last line of `before_layer_change_gcode`, where the
 /// family's own printer profiles keep it, and says relative extrusion is
@@ -858,6 +1046,14 @@ fn differs_from_preset(config: &mut Map<String, Value>, entry: usize, key: &str)
     keys.push_str(key);
 }
 
+/// The presets' names, which are no print values: the project's are the
+/// first part's, and a part has none.
+const PRESET_NAMES: &[&str] = &[
+    "printer_settings_id",
+    "print_settings_id",
+    "filament_settings_id",
+];
+
 /// The project's settings and the parts' filaments and overrides, by the
 /// build's objects (`objects`, mitcad#856; none: one object named
 /// `model_name` of every part).
@@ -870,6 +1066,8 @@ pub(super) fn export(
     let dialect = shared.dialect;
     let mut out = ExportOutput::default();
     let mut warnings = Vec::new();
+    // The warnings about the slicer's keys, their keys as data (mitcad#4397).
+    let mut keyed: Vec<KeyedWarning> = Vec::new();
     let mut config = Map::new();
     let first = shared.first();
     // The printer's own block, when the design keeps one for this slicer.
@@ -881,33 +1079,63 @@ pub(super) fn export(
             }
         }
     }
-    let ids = [
-        "printer_settings_id",
-        "print_settings_id",
-        "filament_settings_id",
-    ];
+    let raw_inherits = raw
+        .and_then(|r| r.get("@inherits"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    // What the user's presets list as differing (mitcad#6767).
+    let blocks = Blocks::of(shared, raw_inherits.is_some());
     let mut printer_keys: Vec<String> = Vec::new();
     let mut process_keys: Vec<String> = Vec::new();
+    // The process's keys written, listed or not.
+    let mut process_written: Vec<String> = Vec::new();
+    // Each part's values that it does not share.
+    let on_plates = plates.iter().any(|p| !p.build);
+    let own: Vec<OwnTexts> = (0..shared.parts.len())
+        .map(|i| own_texts(shared, i, on_plates, &mut warnings))
+        .collect();
+    // The values every part has alike, then one of each that the slicer
+    // keeps for the whole project and the parts differ in (mitcad#7496).
+    let mut values: Vec<ProjectText> = Vec::new();
     for set in [PrintSet::Printer, PrintSet::Process] {
         for (def, value) in defs_in(set, &shared.values) {
-            let Some(dk) = def.dialect(dialect) else {
-                continue;
-            };
             for (key, text) in dialect_texts(dialect, def, value, &shared.values, &mut warnings) {
-                let value = if dk.list && key == dk.key {
-                    list_of(key, config.get(key), text, &mut warnings)
-                } else if def.kind == Kind::Points {
-                    Value::Array(text.split(',').map(|p| json!(p)).collect())
-                } else {
-                    json!(text)
-                };
-                config.insert(key.to_owned(), value);
-                if !ids.contains(&key) {
-                    match set {
-                        PrintSet::Printer => printer_keys.push(key.to_owned()),
-                        _ => process_keys.push(key.to_owned()),
-                    }
+                values.push((set, def, key, text));
+            }
+        }
+    }
+    values.extend(project_values(dialect, &own, &mut keyed));
+    for (set, def, key, text) in values {
+        let Some(dk) = def.dialect(dialect) else {
+            continue;
+        };
+        let block = match set {
+            PrintSet::Printer => &blocks.printer,
+            _ => &blocks.process,
+        };
+        let listed = block
+            .as_ref()
+            .is_none_or(|b| b.lists(key, Some(text.as_str())));
+        let value = if dk.list && key == dk.key {
+            list_of(key, config.get(key), text, &mut warnings)
+        } else if def.kind == Kind::Points {
+            Value::Array(text.split(',').map(|p| json!(p)).collect())
+        } else {
+            json!(text)
+        };
+        config.insert(key.to_owned(), value);
+        // The bed surface is the project's, no preset's setting
+        // (mitcad#5785).
+        if !PRESET_NAMES.contains(&key) && key != BED_TYPE {
+            let keys = match set {
+                PrintSet::Printer => &mut printer_keys,
+                _ => {
+                    process_written.push(key.to_owned());
+                    &mut process_keys
                 }
+            };
+            if listed {
+                keys.push(key.to_owned());
             }
         }
     }
@@ -968,8 +1196,12 @@ pub(super) fn export(
         if entries.iter().all(Option::is_some) {
             let entries: Vec<String> = entries.into_iter().flatten().collect();
             if def.key != "filament_settings_id" {
-                for (keys, set) in filament_keys.iter_mut().zip(&set) {
-                    if *set {
+                for (slot, (keys, set)) in filament_keys.iter_mut().zip(&set).enumerate() {
+                    let listed = match blocks.filaments.get(slot).and_then(Option::as_ref) {
+                        Some(block) => block.lists(dk.key, set.then_some(entries[slot].as_str())),
+                        None => *set,
+                    };
+                    if listed {
                         keys.push(dk.key.to_owned());
                     }
                 }
@@ -1005,44 +1237,36 @@ pub(super) fn export(
         }
     }
     let process_name = process_preset
-        .clone()
         .or_else(|| first.and_then(|f| f.process_name.clone()))
         .unwrap_or_else(|| "Mitcad process".to_owned());
     config.insert("print_settings_id".to_owned(), json!(process_name));
-    // The presets each block inherits from, and the keys that differ.
-    let filament_inherits: Vec<Value> = (0..slots)
-        .map(|slot| {
-            let filament = shared.filament(slot);
-            json!(
-                filament
-                    .get("filament_settings_id")
-                    .and_then(|(v, _)| crate::print_profile::dialect_value(v, dialect))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-            )
-        })
-        .collect();
-    let raw_inherits = raw
-        .and_then(|r| r.get("@inherits"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    // The presets each block inherits from, a user preset's the system
+    // preset it is based on (mitcad#6767), and the keys that differ.
     // Whether the printer's entry names a preset of this slicer's own
     // (mitcad#2211): the preset the kept block of this slicer inherits
-    // from, else the profile's preset name for this slicer, not one lent
-    // from another family member (`dialect_value`).
-    let own_printer_preset = match &raw_inherits {
-        Some(name) => !name.trim().is_empty(),
-        None => first
+    // from, else the system preset of the user's, else the profile's preset
+    // name for this slicer, not one lent from another family member
+    // (`dialect_value`).
+    let own_printer_preset = match (&raw_inherits, &blocks.printer) {
+        (Some(name), _) => !name.trim().is_empty(),
+        (None, Some(block)) => block.has_parent(),
+        (None, None) => first
             .and_then(|f| f.values.get("printer_settings_id"))
             .and_then(|(v, _)| v.as_object())
             .and_then(|names| names.get(dialect.id()))
             .and_then(Value::as_str)
             .is_some_and(|name| !name.trim().is_empty()),
     };
-    let printer_inherits = raw_inherits.or(printer_preset).unwrap_or_default();
-    let mut inherits = vec![json!(process_preset.unwrap_or_default())];
-    inherits.extend(filament_inherits);
-    inherits.push(json!(printer_inherits));
+    let mut inherits = vec![json!(parents::parent(first, PrintSet::Process, dialect))];
+    inherits.extend(
+        shared
+            .slot_settings
+            .iter()
+            .map(|settings| json!(parents::parent(Some(settings), PrintSet::Filament, dialect))),
+    );
+    inherits.push(json!(raw_inherits.unwrap_or_else(|| {
+        parents::parent(first, PrintSet::Printer, dialect)
+    })));
     config.insert("inherits_group".to_owned(), Value::Array(inherits));
     let mut printer_different: Vec<String> = raw
         .and_then(|r| r.get("@different"))
@@ -1067,8 +1291,10 @@ pub(super) fn export(
         Value::Array(different),
     );
     // The slicer's own keys: the profiles' and levels' as they are, the
-    // materials' per slot (mitcad#2008: in the project's form, an entry
-    // each).
+    // first part's (the first slot's) with a warning where the parts differ
+    // (mitcad#7722), the materials' per slot (mitcad#2008: in the project's
+    // form, an entry each).
+    keyed.extend(shared.kept_keys_differ());
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     if let Some(keys) = shared
         .slot_settings
@@ -1086,8 +1312,14 @@ pub(super) fn export(
         shared,
         &mut per_slot_keys,
         &mut dropped,
-        &mut warnings,
+        &mut keyed,
     );
+    // The project's one text of its filaments (mitcad#6656).
+    project_scalars(&mut config, shared, &mut keyed);
+    // The slicer's own keys that differ from the user presets' parents.
+    for (entry, key) in blocks.kept_keys(&config, shared, raw, &per_slot_keys) {
+        differs_from_preset(&mut config, entry, &key);
+    }
     // Every other list across filaments (kept from the project the
     // settings came from, of its number of filaments) at one entry per
     // written filament.
@@ -1096,7 +1328,16 @@ pub(super) fn export(
     // The slicers count the filaments by their diameters (mitcad#1596).
     filament_count_written(&mut config, slots);
     // The printer's extruders and nozzle variants (mitcad#2008).
-    extruder_structure(&mut config, &mut warnings);
+    extruder_structure(&mut config, &mut keyed);
+    // Each filament's entries of the lists per nozzle variant, the
+    // process's values per nozzle variant and the bed surface
+    // (mitcad#5785).
+    self_index(&mut config, dialect, slots);
+    process_variants(&mut config, &process_written, &mut keyed);
+    bed_surface(&mut config, shared, &mut warnings, &mut keyed);
+    // The nozzle values the design's printer lacks, from the slicer's own
+    // preset of it (mitcad#5785).
+    preset_printer_values(&mut config, shared, &mut keyed);
     // The design's purge volumes (mitcad#705).
     write_purge(&mut config, &shared.purge, shared.extruders);
     // The build's objects, each with its parts.
@@ -1109,6 +1350,43 @@ pub(super) fn export(
             .map(|o| (o.name, o.parts.as_slice()))
             .collect()
     };
+    // Each plate's objects, their parts and the nozzles of its filaments
+    // (mitcad#6676); the build of an export without plates is a plate only
+    // with those.
+    let extruders = shared.extruders.or_else(|| {
+        config
+            .get("nozzle_diameter")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .filter(|n| *n > 1)
+    });
+    let laid: Vec<(&super::ExportPlate<'_>, LaidPlate)> = plates
+        .iter()
+        .filter_map(|plate| {
+            let objects: Vec<usize> = plate
+                .objects
+                .iter()
+                .filter(|&&o| o < listed.len())
+                .copied()
+                .collect();
+            let parts: Vec<usize> = objects
+                .iter()
+                .flat_map(|&o| listed[o].1.iter().copied())
+                .collect();
+            let maps = plate_maps(shared, plate, &parts, extruders, &mut warnings);
+            (!plate.build || maps.is_some()).then_some((
+                plate,
+                LaidPlate {
+                    objects,
+                    parts,
+                    maps,
+                },
+            ))
+        })
+        .collect();
+    if laid.iter().any(|(_, l)| l.maps.is_some()) {
+        project_mode(&mut config);
+    }
     // Manual filament changes on plates of one filament (mitcad#1596): no
     // prime tower.
     if shared.layer_changes && manual_changes_only(shared, &listed, plates) {
@@ -1120,13 +1398,16 @@ pub(super) fn export(
     // layer G-code is the file's (mitcad#2211).
     reset_e_each_layer(&mut config, own_printer_preset);
     // Only settings, each of the type the loader reads (mitcad#2008).
-    project_types(&mut config, &mut dropped, &mut warnings);
+    project_types(&mut config, &mut dropped, &mut warnings, &mut keyed);
     let mut project =
         serde_json::to_string_pretty(&Value::Object(config)).expect("settings serialize");
     project.push('\n');
     // Each object's parts: each part's filament and the values it does not
-    // share.
+    // share (`own`), those the slicer reads from the object on it
+    // (mitcad#7492).
     let mut model = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
+    // The objects whose parts differ in values of the object, by the keys.
+    let mut differing: BTreeMap<Vec<&'static str>, Vec<&str>> = BTreeMap::new();
     for (index, (name, parts)) in listed.iter().enumerate() {
         let _ = writeln!(
             model,
@@ -1146,35 +1427,37 @@ pub(super) fn export(
                 .and_then(|&i| shared.slots.get(i))
                 .map_or(1, |s| s + 1)
         );
+        let (values, differ) = object_values(dialect, parts, &own);
+        for (key, text) in values {
+            let _ = writeln!(
+                model,
+                "    <metadata key=\"{}\" value=\"{}\"/>",
+                xml_escape(key),
+                xml_escape(text)
+            );
+        }
+        if !differ.is_empty() {
+            let names = differing.entry(differ).or_default();
+            if !names.contains(name) {
+                names.push(name);
+            }
+        }
         for &i in parts.iter() {
-            write_part(&mut model, shared, i, !plates.is_empty(), &mut warnings);
+            write_part(&mut model, shared, i, &own[i]);
         }
         model.push_str("  </object>\n");
     }
     // The print plates (mitcad#1050): each its objects and the plate
     // settings it keeps per plate.
-    for (index, plate) in plates.iter().enumerate() {
-        let here: Vec<usize> = plate
-            .objects
-            .iter()
-            .filter(|&&o| o < listed.len())
-            .copied()
-            .collect();
-        let parts_here: Vec<usize> = here
-            .iter()
-            .flat_map(|&o| listed[o].1.iter().copied())
-            .collect();
-        write_plate(
-            &mut model,
-            shared,
-            index,
-            plate,
-            &here,
-            &parts_here,
-            &mut warnings,
-        );
+    for (index, (plate, laid)) in laid.iter().enumerate() {
+        write_plate(&mut model, shared, index, plate, laid, &mut warnings);
     }
     model.push_str("</config>\n");
+    keyed.extend(
+        differing
+            .into_iter()
+            .map(|(keys, names)| parts_differ(keys, &names, objects.is_empty())),
+    );
     let application = match dialect {
         Dialect::QidiStudio => format!("QIDIStudio-{VERSION}"),
         _ => format!("BambuStudio-{VERSION}"),
@@ -1189,28 +1472,14 @@ pub(super) fn export(
     out.part_metadata = vec![Vec::new(); shared.parts.len()];
     // The slots that took values they do not set (mitcad#1052).
     warnings.extend(filled_warnings(shared, &filled));
+    warnings.extend(keyed.iter().map(|k| k.text.clone()));
     warnings.sort();
     warnings.dedup();
     out.warnings = warnings;
+    keyed.sort_by(|a, b| a.text.cmp(&b.text));
+    keyed.dedup_by(|a, b| a.text == b.text);
+    out.keyed_warnings = keyed;
     out
-}
-
-/// At most this many keys are named in one warning; the rest are counted.
-const NAMED_KEYS: usize = 8;
-
-/// Keys for a warning: the first [`NAMED_KEYS`], then how many more.
-fn key_list<'a>(keys: impl IntoIterator<Item = &'a String>) -> String {
-    let keys: Vec<&String> = keys.into_iter().collect();
-    let mut text = keys
-        .iter()
-        .take(NAMED_KEYS)
-        .map(|k| k.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if keys.len() > NAMED_KEYS {
-        let _ = write!(text, " and {} more", keys.len() - NAMED_KEYS);
-    }
-    text
 }
 
 /// A filament preset's nozzle variants of its lists (Bambu Studio's
@@ -1239,13 +1508,14 @@ fn printer_variant(config: &Map<String, Value>) -> Option<String> {
 /// left to the slicer for all (a project's list has an entry for every
 /// filament), and a slot's list of several values (the preset's values per
 /// nozzle variant) gives the entry of the printer's variant, else its
-/// first; both are warnings, never a silent loss.
+/// first; both are warnings with their keys (`keyed`, mitcad#4397), never
+/// a silent loss.
 fn material_keys(
     config: &mut Map<String, Value>,
     shared: &Shared<'_>,
     per_slot_keys: &mut BTreeSet<String>,
     dropped: &mut BTreeSet<String>,
-    warnings: &mut Vec<String>,
+    keyed: &mut Vec<KeyedWarning>,
 ) {
     let dialect = shared.dialect;
     let slots = shared.slot_settings.len().max(1);
@@ -1257,6 +1527,7 @@ fn material_keys(
         for (key, (text, from)) in keys {
             if !matches!(from, PrintFrom::Material(_))
                 || source::PRESET_APPLICABILITY.contains(&key.as_str())
+                || source::project_scalar(dialect, key)
             {
                 continue;
             }
@@ -1333,29 +1604,87 @@ fn material_keys(
         config.insert(key, Value::Array(list));
     }
     if !partial.is_empty() {
-        warnings.push(format!(
-            "{}: kept by the materials of only some filament slots; the project has one list \
-             for every filament, so the slicer's own presets give them for all",
-            key_list(&partial)
+        keyed.push(KeyedWarning::new(
+            partial,
+            "kept by the materials of only some filament slots; the project has one list for \
+             every filament, so the slicer's own presets give them for all"
+                .to_owned(),
         ));
     }
     if !reduced.is_empty() {
-        warnings.push(format!(
-            "{}: a material keeps a value for each nozzle variant, and the project one per \
-             filament: written as the value of {}",
-            key_list(&reduced),
-            match &variant {
-                Some(v) => format!("the printer's variant ({v}), else the first"),
-                None => "the first variant".to_owned(),
-            }
+        keyed.push(KeyedWarning::new(
+            reduced,
+            format!(
+                "a material keeps a value for each nozzle variant, and the project one per \
+                 filament: written as the value of {}",
+                match &variant {
+                    Some(v) => format!("the printer's variant ({v}), else the first"),
+                    None => "the first variant".to_owned(),
+                }
+            ),
         ));
     }
     if !unreadable.is_empty() {
-        warnings.push(format!(
-            "{}: a material keeps a value the project cannot carry (an empty list or one of \
-             lists): left out",
-            key_list(&unreadable)
+        keyed.push(KeyedWarning::new(
+            unreadable,
+            "a material keeps a value the project cannot carry (an empty list or one of lists): \
+             left out"
+                .to_owned(),
         ));
+    }
+}
+
+/// The keys a project keeps as one text for all its filaments
+/// ([`source::PROJECT_SCALARS`], mitcad#6656), always written as a text:
+/// the project's own value (`config` has it: a level's or a profile's of
+/// the first part, else the printer's block), else one another part's
+/// levels or profiles set, also one that shares its slot with an earlier
+/// part (mitcad#7722), else the one the materials agree on (an older
+/// import copied the project's into every material; a material without one
+/// has no say). Values that differ are left out with a warning (`keyed`),
+/// and the slicer takes its default.
+fn project_scalars(
+    config: &mut Map<String, Value>,
+    shared: &Shared<'_>,
+    keyed: &mut Vec<KeyedWarning>,
+) {
+    let dialect = shared.dialect;
+    for &key in source::PROJECT_SCALARS {
+        // The parts' and slots' different texts, the materials' or the
+        // others'.
+        let kept = |materials: bool| -> Vec<String> {
+            let texts: Vec<Value> = shared
+                .parts
+                .iter()
+                .map(|part| part.settings)
+                .chain(shared.slot_settings.iter().copied())
+                .filter_map(|settings| settings.slicer.get(dialect.id())?.get(key))
+                .filter(|(_, from)| matches!(from, PrintFrom::Material(_)) == materials)
+                .flat_map(|(text, _)| source::distinct_texts(&kept_value(text)))
+                .map(Value::String)
+                .collect();
+            source::distinct_texts(&Value::Array(texts))
+        };
+        let mut texts = config
+            .remove(key)
+            .map(|value| source::distinct_texts(&value))
+            .unwrap_or_default();
+        for materials in [false, true] {
+            if texts.is_empty() {
+                texts = kept(materials);
+            }
+        }
+        if texts.len() > 1 {
+            keyed.push(KeyedWarning::new(
+                vec![key.to_owned()],
+                "the materials or the print settings keep different values, and the project has \
+                 one for all its filaments: left out, so the slicer uses its default; choose it \
+                 in the slicer"
+                    .to_owned(),
+            ));
+        } else if let Some(text) = texts.pop() {
+            config.insert(key.to_owned(), Value::String(text));
+        }
     }
 }
 
@@ -1387,9 +1716,9 @@ const VARIANT_SIZED: &[&str] = &[
 /// agree on more extruders gets it for each, which a warning says; a
 /// printer without its nozzles' volume types gets its defaults. Lists per
 /// extruder or per variant of different lengths, a variant or a filament
-/// of an extruder the printer does not have: a warning that names them,
-/// never a silent fix.
-fn extruder_structure(config: &mut Map<String, Value>, warnings: &mut Vec<String>) {
+/// of an extruder the printer does not have: a warning with the keys it is
+/// about (`keyed`, mitcad#4397), never a silent fix.
+fn extruder_structure(config: &mut Map<String, Value>, keyed: &mut Vec<KeyedWarning>) {
     let len = |config: &Map<String, Value>, key: &str| match config.get(key) {
         Some(Value::Array(items)) => Some(items.len()),
         _ => None,
@@ -1412,9 +1741,12 @@ fn extruder_structure(config: &mut Map<String, Value>, warnings: &mut Vec<String
         && let Some(Value::Array(items)) = config.get("nozzle_diameter")
     {
         let nozzle = items[0].clone();
-        warnings.push(format!(
-            "nozzle_diameter: the printer has {extruders} extruders and the design one nozzle \
-             diameter, written for each of them"
+        keyed.push(KeyedWarning::new(
+            vec!["nozzle_diameter".to_owned()],
+            format!(
+                "the printer has {extruders} extruders and the design one nozzle diameter, \
+                 written for each of them"
+            ),
         ));
         config.insert(
             "nozzle_diameter".to_owned(),
@@ -1427,14 +1759,10 @@ fn extruder_structure(config: &mut Map<String, Value>, warnings: &mut Vec<String
         .collect();
     let extruders = sizes.iter().map(|(_, n)| *n).max();
     if sizes.iter().any(|(_, n)| Some(*n) != extruders) {
-        warnings.push(format!(
-            "the printer's lists per extruder have different lengths ({}): the slicer may \
-             misread its extruders; import the printer from the slicer again",
-            sizes
-                .iter()
-                .map(|(k, n)| format!("{k} {n}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+        keyed.push(lengths_differ(
+            &sizes,
+            "the printer's lists per extruder have different lengths: the slicer may misread \
+             its extruders; import the printer from the slicer again",
         ));
     }
     let numbers = |config: &Map<String, Value>, key: &str| -> Option<Vec<Option<usize>>> {
@@ -1457,31 +1785,363 @@ fn extruder_structure(config: &mut Map<String, Value>, warnings: &mut Vec<String
             .filter_map(|k| Some((*k, len(config, k)?)))
             .collect();
         if variants.iter().any(|(_, n)| *n != ids.len()) {
-            warnings.push(format!(
-                "the printer's lists per nozzle variant have different lengths ({}): the slicer \
-                 may misread its nozzles",
-                variants
-                    .iter()
-                    .map(|(k, n)| format!("{k} {n}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+            keyed.push(lengths_differ(
+                &variants,
+                "the printer's lists per nozzle variant have different lengths: the slicer may \
+                 misread its nozzles",
             ));
         }
         if beyond(&ids) {
-            warnings.push(
-                "printer_extruder_id: a nozzle variant is of an extruder the printer does not \
-                 have"
-                    .to_owned(),
-            );
+            keyed.push(KeyedWarning::new(
+                vec!["printer_extruder_id".to_owned()],
+                "a nozzle variant is of an extruder the printer does not have".to_owned(),
+            ));
         }
     }
     if let Some(map) = numbers(config, "filament_map")
         && beyond(&map)
     {
-        warnings.push(
-            "filament_map: a filament is assigned to an extruder the printer does not have"
+        keyed.push(KeyedWarning::new(
+            vec!["filament_map".to_owned()],
+            "a filament is assigned to an extruder the printer does not have".to_owned(),
+        ));
+    }
+}
+
+/// The warning of a printer's lists whose lengths differ (mitcad#4397):
+/// `message` with the lists as its keys; for agents each list's length
+/// before it (`nozzle_diameter 1, extruder_type 2: …`).
+fn lengths_differ(sizes: &[(&str, usize)], message: &str) -> KeyedWarning {
+    let lengths = sizes
+        .iter()
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    KeyedWarning {
+        text: format!("{lengths}: {message}"),
+        message: message.to_owned(),
+        keys: sizes.iter().map(|(k, _)| (*k).to_owned()).collect(),
+    }
+}
+
+/// The bed surface (mitcad#5785): MitCad's key and the family's.
+const BED_KEY: &str = "bed_type";
+pub(super) const BED_TYPE: &str = "curr_bed_type";
+
+/// The bed surfaces in the order an export picks one for a printer that
+/// sets none, each with MitCad's keys of a filament's bed temperatures on
+/// it (the other layers', the first layer's).
+const BED_SURFACES: &[(&str, &str, &str)] = &[
+    (
+        "textured",
+        "textured_plate_temp",
+        "textured_plate_temp_initial_layer",
+    ),
+    (
+        "high_temperature",
+        "hot_plate_temp",
+        "hot_plate_temp_initial_layer",
+    ),
+    (
+        "engineering",
+        "eng_plate_temp",
+        "eng_plate_temp_initial_layer",
+    ),
+    (
+        "adhesive_cool",
+        "adhesive_cool_plate_temp",
+        "adhesive_cool_plate_temp_initial_layer",
+    ),
+    ("cool", "cool_plate_temp", "cool_plate_temp_initial_layer"),
+];
+
+/// The process's lists per nozzle variant (mitcad#5785): the variant of
+/// each entry, by its extruder (from 1) and its name.
+const PROCESS_VARIANT_IDS: &str = "print_extruder_id";
+const PROCESS_VARIANTS: &str = "print_extruder_variant";
+
+/// Bambu Studio's filament of each entry of the lists across filaments
+/// (mitcad#5785): the slicer finds each filament's values per nozzle
+/// variant by it, so a project of more than one filament needs it beside
+/// `filament_extruder_variant`. Every list across filaments has one entry
+/// per written slot, so the slots are numbered from 1; the other members
+/// of the family get it only where the design kept it.
+fn self_index(config: &mut Map<String, Value>, dialect: Dialect, slots: usize) {
+    if matches!(dialect, Dialect::BambuStudio) || config.contains_key(SELF_INDEX) {
+        let numbers = (1..=slots.max(1)).map(|i| json!(i.to_string())).collect();
+        config.insert(SELF_INDEX.to_owned(), Value::Array(numbers));
+    }
+}
+
+/// The process's values per nozzle variant (mitcad#5785): a process whose
+/// preset keeps an entry per nozzle variant (`print_extruder_id` and
+/// `print_extruder_variant`, as the H2D's two extruders with their nozzle
+/// variants have them) needs every such list (the process keys written as
+/// lists, `process_keys`) of an entry per variant, or the slicer reads no
+/// value for the variants after the first. The design keeps one value of
+/// each: written for every variant. A list of another length, or variant
+/// lists of different lengths, is a warning with its keys, never a silent
+/// fix. The purge multiplier is a list per extruder ([`write_purge`]).
+fn process_variants(
+    config: &mut Map<String, Value>,
+    process_keys: &[String],
+    keyed: &mut Vec<KeyedWarning>,
+) {
+    let len = |config: &Map<String, Value>, key: &str| match config.get(key) {
+        Some(Value::Array(items)) => Some(items.len()),
+        _ => None,
+    };
+    let variants = match (
+        len(config, PROCESS_VARIANT_IDS),
+        len(config, PROCESS_VARIANTS),
+    ) {
+        (Some(ids), Some(names)) if ids != names => {
+            keyed.push(lengths_differ(
+                &[(PROCESS_VARIANT_IDS, ids), (PROCESS_VARIANTS, names)],
+                "the process's lists per nozzle variant have different lengths: the slicer may \
+                 misread its nozzles",
+            ));
+            return;
+        }
+        (Some(n), _) | (None, Some(n)) => n,
+        (None, None) => return,
+    };
+    if variants < 2 {
+        return;
+    }
+    let mut other: Vec<(&str, usize)> = Vec::new();
+    for key in process_keys {
+        if key == MULTIPLIER {
+            continue;
+        }
+        let Some(Value::Array(items)) = config.get(key) else {
+            continue;
+        };
+        match items.len() {
+            1 => {
+                let item = items[0].clone();
+                config.insert(key.clone(), Value::Array(vec![item; variants]));
+            }
+            n if n == variants => {}
+            n => other.push((key.as_str(), n)),
+        }
+    }
+    if !other.is_empty() {
+        let mut sizes = vec![(PROCESS_VARIANT_IDS, variants)];
+        sizes.extend(other);
+        keyed.push(lengths_differ(
+            &sizes,
+            "the process's lists per nozzle variant have different lengths: the slicer may \
+             misread its nozzles",
+        ));
+    }
+}
+
+/// The printer's nozzle type and the filaments' nozzle hardness
+/// (mitcad#5785).
+const NOZZLE_TYPE: &str = "nozzle_type";
+const REQUIRED_HRC: &str = "required_nozzle_hrc";
+
+/// The values of [`super::PRESET_PRINTER_KEYS`] a Bambu Studio project
+/// gets from the slicer's own preset of the printer (mitcad#5785,
+/// `shared.preset_values`, found by the document) when the design's
+/// printer keeps none: as the preset gives them (`nozzle_type` an entry
+/// per nozzle variant), and not listed in `different_settings_to_system`,
+/// as they are the preset's.
+///
+/// `nozzle_type` is read by Bambu Studio up to 02.08.03, whose presets
+/// have it; from 02.08.04.57 on the loader drops it as obsolete and the
+/// presets do not have it (mitcad#6448). A preset found without it is
+/// such a version: nothing to warn about. No preset found and no
+/// `nozzle_type`: a slicer that reads the key takes an undefined nozzle,
+/// of hardness 0, so a filament that needs a harder nozzle
+/// (`required_nozzle_HRC` above 0) is a warning, with the key, that tells
+/// to import the printer again.
+fn preset_printer_values(
+    config: &mut Map<String, Value>,
+    shared: &Shared<'_>,
+    keyed: &mut Vec<KeyedWarning>,
+) {
+    if shared.dialect != Dialect::BambuStudio {
+        return;
+    }
+    for key in super::PRESET_PRINTER_KEYS {
+        if !config.contains_key(*key)
+            && let Some(value) = shared.preset_values.get(*key)
+        {
+            config.insert((*key).to_owned(), value.clone());
+        }
+    }
+    if config.contains_key(NOZZLE_TYPE) || shared.preset_found {
+        return;
+    }
+    let harder = config
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(REQUIRED_HRC))
+        .is_some_and(|(_, value)| {
+            let texts: Vec<String> = match value {
+                Value::Array(items) => items.iter().filter_map(source::json_text).collect(),
+                other => source::json_text(other).into_iter().collect(),
+            };
+            texts.iter().any(|t| {
+                print_keys::parse_number(t)
+                    .ok()
+                    .is_some_and(|hrc| hrc > 0.0)
+            })
+        });
+    if harder {
+        keyed.push(KeyedWarning::new(
+            vec![NOZZLE_TYPE.to_owned()],
+            "the printer's settings do not say its nozzle type, and the slicer then takes a \
+             nozzle softer than the filaments need: import the printer from the slicer again"
                 .to_owned(),
-        );
+        ));
+    }
+}
+
+/// A bed surface's text in a dialect (`Textured PEI Plate`), None when the
+/// dialect does not have it.
+fn surface_text(
+    dialect: Dialect,
+    def: &'static print_keys::KeyDef,
+    surface: &str,
+) -> Option<String> {
+    let dk = def.dialect(dialect)?;
+    let mut refused = Vec::new();
+    dialect_texts(
+        dialect,
+        def,
+        &json!(surface),
+        &BTreeMap::new(),
+        &mut refused,
+    )
+    .into_iter()
+    .find(|(key, _)| *key == dk.key)
+    .map(|(_, text)| text)
+}
+
+/// The project's bed surface (mitcad#5785; the Bambu family's
+/// `curr_bed_type`): the design's (the printer's bed surface, or the one an
+/// imported project kept); parts that print on different surfaces give the
+/// first part's, which a warning says (the project has one); a surface the
+/// slicer does not have is the conversion's warning, and the slicer keeps
+/// its own. A printer that sets none gets the first of [`BED_SURFACES`] on
+/// which every
+/// filament has a bed temperature above 0, in the first layer and the
+/// others: without the key the slicers take the cool plate, on which many
+/// materials keep a temperature of 0 (they do not print there), and the
+/// slicer refuses to slice. A surface on which a filament has a
+/// temperature of 0, or filaments without a surface they all print on,
+/// are warnings with the temperatures' keys; then no surface is written
+/// and the slicer keeps its own.
+fn bed_surface(
+    config: &mut Map<String, Value>,
+    shared: &Shared<'_>,
+    warnings: &mut Vec<String>,
+    keyed: &mut Vec<KeyedWarning>,
+) {
+    let dialect = shared.dialect;
+    let Some(def) = print_keys::key(BED_KEY) else {
+        return;
+    };
+    let Some(dk) = def.dialect(dialect) else {
+        return;
+    };
+    // A surface's temperatures' keys in the dialect, and whether every
+    // filament has both above 0 (None: the project has neither list).
+    let keys_of = |surface: &(&str, &str, &str)| -> Vec<&'static str> {
+        [surface.1, surface.2]
+            .iter()
+            .filter_map(|k| print_keys::key(k)?.dialect(dialect).map(|d| d.key))
+            .collect()
+    };
+    let fits = |config: &Map<String, Value>, surface: &(&str, &str, &str)| -> Option<bool> {
+        let keys = keys_of(surface);
+        let lists: Vec<&Vec<Value>> = keys
+            .iter()
+            .filter_map(|k| match config.get(*k) {
+                Some(Value::Array(items)) => Some(items),
+                _ => None,
+            })
+            .collect();
+        if lists.is_empty() {
+            return None;
+        }
+        Some(
+            lists.len() == keys.len()
+                && lists.iter().all(|items| {
+                    !items.is_empty()
+                        && items.iter().all(|v| {
+                            source::json_text(v)
+                                .and_then(|t| print_keys::parse_number(&t).ok())
+                                .is_some_and(|x| x > 0.0)
+                        })
+                }),
+        )
+    };
+    let written = match config.get(dk.key).and_then(source::json_text) {
+        Some(text) => text,
+        // The printer's surface, which this slicer does not have (a
+        // warning says so): the slicer keeps its own, none is guessed.
+        None if shared.values.contains_key(BED_KEY) => return,
+        None => {
+            let first_part = shared.overrides.iter().find_map(|o| o.get(BED_KEY));
+            let text = match first_part {
+                Some(value) => {
+                    keyed.push(KeyedWarning::new(
+                        vec![dk.key.to_owned()],
+                        "the parts print on different bed surfaces, and the project has one \
+                         bed surface: written as the first part's"
+                            .to_owned(),
+                    ));
+                    dialect_texts(dialect, def, value, &BTreeMap::new(), warnings)
+                        .into_iter()
+                        .find(|(key, _)| *key == dk.key)
+                        .map(|(_, text)| text)
+                }
+                None => {
+                    let chosen = BED_SURFACES
+                        .iter()
+                        .filter(|s| fits(config, s) == Some(true))
+                        .find_map(|s| surface_text(dialect, def, s.0));
+                    if chosen.is_none() && BED_SURFACES.iter().any(|s| fits(config, s).is_some()) {
+                        let keys = BED_SURFACES.iter().flat_map(keys_of).map(str::to_owned);
+                        keyed.push(KeyedWarning::new(
+                            keys.collect(),
+                            "no bed surface has a bed temperature above 0 for every filament: \
+                             the slicer's own bed surface is used, which may not print them; \
+                             set the printer's bed surface"
+                                .to_owned(),
+                        ));
+                    }
+                    // The default fits every filament: nothing to check.
+                    if let Some(text) = chosen {
+                        config.insert(dk.key.to_owned(), json!(text));
+                    }
+                    return;
+                }
+            };
+            let Some(text) = text else {
+                return;
+            };
+            config.insert(dk.key.to_owned(), json!(text));
+            text
+        }
+    };
+    // The surface the design chose: every filament prints on it.
+    let surface = BED_SURFACES
+        .iter()
+        .find(|s| surface_text(dialect, def, s.0).as_deref() == Some(written.as_str()));
+    if let Some(surface) = surface
+        && fits(config, surface) == Some(false)
+    {
+        keyed.push(KeyedWarning::new(
+            keys_of(surface).into_iter().map(str::to_owned).collect(),
+            "a filament has no bed temperature for the printer's bed surface (a temperature of \
+             0), and the slicer does not print it there: choose another bed surface, or set the \
+             filament's temperature for this one"
+                .to_owned(),
+        ));
     }
 }
 
@@ -1499,12 +2159,16 @@ const PROJECT_LISTS: &[&str] = &[
 /// and none of a preset's bookkeeping ([`source::PRESET_METADATA`]: the
 /// loader reads each as one text, and an array there stops its load of
 /// the whole project), which a design imported before may keep; a
-/// preset's key with a project form of its own written in that form. What
-/// is left out is a warning.
+/// preset's key with a project form of its own written in that form. A
+/// value left out is a warning with its keys (`keyed`); the bookkeeping
+/// left out is how the export works, no fault, and no warning
+/// (mitcad#4397), except that a preset's `include` among it says that its
+/// templates were not read when it was imported (`warnings`).
 fn project_types(
     config: &mut Map<String, Value>,
     dropped: &mut BTreeSet<String>,
     warnings: &mut Vec<String>,
+    keyed: &mut Vec<KeyedWarning>,
 ) {
     let keys: Vec<String> = config.keys().cloned().collect();
     let mut invalid: Vec<String> = Vec::new();
@@ -1551,43 +2215,51 @@ fn project_types(
         }
     }
     if !invalid.is_empty() {
-        warnings.push(format!(
-            "{}: not a text or a list of texts, which the slicer reads: left out",
-            key_list(&invalid)
+        keyed.push(KeyedWarning::new(
+            invalid,
+            "not a text or a list of texts, which the slicer reads: left out".to_owned(),
         ));
     }
-    if !dropped.is_empty() {
-        let mut text = format!(
-            "{}: the slicer preset's own bookkeeping, not a setting of a project: left out",
-            key_list(dropped.iter())
-        );
-        if dropped.contains("include") {
-            text.push_str(
-                "; the design was imported before the preset's templates (include) were read, \
-                 so its machine G-code and other template values may be its base preset's: \
-                 import the preset from the slicer again",
-            );
-        }
-        warnings.push(text);
+    if dropped.contains("include") {
+        warnings.push(STALE_PRESET.to_owned());
     }
+}
+
+/// The export's warning when the design's print settings keep a preset's
+/// `include` (mitcad#2008, mitcad#4397): they were imported before the
+/// import read the templates a preset includes (it leaves `include` out
+/// since), so the project may carry the base preset's template values.
+pub const STALE_PRESET: &str = "the print settings were imported before their templates were \
+     read, so the printer's start and end G-code and other template values may be the base \
+     preset's: import the printer and its materials again with Import from Slicer…, the first \
+     row of Send to Slicer";
+
+/// What lies on a written plate: its objects (indices into the build's),
+/// their parts and the nozzles of its filaments (mitcad#6676).
+struct LaidPlate {
+    objects: Vec<usize>,
+    parts: Vec<usize>,
+    maps: Option<PlateMaps>,
 }
 
 /// A print plate in `model_settings.config` (mitcad#1050), as the family
 /// writes one: its number (`plater_id`, from 1), name and lock, the plate
-/// settings it keeps per plate that its parts (`parts`) print with and
-/// the project does not set for every part (`spiral_mode` as `true` or
-/// `false`, `print_sequence` by its name), and a `model_instance` per
-/// object on it (`objects`, by their ids). Parts of one plate that differ
-/// in such a key are a warning: the first part's value is written.
+/// settings it keeps per plate that its parts print with and the project
+/// does not set for every part (`spiral_mode` as `true` or `false`,
+/// `print_sequence` by its name), the nozzles its filaments are assigned to
+/// by hand (mitcad#6676), and a `model_instance` per object on it (by their
+/// ids). Parts of one plate that differ in such a key are a warning: the
+/// first part's value is written. The build of an export without plates
+/// has no name and leaves its parts' values with them.
 fn write_plate(
     model: &mut String,
     shared: &Shared<'_>,
     index: usize,
     plate: &super::ExportPlate<'_>,
-    objects: &[usize],
-    parts: &[usize],
+    laid: &LaidPlate,
     warnings: &mut Vec<String>,
 ) {
+    let (objects, parts) = (&laid.objects, &laid.parts);
     let dialect = shared.dialect;
     let meta = |model: &mut String, key: &str, value: &str| {
         let _ = writeln!(
@@ -1602,6 +2274,9 @@ fn write_plate(
     meta(model, "plater_name", plate.name);
     meta(model, "locked", "false");
     for key in crate::print_plates::BAMBU_PLATE_KEYS {
+        if plate.build {
+            break;
+        }
         let Some(def) = print_keys::key(key) else {
             continue;
         };
@@ -1640,6 +2315,15 @@ fn write_plate(
         };
         meta(model, dk.key, &text);
     }
+    if let Some(maps) = &laid.maps {
+        let list = |numbers: &[u32]| {
+            let texts: Vec<String> = numbers.iter().map(u32::to_string).collect();
+            texts.join(" ")
+        };
+        meta(model, NOZZLE_MODE, BY_HAND);
+        meta(model, PLATE_NOZZLES, &list(&maps.nozzles));
+        meta(model, PLATE_VOLUMES, &list(&maps.volumes));
+    }
     for &object in objects {
         let id = mitcad_3mf::build_object_id(shared.parts.len(), object);
         model.push_str("    <model_instance>\n");
@@ -1654,16 +2338,177 @@ fn write_plate(
     model.push_str("  </plate>\n");
 }
 
-/// A part of an object in `model_settings.config`: its filament and the
-/// values it does not share; on print plates (`on_plates`, mitcad#1050)
-/// not those the family keeps per plate.
-fn write_part(
-    model: &mut String,
+/// Values as `model_settings.config` has them: the slicer's keys and
+/// their texts.
+type OwnTexts = Vec<(&'static str, String)>;
+
+/// The values a part does not share, as the slicer's keys and texts; on
+/// print plates (`on_plates`, mitcad#1050) not those the family keeps per
+/// plate, and never the project's one bed surface ([`bed_surface`]) or the
+/// presets' names.
+fn own_texts(
     shared: &Shared<'_>,
     i: usize,
     on_plates: bool,
     warnings: &mut Vec<String>,
-) {
+) -> OwnTexts {
+    let context: BTreeMap<String, Value> = shared.parts[i]
+        .settings
+        .values
+        .iter()
+        .map(|(k, (v, _))| (k.clone(), v.clone()))
+        .collect();
+    let mut texts = OwnTexts::new();
+    for set in [PrintSet::Printer, PrintSet::Process] {
+        for (def, value) in defs_in(set, &shared.overrides[i]) {
+            if on_plates && crate::print_plates::BAMBU_PLATE_KEYS.contains(&def.key) {
+                continue;
+            }
+            if def.key == BED_KEY || PRESET_NAMES.contains(&def.key) {
+                continue;
+            }
+            texts.extend(dialect_texts(
+                shared.dialect,
+                def,
+                value,
+                &context,
+                warnings,
+            ));
+        }
+    }
+    texts
+}
+
+/// A value of the project: its layer, its key of the map, the slicer's key
+/// and its text.
+type ProjectText = (PrintSet, &'static print_keys::KeyDef, &'static str, String);
+
+/// The project's values that the slicer keeps once for all of it
+/// (mitcad#7496, [`Dialect::per_project`]) and that the parts do not all
+/// have alike (`own`, by part): the first part's, whose process and printer
+/// the project names too; none where the first part has none, and the
+/// slicer keeps its own. A warning (`keyed`) names those the parts differ
+/// in.
+fn project_values(
+    dialect: Dialect,
+    own: &[OwnTexts],
+    keyed: &mut Vec<KeyedWarning>,
+) -> Vec<ProjectText> {
+    let mut values = Vec::new();
+    let mut differ: Vec<String> = Vec::new();
+    for set in [PrintSet::Printer, PrintSet::Process] {
+        for def in print_keys::keys_in(set) {
+            let Some(dk) = def.dialect(dialect) else {
+                continue;
+            };
+            if !dialect.per_project(dk.key) {
+                continue;
+            }
+            let mut texts = own.iter().map(|texts| {
+                texts
+                    .iter()
+                    .find(|(key, _)| *key == dk.key)
+                    .map(|(_, text)| text.as_str())
+            });
+            let Some(first) = texts.next() else {
+                continue; // no parts
+            };
+            if texts.any(|text| text != first) {
+                differ.push(dk.key.to_owned());
+            }
+            if let Some(text) = first {
+                values.push((set, def, dk.key, text.to_owned()));
+            }
+        }
+    }
+    if !differ.is_empty() {
+        differ.sort_unstable();
+        keyed.push(KeyedWarning::new(
+            differ,
+            "the bodies print with different values, and the slicer keeps one value for the \
+             whole project: the first body's is used, or the slicer's own where the first body \
+             has none; send the bodies on separate plates with a file per plate, or give them \
+             the same values"
+                .to_owned(),
+        ));
+    }
+    values
+}
+
+/// The values of an object of `parts` that the slicer reads from the
+/// object alone (mitcad#7492, [`Dialect::per_object`]), of the parts' own
+/// (`own`, by part): those every part of it has alike, and the keys of
+/// those its parts differ in. A part without a value prints with the
+/// slicer's, which is not known here, so it differs from one that has it.
+fn object_values<'a>(
+    dialect: Dialect,
+    parts: &[usize],
+    own: &'a [OwnTexts],
+) -> (Vec<(&'static str, &'a str)>, Vec<&'static str>) {
+    let mut keys: Vec<&'static str> = Vec::new();
+    for &i in parts {
+        for (key, _) in &own[i] {
+            if dialect.per_object(key) && !keys.contains(key) {
+                keys.push(*key);
+            }
+        }
+    }
+    let mut values = Vec::new();
+    let mut differ = Vec::new();
+    for key in keys {
+        let mut texts = parts.iter().map(|&i| {
+            own[i]
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, text)| text.as_str())
+        });
+        match texts.next().flatten() {
+            Some(first) if texts.all(|text| text == Some(first)) => values.push((key, first)),
+            _ => differ.push(key),
+        }
+    }
+    // One order, whichever part has a key first: a warning per set of keys.
+    differ.sort_unstable();
+    (values, differ)
+}
+
+/// At most this many objects are named in a warning; the rest are counted.
+const NAMED_OBJECTS: usize = 3;
+
+/// The warning that the parts of objects (`names`; `one`: the one object
+/// of every part) differ in values the slicer keeps once per object
+/// (`keys`), which are left out there (mitcad#7492).
+fn parts_differ(keys: Vec<&'static str>, names: &[&str], one: bool) -> KeyedWarning {
+    let keys = keys.into_iter().map(str::to_owned).collect();
+    if one {
+        return KeyedWarning::new(
+            keys,
+            "the bodies are sent as one object and print with different values, and the slicer \
+             keeps one value for a whole object: left out, so the slicer uses the project's \
+             value or its default; send the bodies as separate objects, or give them the same \
+             values"
+                .to_owned(),
+        );
+    }
+    let mut objects = names[..names.len().min(NAMED_OBJECTS)].join(", ");
+    if names.len() > NAMED_OBJECTS {
+        let _ = write!(objects, " and {} more", names.len() - NAMED_OBJECTS);
+    }
+    KeyedWarning::new(
+        keys,
+        format!(
+            "the bodies of {objects} print with different values, and the slicer keeps one value \
+             for a whole object: left out there, so the slicer uses the project's value or its \
+             default; send the bodies as separate objects, or give them the same values"
+        ),
+    )
+}
+
+/// A part of an object in `model_settings.config`: its filament and the
+/// values it does not share (`own`), without those the slicer reads from
+/// the object ([`object_values`]) or keeps once for the whole project
+/// ([`project_values`]).
+fn write_part(model: &mut String, shared: &Shared<'_>, i: usize, own: &[(&'static str, String)]) {
     let part = &shared.parts[i];
     let _ = writeln!(
         model,
@@ -1680,26 +2525,16 @@ fn write_part(
         "      <metadata key=\"extruder\" value=\"{}\"/>",
         shared.slots[i] + 1
     );
-    let context: BTreeMap<String, Value> = part
-        .settings
-        .values
-        .iter()
-        .map(|(k, (v, _))| (k.clone(), v.clone()))
-        .collect();
-    for set in [PrintSet::Printer, PrintSet::Process] {
-        for (def, value) in defs_in(set, &shared.overrides[i]) {
-            if on_plates && crate::print_plates::BAMBU_PLATE_KEYS.contains(&def.key) {
-                continue;
-            }
-            for (key, text) in dialect_texts(shared.dialect, def, value, &context, warnings) {
-                let _ = writeln!(
-                    model,
-                    "      <metadata key=\"{}\" value=\"{}\"/>",
-                    xml_escape(key),
-                    xml_escape(&text)
-                );
-            }
+    for (key, text) in own {
+        if shared.dialect.per_object(key) || shared.dialect.per_project(key) {
+            continue;
         }
+        let _ = writeln!(
+            model,
+            "      <metadata key=\"{}\" value=\"{}\"/>",
+            xml_escape(key),
+            xml_escape(text)
+        );
     }
     model.push_str("    </part>\n");
 }

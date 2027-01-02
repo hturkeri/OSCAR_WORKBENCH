@@ -1,8 +1,0 @@
-[
-  {"comment": "A design saved before the matched side was measured (mitcad#455): MatchSurface1 (F9) tears the face from its neighbour. A rebuild keeps the body as it was and warns."},
-  {"expect": {"feature": "MatchSurface1", "status": "warning", "error_contains": "came apart from the faces beside it", "bodies": 2}},
-  {"expect": {"body": "F6.b0", "min": [0, 0, 0], "max": [26, 50, 3], "tolerance": 0.001}},
-  {"comment": "Edited, it is refused as a new one is."},
-  {"cmd": "edit_feature", "uid": "F9", "def": {"type": "match_surface", "body": "F6.b0", "face": "F6:patch(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})", "target": "F2.b0", "openings": [{"opening": {"faces": ["F2:side(c1)"]}, "at": [[0, 15, 0]]}], "continuity": "g1"}},
-  {"expect": {"feature": "MatchSurface1", "status": "error", "error_contains": "would move 6.708 mm"}}
-]

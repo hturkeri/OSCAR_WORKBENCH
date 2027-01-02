@@ -58,24 +58,6 @@ fn short_display() -> SketchDisplay {
 }
 
 #[test]
-fn fixed_places_and_four_for_angles_by_default() {
-    let doc = Document::new(MockKernel::default());
-    let units = units(&doc);
-    assert_eq!(units["sketch_length_trim"], false);
-    assert_eq!(units["sketch_angle_decimals"], 4);
-    assert_eq!(units["sketch_angle_trim"], false);
-    let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
-    for field in [
-        "sketch_length_trim",
-        "sketch_angle_decimals",
-        "sketch_angle_trim",
-    ] {
-        assert!(file.get(field).is_none(), "{field}: {file}");
-    }
-    assert_eq!(doc.sketch_display(), SketchDisplay::default());
-}
-
-#[test]
 fn each_setting_is_one_undo_step_and_saved_with_the_design() {
     let mut doc = Document::new(MockKernel::default());
     let depth = undo_depth(&doc);

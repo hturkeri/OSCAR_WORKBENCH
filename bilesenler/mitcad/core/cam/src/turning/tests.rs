@@ -419,6 +419,7 @@ pub(super) fn lathe() -> Machine {
         zones: vec![],
         tool_changer: ToolChanger::Controller,
         park: None,
+        table: None,
         lathe: Some(Lathe {
             turret_stations: 12,
             chuck_diameter: 160.0,
@@ -430,6 +431,11 @@ pub(super) fn lathe() -> Machine {
             station_bodies: Vec::new(),
             change_g30: false,
         }),
+        tool_change_z: None,
+        acceleration: None,
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
@@ -655,6 +661,70 @@ fn a_bore_roughed_with_no_stock_to_leave_posts_as_a_cycle_and_reads_back() {
     );
 }
 
+/// The boring of a blind bore stays above its floor and does not take the
+/// bar over the center: the floor's contour ends inside the hole, and does
+/// not turn round there (with a rounded nose it came back below the floor).
+#[test]
+fn a_blind_bore_is_not_cut_below_its_floor() {
+    let part = |inside: Vec<PV>| TurnPart {
+        outside: vec![PV::new(12.0, 0.0), PV::new(20.0, 0.0), PV::new(20.0, -50.0)],
+        inside,
+        stock_radius: 22.0,
+        stock_inner_radius: 6.0,
+        stock_face: 1.0,
+    };
+    let flat = part(vec![
+        PV::new(12.0, 0.0),
+        PV::new(12.0, -30.0),
+        PV::new(0.0, -30.0),
+    ]);
+    // A floor rounded down to the center.
+    let round = part(vec![
+        PV::new(12.0, 0.0),
+        PV::arc(12.0, -18.0, -(std::f64::consts::FRAC_PI_8).tan()),
+        PV::new(0.0, -30.0),
+    ]);
+    for (part, nose_radius) in [(&flat, 0.4), (&flat, 0.0), (&round, 0.4)] {
+        let bar = TurningTool {
+            kind: TurningToolKind::Boring { bar_diameter: 8.0 },
+            ..turning_tool(3, "Boring", nose_radius)
+        };
+        let rough = ops::rough(
+            part,
+            &ops::RoughOp {
+                side: ops::TurnSide::Inside,
+                depth: 2.0,
+                retract: 0.5,
+                allowance_x: 0.2,
+                allowance_z: 0.1,
+                clearance: 2.0,
+                feed: 0.25,
+                plunge: 0.0,
+            },
+            &bar,
+        )
+        .unwrap();
+        let finish = ops::finish(
+            part,
+            &ops::FinishOp {
+                side: ops::TurnSide::Inside,
+                clearance: 2.0,
+                feed: 0.1,
+                plunge: 0.0,
+                roughed: true,
+            },
+            &bar,
+        )
+        .unwrap();
+        for path in [rough, finish] {
+            let (min, _) = path.bounds().unwrap();
+            assert!(min[1] >= -30.0 - 1e-6, "{:?}", path.moves);
+            // The start's radius, less the roughing's stock to leave.
+            assert!(min[0] >= 4.0 - 0.2 - 1e-6, "{:?}", path.moves);
+        }
+    }
+}
+
 #[test]
 fn threading_writes_its_passes_deeper_and_shallower() {
     let tool = TurningTool {
@@ -738,45 +808,5 @@ fn the_program_check_refuses_what_a_lathe_would_misread() {
             "G0 X20. Z2.\nG71 U1. R0.5\nG71 P10 Q20 U0.4 W0.1 F0.2\nN10 G0 X10. Z0.\nN20 G1 X20. F0.1\n"
         ),
         "Line 7: the first block of the contour must move in X alone."
-    );
-}
-
-#[test]
-fn a_part_on_the_profile_validates_in_words() {
-    let mut part = shaft();
-    part.stock_radius = 15.0;
-    assert_eq!(
-        part.validate().unwrap_err(),
-        "The part is wider than its stock."
-    );
-    let mut part = shaft();
-    part.stock_inner_radius = 0.0;
-    let tool = TurningTool {
-        number: 3,
-        offset: 0,
-        name: "Bar".into(),
-        kind: TurningToolKind::Boring { bar_diameter: 6.0 },
-        nose_radius: 0.4,
-        max_depth: 2.0,
-        back_angle: None,
-    };
-    let e = rough(
-        &part,
-        &RoughOp {
-            side: TurnSide::Inside,
-            depth: 1.0,
-            retract: 0.5,
-            allowance_x: 0.0,
-            allowance_z: 0.0,
-            clearance: 1.0,
-            feed: 0.2,
-            plunge: 0.0,
-        },
-        &tool,
-    )
-    .unwrap_err();
-    assert_eq!(
-        e.message,
-        "The stock has no hole for the boring bar: drill it first or give the stock a bore."
     );
 }

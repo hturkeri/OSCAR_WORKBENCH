@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Preferences › Display › Toolbar labels (mitcad#1936, GitHub
+# Preferences › Appearance › Toolbar labels (mitcad#1936, GitHub
 # mitcad/Mitcad#356), run in the layout the wrapper starts (Floating and
 # Docked):
 #   1. The default: Labels under icons on Windows and Linux in both
@@ -10,7 +10,9 @@
 #   2. Labels under icons: the rows grow by the labels' height, the SOLID
 #      tab's Create group shows Sketch, Extrude, Revolve and Hole under its
 #      icons, and in a wide window the groups that do not fit collapse
-#      from the right.
+#      from the right. The Select group's Filters and the 3D Print tab's
+#      Add (Add Annotation…) and Annotations are whole and apart, in both
+#      layouts (mitcad#5574, mitcad#5780, mitcad#5919).
 #   3. A narrow window: the groups fold from the right, as without labels
 #      (a group whose name is not narrower than its buttons stays whole).
 #   4. Icons only again: the rows as high as the buttons.
@@ -25,25 +27,27 @@
 wait-idle
 window-resize 1500 900
 wait-idle
-sleep 300
+expect-ever '^Ribbon tab SOLID at ' 30
 mark
 click-logged '^Ribbon tab SOLID at '
 wait-idle
 
 # 1. The default, then Icons only.
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^(Preferences|Settings)$'
 expect-widget-property ribbonLabels currentIndex ${MITCAD_TEST_LABELS_DEFAULT}
 qt-choice ribbonLabels 'Icons only'
 key Return
 focus-main
 wait-idle
-sleep 300
+# Icons only kept from the run before changes nothing and logs no place: the
+# click on the shown tab waits until the toolbar's places are settled.
+click-logged '^Ribbon tab SOLID at '
 capture-toolbar-height iconsHeight
 
 # 2. Labels under icons.
 mark
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^(Preferences|Settings)$'
 expect-widget-property ribbonLabels currentIndex 0
 qt-choice ribbonLabels 'Labels under icons'
@@ -53,8 +57,19 @@ wait-log '^Preferences: ribbon labels labels$'
 wait-log '^Ribbon labels: labels [(]rows [0-9]+ px high, [1-9][0-9]* px for the labels[)]$'
 expect-log '^Ribbon group SOLID/CREATE labels: Sketch, Extrude, Revolve, Hole$'
 expect-log '^Ribbon group SOLID/MODIFY labels: .*Fillet'
+# Whole labels where they were cut or alike (mitcad#5574): the Select
+# group's filter reads Filters ("Selection Filt…" before), the sketch's
+# Filter; the Make tabs' Annotate group has Add (Add Annotation…,
+# mitcad#5919: a word of its name, the group's name completing it;
+# Annotate, the group's own name, before; Note and Notes before that) and
+# Annotations, none of them elided.
+expect-log '^Ribbon group SOLID/SELECT labels: Filters$'
+expect-log '^Ribbon group MAKE_PRINT/ANNOTATE labels: (.*, )?Add, Annotations$'
+expect-log '^Ribbon group MAKE_LASER/ANNOTATE labels: (.*, )?Add, Annotations$'
+expect-no-log '^Ribbon group (SOLID|SKETCH)/SELECT labels: .*…'
+expect-no-log '^Ribbon group MAKE_[A-Z]+/ANNOTATE labels: .*…'
 wait-idle
-sleep 300
+wait-log '^Ribbon SOLID/CREATE at '
 # Wide: the collapsed groups logged again after the change. fitGroups
 # goes from the right (Select first) and collapses a group only where its
 # name alone is narrower than its buttons (a group of few buttons stays
@@ -65,19 +80,20 @@ wait-log '^Ribbon collapsed SOLID: (none|(?!CREATE, (?!MODIFY)).*)$'
 capture-toolbar-height labelsHeight
 expect-less ${iconsHeight} ${labelsHeight}
 
-# 3. Narrow: at least Insert, the first group from the right whose name is
-# narrower than its buttons, has collapsed. No mark: where the window was
+# 3. Narrow: at least Inspect or Insert, the first groups from the right
+# whose names can be narrower than their buttons, has collapsed (Insert
+# has one button since mitcad#4193 and may be no wider than its name,
+# then it stays whole and Inspect goes). No mark: where the window was
 # already as narrow as it gets, the state logged after the change counts.
 window-resize 820 700
 wait-idle
-sleep 300
-wait-log '^Ribbon collapsed SOLID: (?!CREATE, (?!MODIFY)).*INSERT'
+wait-log '^Ribbon collapsed SOLID: (?!CREATE, (?!MODIFY)).*(INSPECT|INSERT)'
 
 # 4. Icons only again.
 window-resize 1500 900
 wait-idle
 mark
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^(Preferences|Settings)$'
 expect-widget-property ribbonLabels currentIndex 1
 qt-choice ribbonLabels 'Icons only'
@@ -86,7 +102,7 @@ focus-main
 wait-log '^Preferences: ribbon labels icons$'
 wait-log '^Ribbon labels: icons [(]rows [0-9]+ px high[)]$'
 wait-idle
-sleep 300
+wait-log '^Ribbon SOLID/CREATE at '
 capture-toolbar-height iconsAgain
 expect-less ${iconsAgain} ${labelsHeight}
 expect-near ${iconsAgain} ${iconsHeight} 0 0.5
@@ -101,7 +117,7 @@ mark
 click-logged '^Ribbon tab SOLID at '
 wait-log '^Ribbon tab shown: SOLID$'
 wait-idle
-sleep 300
+wait-log '^Ribbon SOLID/CREATE at '
 capture-toolbar-height iconsAfterTab
 expect-less ${iconsAfterTab} ${labelsHeight}
 expect-near ${iconsAfterTab} ${iconsHeight} 0 0.5
@@ -109,12 +125,11 @@ mark
 show-workspace RENDER
 wait-log '^Render workspace opened$' 30
 wait-idle
-sleep 300
 mark
 show-workspace DESIGN
 wait-log '^Render workspace closed$' 30
 wait-idle
-sleep 300
+wait-log '^Ribbon SOLID/CREATE at '
 capture-toolbar-height iconsAfterRender
 expect-less ${iconsAfterRender} ${labelsHeight}
 expect-near ${iconsAfterRender} ${iconsHeight} 0 0.5

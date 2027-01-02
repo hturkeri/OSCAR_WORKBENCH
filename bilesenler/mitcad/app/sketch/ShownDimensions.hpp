@@ -65,10 +65,12 @@ public:
   // `textMode` the palette's Dimension text
   // (SketchController::DimensionText). Logs "Sketch dimensions shown
   // outside sketch mode: Sketch1 (2), Sketch3 (1)" ("none") when the
-  // sketches or their numbers of dimensions change.
+  // sketches or their numbers of dimensions change. `noneReason`, when no
+  // sketch is given, is added to "none" in that line ("none (profile
+  // pick)", mitcad#5900).
   void setSketches(std::vector<ShownSketch> sketches, double lengthScale, const QString& lengthUnit, int textMode,
                    NumberStyle decimals, LengthDisplay display = LengthDisplay::Decimal,
-                   NumberStyle angleStyle = NumberStyle(kAngleDecimals));
+                   NumberStyle angleStyle = NumberStyle(kAngleDecimals), const QString& noneReason = QString());
   // Whether a double-click on a value asks to edit it now (the main window
   // idle); without it, never.
   void setEditAllowed(std::function<bool()> allowed) { m_editAllowed = std::move(allowed); }
@@ -120,6 +122,13 @@ private:
   QString m_loggedShown;
   QString m_loggedDrawn;
   QString m_loggedPlaces;
+  QString m_loggedTexts;
+  // The last "Shown dimension halos off curves:" line (mitcad#4948): of
+  // the halos painted, how many reached a shown sketch's curve and were
+  // kept off it.
+  QString m_loggedHalosOffCurves;
+  // The labels' count and tone last logged (mitcad#6956).
+  QString m_loggedLabels;
 };
 
 } // namespace mitcad::sketch

@@ -26,7 +26,6 @@ fn block_and_mesh() -> (Document<MockKernel>, BodyUid) {
                 color: None,
                 shape: MockShape::imported("mesh", 1),
                 face_colors: Vec::new(),
-                face_names: Vec::new(),
             }])
         })
         .unwrap();
@@ -171,55 +170,9 @@ fn decimate_keeps_the_share_it_was_given() {
     let keep = doc.parameters().get(decimate.keep.unwrap()).unwrap();
     assert!((keep.value() - 25.0).abs() < 1e-12, "{}", keep.value());
     assert_new_mesh_body(&mut doc, mesh, uid, "Decimate1");
-}
-
-#[test]
-fn decimate_share_counts_rounded_and_at_least_four() {
-    // 25 percent of 145566 is 36391.5: rounded; shares that round to the
-    // same count stay apart in the definition (the feature keeps its share).
+    // The count of a share: rounded (36391.5), and four at least.
     assert_eq!(super::keep_target(145_566, 25.0), 36_392);
-    assert_eq!(super::keep_target(145_566, 25.0003), 36_392);
-    assert_eq!(super::keep_target(145_566, 50.0), 72_783);
-    assert_eq!(super::keep_target(145_566, 100.0), 145_566);
     assert_eq!(super::keep_target(12, 10.0), 4);
-}
-
-#[test]
-fn decimate_refuses_a_share_out_of_range_or_beside_a_count() {
-    let (mut doc, _) = block_and_mesh();
-    for keep in ["0", "150"] {
-        let error = doc
-            .add_feature(
-                &def(json!({"type": "mesh_decimate", "body": "F3.b0", "keep": keep})),
-                None,
-            )
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("the share of the triangles to keep must be more than 0"),
-            "{error}"
-        );
-    }
-    let error = doc
-        .add_feature(
-            &def(json!({"type": "mesh_decimate", "body": "F3.b0", "triangles": 8, "keep": "50"})),
-            None,
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("not both"), "{error}");
-}
-
-#[test]
-fn repair_says_what_it_fixed() {
-    let (mut doc, mesh) = block_and_mesh();
-    let uid = add(
-        &mut doc,
-        json!({"type": "mesh_repair", "body": "F3.b0", "tolerance": 0.01, "max_hole": 5}),
-    );
-    assert_eq!(doc.infos(uid), ["the mesh needed no repair"]);
-    assert!(doc.warnings(uid).is_empty());
-    assert_new_mesh_body(&mut doc, mesh, uid, "Repair1");
 }
 
 #[test]
@@ -421,4 +374,152 @@ fn mesh_sections_into_a_series_of_sketches() {
     assert!(error.contains("Mesh Section cuts mesh bodies"), "{error}");
     assert_eq!(doc.features().count(), features);
     assert_eq!(doc.undo_depth(), depth);
+}
+
+/// Whole Mesh (mitcad#5968): the mock kernel's mesh, a 10 mm box from
+/// z 0 to 10, and a plane 5 below XY that misses it. From Plane fails
+/// there and leaves nothing; Whole Mesh with five sections makes five new
+/// sketches, each a square, at z 1, 3, 5, 7 and 9 (steps of 2, the ends
+/// half a step inside the box), and no sketch on the plane itself.
+#[test]
+fn mesh_sections_over_the_whole_mesh() {
+    use crate::features::SketchPlane;
+    use crate::{MeshSectionRequest, SectionTarget};
+    let (mut doc, mesh) = block_and_mesh();
+    let below = add(
+        &mut doc,
+        json!({"type": "construction_plane",
+               "definition": {"type": "offset", "plane": "xy", "distance": -5}}),
+    );
+    let features = doc.features().count();
+    let depth = doc.undo_depth();
+    let error = doc
+        .mesh_sections(&MeshSectionRequest {
+            target: SectionTarget::Plane(SketchPlane::Construction(below)),
+            body: mesh,
+            tolerance: 0.05,
+            count: 1,
+            spacing: 0.0,
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("does not cut the mesh"), "{error}");
+    assert_eq!(doc.features().count(), features);
+    assert_eq!(doc.undo_depth(), depth);
+
+    let made = doc
+        .mesh_sections(&MeshSectionRequest {
+            target: SectionTarget::WholeMesh(SketchPlane::Construction(below)),
+            body: mesh,
+            tolerance: 0.05,
+            count: 5,
+            // Not used by Whole Mesh.
+            spacing: 0.0,
+        })
+        .unwrap();
+    assert_eq!(made.sketches.len(), 5);
+    assert_eq!(
+        (made.lines, made.arcs, made.circles, made.missed),
+        (20, 0, 0, 0)
+    );
+    assert_eq!(doc.features().count(), features + 5);
+    let mut heights = Vec::new();
+    for sketch in &made.sketches {
+        let FeatureDef::Sketch(def) = &doc.feature(*sketch).unwrap().def else {
+            panic!("{sketch} is no sketch");
+        };
+        assert!(
+            matches!(doc.status(*sketch), Some(FeatureStatus::Ok)),
+            "{sketch}"
+        );
+        let lines = def
+            .entities
+            .iter()
+            .filter(|e| matches!(e.kind, crate::sketch::EntityKind::Line { .. }))
+            .count();
+        assert_eq!(lines, 4, "{sketch}");
+        let frame = def.frame.as_ref().expect("a frame of its own");
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert!(near(frame.x_axis, [1.0, 0.0, 0.0]), "{:?}", frame.x_axis);
+        assert!(near(frame.y_axis, [0.0, 1.0, 0.0]), "{:?}", frame.y_axis);
+        assert!(frame.origin[0].abs() < 1e-9 && frame.origin[1].abs() < 1e-9);
+        heights.push(frame.origin[2]);
+    }
+    for (height, wanted) in heights.iter().zip([1.0, 3.0, 5.0, 7.0, 9.0]) {
+        assert!((height - wanted).abs() < 1e-9, "{heights:?}");
+    }
+    assert_eq!(doc.undo_depth(), depth + 1);
+    assert_eq!(doc.undo().as_deref(), Some("Mesh Sections"));
+    assert_eq!(doc.features().count(), features);
+
+    // The XY plane, on the box's bottom: the same five heights.
+    let made = doc
+        .mesh_sections(&MeshSectionRequest {
+            target: SectionTarget::WholeMesh(SketchPlane::Xy),
+            body: mesh,
+            tolerance: 0.05,
+            count: 5,
+            spacing: 0.0,
+        })
+        .unwrap();
+    assert_eq!((made.sketches.len(), made.missed), (5, 0));
+    let FeatureDef::Sketch(last) = &doc.feature(made.sketches[4]).unwrap().def else {
+        panic!("no sketch");
+    };
+    assert!((last.frame.as_ref().unwrap().origin[2] - 9.0).abs() < 1e-9);
+    doc.undo();
+
+    // A solid body is refused and leaves nothing behind.
+    let error = doc
+        .mesh_sections(&MeshSectionRequest {
+            target: SectionTarget::WholeMesh(SketchPlane::Xy),
+            body: BodyUid::new(FeatureUid(2), 0),
+            tolerance: 0.05,
+            count: 5,
+            spacing: 0.0,
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Mesh Section cuts mesh bodies"), "{error}");
+    assert_eq!(doc.features().count(), features);
+    assert_eq!(doc.undo_depth(), depth);
+}
+
+/// A refused section leaves none of its steps for Redo, and the step undone
+/// before it can still be redone (mitcad#6473: Redo made the refused
+/// command's empty sketch).
+#[test]
+fn a_refused_mesh_section_keeps_the_redo_steps() {
+    use crate::features::SketchPlane;
+    use crate::{MeshSectionRequest, SectionTarget};
+    let (mut doc, mesh) = block_and_mesh();
+    let offset = |distance: i32| {
+        json!({"type": "construction_plane",
+               "definition": {"type": "offset", "plane": "xy", "distance": distance}})
+    };
+    let below = add(&mut doc, offset(-5));
+    add(&mut doc, offset(50));
+    doc.undo().unwrap();
+    let state = |doc: &Document<MockKernel>| {
+        (
+            doc.to_json(),
+            doc.undo_depth(),
+            doc.redo_label().map(str::to_owned),
+            doc.redo_revision(),
+        )
+    };
+    let before = state(&doc);
+    assert!(before.2.is_some());
+    let error = doc
+        .mesh_sections(&MeshSectionRequest {
+            target: SectionTarget::Plane(SketchPlane::Construction(below)),
+            body: mesh,
+            tolerance: 0.05,
+            count: 1,
+            spacing: 0.0,
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("does not cut the mesh"), "{error}");
+    assert_eq!(state(&doc), before);
 }

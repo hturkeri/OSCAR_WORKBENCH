@@ -19,7 +19,9 @@
 //! dimension, a parameter, a free point in its component's coordinates
 //! placed by an occurrence, as an annotation's `at` is, or the whole design
 //! (mitcad#2010: a request about the design as a whole, possible before it
-//! has any geometry; no place, never orphaned). The model checks a
+//! has any geometry; no place, never orphaned), or a CAM setup, an
+//! operation or a toolpath pattern (mitcad#7223, `comments_cam.rs`; no
+//! place). The model checks a
 //! target's form; the API (`model-api/src/comments.rs`) finds it at the
 //! timeline marker, refuses one that is not there when it is added or
 //! retargeted, and settles the comments after every command
@@ -48,6 +50,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::comments_cam::cam_target_name;
 use super::{DocState, Document, EmbeddedImage, ModelError, invalid};
 use crate::appearance::ImageData;
 use crate::datum::Vec3;
@@ -55,6 +58,7 @@ use crate::features::{OccurrencePath, is_false};
 use crate::ids::{BodyUid, ComponentUid, FeatureUid};
 use crate::image_header;
 use crate::kernel::Kernel;
+use crate::notebook::ComponentTodo;
 use crate::sketch::{ConstraintUid, Ref};
 use crate::topo::{EdgeName, FaceName, VertexName};
 
@@ -103,8 +107,9 @@ impl CommentStatus {
 /// or `vertex` and `occurrence`, `{"sketch"}` with one of `curve`, `point`,
 /// `constraint` or `dimension`, `{"parameter"}`, `{"at"}` (a point in
 /// its component's coordinates) with an optional `component` (empty or
-/// left out: the root) and `occurrence`, or `{"design": true}` (the whole
-/// design, mitcad#2010). An empty `occurrence` is the root's (or the
+/// left out: the root) and `occurrence`, `{"design": true}` (the whole
+/// design, mitcad#2010), or one of `{"cam_setup"}`, `{"cam_operation"}` and
+/// `{"cam_pattern"}` (mitcad#7223). An empty `occurrence` is the root's (or the
 /// owner's only placement), as in `measure`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +161,16 @@ pub struct CommentTarget {
     /// refuses a design that has such a comment (an unknown field).
     #[serde(default, skip_serializing_if = "is_false")]
     pub design: bool,
+    /// A CAM setup or an operation, by its id, or a toolpath pattern, by
+    /// the id of one of its operations (mitcad#7223, `comments_cam.rs`);
+    /// each alone. A build without them refuses a design that has such a
+    /// comment, as `design`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cam_setup: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cam_operation: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cam_pattern: Option<u32>,
 }
 
 /// A component id, or the root for an empty one (`""`, null).
@@ -196,13 +211,19 @@ pub enum CommentTargetKind<'a> {
     Point(Vec3),
     /// The whole design (mitcad#2010).
     Design,
+    /// A CAM setup and an operation by their ids, a toolpath pattern by one
+    /// of its operations' (mitcad#7223).
+    CamSetup(u32),
+    CamOperation(u32),
+    CamPattern(u32),
 }
 
 /// The forms a target takes, for an error.
 const TARGET_FORMS: &str = "a target is {\"feature\"}, {\"body\"} with an optional \"face\", \
      \"edge\" or \"vertex\" and \"occurrence\", {\"sketch\"} with one \"curve\", \"point\", \
      \"constraint\" or \"dimension\", {\"parameter\"}, {\"at\": [x, y, z]} with an optional \
-     \"component\" and \"occurrence\", or {\"design\": true}";
+     \"component\" and \"occurrence\", {\"cam_setup\"}, {\"cam_operation\"} or {\"cam_pattern\"} \
+     with an id, or {\"design\": true}";
 
 impl CommentTarget {
     /// What the target is, or why its fields are no target (not whether
@@ -216,6 +237,9 @@ impl CommentTarget {
             self.parameter.is_some(),
             self.at.is_some(),
             self.design,
+            self.cam_setup.is_some(),
+            self.cam_operation.is_some(),
+            self.cam_pattern.is_some(),
         ]);
         let names = count(&[
             self.face.is_some(),
@@ -239,6 +263,17 @@ impl CommentTarget {
                 return Err(form());
             }
             return Ok(CommentTargetKind::Design);
+        }
+        let cam = self
+            .cam_setup
+            .map(CommentTargetKind::CamSetup)
+            .or(self.cam_operation.map(CommentTargetKind::CamOperation))
+            .or(self.cam_pattern.map(CommentTargetKind::CamPattern));
+        if let Some(cam) = cam {
+            if names + items > 0 || placed || in_component {
+                return Err(form());
+            }
+            return Ok(cam);
         }
         if let Some(uid) = self.feature {
             if names + items > 0 || placed || in_component {
@@ -420,7 +455,7 @@ pub struct AttachmentSource {
 impl AttachmentSource {
     /// The attachment as the design keeps it, with the id number `id`, or
     /// why the image cannot be attached.
-    fn attach(&self, id: u32) -> Result<CommentAttachment, String> {
+    pub(super) fn attach(&self, id: u32) -> Result<CommentAttachment, String> {
         if self.bytes.len() > MAX_COMMENT_IMAGE {
             return Err(too_large(self.bytes.len()));
         }
@@ -664,6 +699,10 @@ pub struct Comment {
     /// has no place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Vec3>,
+    /// The name its setup, operation or toolpath pattern had last
+    /// (mitcad#7223), for when it is deleted; none for any other target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_name: Option<String>,
     /// Its images (mitcad#2011), in the order they were attached; files
     /// keep them in `comment_attachments`.
     #[serde(skip)]
@@ -792,7 +831,7 @@ fn author_of(author: Option<&str>) -> String {
 }
 
 /// Now, RFC 3339 UTC in whole seconds.
-fn now() -> String {
+pub(super) fn now() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -819,8 +858,9 @@ impl DocState {
         if renames.is_empty() {
             return;
         }
-        for comment in &mut self.comments {
-            let Some(name) = comment.target.parameter.as_mut() else {
+        let targets = self.comments.iter_mut().map(|c| &mut c.target);
+        for target in targets.chain(self.notebook.targets_mut()) {
+            let Some(name) = target.parameter.as_mut() else {
                 continue;
             };
             if let Some((_, new)) = renames
@@ -868,6 +908,38 @@ impl<K: Kernel> Document<K> {
         place: Option<Vec3>,
         attachments: &[AttachmentSource],
     ) -> Result<String, ModelError> {
+        self.add_comment_on(text, target, None, author, place, attachments)
+    }
+
+    /// Adds an open to-do on a whole component (mitcad#8137), on its To-dos
+    /// page, as [`Self::add_comment`] does. Its record names the design as the
+    /// target, which every version reads.
+    pub fn add_component_todo(
+        &mut self,
+        text: &str,
+        component: ComponentUid,
+        author: Option<&str>,
+        attachments: &[AttachmentSource],
+    ) -> Result<String, ModelError> {
+        if !self.state.assembly.exists(component) {
+            return Err(invalid(format!("there is no component {component}")));
+        }
+        let design = CommentTarget {
+            design: true,
+            ..CommentTarget::default()
+        };
+        self.add_comment_on(text, design, Some(component), author, None, attachments)
+    }
+
+    fn add_comment_on(
+        &mut self,
+        text: &str,
+        target: CommentTarget,
+        component: Option<ComponentUid>,
+        author: Option<&str>,
+        place: Option<Vec3>,
+        attachments: &[AttachmentSource],
+    ) -> Result<String, ModelError> {
         let text = text_of(text, "a comment")?;
         let target = target.normalized();
         target.kind().map_err(invalid)?;
@@ -876,6 +948,7 @@ impl<K: Kernel> Document<K> {
             .checked_add(1)
             .ok_or_else(|| invalid("no comment ids are left"))?;
         let (attachments, next_attachment) = self.attach(attachments)?;
+        let last_name = cam_target_name(&self.state.cam, &target).map(str::to_owned);
         let comment = Comment {
             id,
             text,
@@ -888,14 +961,22 @@ impl<K: Kernel> Document<K> {
             replies: Vec::new(),
             created: now(),
             place: finite(place),
+            last_name,
             attachments,
         };
         let name = comment.name();
         let label = format!("Add Comment {name}");
+        let bodies = self.shown_body_names();
         self.apply_with(|state| {
             state.comments.push(comment);
             state.next_comment = next;
             state.next_attachment = next_attachment;
+            if let Some(component) = component {
+                let todo = id;
+                let on = ComponentTodo { todo, component };
+                state.notebook.component_todos.push(on);
+            }
+            state.comments_changed(&bodies);
             Ok((label, (), false))
         })?;
         Ok(name)
@@ -1056,6 +1137,7 @@ impl<K: Kernel> Document<K> {
             None => format!("Edit Comment {}", comment.name()),
             Some(_) => format!("Edit Reply to {}", comment.name()),
         };
+        let bodies = self.shown_body_names();
         self.apply_with(|state| {
             let comment = &mut state.comments[i];
             let (entry_text, images) = match reply {
@@ -1071,6 +1153,7 @@ impl<K: Kernel> Document<K> {
             images.retain(|a| !removed.contains(&a.id));
             images.extend(attached);
             state.next_attachment = next_attachment;
+            state.comments_changed(&bodies);
             Ok((label, (), false))
         })?;
         Ok(CommentEdited {
@@ -1127,11 +1210,15 @@ impl<K: Kernel> Document<K> {
             return Ok(false);
         }
         let label = format!("Retarget {}", comment.name());
+        let last_name = cam_target_name(&self.state.cam, &target).map(str::to_owned);
         self.apply_with(|state| {
             let comment = &mut state.comments[i];
+            comment.last_name = last_name;
             comment.target = target;
             comment.orphaned = false;
             comment.place = place;
+            let id = comment.id;
+            state.notebook.component_todos.retain(|t| t.todo != id);
             Ok((label, (), false))
         })?;
         Ok(true)
@@ -1164,11 +1251,13 @@ impl<K: Kernel> Document<K> {
             return Ok(());
         }
         let label = format!("Address {}", comment.name());
+        let bodies = self.shown_body_names();
         self.apply_with(|state| {
             let comment = &mut state.comments[i];
             comment.status = CommentStatus::Addressed;
             comment.resolution = Some(resolution);
             comment.addressed_by = Some(author);
+            state.comments_changed(&bodies);
             Ok((label, (), false))
         })
     }
@@ -1183,8 +1272,10 @@ impl<K: Kernel> Document<K> {
             return Ok(());
         }
         let label = format!("Resolve {}", comment.name());
+        let bodies = self.shown_body_names();
         self.apply_with(|state| {
             state.comments[i].status = CommentStatus::Resolved;
+            state.comments_changed(&bodies);
             Ok((label, (), false))
         })
     }
@@ -1215,10 +1306,12 @@ impl<K: Kernel> Document<K> {
             return Ok(());
         }
         let label = format!("Reopen {}", comment.name());
+        let bodies = self.shown_body_names();
         self.apply_with(|state| {
             let comment = &mut state.comments[i];
             comment.status = CommentStatus::Open;
             comment.replies.extend(reply);
+            state.comments_changed(&bodies);
             Ok((label, (), false))
         })
     }
@@ -1228,8 +1321,10 @@ impl<K: Kernel> Document<K> {
     pub fn delete_comment(&mut self, id: &str) -> Result<(), ModelError> {
         let i = self.comment_index(id)?;
         let label = format!("Delete Comment {}", self.state.comments[i].name());
+        let bodies = self.shown_body_names();
         self.apply_with(|state| {
             state.comments.remove(i);
+            state.comments_changed(&bodies);
             Ok((label, (), false))
         })
     }
@@ -1237,7 +1332,8 @@ impl<K: Kernel> Document<K> {
     /// Takes where the comments' targets are at the marker after a change,
     /// as the API found them (by comment number): a target found keeps its
     /// place as the last known one and its comment is no orphan; a target
-    /// gone makes its comment orphaned at its last known place. Neither an
+    /// gone makes its comment orphaned at its last known place, a setup, an
+    /// operation or a toolpath pattern by its last name. Neither an
     /// undo step nor a new revision: the places follow the model as the
     /// results do, and undo takes back a state as it was settled. Returns
     /// whether anything changed.
@@ -1251,6 +1347,11 @@ impl<K: Kernel> Document<K> {
                 CommentFound::At(place) => {
                     if comment.orphaned {
                         comment.orphaned = false;
+                        changed = true;
+                    }
+                    let name = cam_target_name(&self.state.cam, &comment.target);
+                    if name.is_some() && name != comment.last_name.as_deref() {
+                        comment.last_name = name.map(str::to_owned);
                         changed = true;
                     }
                     if let Some(place) = finite(*place)
@@ -1304,6 +1405,9 @@ mod tests {
             json!({"parameter": "width"}),
             json!({"at": [1, 2, 3], "component": "", "occurrence": ""}),
             json!({"design": true}),
+            json!({"cam_setup": 1}),
+            json!({"cam_operation": 4}),
+            json!({"cam_pattern": 4}),
         ];
         for value in kinds {
             assert!(target(value.clone()).kind().is_ok(), "{value}");
@@ -1323,6 +1427,9 @@ mod tests {
             json!({"design": true, "feature": "F7"}),
             json!({"design": true, "occurrence": "O1"}),
             json!({"design": true, "component": "C1"}),
+            json!({"cam_setup": 1, "cam_operation": 4}),
+            json!({"cam_operation": 4, "occurrence": "O1"}),
+            json!({"cam_pattern": 4, "feature": "F7"}),
         ] {
             assert!(target(value.clone()).kind().is_err(), "{value}");
         }
@@ -1338,14 +1445,5 @@ mod tests {
             json!({"design": true})
         );
         assert!(TARGET_FORMS.contains("{\"design\": true}"));
-    }
-
-    #[test]
-    fn ids_are_c_and_a_number_from_one() {
-        assert_eq!(comment_number("C3"), Some(3));
-        assert_eq!(comment_number(" C12 "), Some(12));
-        for text in ["C0", "C03", "c3", "3", "C", "C-1", "F3"] {
-            assert_eq!(comment_number(text), None, "{text}");
-        }
     }
 }

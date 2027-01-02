@@ -1,0 +1,610 @@
+# SPDX-License-Identifier: MIT
+# The test categories (mitcad#4909; docs/development.md, "Test categories").
+# A line per test, numbered family or beginning of names, tab-separated:
+#   <name, stem.* or beginning*>	<category or group kind>	<since>	<reason>
+# Categories: bundle (every check) and twice-daily (the two bundle checks a day
+# that carry it, the full and release checks, the integration lines' checks,
+# and every check whose tree changes the test's own files). A UI test is named
+# ui-<name>.
+# A test listed nowhere follows the longest beginning that fits its name, and
+# "*", the default, fits all: IT IS TWICE-DAILY. A new test needs no line. A
+# bundle line says what the test earns its place with: faults of other
+# branches that no other bundle test told, an area's one short smoke test, or
+# the guard of the user's data.
+# A cli., core. or geometry. test over 15 s without such a find gets a
+# twice-daily line ("tools/test-categories.py long" names those without one),
+# but no part of a program that holds many test files (app.unit-*,
+# geometry.suite.*): its own changed test file would not bring it back.
+# Numbered groups (<stem>.<number>, two or more members) are declared once:
+# family (numbered parts of one test: they change category only as a whole, by
+# a "<stem>.* <category>" line) or distinct (distinct tests sharing a stem).
+# Each row fits a test that exists: rename, split or remove a test with its row
+# (repo.test-categories names a row that fits none).
+# check-all reads this file from origin/dev, never from the checked tree.
+*	twice-daily	2026-12-27	the default: a test without a line runs in the two carrying checks a day and where its own files change
+app.*	bundle	2026-12-27	the application's programs without its window and app.unit-*: 193 faults an hour of tests
+app.ui-*	twice-daily	2026-12-27	the longer tests through the application's window
+build.*	bundle	2026-12-27	the build itself
+cli.*	bundle	2026-12-27	short tests, 31 to 35 faults an hour; one over 15 s gets a line of its own
+cli.script_round_trip*	twice-daily	2026-12-27	977 tests, 80 minutes of a node, no find
+core.*	bundle	2026-12-27	the crates' tests, 43 faults an hour; one over 15 s gets a line of its own
+geometry.*	bundle	2026-12-27	short tests, 71 to 107 faults an hour; one over 15 s gets a line of its own
+repo.*	bundle	2026-12-27	the repository's own checks, 62 faults an hour
+tools.*	bundle	2026-12-27	the check's own tools, as repo.*
+cli.saved_names_reported.*	family	2026-12-31	parts of one test over the reported designs
+f3d.corpus_designs.*	family	2026-12-16	shards of one corpus test
+geometry.port.*	distinct	2026-12-16	the OCCT port's regression tests, one per case
+geometry.suite.skin.*	family	2026-12-16	numbered parts of the geometry suite's skin tests
+geometry.suite.sweeps.*	family	2026-12-16	numbered parts of the geometry suite's sweep tests
+geometry.suite.thread.*	family	2026-12-16	numbered parts of the geometry suite's thread tests
+iam.corpus_reorient.*	family	2026-12-16	shards of one corpus test
+sldprt.corpus.*	family	2026-12-16	shards of one corpus read
+sldprt.corpus_reads.*	family	2026-12-16	shards of one corpus read, every twelfth file each
+sldprt.corpus_slow.*	family	2026-12-22	the .sldprt corpus's parts of 30 s or more, two a test
+f3d.corpus_designs.*	bundle	2026-12-27	the import of the stored designs: the most finds of any corpus family
+geometry.suite.sweeps.*	bundle	2026-12-27	a part of a program that holds many test files: a change of one of them is not seen as its own (142 s in all)
+geometry.suite.thread.*	bundle	2026-12-27	one find; its parts move only together
+sldprt.corpus_slow.*	twice-daily	2026-12-22	mitcad#6059: the four parts of 30 s or more, each about as long alone as a whole sldprt.corpus.* test
+3dm.corpus	bundle	2026-12-27	smoke: the import of one kind of files
+3mf.corpus	bundle	2026-12-27	smoke: the import of one kind of files
+app.ui-linux-assistant-setup	twice-daily	2026-12-18	rule C: median 65 s, 935 bundle runs, no-fix 0/1546
+app.ui-linux-component-web	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 77 s
+app.ui-linux-formula-builder	twice-daily	2026-12-18	rule C: median 32 s, 935 bundle runs, no-fix 0/1545
+app.ui-linux-selection-owners	twice-daily	2026-12-18	rule C: median 31 s, 935 bundle runs, no-fix 0/1526
+app.ui-linux-timeline-inspection	twice-daily	2026-12-18	rule C: median 34 s, 935 bundle runs, no-fix 2/1547
+app.ui-linux-tutorial-lesson-assembly-hybrid	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 33 s
+app.ui-linux-tutorials	twice-daily	2026-12-18	rule C: median 87 s, 782 bundle runs, no-fix 0/967
+app.ui-linux-tutorials-resume	twice-daily	2026-12-18	rule C: median 50 s, 758 bundle runs, no-fix 0/919
+app.ui-linux-tutorials-start-page	twice-daily	2026-12-18	rule C: median 137 s, 782 bundle runs, no-fix 1/966
+app.unit-2	bundle	2026-12-27	a part of a program that holds many test files: a change of one of them is not seen as its own (22 s)
+app.unit-8	bundle	2026-12-27	a part of a program that holds many test files: a change of one of them is not seen as its own (16 s)
+cli.bend_board	twice-daily	2026-12-27	takes 123 s, no fault that no other bundle test told
+cli.boundary_network_tangent_chains_5969	twice-daily	2026-12-27	takes 17 s, no fault that no other bundle test told
+cli.chamfer_remnants_reported	twice-daily	2026-12-18	rule C: median 141 s, 776 bundle runs, no-fix 1/973
+cli.circular_pattern_crossing_coils	twice-daily	2026-12-18	rule C: median 54 s, 727 bundle runs, no-fix 0/865
+cli.circular_pattern_emboss_seam_reported	twice-daily	2026-12-27	takes 43 s, no fault that no other bundle test told
+cli.closed_spring_reported*	twice-daily	2026-12-31	mitcad#8169: three reported springs of 46.5 turns, each joined or swept, opened again and drawn: 80 to 201 s in K104.2; the same in small in geometry.closed_spring
+cli.combine_partial_join_reported	twice-daily	2026-12-27	takes 82 s, no fault that no other bundle test told
+cli.combine_wrapped_ring_sections_reported.join-Body16-Body1	twice-daily	2026-12-27	takes 55 s, no fault that no other bundle test told
+cli.combine_wrapped_ring_sections_reported.sections	twice-daily	2026-12-27	takes 66 s, no fault that no other bundle test told
+cli.combine_wrapped_ring_sections_reported.store-Body1	twice-daily	2026-12-27	takes 70 s, no fault that no other bundle test told
+cli.combine_wrapped_ring_sections_reported.store-Body16-Body22	twice-daily	2026-12-27	takes 46 s, no fault that no other bundle test told
+cli.dense_dxf_raise_timing_reported	twice-daily	2026-12-22	mitcad#5889: the owner's decision; a reported drawing's raise by Extrude Join within 100 s, a timeout opens a ticket to make the program faster
+cli.dense_dxf_timing	twice-daily	2026-12-27	takes 20 s, no fault that no other bundle test told
+cli.drawing_pick_reuse_reported	twice-daily	2026-12-27	takes 19 s, no fault that no other bundle test told
+cli.drawing_railing_reported	twice-daily	2026-12-18	rule C: median 56 s, 721 bundle runs, no-fix 2/858
+cli.drawing_round_edges_angle_reported	twice-daily	2026-12-27	takes 24 s, no fault that no other bundle test told
+cli.drawing_tube_sheet_reported	twice-daily	2026-12-27	takes 30 s, no fault that no other bundle test told
+cli.dressup_blend_remnants_reported	twice-daily	2026-12-27	takes 63 s, no fault that no other bundle test told
+cli.export_large_design_reported	twice-daily	2026-12-27	takes 1087 s, no fault that no other bundle test told
+cli.f3d_edit_reported	twice-daily	2026-12-27	takes 76 s, no fault that no other bundle test told
+cli.f3d_floor_loop_design.de7b8b9d	twice-daily	2026-12-27	takes 64 s, no fault that no other bundle test told
+cli.f3d_floor_loop_design_whole.de7b8b9d	twice-daily	2026-12-23	mitcad#5992: the design imported whole, four to five minutes; cli.f3d_floor_loop_design.de7b8b9d replays the items its parts read in every bundle
+cli.f3d_mirrored_assembly	twice-daily	2026-12-27	takes 50 s, no fault that no other bundle test told
+cli.f3d_plate_feet_rounding.24523ade	twice-daily	2026-12-27	takes 89 s, no fault that no other bundle test told
+cli.f3d_plate_feet_rounding.98a29231	twice-daily	2026-12-28	mitcad#7740: takes 74 to 80 s, the same items as 24523ade; may go as a repeat once it has passed with OffsetFaces1 parametric
+cli.f3d_relationship_slides_inside_copy	twice-daily	2026-12-27	takes 80 s, no fault that no other bundle test told
+cli.f3d_reported_deleted_sketches	twice-daily	2026-12-18	rule C: median 32 s, 585 bundle runs, no-fix 0/705
+cli.f3d_reported_large_stream	twice-daily	2026-12-27	takes 28 s, no fault that no other bundle test told
+cli.f3d_reported_linked_sketch_curves	twice-daily	2026-12-27	takes 21 s, no fault that no other bundle test told
+cli.f3d_reported_symmetric_extent	twice-daily	2026-12-27	takes 79 s, no fault that no other bundle test told
+cli.f3d_reported_symmetric_extent_opened	twice-daily	2026-12-27	takes 21 s, no fault that no other bundle test told
+cli.f3d_rounded_shell_wall	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 87 s
+cli.f3d_rounded_shell_wall_cut	twice-daily	2026-12-27	takes 45 s, no fault that no other bundle test told
+cli.f3d_sheet_unfold_reported	twice-daily	2026-12-18	rule C: median 47 s, 775 bundle runs, no-fix 0/966
+cli.fcstd_bend_reported	twice-daily	2026-12-27	takes 62 s, no fault that no other bundle test told
+cli.fillet_drafted_rims_reported	twice-daily	2026-12-27	takes 73 s, no fault that no other bundle test told
+cli.fillet_face_constant_reported	twice-daily	2026-12-31	W-379: a whole reported design opened twice: 226 s in its first run (190 s and 36 s), most of it the design's own features
+cli.fillet_gear_side_faces	twice-daily	2026-12-27	takes 53 s, no fault that no other bundle test told
+cli.fillet_letter_pockets_reported	twice-daily	2026-12-27	takes 51 s, no fault that no other bundle test told
+cli.fillet_narrow_repeats_reported	twice-daily	2026-12-27	takes 51 s, no fault that no other bundle test told
+cli.fillet_nozzle_dome_reported	twice-daily	2026-12-18	rule C: median 33 s, 768 bundle runs, no-fix 2/930
+cli.fillet_tapered_face_reported	twice-daily	2026-12-31	mitcad#8064: a whole reported design opened: 95 s in K89, most of it the design's own features
+cli.fillet_undefined_normal_chain_reported	twice-daily	2026-12-27	takes 20 s, no fault that no other bundle test told
+cli.fillet_wrapped_text_reported	twice-daily	2026-12-27	takes 54 s, no fault that no other bundle test told
+cli.flatten_board	twice-daily	2026-12-27	takes 84 s, no fault that no other bundle test told
+cli.flex_hang_again_reported	twice-daily	2026-12-27	takes 25 s, no fault that no other bundle test told
+cli.gear_drive	twice-daily	2026-12-18	rule C: median 62 s, 741 bundle runs, no-fix 0/887
+cli.gear_end_face_fillet	twice-daily	2026-12-27	takes 44 s, no fault that no other bundle test told
+cli.grid_boards_edge_reported	twice-daily	2026-12-27	takes 26 s, no fault that no other bundle test told
+cli.gridfinity_library	twice-daily	2026-12-27	takes 55 s, no fault that no other bundle test told
+cli.h2d_project_settings_reported	twice-daily	2026-12-27	takes 24 s, no fault that no other bundle test told
+cli.interference_modeled_threads	twice-daily	2026-12-27	takes 30 s, no fault that no other bundle test told
+cli.library	twice-daily	2026-12-27	takes 64 s, no fault that no other bundle test told
+cli.library-previews	twice-daily	2026-12-18	rule C: median 34 s, 933 bundle runs, no-fix 1/1535
+cli.library_every_size_threads	twice-daily	2026-12-28	takes 60 s, runs after cli.library_every_size
+cli.library_modeled_threads	twice-daily	2026-12-27	takes 17 s, no fault that no other bundle test told
+cli.loft_rails_reported.607	twice-daily	2026-12-27	takes 25 s, no fault that no other bundle test told
+cli.many_cuts_one_by_one	twice-daily	2026-12-30	mitcad#8037: 600 holes cut one by one, up to 30 s; geometry.cut_cost_many_holes counts the work of one of them in every bundle
+cli.mcp	twice-daily	2026-12-18	rule C: median 32 s, 910 bundle runs, no-fix 3/1372
+cli.mcp_selections	twice-daily	2026-12-27	takes 22 s, no fault that no other bundle test told
+cli.mesh_repair_weld_reported	twice-daily	2026-12-27	takes 56 s, no fault that no other bundle test told
+cli.mesher_reference	twice-daily	2026-12-27	takes 34 s, no fault that no other bundle test told
+cli.offset_across_seams_rib_state	twice-daily	2026-12-27	takes 20 s, no fault that no other bundle test told
+cli.offset_face_shell_roundings_reported	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 24 s
+cli.perf_holes_mesh	twice-daily	2026-12-27	runs after cli.perf_holes_model, which is twice-daily
+cli.perf_holes_model	twice-daily	2026-12-27	takes 17 s, no fault that no other bundle test told
+cli.perf_holes_recompute	twice-daily	2026-12-27	runs after cli.perf_holes_model, which is twice-daily
+cli.pneumatic_cylinders_library	twice-daily	2026-12-27	takes 25 s, no fault that no other bundle test told
+cli.print_appearance	twice-daily	2026-12-27	takes 61 s, no fault that no other bundle test told
+cli.remote	twice-daily	2026-12-27	takes 23 s, no fault that no other bundle test told
+cli.saved_names_reported.*	twice-daily	2026-12-31	W-768: every reported design that joins evaluated, six cores a part; the longest are one design each, by the clock 67 s on a calm node and 107 s on a full one (part 18) and 85 s (part 21); the rules in small in geometry.suite's persist tests and core.model's
+cli.script_round_trip.circular_pattern_crossing_coils	twice-daily	2026-12-18	rule C: median 70 s, 727 bundle runs, no-fix 2/865
+cli.section_bounds_reported	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 70 s
+cli.sheet_contour_roll_arcs_bent	twice-daily	2026-12-27	takes 24 s, no fault that no other bundle test told
+cli.sheet_convert_formed_1329_reported	twice-daily	2026-12-27	takes 34 s, no fault that no other bundle test told
+cli.sheet_convert_mitred	twice-daily	2026-12-18	rule C: median 82 s, 743 bundle runs, no-fix 0/892
+cli.sheet_rim_dressup_reported.chain	twice-daily	2026-12-27	takes 77 s, no fault that no other bundle test told
+cli.sheet_rim_dressup_reported.fillet_picks	twice-daily	2026-12-27	takes 29 s, no fault that no other bundle test told
+cli.sheet_rim_dressup_reported.too_big	twice-daily	2026-12-27	takes 22 s, no fault that no other bundle test told
+cli.sheet_swept_flange_edits	twice-daily	2026-12-27	takes 19 s, no fault that no other bundle test told
+cli.shell_combined_joint_reported_v4	twice-daily	2026-12-27	takes 61 s, no fault that no other bundle test told
+cli.shell_combined_joint_reported_v5	twice-daily	2026-12-27	takes 83 s, no fault that no other bundle test told
+cli.shell_combined_joint_reported_v6	twice-daily	2026-12-27	takes 85 s, no fault that no other bundle test told
+cli.shell_reported	twice-daily	2026-12-27	takes 23 s, no fault that no other bundle test told
+cli.shell_sharp_reported	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 40 s
+cli.simulate_owner_design	twice-daily	2026-12-27	takes 81 s, no fault that no other bundle test told
+cli.simulate_range	twice-daily	2026-12-27	runs after cli.simulation_kept_propeller, which is twice-daily
+cli.simulation_aerodynamics	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 21 s
+cli.simulation_build_frame	twice-daily	2026-12-27	takes 27 s, no fault that no other bundle test told
+cli.simulation_drop	twice-daily	2026-12-27	takes 15 s, no fault that no other bundle test told
+cli.simulation_flat_corner_reported	twice-daily	2026-12-27	takes 16 s, no fault that no other bundle test told
+cli.simulation_flight	twice-daily	2026-12-27	takes 15 s, no fault that no other bundle test told
+cli.simulation_inside	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 15 s
+cli.simulation_joints	twice-daily	2026-12-27	takes 22 s, no fault that no other bundle test told
+cli.simulation_lightest	twice-daily	2026-12-27	takes 141 s, no fault that no other bundle test told
+cli.simulation_loudspeaker_walls	twice-daily	2026-12-30	mitcad#8114: takes 88 s (K44); runs where its own files change
+cli.simulation_nonlinear_whole_steps_reported	twice-daily	2026-12-27	takes 78 s, no fault that no other bundle test told
+cli.simulation_self_contact_reported	twice-daily	2026-12-30	mitcad#8099: the reported lattice meshed and 1 % of its load solved; takes 19 s (K54)
+cli.simulation_propeller	twice-daily	2026-12-27	takes 36 s, no fault that no other bundle test told
+cli.sketch_followed_steps_reported	twice-daily	2026-12-27	takes 28 s, no fault that no other bundle test told
+cli.split_shelled_drum_reported	twice-daily	2026-12-18	rule C: median 41 s, 677 bundle runs, no-fix 0/800
+cli.step_assembly_scale	twice-daily	2026-12-31	W-503: takes 17 s (K57), 50 to 87 s before; the import of an assembly of 6720 products
+cli.thread_fit_reported	twice-daily	2026-12-18	rule C: median 78 s, 860 bundle runs, no-fix 0/1115
+cli.timber-library	twice-daily	2026-12-27	takes 15 s, no fault that no other bundle test told
+cli.twice_wrapped_ring_reported.open	twice-daily	2026-12-30	mitcad#5829: a whole reported design opened (mitcad#8151: one of the two evaluations that took 240 s together); on a cluster node 94.8 to 98.2 s in K49 to K54, 156.2 s in K98; its last steps in small in cli.wrap_ring_cut
+cli.twice_wrapped_ring_reported.join	twice-daily	2026-12-31	W-611: port patch 8073 on the reported bodies (geometry.port.8073 has made ones); the reported design up to its join of two tiles and a thin block, 22.3 s on a cluster node in K91
+cli.twice_wrapped_ring_reported.recompute	twice-daily	2026-12-30	mitcad#8151: split off cli.twice_wrapped_ring_reported.open, whose second evaluation of the design it was: Recompute All and the rings against the unbent one; on a cluster node 111.6 to 120.7 s in K49 to K51, 95.5 to 98.0 s in K52 to K54, 119.5 s in K98
+cli.twice_wrapped_ring_reported.reopen	twice-daily	2026-12-30	mitcad#5829: the same design, saved by .open, opened again (mitcad#8151: one of the two evaluations that took 228 s together); on a cluster node 104.3 to 107.3 s in K49 to K51, 86.4 to 90.6 s in K52 to K54, 87.3 s in K98
+cli.wavy_fillet_reported	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 25 s
+cli.weld_branch_reported_kinds	twice-daily	2026-12-22	mitcad#6052: split off cli.weld_branch_reported, the weld found, picked edge by edge and cosmetic
+cli.weld_offset_branch	twice-daily	2026-12-31	takes 35 s (K58)
+cli.weld_offset_branches_reported	twice-daily	2026-12-31	takes 95 s (K58), 69 s of it the interference check of its five bodies
+cli.weld_pipe_branch	twice-daily	2026-12-27	takes 30 s, no fault that no other bundle test told
+cli.wrap_body_again_recompute_reported	twice-daily	2026-12-24	mitcad#6594: split off cli.wrap_body_again_reported, whose longest step it was; the preview, the wrap and its checks stay in the bundles, its reopening in cli.wrap_ring_pattern_reopen_reported
+cli.wrap_body_again_reported	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 62 s
+cli.wrap_ring_pattern_reopen_reported	twice-daily	2026-12-27	takes 91 s, no fault that no other bundle test told
+core.board_layers.reported	twice-daily	2026-12-18	rule C: median 320 s, 635 bundle runs, no-fix 1/754
+core.board_layers.reported_board	twice-daily	2026-12-18	rule C: median 77 s, 627 bundle runs, no-fix 0/746
+core.bridge	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 84 s
+core.cam	twice-daily	2026-12-27	takes 76 s, no fault that no other bundle test told
+core.cam_grblhal_long_sim	twice-daily	2026-12-22	mitcad#6058: the long programs split from core.cam_grblhal_sim, whose short ones have the same codes
+core.cam_grblhal_sim	twice-daily	2026-12-27	takes 56 s, no fault that no other bundle test told
+core.f3d	twice-daily	2026-12-27	takes 105 s, no fault that no other bundle test told
+core.f3d_import	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 24 s
+core.fea.lightest.*	twice-daily	2026-12-27	took 102 s, no fault that no other bundle test told; now in parts (mitcad#7197), the longest 41 s
+core.fea.rest	twice-daily	2026-12-27	takes 107 s, no fault that no other bundle test told
+core.fea.topology_benchmarks	twice-daily	2026-12-27	takes 59 s, no fault that no other bundle test told
+core.fea.topology_constraints	twice-daily	2026-12-27	takes 27 s, no fault that no other bundle test told
+core.fea_gpu	twice-daily	2026-12-27	takes 47 s, no fault that no other bundle test told
+core.fillet_rib_hub_reported	twice-daily	2026-12-27	takes 21 s, no fault that no other bundle test told
+core.fillet_rib_hub_reported.across_first	twice-daily	2026-12-27	takes 39 s, no fault that no other bundle test told
+core.fillet_rib_hub_reported.across_first_reopened	twice-daily	2026-12-27	runs after core.fillet_rib_hub_reported, which is twice-daily
+core.fillet_rib_hub_reported.orders	twice-daily	2026-12-27	runs after core.fillet_rib_hub_reported.saved_first, which is twice-daily
+core.fillet_rib_hub_reported.saved_first	twice-daily	2026-12-27	takes 54 s, no fault that no other bundle test told
+core.fillet_rib_hub_reported.saved_first_reopened	twice-daily	2026-12-27	runs after core.fillet_rib_hub_reported, which is twice-daily
+core.flow	twice-daily	2026-12-27	takes 81 s, no fault that no other bundle test told
+core.import	twice-daily	2026-12-27	takes 23 s, no fault that no other bundle test told
+core.import-rvt	twice-daily	2026-12-18	rule C: median 112 s, 836 bundle runs, no-fix 0/1180
+core.mcp	bundle	2026-12-27	2 faults of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 26 s
+core.model	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 26 s
+core.model.api	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 29 s
+core.model.cam	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 27 s
+core.notched_plate_hollow_rim	twice-daily	2026-12-27	takes 18 s, no fault that no other bundle test told
+core.points_inside_rays.holes	twice-daily	2026-12-27	takes 16 s, no fault that no other bundle test told
+core.sections_reported.1	twice-daily	2026-12-27	takes 58 s, no fault that no other bundle test told
+core.sections_reported.2	twice-daily	2026-12-27	takes 46 s, no fault that no other bundle test told
+core.sections_reported.3	twice-daily	2026-12-27	takes 68 s, no fault that no other bundle test told
+core.sections_reported.4	twice-daily	2026-12-27	takes 50 s, no fault that no other bundle test told
+core.segments_crossings_holes.plate	twice-daily	2026-12-27	takes 16 s, no fault that no other bundle test told
+core.tetmesh	twice-daily	2026-12-27	takes 51 s, no fault that no other bundle test told
+core.thicken_rails_reported	twice-daily	2026-12-27	takes 23 s, no fault that no other bundle test told
+core.thread_recognition.hub	twice-daily	2026-12-27	takes 42 s, no fault that no other bundle test told
+core.thread_recognition.refused	twice-daily	2026-12-27	takes 61 s, no fault that no other bundle test told
+core.thread_recognition.shaft	twice-daily	2026-12-27	takes 26 s, no fault that no other bundle test told
+core.thread_recognition.short_stretch	twice-daily	2026-12-27	takes 20 s, no fault that no other bundle test told
+designs.corpus	twice-daily	2026-12-18	rule C: median 50 s, 866 bundle runs, no-fix 0/1125
+dwg.corpus	twice-daily	2026-12-18	rule C: median 62 s, 912 bundle runs, no-fix 0/1471
+f3d.corpus_import	bundle	2026-12-27	smoke: the import of one kind of files
+f3d.corpus_sections	bundle	2026-12-27	smoke: the import of one kind of files
+f3d.reference_hems	bundle	2026-12-27	smoke: the import of one kind of files
+f3d.slow_designs.0b758b01	twice-daily	2026-12-23	mitcad#6282: one design's import, 649 s in the coverage run of 8.12.2026
+f3d.slow_designs.0e1db50b	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 251 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.3282222f	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 99 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.49ccc315	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 111 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.57d68164	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 70 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.5ef2dbd5	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 74 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.6de035fa	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 244 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.7b638e0c	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 148 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.b832916a	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 124 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.b8695c61	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 104 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.db73863f	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 150 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.f9d49409	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 140 s; it was in a part of f3d.corpus_designs
+f3d.slow_designs.fc4f1709	twice-daily	2026-12-22	mitcad#6060: one design's import, up to 134 s; it was in a part of f3d.corpus_designs
+freecad.corpus	bundle	2026-12-27	smoke: the import of one kind of files
+geometry.chamfer_narrow_face	twice-daily	2026-12-18	rule C: median 31 s, 837 bundle runs, no-fix 0/1165
+geometry.closed_spring	twice-daily	2026-12-31	mitcad#8169: takes 21 s, the joins to a spring of 46.5 turns the most of it
+geometry.draft_parting_line	twice-daily	2026-12-27	takes 21 s, no fault that no other bundle test told
+geometry.draw_occt.a	twice-daily	2026-12-26	mitcad#7077: an eighth of the blend, chamfer, offset and Boolean groups of OCCT's own tests, about 6800 cases in all
+geometry.draw_occt.b	twice-daily	2026-12-26	mitcad#7077: an eighth of the blend, chamfer, offset and Boolean groups of OCCT's own tests, about 6800 cases in all
+geometry.draw_occt.c	twice-daily	2026-12-26	mitcad#7077: an eighth of the blend, chamfer, offset and Boolean groups of OCCT's own tests, about 6800 cases in all
+geometry.draw_occt.d	twice-daily	2026-12-26	mitcad#7077: an eighth of the blend, chamfer, offset and Boolean groups of OCCT's own tests, about 6800 cases in all
+geometry.draw_occt.e	twice-daily	2026-12-26	mitcad#7077: an eighth of the blend, chamfer, offset and Boolean groups of OCCT's own tests, about 6800 cases in all
+geometry.draw_occt.f	twice-daily	2026-12-26	mitcad#7077: an eighth of the blend, chamfer, offset and Boolean groups of OCCT's own tests, about 6800 cases in all
+geometry.draw_occt.g	twice-daily	2026-12-26	mitcad#7077: an eighth of the blend, chamfer, offset and Boolean groups of OCCT's own tests, about 6800 cases in all
+geometry.draw_occt.h	twice-daily	2026-12-26	mitcad#7077: an eighth of the blend, chamfer, offset and Boolean groups of OCCT's own tests, about 6800 cases in all
+sldprt.corpus.*	twice-daily	2026-12-27	the tests' cleanup, step 3: some 990 parts beside the listed ones; a family changes its category only as a whole
+geometry.draw_shared.long	twice-daily	2026-12-26	mitcad#7077: the shared DRAW cases of 45 s or more (draw-long.txt beside them), up to 15 minutes; the others are in geometry.draw_shared.a to f, in every check
+geometry.drawing	twice-daily	2026-12-18	rule C: median 118 s, 826 bundle runs, no-fix 1/1161
+geometry.dressup_consumes_face.chains	twice-daily	2026-12-18	rule C: median 33 s, 777 bundle runs, no-fix 0/986
+geometry.fillet_boss_tangent	twice-daily	2026-12-18	rule C: median 33 s, 830 bundle runs, no-fix 0/1120
+geometry.fillet_crossing_outlines	twice-daily	2026-12-27	takes 16 s, no fault that no other bundle test told
+geometry.fillet_failed_build_left_out	twice-daily	2026-12-27	takes 18 s, no fault that no other bundle test told
+geometry.fillet_fin_end_strips	twice-daily	2026-12-18	rule C: median 68 s, 831 bundle runs, no-fix 0/1114
+geometry.fillet_over_countersinks	twice-daily	2026-12-27	takes 23 s, no fault that no other bundle test told
+geometry.fillet_roll_over_blend	twice-daily	2026-12-18	rule C: median 89 s, 838 bundle runs, no-fix 0/1173
+geometry.fillet_roof_slab	twice-daily	2026-12-27	takes 80 s, no fault that no other bundle test told
+geometry.fillet_setback_distances	twice-daily	2026-12-27	takes 28 s, no fault that no other bundle test told
+geometry.fillet_stacked_cylinders	twice-daily	2026-12-27	takes 24 s, no fault that no other bundle test told
+geometry.fillet_top_chains	twice-daily	2026-12-18	rule C: median 61 s, 754 bundle runs, no-fix 0/954
+geometry.fillet_tube_node	twice-daily	2026-12-27	takes 29 s, no fault that no other bundle test told
+geometry.fillet_web_pocket_cusps	twice-daily	2026-12-27	takes 87 s, no fault that no other bundle test told
+geometry.fillet_wing_ridge	twice-daily	2026-12-31	W-379: three whole constructions of a dozen booleans each: 49 s in its first run
+geometry.flex_route	twice-daily	2026-12-27	takes 53 s, no fault that no other bundle test told
+geometry.join_coil_patch	twice-daily	2026-12-27	takes 18 s, no fault that no other bundle test told
+geometry.join_holds_inputs	twice-daily	2026-12-18	rule C: median 108 s, 743 bundle runs, no-fix 0/916
+geometry.join_many_bodies	twice-daily	2026-12-18	rule C: median 133 s, 830 bundle runs, no-fix 0/1114
+geometry.knurl	twice-daily	2026-12-27	takes 24 s, no fault that no other bundle test told
+geometry.loft_rails_smooth_shell.four_rails_thicken_offset	twice-daily	2026-12-27	takes 35 s, no fault that no other bundle test told
+geometry.loft_smooth_sections_shell.circle_slot_owner_keep	twice-daily	2026-12-27	takes 23 s, no fault that no other bundle test told
+geometry.multi_turn_faces	twice-daily	2026-12-18	rule C: median 91 s, 855 bundle runs, no-fix 0/1274
+geometry.multi_turn_faces_cone	twice-daily	2026-12-22	mitcad#5994: a part split from geometry.multi_turn_faces (twice-daily since 2026-12-18, rule C), in the category of the whole
+geometry.multi_turn_faces_cross_hole	twice-daily	2026-12-22	mitcad#5994: a part split from geometry.multi_turn_faces (twice-daily since 2026-12-18, rule C), in the category of the whole
+geometry.offset_face_wavy_band	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 27 s
+geometry.offset_loft_circle_seam	twice-daily	2026-12-18	rule C: median 104 s, 843 bundle runs, no-fix 0/1182
+geometry.offset_loft_circle_seam_lean_in	twice-daily	2026-12-18	rule C: median 122 s, 835 bundle runs, no-fix 0/1169
+geometry.pipe_folds	twice-daily	2026-12-18	rule C: median 189 s, 797 bundle runs, no-fix 0/1022
+geometry.pipe_square_section	twice-daily	2026-12-18	rule C: median 115 s, 819 bundle runs, no-fix 0/1061
+geometry.port.2228	twice-daily	2026-12-18	rule C: median 38 s, 735 bundle runs, no-fix 0/889
+geometry.sheet_mitred_oblique	twice-daily	2026-12-18	rule C: median 70 s, 714 bundle runs, no-fix 0/852
+geometry.shell_combined_sphere_loft_plate_rounded_2	twice-daily	2026-12-27	takes 20 s, no fault that no other bundle test told
+geometry.shell_loft_to_circle.lean_in_8	twice-daily	2026-12-27	takes 15 s, no fault that no other bundle test told
+geometry.shell_loft_to_circle.octagon_24_5_seam_0	twice-daily	2026-12-27	takes 15 s, no fault that no other bundle test told
+geometry.shell_scalloped_pot	twice-daily	2026-12-27	takes 103 s, no fault that no other bundle test told
+geometry.shell_scalloped_pot_scaled	twice-daily	2026-12-27	takes 32 s, no fault that no other bundle test told
+geometry.shell_spline_plate_small_parts	twice-daily	2026-12-27	takes 61 s, no fault that no other bundle test told
+geometry.shell_threaded_hole	twice-daily	2026-12-27	takes 22 s, no fault that no other bundle test told
+geometry.shell_twisted_sweep	twice-daily	2026-12-27	takes 74 s, no fault that no other bundle test told
+geometry.shell_twisted_tower	twice-daily	2026-12-27	takes 96 s, no fault that no other bundle test told
+geometry.spring_view	twice-daily	2026-12-31	mitcad#8169: takes 15 s alone and over 40 s on a full machine, the mesh of 46.5 turns the most of it
+geometry.suite.dressup	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 18 s
+geometry.suite.fillet_pierced	bundle	2026-12-27	a part of a program that holds many test files: a change of one of them is not seen as its own (17 s)
+geometry.taper_unchanged_prism	twice-daily	2026-12-27	takes 22 s, no fault that no other bundle test told
+geometry.thread_alike	twice-daily	2026-12-27	takes 37 s, no fault that no other bundle test told
+geometry.thread_batches	twice-daily	2026-12-27	takes 47 s, no fault that no other bundle test told
+geometry.thread_rod_steps	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 44 s
+geometry.thread_runout_relief	twice-daily	2026-12-27	takes 21 s, no fault that no other bundle test told
+geometry.thread_whole_faces	twice-daily	2026-12-27	takes 77 s, no fault that no other bundle test told
+geometry.threaded_shell	twice-daily	2026-12-27	takes 30 s, no fault that no other bundle test told
+geometry.trimmed_box	twice-daily	2026-12-27	takes 39 s, no fault that no other bundle test told
+gltf.corpus	bundle	2026-12-27	smoke: the import of one kind of files
+iam.corpus_reorient.1dc60c2a	bundle	2026-12-27	smoke: the import of one kind of files
+repo.tree-indentation	twice-daily	2026-12-18	rule C: median 111 s, 891 bundle runs, no-fix 4/1269
+repo.ui-test-deps	twice-daily	2026-12-18	rule C: median 67 s, 751 bundle runs, no-fix 3/912
+rvt.corpus	twice-daily	2026-12-18	rule C: median 317 s, 912 bundle runs, no-fix 0/1471
+serp.corpus	bundle	2026-12-27	smoke: the import of one kind of files
+sldprt.nist_ctc_01	bundle	2026-12-27	smoke: the import of one kind of files
+sldprt.nist_ftc_06	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 2 s
+solidcraft.corpus	bundle	2026-12-27	smoke: the import of one kind of files
+ui-annotations	twice-daily	2026-12-18	rule C: median 76 s, 905 bundle runs, no-fix 4/1429
+ui-auto-operation	twice-daily	2026-12-18	rule C: median 35 s, 842 bundle runs, no-fix 0/1297
+ui-autosave	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-bindings	twice-daily	2026-12-18	rule C: median 32 s, 760 bundle runs, no-fix 2/1171
+ui-body-cycle	twice-daily	2026-12-18	rule C: median 31 s, 491 bundle runs, no-fix 0/592
+ui-body-paste-reported	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 51 s
+ui-bom-edit	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 43 s
+ui-browse-components	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 24 s
+ui-browser-control-places	twice-daily	2026-12-18	rule C: median 52 s, 654 bundle runs, no-fix 0/811
+ui-browser-geometry-links	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 18 s
+ui-browser-rows	bundle	2026-12-27	smoke: browser
+ui-build-first	bundle	2026-12-27	smoke: build frames
+ui-build-linear	twice-daily	2026-12-23	mitcad#6235: ui-build's Linear Component (rail, carriage, slider) and brace by Tilt, moved out of the bundles for the 100 s limit; ui-build keeps the frame, connector, panel, ends and Cut List
+ui-build-more	twice-daily	2026-12-22	mitcad#5989: ui-build's parts 2b and 8-14 (part picker, favourites, Shift+click, plane placement and Move, Middle of Gap, Length to a face, In line), moved out of the bundles for the 100 s limit; ui-build keeps the main path 1-7
+ui-cam	bundle	2026-12-27	smoke: CAM
+ui-cam-default-machine	twice-daily	2026-12-18	rule C: median 31 s, 470 bundle runs, no-fix 0/568
+ui-cam-lathe-machine	twice-daily	2026-12-18	rule C: median 49 s, 524 bundle runs, no-fix 2/666
+ui-cam-mill-turn-sub	twice-daily	2026-12-18	rule C: median 62 s, 570 bundle runs, no-fix 1/692
+ui-cam-tool-library	twice-daily	2026-12-18	rule C: median 69 s, 464 bundle runs, no-fix 1/561
+ui-chamfer-handle	twice-daily	2026-12-18	rule C: median 56 s, 798 bundle runs, no-fix 4/1248
+ui-chat	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 78 s
+ui-chat-agents	twice-daily	2026-12-22	mitcad#6063: the chat panel's second half, split from ui-chat
+ui-chat-sign-in-again	twice-daily	2026-12-18	rule C: median 32 s, 595 bundle runs, no-fix 0/797
+ui-chrome-layout	twice-daily	2026-12-18	rule C: median 51 s, 796 bundle runs, no-fix 4/1253
+ui-clone-body	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 18 s
+ui-cloud	bundle	2026-12-27	smoke: cloud
+ui-cloud-mitcad	twice-daily	2026-12-18	rule C: median 46 s, 484 bundle runs, no-fix 0/588
+ui-cloud-tutorial-links	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 24 s
+ui-command	twice-daily	2026-12-18	rule C: median 32 s, 937 bundle runs, no-fix 4/1540
+ui-command-layout	twice-daily	2026-12-18	rule C: median 113 s, 584 bundle runs, no-fix 1/733
+ui-component-combine	twice-daily	2026-12-18	rule C: median 39 s, 901 bundle runs, no-fix 1/1411
+ui-component-to-object	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 15 s
+ui-configuration-form	twice-daily	2026-12-18	rule C: median 34 s, 499 bundle runs, no-fix 0/597
+ui-constrained-curve-look	twice-daily	2026-12-18	rule C: median 37 s, 529 bundle runs, no-fix 0/632
+ui-construct	bundle	2026-12-27	smoke: construct
+ui-construct-batch	twice-daily	2026-12-18	rule C: median 48 s, 628 bundle runs, no-fix 1/743
+ui-construction-curve-hover	twice-daily	2026-12-18	rule C: median 33 s, 572 bundle runs, no-fix 1/674
+ui-context-menu	bundle	2026-12-27	2 faults of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 36 s
+ui-create	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 68 s
+ui-create-more	twice-daily	2026-12-22	mitcad#5989: ui-create's Emboss and Thread part, moved out of the bundles to keep ui-create under 100 s; since mitcad#6235 its Box, Cylinder, Sphere and Torus too
+ui-cube-corner	twice-daily	2026-12-18	rule C: median 34 s, 615 bundle runs, no-fix 0/726
+ui-cube-label-height	twice-daily	2026-12-18	rule C: median 64 s, 435 bundle runs, no-fix 0/524
+ui-cube-place	twice-daily	2026-12-18	rule C: median 76 s, 495 bundle runs, no-fix 2/595
+ui-curve-tools	twice-daily	2026-12-18	rule C: median 34 s, 801 bundle runs, no-fix 0/1015
+ui-cut-hidden-targets	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 12 s
+ui-delete-feature-selection	twice-daily	2026-12-18	rule C: median 40 s, 790 bundle runs, no-fix 1/1138
+ui-deleted-profile-edit	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 7 s
+ui-dense-dxf	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 18 s
+ui-design-file-lock	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-dependencies-docked	twice-daily	2026-12-27	mitcad#7280: the Docked pass, split from ui-dependencies (140 to 202 s in both layouts on the loaded main machine)
+ui-dock-state	twice-daily	2026-12-18	rule C: median 53 s, 532 bundle runs, no-fix 1/677
+ui-docked-workspaces	twice-daily	2026-12-18	rule C: median 43 s, 670 bundle runs, no-fix 1/840
+ui-document-frames	twice-daily	2026-12-18	rule C: median 66 s, 620 bundle runs, no-fix 0/927
+ui-drafting-command-line	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 19 s
+ui-drafting-pedit	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 25 s
+ui-drafting-text	bundle	2026-12-27	smoke: drafting
+ui-drawing-features	twice-daily	2026-12-18	rule C: median 54 s, 836 bundle runs, no-fix 6/1283
+ui-drawing-home	bundle	2026-12-27	smoke: drawing
+ui-drawing-keeps-content	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 27 s
+ui-drawing-sheet-duplicate	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 32 s
+ui-drawing-sheet-rows	twice-daily	2026-12-18	rule C: median 38 s, 555 bundle runs, no-fix 0/658
+ui-drawing-shows-short-window-docked	twice-daily	2026-12-22	mitcad#6063: the Docked pass, split from ui-drawing-shows-short-window
+ui-drawing-sketch-overlays	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 8 s
+ui-drawings	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 73 s
+ui-drawings-more	twice-daily	2026-12-22	mitcad#5989: ui-drawings' assembly, Export Drawing, cut sheet and Model Items part, moved out of the bundles to keep ui-drawings under 100 s
+ui-edge-mesh	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 7 s
+ui-edit-in-place-tabs	twice-daily	2026-12-18	rule C: median 88 s, 465 bundle runs, no-fix 0/566
+ui-explode-view	twice-daily	2026-12-18	rule C: median 38 s, 685 bundle runs, no-fix 1/825
+ui-export-on-save	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-extrude-along	bundle	2026-12-27	smoke: extrude and the feature panel
+ui-extrude-to-point	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 13 s
+ui-extrude-zero-start	twice-daily	2026-12-18	rule C: median 39 s, 589 bundle runs, no-fix 1/706
+ui-favorite-parameters	twice-daily	2026-12-18	rule C: median 54 s, 636 bundle runs, no-fix 1/787
+ui-filament-changes	twice-daily	2026-12-18	rule C: median 34 s, 817 bundle runs, no-fix 3/1039
+ui-file	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-fillet-boss-tangent	twice-daily	2026-12-18	rule C: median 34 s, 807 bundle runs, no-fix 0/1068
+ui-fillet-full-round	bundle	2026-12-27	smoke: fillet
+ui-fillet-handle	twice-daily	2026-12-18	rule C: median 84 s, 699 bundle runs, no-fix 3/1119
+ui-fillet-handle-docked	twice-daily	2026-12-22	mitcad#6063: the Docked pass, split from ui-fillet-handle
+ui-fillet-mid-radii	twice-daily	2026-12-18	rule C: median 55 s, 302 bundle runs, no-fix 1/386
+ui-fixed-plane	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 25 s
+ui-flex-docked	twice-daily	2026-12-23	mitcad#6235: the Docked pass, split from ui-flex
+ui-full-screen	twice-daily	2026-12-18	rule C: median 47 s, 351 bundle runs, no-fix 0/431
+ui-gear	twice-daily	2026-12-18	rule C: median 137 s, 793 bundle runs, no-fix 5/1218
+ui-gear-kinds	twice-daily	2026-12-22	mitcad#6062: the slow gear kinds of ui-gear, split off so that it stays under 100 s; cli.gears_* measure their shapes
+ui-gear-panel-fit	twice-daily	2026-12-18	rule C: median 121 s, 414 bundle runs, no-fix 2/503
+ui-gl-failure	twice-daily	2026-12-18	rule C: median 37 s, 679 bundle runs, no-fix 1/849
+ui-gravity	twice-daily	2026-12-18	rule C: median 73 s, 740 bundle runs, no-fix 1/931
+ui-gridfinity-review-pictures-docked-narrow	twice-daily	2026-12-30	W-140: the review's look pictures of one layout and width, light and dark (some 5 app starts); one of the four parts of ui-gridfinity-review-pictures-all (237 s)
+ui-gridfinity-review-pictures-docked-wide	twice-daily	2026-12-30	W-140: as ui-gridfinity-review-pictures-docked-narrow
+ui-gridfinity-review-pictures-floating-narrow	twice-daily	2026-12-30	W-140: as ui-gridfinity-review-pictures-docked-narrow
+ui-gridfinity-review-pictures-floating-wide	twice-daily	2026-12-30	W-140: as ui-gridfinity-review-pictures-docked-narrow, with the loading tiles and the lidded bin (some 8 app starts)
+ui-guide-browser-eye	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 70 s
+ui-handle-field-focus-cases-docked	twice-daily	2026-12-23	mitcad#6235: the Docked passes, split from ui-handle-field-focus-cases (231 s in both layouts on a loaded machine)
+ui-highlight-unmeshed-faces-reported	bundle	2026-12-27	2 faults of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 23 s
+ui-hole-entry	twice-daily	2026-12-18	rule C: median 46 s, 707 bundle runs, no-fix 2/1014
+ui-hole-pick	bundle	2026-12-27	smoke: hole
+ui-hybrid	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 19 s
+ui-import	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-import-assembly	twice-daily	2026-12-23	mitcad#6062: the export of placed bodies and the STEP assembly of ui-import (139 s in bundle-dev-1226), split off so that it stays under 100 s; cli.exchange, core.exchange and the model tests cover them in every check
+ui-import-formats	twice-daily	2026-12-22	mitcad#6062: the imported formats of ui-import, split off so that it stays under 100 s; the cli.import_* tests read them in every check
+ui-import-listing	twice-daily	2026-12-18	rule C: median 41 s, 695 bundle runs, no-fix 2/1040
+ui-invert-selection	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 18 s
+ui-isolate-component-menu	twice-daily	2026-12-18	rule C: median 48 s, 481 bundle runs, no-fix 0/584
+ui-joint-ghost	bundle	2026-12-27	smoke: assembly, joints
+ui-knob-over-cube	twice-daily	2026-12-18	rule C: median 31 s, 742 bundle runs, no-fix 0/1072
+ui-language	bundle	2026-12-27	smoke: language
+ui-language-et	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 7 s
+ui-library-link	bundle	2026-12-27	smoke: library
+ui-live	twice-daily	2026-12-18	rule C: median 59 s, 702 bundle runs, no-fix 2/1141
+ui-locks-idle	twice-daily	2026-12-22	mitcad#6064: idle time and remotes without locks, split from ui-locks
+ui-locks-replace	twice-daily	2026-12-22	mitcad#6064: documents replaced during a sync conflict, split from ui-locks
+ui-locks-take-over	twice-daily	2026-12-22	mitcad#6064: the three-instance and live updates parts, split from ui-locks
+ui-material-tool	twice-daily	2026-12-18	rule C: median 50 s, 867 bundle runs, no-fix 3/1240
+ui-mcp-input	bundle	2026-12-27	smoke: assistant, MCP
+ui-mesh-tools	twice-daily	2026-12-18	rule C: median 46 s, 506 bundle runs, no-fix 2/656
+ui-modify	twice-daily	2026-12-18	rule C: median 117 s, 797 bundle runs, no-fix 5/1244
+ui-modify-fillets	twice-daily	2026-12-23	mitcad#6062: the fillet options, miter corners and All Edges of ui-modify (110 s in bundle-dev-1227), split off so that it stays under 100 s
+ui-modify-more	twice-daily	2026-12-22	mitcad#6062: Move/Copy to Appearance and Replace Face onto a cylinder of ui-modify, split off so that it stays under 100 s
+ui-move-nested-component	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 17 s
+ui-move-point-close-up	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 137 s
+ui-move-to-user-parameters	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 23 s
+ui-multi-document-recovery	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-my-part-numbers	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 23 s
+ui-navigation-presets	twice-daily	2026-12-18	rule C: median 34 s, 344 bundle runs, no-fix 0/422
+ui-note-hit-point	twice-daily	2026-12-18	rule C: median 31 s, 402 bundle runs, no-fix 0/488
+ui-origin-plane-names	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 21 s
+ui-owner-marks	twice-daily	2026-12-18	rule C: median 44 s, 821 bundle runs, no-fix 1/1044
+ui-panel-message-reveal	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 13 s
+ui-parameter-create	twice-daily	2026-12-18	rule C: median 41 s, 769 bundle runs, no-fix 1/1216
+ui-parameter-grouping	twice-daily	2026-12-18	rule C: median 59 s, 461 bundle runs, no-fix 0/562
+ui-parameter-linked-source-reported	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 12 s
+ui-parameters	bundle	2026-12-27	smoke: parameters
+ui-parameters-everywhere	twice-daily	2026-12-18	rule C: median 36 s, 747 bundle runs, no-fix 1/965
+ui-parameters-new-row	twice-daily	2026-12-18	rule C: median 34 s, 567 bundle runs, no-fix 1/714
+ui-parameters-undo-delete	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-pattern	bundle	2026-12-27	smoke: pattern
+ui-pattern-options	twice-daily	2026-12-18	rule C: median 53 s, 804 bundle runs, no-fix 3/1252
+ui-pattern-two-axes	twice-daily	2026-12-18	rule C: median 34 s, 760 bundle runs, no-fix 2/974
+ui-place-on-ground	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 14 s
+ui-placement-marks	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 37 s
+ui-preference-links	twice-daily	2026-12-18	rule C: median 42 s, 477 bundle runs, no-fix 0/574
+ui-preferences	bundle	2026-12-27	smoke: preferences
+ui-preferences-mnemonics	twice-daily	2026-12-18	rule C: median 31 s, 249 bundle runs, no-fix 0/314
+ui-print-bed	twice-daily	2026-12-18	rule C: median 52 s, 818 bundle runs, no-fix 3/1264
+ui-print-regions-panel	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 67 s
+ui-print-send-material	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 11 s
+ui-profile-curves	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 81 s
+ui-project	twice-daily	2026-12-18	rule C: median 128 s, 704 bundle runs, no-fix 5/1145
+ui-project-design-drop	twice-daily	2026-12-18	rule C: median 40 s, 555 bundle runs, no-fix 1/672
+ui-project-open	twice-daily	2026-12-22	mitcad#6064: Open Project, split from ui-project
+ui-project-save	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-projects	twice-daily	2026-12-18	rule C: median 40 s, 717 bundle runs, no-fix 1/1153
+ui-projects-collapse	twice-daily	2026-12-18	rule C: median 69 s, 558 bundle runs, no-fix 2/666
+ui-projects-naming	twice-daily	2026-12-18	rule C: median 37 s, 747 bundle runs, no-fix 1/1053
+ui-property-sets	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 27 s
+ui-recognize-threads	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 67 s
+ui-reference-geometry	twice-daily	2026-12-18	rule C: median 46 s, 463 bundle runs, no-fix 0/565
+ui-render-device	twice-daily	2026-12-18	rule C: median 33 s, 629 bundle runs, no-fix 1/1030
+ui-render-environment	twice-daily	2026-12-18	rule C: median 67 s, 628 bundle runs, no-fix 1/1031
+ui-render-faces	twice-daily	2026-12-18	rule C: median 40 s, 635 bundle runs, no-fix 0/1041
+ui-render-lights	twice-daily	2026-12-18	rule C: median 54 s, 629 bundle runs, no-fix 0/1031
+ui-render-rest	bundle	2026-12-27	smoke: render
+ui-render-section-toggle	twice-daily	2026-12-18	rule C: median 41 s, 631 bundle runs, no-fix 0/870
+ui-render-workspace	twice-daily	2026-12-18	rule C: median 32 s, 656 bundle runs, no-fix 0/824
+ui-revert	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-ribbon-labels	twice-daily	2026-12-18	rule C: median 59 s, 545 bundle runs, no-fix 1/707
+ui-save-failure-report	bundle	2026-12-27	guards data (save, open, undo, recovery, import)
+ui-section-caps	twice-daily	2026-12-18	rule C: median 31 s, 889 bundle runs, no-fix 2/1376
+ui-selectable	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 73 s
+ui-selection-sets	twice-daily	2026-12-18	rule C: median 63 s, 645 bundle runs, no-fix 2/805
+ui-settings-transfer-docked	twice-daily	2026-12-18	rule C: median 48 s, 373 bundle runs, no-fix 0/458
+ui-sheet-contour-options	twice-daily	2026-12-18	rule C: median 64 s, 444 bundle runs, no-fix 0/541
+ui-sheet-hem	bundle	2026-12-27	smoke: sheet metal
+ui-simulate	bundle	2026-12-27	smoke: simulation
+ui-simulate-airflow	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 42 s
+ui-sketch-body-picks	twice-daily	2026-12-18	rule C: median 36 s, 733 bundle runs, no-fix 2/1157
+ui-sketch-cancel	twice-daily	2026-12-18	rule C: median 36 s, 658 bundle runs, no-fix 2/816
+ui-sketch-conflict	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 30 s
+ui-sketch-create-menu-docked	twice-daily	2026-12-22	mitcad#6063: the Docked pass, split from ui-sketch-create-menu
+ui-sketch-extend-to-meet	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 9 s
+ui-sketch-hide	twice-daily	2026-12-18	rule C: median 34 s, 839 bundle runs, no-fix 0/1311
+ui-sketch-hide-bodies	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 54 s
+ui-sketch-hover-reveal	twice-daily	2026-12-18	rule C: median 65 s, 460 bundle runs, no-fix 0/555
+ui-sketch-idle-memory	twice-daily	2026-12-18	rule C: median 62 s, 601 bundle runs, no-fix 0/723
+ui-sketch-idle-memory-wayland	twice-daily	2026-12-18	rule C: median 70 s, 620 bundle runs, no-fix 1/740
+ui-sketch-inch-entry	twice-daily	2026-12-18	rule C: median 32 s, 705 bundle runs, no-fix 1/944
+ui-sketch-item-list	twice-daily	2026-12-18	rule C: median 92 s, 763 bundle runs, no-fix 3/975
+ui-sketch-open-ends-windows	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 12 s
+ui-sketch-pick-list	twice-daily	2026-12-18	rule C: median 37 s, 572 bundle runs, no-fix 0/679
+ui-sketch-points	twice-daily	2026-12-18	rule C: median 31 s, 810 bundle runs, no-fix 0/1266
+ui-sketch-remove-dimension-name	twice-daily	2026-12-18	rule C: median 45 s, 777 bundle runs, no-fix 2/1003
+ui-sketch-repeat	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 41 s
+ui-sketch-snap-hold	twice-daily	2026-12-18	rule C: median 30 s, 748 bundle runs, no-fix 2/954
+ui-sketch-spline	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 18 s
+ui-sketch-steps-above	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 60 s
+ui-sketch-symmetry-center	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 26 s
+ui-sketch-tools	bundle	2026-12-27	smoke: sketch
+ui-sketch-view	twice-daily	2026-12-18	rule C: median 93 s, 835 bundle runs, no-fix 2/1311
+ui-sketch3d	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 60 s
+ui-sketch3d-more	twice-daily	2026-12-22	mitcad#6062: Fillet, the plane-bound tools and Rib of ui-sketch3d, split off so that it stays under 100 s
+ui-sketch3d-pipe	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 30 s
+ui-slow-remote	twice-daily	2026-12-18	rule C: median 44 s, 685 bundle runs, no-fix 1/874
+ui-smoke	bundle	2026-12-27	smoke: the application starts
+ui-solid-menus	bundle	2026-12-27	2 faults of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 32 s
+ui-start-page	bundle	2026-12-27	smoke: start page
+ui-status-items	twice-daily	2026-12-18	rule C: median 30 s, 607 bundle runs, no-fix 0/719
+ui-suppress-dependents	twice-daily	2026-12-18	rule C: median 38 s, 700 bundle runs, no-fix 2/836
+ui-surface	twice-daily	2026-12-18	rule C: median 48 s, 875 bundle runs, no-fix 1/1381
+ui-surface-curves	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 15 s
+ui-surface-fill	bundle	2026-12-27	smoke: surfaces
+ui-svg	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 20 s
+ui-sync	twice-daily	2026-12-18	rule C: median 31 s, 703 bundle runs, no-fix 1/1139
+ui-thread-library	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 54 s
+ui-thread-settings	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 19 s
+ui-thread-size	bundle	2026-12-27	smoke: thread
+ui-timber-floor-roof	twice-daily	2026-12-18	rule C: median 45 s, 898 bundle runs, no-fix 5/1415
+ui-timber-wall	bundle	2026-12-27	2 faults of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 37 s
+ui-timeline	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 54 s
+ui-timeline-entries	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 27 s
+ui-timeline-history-list	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 78 s
+ui-timeline-history-list-docked	twice-daily	2026-12-22	mitcad#6063: the Docked pass, split from ui-timeline-history-list
+ui-timeline-search	bundle	2026-12-27	smoke: timeline
+ui-timeline-slow-rename-docked	twice-daily	2026-12-22	mitcad#6063: the Docked pass, split from ui-timeline-slow-rename
+ui-toolbar-panel-hide	twice-daily	2026-12-18	rule C: median 58 s, 457 bundle runs, no-fix 1/557
+ui-toolbar-tabs	twice-daily	2026-12-18	rule C: median 108 s, 433 bundle runs, no-fix 1/570
+ui-units	twice-daily	2026-12-18	rule C: median 46 s, 825 bundle runs, no-fix 1/1274
+ui-update	twice-daily	2026-12-18	rule C: median 64 s, 247 bundle runs, no-fix 0/544
+ui-update-one-row	twice-daily	2026-12-18	rule C: median 86 s, 658 bundle runs, no-fix 1/842
+ui-value-field-step	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 26 s
+ui-version	twice-daily	2026-12-18	rule C: median 116 s, 447 bundle runs, no-fix 2/807
+ui-version-preservation	twice-daily	2026-12-22	mitcad#6064: versions that cannot be recorded, split from ui-version
+ui-version-save-to-project	twice-daily	2026-12-22	mitcad#6064: files outside projects and no git user, split from ui-version
+ui-view-cube-projection	twice-daily	2026-12-22	mitcad#6063: the cube's projection, split from ui-view
+ui-view-face-zoom	twice-daily	2026-12-18	rule C: median 119 s, 491 bundle runs, no-fix 1/587
+ui-view-orthographic-faces	twice-daily	2026-12-18	rule C: median 43 s, 449 bundle runs, no-fix 1/545
+ui-view-resize	twice-daily	2026-12-18	rule C: median 132 s, 368 bundle runs, no-fix 0/460
+ui-view-section-orbit	twice-daily	2026-12-22	mitcad#6063: Section Analysis and the cube's drags past the edge, split from ui-view
+ui-view-turntable	twice-daily	2026-12-18	rule C: median 42 s, 403 bundle runs, no-fix 0/492
+ui-where-used	twice-daily	2026-12-18	rule C: median 32 s, 510 bundle runs, no-fix 1/612
+ui-workspaces	bundle	2026-12-27	1 fault of other branches that no other bundle test told, 28 Nov. to 26 Dec.; 43 s
+cli.interference_motion	twice-daily	2026-12-27	takes 29 s (tools/test-categories.py long); new on dev after the list was made
+cli.knurl_after_thread_reported	twice-daily	2026-12-27	takes 61 s (tools/test-categories.py long); new on dev after the list was made
+cli.mount_end_b_reported	twice-daily	2026-12-27	takes 27 s (tools/test-categories.py long); new on dev after the list was made
+cli.shell_offset_family_reported	twice-daily	2026-12-27	takes 111 s (tools/test-categories.py long); new on dev after the list was made
+cli.simulation_gpu_full	twice-daily	2026-12-27	takes 20 s (tools/test-categories.py long); new on dev after the list was made
+cli.wing_manufacturing	twice-daily	2026-12-27	takes 16 s (tools/test-categories.py long); new on dev after the list was made
+cli.wing_sections	twice-daily	2026-12-27	takes 28 s (tools/test-categories.py long); new on dev after the list was made
+cli.wing_tips	twice-daily	2026-12-27	takes 41 s (tools/test-categories.py long); new on dev after the list was made
+geometry.wing_spars	twice-daily	2026-12-27	takes 16 s (tools/test-categories.py long); new on dev after the list was made
+geometry.wing_tips	twice-daily	2026-12-27	takes 28 s (tools/test-categories.py long); new on dev after the list was made
+ui-move-point-between-copies	twice-daily	2026-12-24	Move/Copy Point to Point between copies, split from ui-component-combine (twice-daily, rule C), in the category of the whole
+ui-extrude-to-other-component	twice-daily	2026-12-24	Extrude To Object in another component, split from ui-component-combine (twice-daily, rule C), in the category of the whole
+ui-motion-relief-reported	twice-daily	2026-12-27	mitcad#7385: the reported assembly of 850 parts opened three times under the software renderer, over 60 s by estimate; ui-motion-relief stays in the bundles
+ui-simulate-solver-preparation-reported	twice-daily	2026-12-27	mitcad#7364: the reported solve replayed in the window on its own fine mesh, two meshes and two solves, over 15 s; cli.simulation_solver_preparation_reported solves the saved study in every bundle
+cli.simulation_solver_preparation_first_mesh	twice-daily	2026-12-27	mitcad#7364: the reported study once on the fine mesh its solve was started with, over 15 s; cli.simulation_solver_preparation_reported solves it as saved in every bundle
+ui-cam-richauto	twice-daily	2026-12-27	the tests' cleanup, step 3: the only window test of this screen on any system
+ui-cam-machine-controllers	twice-daily	2026-12-27	the tests' cleanup, step 3: the only window test of this screen on any system
+ui-build-connector-side	twice-daily	2026-12-27	the tests' cleanup, step 3: the only window test of this screen on any system
+ui-browser-sketch-buttons	twice-daily	2026-12-27	the tests' cleanup, step 3: the only window test of this screen on any system
+ui-browser-used-sketches	twice-daily	2026-12-27	the tests' cleanup, step 3: the only window test of this screen on any system
+ui-browser-widths	twice-daily	2026-12-27	the tests' cleanup, step 3: the only window test of this screen on any system
+ui-language-vi	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-fr	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-pl	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-es	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-tr	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-ko	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-pt_BR	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-it	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-bg	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-uk	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-nl	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-sl	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-sv	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-hu	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-lv	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-el	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-hr	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-zh_CN	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-mt	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-ga	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-lt	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-pt_PT	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-ro	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-cs	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-sk	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-language-da	twice-daily	2026-12-27	the tests' cleanup, step 3: one language's start and menus; cut captions were told by three of them alone (15 Dec.)
+ui-linked-flexible	twice-daily	2026-12-27	the tests' cleanup, step 3: the only window test of this screen on any system
+ui-dense-dxf-reported	twice-daily	2026-12-27	the tests' cleanup, step 3: the only measure of the limits of mitcad#5495 and mitcad#5714 on the reported drawings
+cli.shell_two_rail_wing_reported*	twice-daily	2026-12-28	mitcad#7296: the reported wing section's shell at three walls, 63 s; found some hours later and nothing lost
+cli.silhouette_curve_freeform_7198	twice-daily	2026-12-28	mitcad#7198: a freeform parting line through Split Face and Draft, 35 s
+ui-simulate-meshing-reported-whole	twice-daily	2026-12-28	mitcad#7201: the reported lattice meshed to its end, over 760,000 elements, the one test of that ticket's time; ui-simulate-meshing reads the steps on a small body
+ui-build-delete-looks	twice-daily	2026-12-29	mitcad#7845: look pictures of each choice of Delete with picks, both layouts and schemes
+cli.combine_wrapped_tube_ring_reported.store	twice-daily	2026-12-26	mitcad#7122: the reported design takes about 180 s to evaluate, which each run of the pairs needs; its faults on small bodies stay in the bundles, in geometry.port.7122
+cli.combine_wrapped_tube_ring_reported.Body8-Body18	twice-daily	2026-12-26	mitcad#7122: the reported design takes about 180 s to evaluate, which each run of the pairs needs; its faults on small bodies stay in the bundles, in geometry.port.7122
+cli.combine_wrapped_tube_ring_reported.Body8-Body92	twice-daily	2026-12-26	mitcad#7122: the reported design takes about 180 s to evaluate, which each run of the pairs needs; its faults on small bodies stay in the bundles, in geometry.port.7122
+cli.revolve_join_swept_ring_reported	twice-daily	2026-12-29	mitcad#7741: six openings of a reported design and three recomputes, over 15 s by estimate; geometry.port.7741 has its fault in every check
+geometry.swept_ring_ball_memory	twice-daily	2026-12-29	mitcad#7741: a sweep and three booleans, and 27 of a small drum (mitcad#8179), under valgrind, over 60 s; geometry.swept_ring_ball runs them plainly in every check
+cli.combine_wrapped_tube_ring_reported.flat*	twice-daily	2026-12-27	mitcad#7213: opened from the results of cli.combine_wrapped_tube_ring_reported.store, which is twice-daily; six tests, an operation in one order each, each a run of the design up to its wrap (mitcad#8149: on a cluster node on 30 Dec. the joins took 37 to 41 s, the intersections 28 to 29 s, the cuts 53 to 55 s); its faults on small bodies stay in the bundles, in geometry.port.7213
+cli.combine_wrapped_tube_ring_reported.bent-Body18*	twice-daily	2026-12-27	mitcad#7344: opened from the results of cli.combine_wrapped_tube_ring_reported.store, which is twice-daily; four tests, an operation in one order each, each a run of the whole design with its 76 bent copies (mitcad#8148: on a cluster node on 30 Dec. the intersections took 39 to 41 s, the cuts 95 to 114 s with a second run for their pieces, 44 to 54 s of it the first run, which now checks them too)
+cli.combine_wrapped_tube_ring_reported.bent-Body92*	twice-daily	2026-12-27	mitcad#7344: opened from the results of cli.combine_wrapped_tube_ring_reported.store, which is twice-daily; four tests, an operation in one order each, each a run of the whole design with its 76 bent copies (mitcad#8148: on a cluster node on 30 Dec. the intersections took 39 to 41 s, the cuts 95 to 114 s with a second run for their pieces, 44 to 54 s of it the first run, which now checks them too)

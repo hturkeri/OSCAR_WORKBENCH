@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/browser app/framework/TestDriver.cpp core/model/src/document/occurrence_order.rs
+# check-all sources: app/browser app/framework/TestDriver.cpp core/model-commands/src/document/occurrence_order.rs
 # check-all sources: core/model-api/src/components.rs tools/cli
 # check-all sources: tools/ui-scripts/browser-reorder.mitcad-ui tools/ui-scripts/browser-reorder-check.json
 # The order of components in the Browser (mitcad#2104) on macOS, the same
@@ -25,7 +25,7 @@ design=$UI_OUT/files/browser-reorder.mitcad
   cat "$UI_OUT/setup.log" >&2
   exit 1
 }
-MITCAD_TEST_WORK=$UI_OUT/files MITCAD_TEST_STEP_MS=100 \
+MITCAD_TEST_WORK=$UI_OUT/files \
   MITCAD_TEST_INPUT=$here/ui-scripts/browser-reorder.mitcad-ui \
   ui_run_app browser-reorder --ui=qt --no-recovery --no-mcp --open "$design"
 ui_expect_log 'TestDriver: done' 'browser-reorder: the shared steps'

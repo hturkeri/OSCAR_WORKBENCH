@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/cam/MainWindowCam.cpp core/model/src/document/cam.rs core/model/src/cam/mod.rs
+# check-all sources: app/cam/MainWindowCam.cpp core/model-cam/src/document/cam.rs core/model/src/cam/mod.rs
 # check-all sources: tools/ui-scripts/cam-adaptive-engagement.mitcad-ui tools/ui-scripts/cam-adaptive-engagement.json
 # check-all sources: tools/cli/tests/cam_auto_bottom.json
 # Adaptive Clearing's Maximum Engagement and no Stepover (mitcad#2824,
@@ -20,10 +20,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-adaptive-engagement.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-adaptive-engagement.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-adaptive-engagement.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/cli/tests/cam_auto_bottom.json" --save "$WORK/plate.mitcad" > "$WORK/cli.log" 2>&1 ||

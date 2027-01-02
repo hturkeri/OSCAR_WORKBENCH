@@ -52,3 +52,85 @@ mod edge_faces_apart_3673_tests;
 // Patterns and mirrors of a surface loft: a surface body per copy
 // (mitcad#4049).
 mod surface_loft_pattern_4049_tests;
+// A mirror of faces onto themselves warns instead of failing as reaching
+// no body (mitcad#4476).
+mod faces_on_themselves_4476_tests;
+// Mirrors and patterns of Features copy the surface bodies of a standalone
+// Patch or Boundary Surface (mitcad#4557).
+mod surface_feature_copies_4557_tests;
+// A pattern's or mirror's copies of features in timeline order (mitcad#4910).
+mod timeline_order_4910_tests;
+// An optimized pattern leaves out a copy of a piece of a tool that does not
+// fit (mitcad#5012).
+mod optimized_piece_fit_5012_tests;
+// Pattern increments, a boundary and copies placed by hand (mitcad#5440).
+mod pattern_steps_5440_tests;
+// Patterns and mirrors of a pattern with a boundary or increments
+// (mitcad#5454).
+mod pattern_of_stepped_5454_tests;
+// Join for Rectangular Pattern, Pattern on Path, Pattern at Points and
+// Table Pattern of bodies (mitcad#5483).
+mod join_operation_5483_tests;
+// Size per Step copies of holes and cuts that keep their start on the face
+// (mitcad#5626).
+mod scaled_feature_copies_5626_tests;
+// Size per Step copies of tapped, press-fit and nut-pocket holes and holes
+// with a cut scope (mitcad#5645).
+mod scaled_hole_kinds_5645_tests;
+// A pattern's own scale about where the features start on their faces
+// (`scale_about` contact, mitcad#5630).
+mod scale_about_contact_5630_tests;
+// Size per Step across the pattern only (`size_step_mode` `in_plane`,
+// mitcad#5710).
+mod in_plane_size_step_5710_tests;
+// The threads query on Size per Step copies of a tapped hole (mitcad#5684).
+mod scaled_tap_threads_5684_tests;
+// Copies placed by their parameter steps alone with a spacing or angle of 0,
+// a slot's pieces found again together, and a Pipe's arch built again per
+// copy (mitcad#5891).
+mod stepped_placement_5891_tests;
+// Stepped copies of features with a chamfer among them: left out where they
+// say so, and never called suppressed (mitcad#6473).
+mod stepped_dressups_6473_tests;
+// A fillet's edges rounded only where the body has them, at a pattern's
+// copies (`optional_edges`, mitcad#3375).
+mod optional_edges_3375_tests;
+// A table pattern's rows follow a changed cell of another table that their
+// parameters look values up in (mitcad#6721).
+mod table_lookup_rows_6721_tests;
+// Stepped copies and table rows follow the tables and expressions their
+// values are worked out from where the design's own values stay
+// (mitcad#6729).
+mod copy_formulas_6729_tests;
+// A table pattern's rows follow a changed cell of another table that a
+// feature's suppression condition reads (mitcad#6715).
+mod table_condition_6715_tests;
+// Hole callouts on a pattern's copies write the copies' own sizes
+// (mitcad#6723).
+mod copied_hole_callouts_6723_tests;
+// Hole callouts on a Table Pattern's copies, and the threads of copies scaled
+// whole (mitcad#6730).
+mod copied_hole_rows_6730_tests;
+// The threads of copies built with a step's or a table row's values, of
+// Table Patterns, and tapering ones on scaled copies (mitcad#6736).
+mod copied_threads_6736_tests;
+// Thread features on the copies a pattern or mirror scaled, cut at the size
+// each copy takes (mitcad#6741).
+mod scaled_thread_features_6741_tests;
+// The threads of a Thread feature that a pattern or mirror repeats alone, on
+// the faces at its places (mitcad#6742).
+mod placed_threads_6742_tests;
+// A mirror or pattern of a hole, its pattern, its Thread feature and the
+// thread's own pattern (mitcad#6745).
+mod repeated_placed_threads_6745_tests;
+// The tool of an Extrude's preview is made once for all its evaluations
+// (mitcad#6402).
+mod previewed_tool_6402_tests;
+// The threads that a pattern puts on scaled copies by their places
+// (mitcad#7129).
+mod scaled_placed_threads_7129_tests;
+// Callouts on threads in bodies scaled after them (mitcad#7249).
+mod scaled_body_callouts_7249_tests;
+// Hole callouts on holes whose modelled thread took all or a part of their
+// wall (mitcad#7246).
+mod threaded_callouts_7246_tests;

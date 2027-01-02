@@ -44,7 +44,8 @@ impl DocState {
     /// free `custom{n}`) starts computed; undo brings them back with the
     /// material. A built-in material of that id is still there and keeps
     /// them, as the bodies that named the deleted one take it.
-    pub(crate) fn drop_purge_overrides_of(&mut self, id: &str) {
+    #[doc(hidden)]
+    pub fn drop_purge_overrides_of(&mut self, id: &str) {
         if crate::material::built_in_material(id).is_none() {
             self.purge_volumes.retain(|p| p.from != id && p.to != id);
         }
@@ -136,7 +137,8 @@ impl<K: Kernel> Document<K> {
     pub(crate) fn purge_slots(&self, bodies: &[BodyUid]) -> Result<PurgeSlots, ModelError> {
         let all = self.bodies();
         let chosen: Vec<BodyUid> = if bodies.is_empty() {
-            all.iter().map(|b| b.uid).collect()
+            // Without the wings that are only references (mitcad#7196).
+            self.physical_bodies().iter().map(|b| b.uid).collect()
         } else {
             for uid in bodies {
                 if !all.iter().any(|b| b.uid == *uid) {

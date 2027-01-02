@@ -231,27 +231,37 @@ fn offset_move_and_rotation_are_kept_as_parameters_and_change_again() {
     assert_bounds(bounds(&doc, 2), [0.0, 0.0, 0.0], [30.0, 20.0, 10.0]);
 }
 
+/// The sketch palette's Flip Sketch (mitcad#6971): `flip` alone turns the
+/// sketch over where it lies, the placement's other values kept, and back
+/// again.
 #[test]
-fn a_flip_turns_the_sketch_over() {
+fn a_flip_alone_keeps_the_rest_of_the_placement() {
     let mut doc = block();
+    command(
+        &mut doc,
+        json!({"cmd": "sketch.redefine_plane", "sketch": "F1",
+               "offset": "5 mm", "x": 10, "y": "2 * 3 mm", "angle": "90 deg"}),
+    );
+    let placed = sketch_def(&doc, "F1");
     command(
         &mut doc,
         json!({"cmd": "sketch.redefine_plane", "sketch": "F1", "flip": true}),
     );
+    assert_eq!(undo_label(&doc), "Redefine Plane of Sketch1");
     assert_frame(
         frame(&doc, "F1"),
-        [0.0; 3],
+        [10.0, 6.0, 5.0],
+        [0.0, 1.0, 0.0],
         [1.0, 0.0, 0.0],
-        [0.0, -1.0, 0.0],
     );
-    // Seen from below: the rectangle mirrored across x, extruded down.
-    assert_bounds(bounds(&doc, 2), [0.0, -20.0, -10.0], [30.0, 0.0, 0.0]);
-    assert_eq!(sketch_def(&doc, "F1")["placement"]["flip"], true);
+    let mut flipped = placed.clone();
+    flipped["placement"]["flip"] = json!(true);
+    assert_eq!(sketch_def(&doc, "F1"), flipped);
     command(
         &mut doc,
         json!({"cmd": "sketch.redefine_plane", "sketch": "F1", "flip": false}),
     );
-    assert!(sketch_def(&doc, "F1").get("placement").is_none());
+    assert_eq!(sketch_def(&doc, "F1"), placed);
 }
 
 /// Block, then Plane1 (F3) 25 above XY, Sketch2 (F4) on XY with a 30 x 20

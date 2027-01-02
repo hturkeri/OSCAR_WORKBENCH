@@ -216,9 +216,6 @@ impl super::AnalysisDef {
             Self::Curvature(a) => Some((&a.bodies, &a.faces)),
             Self::Isocurve(a) => Some((&a.bodies, &a.faces)),
             Self::Environment(a) => Some((&a.bodies, &a.faces)),
-            Self::Highlight(a) => Some((&a.bodies, &a.faces)),
-            Self::SectionCurvature(a) => Some((&a.bodies, &a.faces)),
-            Self::SurfaceDeviation(a) => Some((&a.bodies, &a.faces)),
             _ => None,
         }
     }
@@ -273,7 +270,10 @@ impl<K: Kernel> Document<K> {
         }
         for target in &targets {
             if self.body_shape(target.body).is_none() {
-                return Err("a body does not exist at the timeline marker".to_owned());
+                return Err(format!(
+                    "body {} does not exist at the timeline marker",
+                    target.body
+                ));
             }
         }
         Ok(targets)

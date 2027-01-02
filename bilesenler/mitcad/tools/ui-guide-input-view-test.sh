@@ -27,9 +27,8 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-guide-input-view.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-guide-input-view.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/guide-input-view.mitcad-ui
 "$cli" run "$here/ui-scripts/guide-input-view.json" --save "$work/guide.mitcad" || exit 1
 ui_start_display
@@ -56,6 +55,7 @@ covered_at_end() {
 }
 
 for layout in floating docked; do
+  ui_layout_pass "$layout" || continue
   ui_start_app --ui=qt --no-mcp --chrome=$layout --open "$work/guide.mitcad"
   for _ in $(seq 1 900); do
     kill -0 "$UI_RUNNER" 2> /dev/null || break
@@ -65,7 +65,7 @@ for layout in floating docked; do
   wait "$UI_RUNNER" || ui_fail "the guide driver failed ($layout): $(grep -E 'TestDriver' "$UI_LOG" | tail -8)"
   UI_RUNNER=""
   ui_expect_log 'TestDriver: done' "the guide steps on Operation ($layout)"
-  ui_expect_log 'Panel Extrude input operation scrolled into view' "Operation below the view brought into it once ($layout)"
+  ui_expect_log 'Panel Extrude input operation scrolled into view' "Operation out of the view brought into it once ($layout)"
   ui_expect_log 'Guide: step base-op target not shown' "no outline while Operation is scrolled out of view ($layout)"
   ui_expect_log 'Guide: step hidden-wall target not shown' "a hidden field: no outline ($layout)"
   ui_expect_log 'Guide: step missing target not shown' "an input the panel does not have: no outline ($layout)"
@@ -74,6 +74,5 @@ for layout in floating docked; do
     [ "${result%% *}" = ok ] || ui_fail "Operation is not outlined at the end of step $step ($layout): $result"
     echo "ok   Operation outlined at the end of step $step ($layout): ${result#ok }"
   done
-  cp -f "$UI_LOG" "$work/$layout.log"
 done
 ui_finish 'UI guide steps on a panel input out of view'

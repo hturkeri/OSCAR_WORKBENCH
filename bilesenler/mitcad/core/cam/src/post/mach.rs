@@ -11,7 +11,7 @@
 //! drilling cycles (G81, G83, G73 with G98, G80).
 
 use super::grbl::work_offset;
-use super::{CycleStyle, Job, Output, PostProcessor, ToolChange};
+use super::{CycleStyle, Job, Output, PostProcessor, Tapping, ToolChange};
 use crate::CamError;
 
 pub struct Mach3;
@@ -24,13 +24,30 @@ fn header(out: &mut Output, job: &Job) {
     out.line(work_offset(job.program.work_offset));
 }
 
+/// Up to machine zero: in machine coordinates no offset counts. A `G0 Z`
+/// of the work offset after the header's G49 would take a long tool's tip
+/// into the part.
+fn up(out: &mut Output) {
+    out.line("G53 G0 Z0");
+    out.forget_position();
+}
+
 fn change(out: &mut Output, change: &ToolChange) {
     out.line(format!("T{} M6", change.tool.number));
 }
 
 impl PostProcessor for Mach3 {
+    /// A pattern's work offset per copy (PT1).
+    fn work_offset_change(&self, n: u8) -> Option<String> {
+        Some(work_offset(n))
+    }
     fn id(&self) -> &'static str {
         "mach3"
+    }
+    /// Manual G-code (PT4): its header holds only the modes and the work
+    /// offset, written again after a block.
+    fn manual_control(&self) -> Option<crate::turning::Control> {
+        Some(crate::turning::Control::Fanuc)
     }
     fn label(&self) -> &'static str {
         "Mach3"
@@ -48,6 +65,14 @@ impl PostProcessor for Mach3 {
         header(out, job);
         Ok(())
     }
+    /// `G53 G0 Z` (the machine's tool change Z) before every change and
+    /// at the end, across first after a change.
+    fn rises_in_machine_coordinates(&self) -> bool {
+        true
+    }
+    fn retract_before_first_tool(&self, out: &mut Output, _safe_z: f64) {
+        up(out);
+    }
     fn footer(&self, out: &mut Output, _job: &Job) {
         out.line("M30");
     }
@@ -58,14 +83,29 @@ impl PostProcessor for Mach3 {
 }
 
 impl PostProcessor for Mach4 {
+    /// A pattern's work offset per copy (PT1).
+    fn work_offset_change(&self, n: u8) -> Option<String> {
+        Some(work_offset(n))
+    }
     fn id(&self) -> &'static str {
         "mach4"
+    }
+    /// Manual G-code (PT4): its header holds only the modes and the work
+    /// offset, written again after a block.
+    fn manual_control(&self) -> Option<crate::turning::Control> {
+        Some(crate::turning::Control::Fanuc)
     }
     fn label(&self) -> &'static str {
         "Mach4"
     }
     fn canned_cycles(&self) -> CycleStyle {
         CycleStyle::Modal
+    }
+    /// Its standard tapping, `G84` / `G74`, in a floating holder (H2b).
+    /// Rigid tapping (G84.2 / G84.3) is not written: not tested on a
+    /// Mach4 machine.
+    fn tapping(&self, rigid: bool) -> Option<Tapping> {
+        (!rigid).then_some(Tapping::Canned)
     }
     fn extension(&self) -> &'static str {
         "tap"
@@ -76,6 +116,14 @@ impl PostProcessor for Mach4 {
     fn header(&self, out: &mut Output, job: &Job) -> Result<(), CamError> {
         header(out, job);
         Ok(())
+    }
+    /// `G53 G0 Z` (the machine's tool change Z) before every change and
+    /// at the end, across first after a change.
+    fn rises_in_machine_coordinates(&self) -> bool {
+        true
+    }
+    fn retract_before_first_tool(&self, out: &mut Output, _safe_z: f64) {
+        up(out);
     }
     fn footer(&self, out: &mut Output, _job: &Job) {
         out.line("M30");

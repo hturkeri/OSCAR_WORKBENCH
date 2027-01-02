@@ -5,7 +5,7 @@
 #   1. Flange; the side faces y = 0, x = 40 and y = 30 picked into its
 #      Edge input: Miter, Own Corner Gap and Corners are shown, Hem,
 #      Corner and Width hidden; the keyboard is in Length (mitcad#2098), a
-#      number typed without a click goes there, Angle keeps its 90 deg.
+#      number typed into it goes there, Angle keeps its 90 deg.
 #   2. Own Corner Gap on, Corner Gap 1 mm, Position Inside, Length 10 mm
 #      (tangent): the preview is ok.
 #   3. One corner's own Miter (mitcad#1877): Add Corner, the corner edge
@@ -21,7 +21,7 @@
 #      cancels.
 # Run by tools/ui-sheet-flange-edges-test.sh (Linux, which also checks the
 # body's volume, 2267.5253779686504 mm3 as cli.sheet_flange_edges gives
-# for that corner's own miter) and tools/ui-windows-sheet-flange-edges-test.ps1.
+# for that corner's own miter).
 expect-ever 'View area'
 wait-idle
 key F6
@@ -48,9 +48,12 @@ expect-ever '^Panel Flange input corner_miters at (?!.*[(]hidden[)])'
 expect-ever '^Panel Flange input hem at .*[(]hidden[)]'
 expect-ever '^Panel Flange input width_type at .*[(]hidden[)]'
 # The keyboard went to Length when the edges were picked (mitcad#2098),
-# not to Angle above it: a number typed without a click is the length.
+# not to Angle above it. Typed without a click, a number would open the
+# value editor at Length's arrow once the preview draws it (mitcad#4142):
+# 12 is typed into the field clicked in the panel.
+expect-ever '^Panel Flange: first value field [(]length[)] focused; '
 mark
-type 12
+type-in '^Panel Flange input length at ' '12'
 wait-log '^Panel field length: ' 30
 wait-idle
 expect-input-text length '^12$'
@@ -87,6 +90,11 @@ mark
 qt-choice input_corner_miters.0.miter 'Earlier Edge Runs Past'
 wait-log '^Flange: Miter = Earlier Edge Runs Past$' 30
 wait-log '^Preview Flange: ok' 60
+wait-idle
+# The band's hint fades first (mitcad#5991): the Command card then takes
+# its room, and the refusal below does not move under the pointer while
+# it hovers the message.
+wait-log '^Message band (freed|stub)' 15
 wait-idle
 
 # 4. Corner Gap 0 where a wall runs past: refused in words, its places

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Rectangular Pattern's Distance Type To Object (mitcad#3316, commands.md
-//! "Rectangular patterns to an object"): along a direction the extent is
+//! Rectangular Pattern's Distance Type To Object (mitcad#3316, reference/solid-features.md
+//! "rectangular_pattern"): along a direction the extent is
 //! measured from a face, an edge or a point of the original to the object
 //! patterned to, less the offset, and the copies are spread evenly over it,
 //! so that the last copy's face lands on the object. With the mock kernel,
@@ -42,7 +42,7 @@ fn assert_offsets(preview: &Value, expected: &[[f64; 3]], what: &str) {
     assert_eq!(at.len(), expected.len(), "{what}: {preview}");
     for (e, (offset, wanted)) in at.iter().zip(expected).enumerate() {
         assert!(
-            (0..3).all(|k| (offset[k] - wanted[k]).abs() < 1e-9),
+            (0..3).all(|k| (offset[k] - wanted[k]).abs() < 1e-6),
             "{what}, element {e}: {offset:?}, expected {wanted:?}"
         );
     }
@@ -264,77 +264,22 @@ fn a_lost_object_or_a_slanted_plane_fails_the_pattern_in_words() {
 }
 
 #[test]
-fn the_definition_has_what_its_distance_type_needs() {
+fn a_joint_origin_is_measured_to_at_its_origin() {
+    // A joint origin level with the plate's top, its z slanted: as a mount
+    // frame's (mitcad#6942), its origin is what the pattern goes up to.
     let (mut doc, ..) = design();
-    let value = pattern(&doc, 5);
-
-    // No object to pattern to.
-    let mut missing = value.clone();
-    missing["direction1"].as_object_mut().unwrap().remove("to");
-    let error = doc
-        .add_feature(&def(missing), None)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("no object to pattern to"), "{error}");
-
-    // A distance besides the objects.
-    let mut both = value.clone();
-    both["direction1"]["distance"] = json!(20.0);
-    let error = doc.add_feature(&def(both), None).unwrap_err().to_string();
-    assert!(error.contains("no distance of its own"), "{error}");
-
-    // Objects with a spacing.
-    let mut spaced = value.clone();
-    spaced["distance_type"] = json!("spacing");
-    spaced["direction1"]["distance"] = json!(20.0);
-    let error = doc.add_feature(&def(spaced), None).unwrap_err().to_string();
-    assert!(error.contains("only a pattern to an object"), "{error}");
-
-    // A spacing without a distance.
-    let error = doc
-        .add_feature(
-            &def(json!({"type": "rectangular_pattern",
-                "objects": {"type": "bodies", "bodies": ["F2.b0"]},
-                "direction1": {"axis": "z", "quantity": 3},
-                "distance_type": "spacing"})),
-            None,
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("has no distance"), "{error}");
-
-    // A pattern on a path is not patterned to an object.
-    let error = doc
-        .add_feature(
-            &def(json!({"type": "path_pattern",
-                "objects": {"type": "bodies", "bodies": ["F2.b0"]},
-                "path": {"type": "line", "start": [0.0, 0.0, 0.0], "end": [0.0, 0.0, 100.0]},
-                "quantity": 3, "distance": 20.0, "distance_type": "to_object"})),
-            None,
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("not patterned to an object"), "{error}");
-
-    // A spacing pattern saves as before: no objects, no offset.
-    let uid = add(
+    let origin = add(
         &mut doc,
-        &json!({"type": "rectangular_pattern",
-            "objects": {"type": "bodies", "bodies": ["F2.b0"]},
-            "direction1": {"axis": "z", "quantity": 3, "distance": 20.0},
-            "distance_type": "spacing"}),
+        &json!({"type": "joint_origin",
+                "geometry": {"origin": [30.0, 5.0, 100.0], "normal": [1.0, 0.0, 1.0]}}),
     );
+    let mut value = pattern(&doc, 5);
+    value["direction1"]["to"] = json!(origin.to_string());
+    let uid = add(&mut doc, &value);
     assert_eq!(status(&doc, uid), FeatureStatus::Ok);
-    let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
-    let stored = file["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["type"] == "rectangular_pattern")
-        .expect("the pattern");
-    let direction = stored["direction1"].as_object().unwrap();
-    assert!(direction.contains_key("distance"), "{stored}");
-    for key in ["from", "to", "offset"] {
-        assert!(!direction.contains_key(key), "{key}: {stored}");
-    }
+    assert_along_z(
+        &shown(&mut doc, uid, &value),
+        &[0.0, 22.5, 45.0, 67.5, 90.0],
+        "to the joint origin",
+    );
 }

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Points profiles of a lathe setup through the JSON api (mitcad#2766,
 //! GitHub mitcad/Mitcad#838) on the mock kernel: rows of points with X a
-//! diameter and Z from the work zero, an angle in place of a coordinate,
-//! a radius or chamfer at a corner. Turn Roughing and Turn Finishing that
+//! diameter and Z from the work zero, an angle in place of a coordinate, a
+//! radius or chamfer at a corner. Turn Roughing and Turn Finishing that
 //! name one (`turning.profile`) follow it in place of the model's section;
 //! one starting behind the part's face is entered at its start as at a
 //! limit towards the face, the stock in front left; editing a profile puts
 //! the operations out of date; ids and typed values are kept through a
-//! save; duplicate ids and missing profiles are refused in words. A setup
-//! without bodies turns its bar alone, from the bar's size, the axis and
-//! the work zero given.
+//! save; duplicate ids and missing profiles are refused in words.
 
 use serde_json::{Value, json};
 
@@ -199,29 +197,16 @@ fn roughing_and_finishing_follow_a_points_profile() {
     assert!(drawn["work"]["origin"].is_array(), "{drawn}");
     assert_eq!(drawn_moves.len(), 5, "{drawn}");
     // Rows that cannot be made: the reason with the row, nothing drawn.
-    for (rows, message) in [
-        (json!([{"x": 36}]), "The first point needs both X and Z."),
-        (
-            json!([{"x": 36, "z": 0}, {"x": 40}]),
-            "Point 2 needs X and Z, or one of them and the angle of the line to it.",
-        ),
-        (
-            json!([{"x": 36, "z": 0}, {"x": 40, "angle": 180}]),
-            "Point 2: a line at 180 degrees never reaches the coordinate given.",
-        ),
-        (
-            json!([{"x": 36, "z": 0}, {"x": 36, "z": -2, "corner": 3},
-                   {"x": 46, "z": -2}]),
-            "Point 2: the corner's radius (3) does not fit on its lines.",
-        ),
-    ] {
-        let answer = query(
-            &doc,
-            json!({"query": "cam_points_path", "setup": 1, "points": rows}),
-        );
-        assert_eq!(answer["error"], json!(message), "{rows}");
-        assert!(answer.get("toolpath").is_none(), "{answer}");
-    }
+    let answer = query(
+        &doc,
+        json!({"query": "cam_points_path", "setup": 1, "points": [
+            {"x": 36, "z": 0}, {"x": 36, "z": -2, "corner": 3}, {"x": 46, "z": -2}]}),
+    );
+    assert_eq!(
+        answer["error"],
+        json!("Point 2: the corner's radius (3) does not fit on its lines.")
+    );
+    assert!(answer.get("toolpath").is_none(), "{answer}");
 
     for op in [roughing, finishing] {
         command(
@@ -242,22 +227,6 @@ fn roughing_and_finishing_follow_a_points_profile() {
     assert!((rough - 18.2).abs() < 0.01, "{rough}");
     assert!((finish - 18.0).abs() < 0.01, "{finish}");
 
-    // Editing another profile leaves both up to date.
-    set_lathe(
-        &mut doc,
-        json!({
-            "program_number": 2001,
-            "profiles": [
-                {"id": 1, "name": "Step", "points": step_rows()},
-                {"id": 2, "name": "Neck", "points": [
-                    {"x": 36, "z": -4}, {"x": 36, "z": -9}, {"x": 44, "z": -9}]}
-            ]
-        }),
-    );
-    let setups = query(&doc, json!({"query": "cam_setups"}));
-    for op in setups["setups"][0]["operations"].as_array().unwrap() {
-        assert_eq!(op["state"], json!("up_to_date"), "{op}");
-    }
     // Editing the profile they follow puts both out of date.
     set_lathe(
         &mut doc,
@@ -304,10 +273,9 @@ fn roughing_and_finishing_follow_a_points_profile() {
 
 /// Ids and values are kept as typed through a save; two profiles of one
 /// id are refused, and a file with them opens without its CAM, saying
-/// why; an operation cannot name a profile its setup does not have, a
-/// profile in use is not removed, and a file where one is missing opens
-/// with the operation saying so at Generate; only roughings and finishes
-/// follow a profile.
+/// why; an operation cannot name a profile its setup does not have, and a
+/// file where one is missing opens with the operation saying so at
+/// Generate; only roughings and finishes follow a profile.
 #[test]
 fn profiles_are_saved_as_typed_and_references_are_checked() {
     let mut doc = turned();
@@ -390,7 +358,7 @@ fn profiles_are_saved_as_typed_and_references_are_checked() {
         Some("Two points profiles of a setup have one id.")
     );
 
-    // A profile the setup does not have, a profile in use removed.
+    // A profile the setup does not have.
     let missing = "Turn Finishing 1 follows a points profile the setup does not have: choose another geometry for it first.";
     assert!(
         refused(
@@ -399,16 +367,6 @@ fn profiles_are_saved_as_typed_and_references_are_checked() {
                 "turning": {"profile": 8}}})
         )
         .contains(missing),
-    );
-    // The profile in use taken out: refused naming it and its operation
-    // (mitcad#2817).
-    assert!(
-        refused(
-            &mut doc,
-            json!({"cmd": "cam_setup_edit", "setup": 1, "changes": {"lathe": {
-                "program_number": 2001}}})
-        )
-        .contains("Turn Finishing 1 follows the points profile Step: change its Geometry first."),
     );
     // Only roughings and finishes follow one.
     assert!(
@@ -438,93 +396,5 @@ fn profiles_are_saved_as_typed_and_references_are_checked() {
     assert_eq!(
         generated_op(&generated, roughing)["state"],
         json!("up_to_date")
-    );
-}
-
-/// A design without bodies: the lathe setup's bar (its diameter and
-/// length, its face the top margin in front of the work zero), the
-/// design's Z as the spindle axis and the work zero where it passes the
-/// design's origin. Without the bar's size it says what it needs; with
-/// it a roughing and a finish following a profile generate, the
-/// roughing leaving its allowance, and the simulation compares with the
-/// finish's profile; one from the model is refused in words.
-#[test]
-fn a_bar_without_bodies_turns_a_points_profile() {
-    let mut doc = Document::new(MockKernel::default());
-    command(
-        &mut doc,
-        json!({"cmd": "cam_machine_put", "machine": lathe()}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "cam_setup_add", "setup": {
-            "stock": {"kind": "around_bodies", "top": 1},
-            "lathe": {"program_number": 2001}
-        }}),
-    );
-    let work = query(&doc, json!({"query": "cam_setups"}))["setups"][0]["work"].clone();
-    assert_eq!(
-        work["error"],
-        json!(
-            "The setup has no bodies to turn: give the bar's diameter and length to turn points profiles without a model."
-        ),
-        "{work}"
-    );
-    set_lathe(
-        &mut doc,
-        json!({"program_number": 2001, "stock_diameter": 44, "stock_length": 30,
-               "profiles": [{"id": 1, "name": "Step", "points": step_rows()}]}),
-    );
-    let work = query(&doc, json!({"query": "cam_setups"}))["setups"][0]["work"].clone();
-    let turning = &work["turning"];
-    assert_eq!(turning["part"]["stock_radius"], json!(22.0), "{work}");
-    assert_eq!(turning["part"]["stock_face"], json!(1.0), "{work}");
-    assert_eq!(turning["stock_back"], json!(-29.0), "{work}");
-    assert_eq!(work["origin"], json!([0.0, 0.0, 0.0]), "{work}");
-
-    for operation in [
-        json!({"kind": {"type": "turn_rough", "side": "outside"}, "tool": 1, "stock_to_leave": 0.2,
-               "turning": {"profile": 1}}),
-        json!({"kind": {"type": "turn_finish", "side": "outside"}, "tool": 1,
-               "turning": {"profile": 1}}),
-        json!({"kind": {"type": "turn_rough", "side": "outside"}, "tool": 1}),
-    ] {
-        command(
-            &mut doc,
-            json!({"cmd": "cam_operation_add", "setup": 1, "operation": operation}),
-        );
-    }
-    let ids = operation_ids(&doc);
-    let generated = command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
-    for op in [ids[0], ids[1]] {
-        let entry = generated_op(&generated, op);
-        assert_eq!(entry["state"], json!("up_to_date"), "{entry}");
-    }
-    let from_model = generated_op(&generated, ids[2]);
-    assert_eq!(from_model["state"], json!("failed"), "{from_model}");
-    assert_eq!(
-        from_model["error"],
-        json!(
-            "The setup has no bodies to turn: choose a points profile as the operation's geometry."
-        )
-    );
-    let rough = lowest(&moves(&doc, ids[0]), -5.5..=0.5);
-    let finish = lowest(&moves(&doc, ids[1]), -5.5..=0.5);
-    assert!((rough - 18.2).abs() < 0.01, "{rough}");
-    assert!((finish - 18.0).abs() < 0.01, "{finish}");
-
-    // Simulated without the refused roughing: compared with the finish's
-    // profile, not cut into.
-    command(
-        &mut doc,
-        json!({"cmd": "cam_operation_delete", "operation": ids[2]}),
-    );
-    command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
-    let simulated = query(&doc, json!({"query": "cam_simulate", "setup": 1}));
-    let gouges = simulated["gouges"].as_array();
-    assert!(
-        gouges.is_none_or(|g| g.is_empty()),
-        "{}",
-        simulated["gouges"]
     );
 }

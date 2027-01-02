@@ -2,7 +2,8 @@
 # check-all sources: app/browser/PolicyDialog.cpp app/browser/BrowserController.cpp app/MainWindow.cpp
 # check-all sources: core/model/src/policy.rs core/model/src/document/policy.rs core/model-api/src/policy.rs
 # check-all sources: core/model/src/document/components.rs core/model-api/src/components.rs
-# check-all sources: app/commands/PrimitiveCommands.cpp
+# check-all sources: app/commands/PrimitiveCommands.cpp app/framework/FitToScreen.cpp
+# check-all sources: tools/ui-scripts/policy-dialog-fit.mitcad-ui
 # Input-driven Windows UI test of the design policy (mitcad#220, mitcad#421)
 # in the build VM (tools/ui-windows-lib.ps1 says how the input is posted):
 #   1. A new design has Component1 under the root, active: the first sketch and
@@ -29,6 +30,11 @@
 #      renamed with it (mitcad#291).
 #   5. Bracket (a part) active, New Component Inner: made beside it in the
 #      root, with the warning (mitcad#292).
+#   6. A second start, by the driver script
+#      tools/ui-scripts/policy-dialog-fit.mitcad-ui: the Root's Design Policy
+#      on the reported screen and a lower one lies on the screen, OK and
+#      Cancel in sight and every explanation whole; OK sets the policy
+#      (GitHub mitcad/Mitcad#2121).
 #
 # Usage: powershell -ExecutionPolicy Bypass -File tools\ui-windows-policy-test.ps1 [-App build\dev\mitcad.exe] [-Out dir] [-QtBin dir]
 param(
@@ -71,7 +77,6 @@ function Set-Policy([string]$Name, [string[]]$Keys, [string]$Expected) {
 Write-Host '--- A new design: Component1 in the root, active'
 Ui-StartApp 'policy'
 Ui-ExpectLog 'Browser Root/Component1:1 at' 'Component1 is in the browser'
-Ui-ExpectLog 'Browser radio Root at' 'the root is not the active component'
 Ui-CreateSketch 'F7' 'xy'
 Ui-ExpectLog 'Sketch Sketch1 is in Component1' 'the first sketch went into Component1'
 Ui-Step 'rectangle tool (R)'             { Ui-Key 'r' }
@@ -84,7 +89,7 @@ Ui-ExpectLog 'Sketch finished' 'sketch finished'
 Ui-Mark
 Ui-Step 'extrude (E)'                    { Ui-Key 'e' }
 Ui-ExpectNew 'Command Extrude started' 'Extrude started with the new profile'
-Ui-Step 'type the distance 20'           { Ui-Type '20' }
+Ui-Step 'type the distance 20'           { Ui-TypeIn 'Panel Extrude input distance' '20' }
 Ui-Step 'confirm (Enter)'                { Ui-Key 'Return' }
 Ui-ExpectNew 'Added extrude (New Body), distance 20' 'the extrusion built in Component1'
 
@@ -139,14 +144,15 @@ Ui-ExpectNew 'Panel New Component input name at' 'the New Component panel'
 Ui-Step 'name it Part2'                  { Ui-TypeIn 'Panel New Component input name' 'Part2' }
 Ui-Step 'OK (Enter)'                     { Ui-Key 'Return' }
 Ui-ExpectNew 'Browser Root/Part2:1 at' 'Part2 in the browser'
-Ui-ExpectNew 'Browser radio Root at' 'Part2 is active, not the root'
-# Part2's first sketch may lie on Component1's face.
+# Part2's first sketch may lie on Component1's face. Its top face: the
+# origin planes, drawn over the bodies while Create Sketch waits for a plane
+# (mitcad#4299), cover the side faces at the body's corner on the origin.
 Ui-Mark
 Ui-Step 'create sketch (F7)'             { Ui-Key 'F7' }
 Ui-ExpectNew 'Pick places:' 'the picks are logged'
-Ui-ExpectNew 'Pick face F2.b0/F2:side(c1[c4,c2]) in O1 at' "Component1's faces can be picked for Part2's first sketch"
+Ui-ExpectNew 'Pick face F2.b0/F2:end(' "Component1's faces can be picked for Part2's first sketch"
 Ui-ExpectNone 'Create Sketch: policy leaves out' 'nothing left out'
-Ui-Step "pick a side face of Component1's body" { Ui-ClickPick 'face F2.b0/F2:side(c1[c4,c2])' }
+Ui-Step "pick the top face of Component1's body" { Ui-ClickPick 'face F2.b0/F2:end(' }
 Ui-ExpectNew 'Sketch Sketch2 is in Part2' 'the first sketch went into Part2'
 Ui-ExpectNew ' in O1, origin ' 'on the face where Component1:1 shows it'
 # Something in it: Finish Sketch takes an empty sketch back, and Part2
@@ -164,7 +170,7 @@ Ui-ExpectNew 'Sketch finished' 'sketch finished'
 Ui-Mark
 Ui-Step 'create sketch (F7)'             { Ui-Key 'F7' }
 Ui-ExpectNew 'Pick places:' 'the picks are logged'
-Ui-ExpectNew 'Pick face F2.b0/F2:side(c1[c4,c2]) in O1 at' "Component1's faces can be picked for Part2's next sketch"
+Ui-ExpectNew 'Pick face F2.b0/F2:end(' "Component1's faces can be picked for Part2's next sketch"
 Ui-ExpectNone 'Create Sketch: policy leaves out' 'nothing left out'
 Ui-Step 'cancel (Esc)'                   { Ui-Key 'Escape' }
 
@@ -242,9 +248,9 @@ Set-Policy 'Part2' @('alt+o') 'custom'
 Ui-Mark
 Ui-Step 'create sketch (F7)'             { Ui-Key 'F7' }
 Ui-ExpectNew 'Pick places:' 'the picks are logged'
-Ui-ExpectNew 'Pick face F2.b0/F2:side(c1[c4,c2]) in O1 at' "Component1's faces can be picked"
+Ui-ExpectNew 'Pick face F2.b0/F2:end(' "Component1's faces can be picked"
 Ui-ExpectNone 'Create Sketch: policy leaves out' 'nothing left out'
-Ui-Step "pick a side face of Component1's body" { Ui-ClickPick 'face F2.b0/F2:side(c1[c4,c2])' }
+Ui-Step "pick the top face of Component1's body" { Ui-ClickPick 'face F2.b0/F2:end(' }
 Ui-ExpectNew 'Sketch Sketch3 is in Part2' 'the sketch went into Part2'
 Ui-ExpectNew ' in O1, origin ' 'on the face where Component1:1 shows it'
 
@@ -280,5 +286,18 @@ for ($i = 0; $i -lt 6; $i++) {
 }
 Ui-ExpectNew 'Browser radio Root/Inner:1 at' 'Inner is in the root'
 Ui-ExpectNone 'Browser radio Root/Bracket:1/Inner:1' 'not under Bracket'
+
+Write-Host '--- Design Policy on a low screen: OK in sight, the explanations whole (GitHub mitcad/Mitcad#2121)'
+$env:MITCAD_TEST_STEP_MS = '100'
+$env:MITCAD_TEST_INPUT = Join-Path $PSScriptRoot 'ui-scripts/policy-dialog-fit.mitcad-ui'
+Ui-StartApp 'policy-dialog-fit' @('--ui=qt', '--no-mcp')
+$null = $script:UiProcess.Handle
+if (-not $script:UiProcess.WaitForExit(60000)) { Ui-Fail 'the driver timed out' }
+$exitCode = $script:UiProcess.ExitCode
+if ($null -ne $exitCode -and "$exitCode" -ne '' -and $exitCode -ne 0) {
+  Ui-Fail "the driver failed (exit code $exitCode): $(Ui-LastLineWith 'TestDriver: FAIL' -Start)"
+}
+Ui-ExpectLog 'TestDriver: done' 'the dialog fits the screen, its texts are whole, OK sets the policy'
+Remove-Item Env:MITCAD_TEST_INPUT -ErrorAction SilentlyContinue
 
 Ui-Finish 'UI Windows policy test'

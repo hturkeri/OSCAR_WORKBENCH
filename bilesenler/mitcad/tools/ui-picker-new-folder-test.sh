@@ -3,10 +3,9 @@
 # check-all sources: app/projects app/files app/MainWindow.cpp app/framework/TestDriver.cpp
 # check-all sources: app/framework/AppSettings.cpp core/vcs core/ffi/src/vcs.rs core/ffi/src/projects.rs tools/cli
 # The project picker's New Folder (mitcad#1649) through the real UI, by the
-# shared driver script tools/ui-scripts/picker-new-folder.mitcad-ui (the
-# Windows counterpart is tools/ui-windows-picker-new-folder-test.ps1). A
-# Local project of the projects folder with a recorded design, and a loose
-# design in no project, opened:
+# shared driver script tools/ui-scripts/picker-new-folder.mitcad-ui. A Local
+# project of the projects folder with a recorded design, and a loose design in
+# no project, opened:
 #   1. Save to Project: the project selected, New Folder, a name typed and
 #      Enter make the folder as a version, selected in the picker.
 #   2. The same name again: the refusal in words below the name, the editor
@@ -28,7 +27,7 @@ command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-picker-new-folder.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-picker-new-folder.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
 mkdir -p "$HOME"
@@ -62,7 +61,7 @@ echo "ok   the designs are made"
 mkdir -p "$UI_CONFIG/Mitcad"
 printf '[projects]\npanel=true\npanelTopBar=true\n' >> "$UI_CONFIG/Mitcad/Mitcad.conf"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_SHOP=$shop MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work MITCAD_TEST_SHOP=$shop
 export MITCAD_TEST_INPUT=$here/ui-scripts/picker-new-folder.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$loose/gear.mitcad"
@@ -83,9 +82,9 @@ echo "ok   the folders and the design are in the project"
 # Each folder a version of its own, then the design's.
 log=$(git -C "$shop" log --format=%s)
 for subject in "Add folder Brackets" "Add folder New Folder"; do
-  printf '%s\n' "$log" | grep -qxF "$subject" || ui_fail "no version \"$subject\": $log"
+  grep -qxF "$subject" <<< "$log" || ui_fail "no version \"$subject\": $log"
 done
-printf '%s\n' "$log" | grep -qE '^Save .*gear\.mitcad' || ui_fail "no version of gear.mitcad: $log"
+grep -qE '^Save .*gear\.mitcad' <<< "$log" || ui_fail "no version of gear.mitcad: $log"
 echo "ok   the folders and the design are versions"
 
 ui_finish "UI project picker New Folder test"

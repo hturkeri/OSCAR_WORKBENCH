@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// C++ half of core/ffi/src/kernel/mesh.rs: triangle meshes of bodies for 3D
+// C++ half of core/ffi-kernel/src/kernel/mesh.rs: triangle meshes of bodies for 3D
 // printing (3MF export, mitcad#13).
 
 #include <cstdint>
@@ -17,7 +17,7 @@ namespace mitcad::bridge {
 struct TriangleMesh;
 
 TriangleMesh triangle_mesh(const geometry::Shape& shape, double deviation, double angle,
-                           std::uint64_t face_triangles);
+                           std::uint64_t face_triangles, bool measured);
 
 // The message of a face of `shape` that a meshing left without a
 // triangulation (io::FaceError, mitcad#1568), the face named by its

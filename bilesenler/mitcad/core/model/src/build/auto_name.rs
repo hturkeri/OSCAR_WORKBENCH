@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! A BUILD part's automatic name follows its designation (mitcad#2030;
-//! `commands.md`, "BUILD: a part's automatic name"). A placed part is
+//! `reference/build.md`, "BUILD: a part's automatic name"). A placed part is
 //! named after its designation (`Profile 30x30 B8 L=300`, made unique with
 //! ` (1)`, ` (2)`, ...); when a command changes what the designation is
 //! made of (a typed length, a bound length that follows its face, an along
@@ -10,13 +10,15 @@
 //! is named after the part and its target, and follows their names
 //! (mitcad#2088).
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
-use super::part_info::{designation, part_values};
+use super::part_info::designation_of;
 use super::{LibrarySourceDef, SourceId};
 use crate::document::DocState;
 use crate::features::{FeatureDef, JointDef, ValueInput};
 use crate::ids::{ComponentUid, FeatureUid, OccurrenceUid};
+use crate::part_options::{self, PartValue};
+use crate::standards_region::ChosenStandard;
 
 /// Whether `name` is `designation`, or `designation (k)` as
 /// `DocState::free_component_name` makes a name unique.
@@ -34,34 +36,49 @@ pub fn is_automatic_name(name: &str, designation: &str) -> bool {
 }
 
 /// What a BUILD part's designation is made of in a state: its source, its
-/// row and its parameters' values.
+/// row, its parameters' values and the standard it is named by.
 struct Made<'a> {
     source: SourceId,
     def: &'a LibrarySourceDef,
-    config: Option<&'a str>,
-    values: BTreeMap<String, f64>,
+    config: Option<String>,
+    values: Vec<(String, PartValue)>,
+    pinned: BTreeSet<String>,
+    standard: Option<&'a ChosenStandard>,
 }
 
 impl Made<'_> {
     fn designation(&self) -> String {
-        designation(self.def, self.config, &self.values)
+        designation_of(
+            self.def,
+            self.config.as_deref(),
+            &self.values,
+            &self.pinned,
+            self.standard,
+        )
     }
 
     fn same(&self, other: &Made<'_>) -> bool {
-        self.source == other.source && self.config == other.config && self.values == other.values
+        self.source == other.source
+            && self.config == other.config
+            && self.values == other.values
+            && self.standard == other.standard
     }
 }
 
-/// What the derived part `part` is made of in `state`.
-fn made_of(state: &DocState, part: FeatureUid) -> Option<Made<'_>> {
+/// What the derived part `part` of `component` is made of in `state`.
+fn made_of(state: &DocState, component: ComponentUid, part: FeatureUid) -> Option<Made<'_>> {
     let FeatureDef::DerivedPart(def) = &state.entry(part)?.def else {
         return None;
     };
+    let (values, pinned) = part_options::part_values(def, &state.parameters, part);
+    let record = state.assembly.component(component)?.build.as_ref();
     Some(Made {
         source: def.source,
         def: state.library_sources.get(def.source)?,
-        config: def.config.as_deref(),
-        values: part_values(def, &state.parameters),
+        config: state.part_row(part),
+        values,
+        pinned,
+        standard: record.and_then(|r| r.standard.as_ref()),
     })
 }
 
@@ -100,7 +117,10 @@ impl DocState {
                 continue;
             }
             let (new, from) = {
-                let (Some(now), Some(then)) = (made_of(self, part), made_of(before, part)) else {
+                let (Some(now), Some(then)) = (
+                    made_of(self, component, part),
+                    made_of(before, component, part),
+                ) else {
                     continue;
                 };
                 if now.same(&then) {
@@ -159,10 +179,13 @@ fn joint_name_in(state: &DocState, joint: FeatureUid) -> Option<String> {
     ))
 }
 
-/// Whether `name` is a joint's default name (`Joint7`).
+/// Whether `name` is a joint's default name (`Joint7`), or its name by
+/// its kind (`Revolute7`, mitcad#5485): a joint named either way takes
+/// BUILD's name.
 fn is_default_joint_name(name: &str) -> bool {
     name.strip_prefix(JointDef::<ValueInput>::BASE_NAME)
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        || crate::document::is_joint_kind_name(name)
 }
 
 impl DocState {

@@ -22,6 +22,7 @@ if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
   exit 2
 fi
 ui_init "$1" "${3:-ui-macos-new-design-save}"
+ui_fixture_documents
 UI_TIMEOUT=300
 files=$UI_OUT/files
 rm -rf "$files"
@@ -47,7 +48,7 @@ setup "$1" "$2" > "$UI_OUT/setup.log" 2>&1 || {
   exit 1
 }
 
-MITCAD_TEST_WORK=$files MITCAD_TEST_TEAM=$team MITCAD_TEST_STEP_MS=100 \
+MITCAD_TEST_WORK=$files MITCAD_TEST_TEAM=$team \
   MITCAD_TEST_INPUT=$here/ui-scripts/new-design-save.mitcad-ui \
   ui_run_app new-design-save --ui=qt --no-native-dialogs --no-recovery --no-mcp
 ui_expect_log 'TestDriver: done' 'the shared steps ran to their end'

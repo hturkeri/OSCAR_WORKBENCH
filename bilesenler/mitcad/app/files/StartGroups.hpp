@@ -32,8 +32,9 @@
 // Folder, Make Private… or Make Public… (Pro), Rights…, View on the Web,
 // Download a Copy…, Remove from This Computer (the working copy only),
 // Delete from MitCad Cloud…; a group header's: New Folder; a local
-// project's: Open, Move Project to MitCad Cloud…, Remove from List. Rename… and New
-// Folder edit the name in place (a name already there is asked again in
+// project's: Open, Rename… (the name shown on this computer, Project Settings'
+// Display name; mitcad#6695), Move Project to MitCad Cloud…, Remove from
+// List. Rename… and New Folder edit the name in place (a name already there is asked again in
 // place, with the reason under it). Within a cloud group a project or
 // folder dragged onto a folder or the group's header moves there; Ctrl or
 // Shift choose several, which move together. Between groups only the menu
@@ -54,7 +55,10 @@
 // field: New folder" (shown), "Start page name refused: <words>",
 // "Start page project marks Team: cloud, behind 1; tooltip: <the marks in
 // full>" (a git project's, mitcad#2348),
-// "Context menu: Open | Rename… | …".
+// "Context menu: Open | Rename… | …", "Context menu tooltip: Remove from
+// List: <its words>" (a local project's Rename… too, and Move Project to
+// MitCad Cloud… while it is off), "Start page project renamed: <the name
+// shown>".
 
 #include <functional>
 
@@ -69,6 +73,7 @@
 #include <QWidget>
 
 #include "../cloud/SpaceData.hpp"
+#include "../framework/HeldRows.hpp"
 #include "../projects/ProjectRowText.hpp"
 #include "../projects/ProjectsTree.hpp"
 
@@ -110,6 +115,9 @@ public:
     // A local project's Move Project to MitCad Cloud… and Remove from List.
     std::function<void(const QString& root)> moveToCloud;
     std::function<void(const QString& root)> removeFromList;
+    // A local project's Rename… (mitcad#6695): its display name ("" the
+    // default); false with the refusal in words in `problem`.
+    std::function<bool(const QString& root, const QString& name, QString* problem)> renameProject;
     // A git project's Sync Now: its marks (↓2 ↑1) clicked or its menu.
     std::function<void(const QString& root)> sync;
     // A working copy removed from this computer (asked first there).
@@ -122,6 +130,9 @@ public:
     std::function<void(const QString& text, bool undo, bool error)> notice;
     // The rows moved (the page logs its places again).
     std::function<void()> placesChanged;
+    // A row's context menu is about to open, its kind in fixed words
+    // (StartPage::Host::menuShown).
+    std::function<void(const QString& kind)> menuShown;
   };
 
   explicit StartGroups(Host host, QWidget* parent = nullptr);
@@ -132,7 +143,8 @@ public:
   // The row shown on the right (highlighted): a project's folder, or a
   // cloud project's id.
   void setShown(const QString& root, const QString& cloudId);
-  // The rows again from the projects and the cloud's spaces.
+  // The rows again from the projects and the cloud's spaces; while a row is
+  // held down or dragged, once it is let go (HeldRows).
   void rebuild();
   // The working copy here of a cloud project (null: none).
   const ProjectRow* workingCopy(const QString& projectId) const;
@@ -167,6 +179,8 @@ private:
   };
 
   void clearRows();
+  // Whether a row is pressed or dragged now.
+  bool rowHeld() const;
   // The rows of a cloud group's folder, at `depth`.
   void addCloudRows(const spaces::Group& group, const QString& parentId, int depth, const QString& path,
                     QStringList* logged);
@@ -174,8 +188,9 @@ private:
   void addNote(const QString& text, int depth, bool problem = false);
   // The MitCad Cloud section's heading (mitcad#2978).
   void addCloudHeading();
+  // `icon`: a local project's; else the cloud entry's.
   void addNameField(const spaces::Group& group, const QString& parentId, int depth, const QString& id,
-                    const QString& name);
+                    const QString& name, const QString& icon = QString());
   void rowClicked(QAbstractButton* row);
   void rowMenu(QAbstractButton* row, const QPoint& global);
   void headerMenu(const spaces::Group& group, const QPoint& global);
@@ -183,6 +198,9 @@ private:
   void toggleOpen(const QString& id);
   // Rename… and New Folder in place; the name typed sent, or asked again.
   void startRename(const QString& id);
+  // A local project's name in place (mitcad#6695), and the name typed kept.
+  void startProjectRename(const QString& root);
+  void commitProjectName(const QString& name);
   // A project's tags edited in place, as Rename (mitcad#2355).
   void startTags(const QString& id);
   void startNewFolder(const spaces::Group& group, const QString& parentId);
@@ -222,6 +240,7 @@ private:
   // folder it goes in, its group, the text, and the refusal under it.
   bool m_editing = false;
   bool m_editTags = false; // the field edits m_editId's tags, not its name
+  QString m_editRoot;      // the local project renamed (mitcad#6695), "" a cloud entry
   QString m_editId;
   QString m_editParent;
   QString m_editGroup;
@@ -234,6 +253,7 @@ private:
   QPoint m_pressAt;
   bool m_dragging = false;
   QPointer<QAbstractButton> m_dropTarget;
+  HeldRows m_held;
   QString m_loggedGroups;
   QHash<QString, QString> m_loggedGroup;
 };

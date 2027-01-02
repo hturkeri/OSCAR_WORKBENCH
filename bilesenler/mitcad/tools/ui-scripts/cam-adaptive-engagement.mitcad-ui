@@ -32,6 +32,8 @@ click-pick 'face F1[.]b0/F2:bottom at '
 wait-log '^Adaptive Clearing Areas: 1 '
 wait-log '^Panel Adaptive Clearing input max_engagement at ' 10
 wait-log '^Panel Adaptive Clearing placeholder max_engagement: Auto [(]45°[)]$' 30
+# Stock Offset without Stock Contours: open pockets keep to it.
+wait-log '^Panel Adaptive Clearing input stock_offset at ' 10
 # Out of its range: refused in words, at the field.
 mark
 type-in '^Panel Adaptive Clearing input max_engagement at ' '180 deg'
@@ -43,6 +45,7 @@ mark
 type-in '^Panel Adaptive Clearing input max_engagement at ' '90 deg'
 key Return
 wait-log '^CAM operation added: Adaptive [0-9]+ to Setup 1$' 30
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.max_engagement' '^90 deg$'
 
 # 2. Saved adaptive, saved with a Stepover: none shown, the engagement's
 # default, then 60°.
@@ -54,6 +57,7 @@ wait-log '^Panel Adaptive Clearing placeholder max_engagement: Auto [(]45°[)]$'
 type-in '^Panel Adaptive Clearing input max_engagement at ' '60 deg'
 key Return
 wait-log '^CAM operation edited: Saved adaptive in Setup 1$' 30
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.name=Saved adaptive.kind.max_engagement' '^60 deg$'
 
 # 3. Saved rest: no Stepover. Saved pocket: its Stepover.
 mark

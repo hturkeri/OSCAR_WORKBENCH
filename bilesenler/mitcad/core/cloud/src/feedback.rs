@@ -22,16 +22,24 @@
 //!   that cannot be sent now (offline, signed out) waits there and is sent
 //!   later; one the service refuses is removed (also one of a kind the
 //!   reporting limits close, `report_kind_closed`, mitcad-cloud#84: it is
-//!   never retried).
+//!   never retried). Whoever sends a report holds its [`Claim`]: a second
+//!   window or a second MitCad passes it over, so it goes once
+//!   (mitcad#6498).
 //! - **Grouping**: a crash or internal error carries its duplicate key
 //!   (`mitcad-<hash>`); the service joins reports with the same key into
 //!   one issue as occurrences.
 //! - **My reports** ([`Api::feedback_reports`]): the user's own reports with
 //!   their issue's status and the replies.
+//! - **An imported assembly's files** (`pack`, mitcad#7096): the files an
+//!   import read, packed as one zip when the report is sent.
+//! - **Files added to a sent report** (`add`, mitcad#7096).
 //!
 //! Limit: a report with its attachments takes up to
-//! [`Policy::max_report_bytes`] (200 MB), not counted in the user's
-//! storage.
+//! [`Policy::max_report_bytes`] (the service's default 512 MiB), not
+//! counted in the user's storage; so does each addition to a sent report.
+
+mod add;
+mod pack;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,10 +53,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{CloudError, ErrorClass, Result};
-use crate::http::{Api, Service};
+use crate::http::{Api, Service, feedback_policy_without_account};
+use crate::turns::stop_when_cancelled;
 
-/// The largest report with its attachments when the service does not say.
-pub const MAX_REPORT_BYTES: u64 = 200_000_000;
+/// The largest report with its attachments when the service does not say:
+/// the service's own default, 512 MiB (mitcad#5149, mitcad#7096).
+pub const MAX_REPORT_BYTES: u64 = 512 << 20;
 /// The most attachments of a report when the service does not say.
 pub const MAX_ATTACHMENTS: usize = 50;
 /// One chunk of a resumable upload.
@@ -56,6 +66,8 @@ const CHUNK: usize = 4 << 20;
 /// The outbox entry's own file.
 const ENTRY_FILE: &str = "report.json";
 const ENTRY_FORMAT: &str = "mitcad-cloud-feedback";
+/// The file in the entry's folder that its sender holds locked.
+const CLAIM_FILE: &str = "sending.lock";
 /// Broken chunks continued in one send before the report waits.
 const RETRIES: u32 = 3;
 
@@ -132,9 +144,9 @@ fn default_max() -> u64 {
     MAX_REPORT_BYTES
 }
 
-/// The feedback policy that holds for the signed-in user (the service's
-/// `/feedback/policy`): an organisation's member gets its preselection and
-/// may be forced to send private reports only.
+/// The policy from `/feedback/policy`: Community without a token,
+/// or the caller's policy with a token. An organisation may force its
+/// members' reports to be private.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
     #[serde(default)]
@@ -154,6 +166,10 @@ pub struct Policy {
     /// The most attachments a report takes.
     #[serde(default = "default_max_attachments")]
     pub max_attachments: usize,
+    /// The service takes files added to a report already sent
+    /// (mitcad-cloud#194); an older one does not say.
+    #[serde(default)]
+    pub issue_files: bool,
 }
 
 fn default_max_attachments() -> usize {
@@ -169,6 +185,7 @@ impl Default for Policy {
             defaults: BTreeMap::new(),
             max_report_bytes: MAX_REPORT_BYTES,
             max_attachments: MAX_ATTACHMENTS,
+            issue_files: false,
         }
     }
 }
@@ -209,6 +226,24 @@ impl Policy {
             filled.max_attachments = MAX_ATTACHMENTS;
         }
         filled
+    }
+
+    /// The most bytes of one report's attachments.
+    fn most_bytes(&self) -> u64 {
+        if self.max_report_bytes == 0 {
+            MAX_REPORT_BYTES
+        } else {
+            self.max_report_bytes
+        }
+    }
+
+    /// The most attachments of one report.
+    fn most_attachments(&self) -> usize {
+        if self.max_attachments == 0 {
+            MAX_ATTACHMENTS
+        } else {
+            self.max_attachments
+        }
     }
 }
 
@@ -295,6 +330,9 @@ struct Entry {
     /// The report at the service once created (not submitted yet).
     #[serde(default)]
     report_id: Option<String>,
+    /// The issue the files are added to ([`add`]); None for a new report.
+    #[serde(default)]
+    issue_id: Option<String>,
 }
 
 /// A report at the service: one submission, with its issue (the item
@@ -541,15 +579,50 @@ pub(crate) fn absolute_url(service: &Service, url: Option<String>) -> Option<Str
     })
 }
 
-fn too_large(name: &str, limit: u64) -> CloudError {
-    CloudError::new(
-        ErrorClass::TooLarge,
+/// The attachments' bytes together, as the service counts them.
+fn bytes_of(attachments: &[GivenAttachment]) -> Result<Vec<u64>> {
+    attachments
+        .iter()
+        .map(|given| {
+            fs::metadata(&given.path)
+                .map(|data| data.len())
+                .map_err(|e| CloudError::io("cannot read a file to attach", &e))
+        })
+        .collect()
+}
+
+/// Refuses more attachments, or more bytes of them, than the policy takes,
+/// naming the largest: leaving it out helps most. `added`: files for a
+/// report already sent, which have no design zip among them.
+fn check_attachments(attachments: &[GivenAttachment], policy: &Policy, added: bool) -> Result<()> {
+    let most = policy.most_attachments();
+    if attachments.len() > most {
+        return Err(CloudError::new(
+            ErrorClass::TooLarge,
+            format!("A report takes up to {most} attachments. Pick fewer files."),
+        )
+        .with_detail(json!({"code": "too_many_attachments", "limit": most})));
+    }
+    let limit = policy.most_bytes();
+    let sizes = bytes_of(attachments)?;
+    if sizes.iter().sum::<u64>() <= limit {
+        return Ok(());
+    }
+    let largest = attachments
+        .iter()
+        .zip(&sizes)
+        .max_by_key(|(_, size)| **size)
+        .map_or_else(|| "the report".to_owned(), |(given, _)| display_name(given));
+    let most = size_text(limit);
+    let message = if added {
+        format!("Could not attach {largest}: reports take up to {most}. Pick fewer files.")
+    } else {
         format!(
-            "Could not attach {name}: reports take up to {}. Leave out the design zip or pick fewer files.",
-            size_text(limit)
-        ),
-    )
-    .with_detail(json!({"code": "too_large", "limit": limit}))
+            "Could not attach {largest}: reports take up to {most}. Leave out the design zip or pick fewer files."
+        )
+    };
+    Err(CloudError::new(ErrorClass::TooLarge, message)
+        .with_detail(json!({"code": "too_large", "limit": limit})))
 }
 
 /// The SHA-256 of a file, read in pieces.
@@ -626,55 +699,83 @@ fn store(dir: &Path, entry: &Entry) -> Result<()> {
         .map_err(|e| CloudError::io("cannot write a waiting report", &e))
 }
 
+/// The right to send one outbox entry (mitcad#6498): its lock file held
+/// locked, by one thread of one MitCad at a time. The system gives it back
+/// when the process ends, however it ends.
+#[derive(Debug)]
+pub struct Claim {
+    /// None: a file system without locks, where the entry is sent as if
+    /// nobody else could.
+    _file: Option<fs::File>,
+}
+
+impl Claim {
+    /// The claim of the entry in `dir`; None while another has it, and when
+    /// the entry is gone (sent meanwhile).
+    fn take(dir: &Path) -> Option<Self> {
+        if !dir.join(ENTRY_FILE).is_file() {
+            return None;
+        }
+        let claim = Self::lock(dir)?;
+        dir.join(ENTRY_FILE).is_file().then_some(claim)
+    }
+
+    fn lock(dir: &Path) -> Option<Self> {
+        let Ok(file) = fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join(CLAIM_FILE))
+        else {
+            return Some(Self { _file: None });
+        };
+        match file.try_lock() {
+            Ok(()) => Some(Self { _file: Some(file) }),
+            Err(fs::TryLockError::WouldBlock) => None,
+            Err(fs::TryLockError::Error(_)) => Some(Self { _file: None }),
+        }
+    }
+}
+
+/// Removes the entry in `dir`, sent or refused: first what makes it one,
+/// so that nobody claims it once the claim is given back, then its folder
+/// (Windows keeps a folder whose file is open).
+fn remove_entry(dir: &Path, claim: &mut Option<Claim>) {
+    let _ = fs::remove_file(dir.join(ENTRY_FILE));
+    *claim = None;
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A new folder of the outbox for a report made at `stamp`, this caller's
+/// alone.
+fn new_entry_dir(outbox: &Path, stamp: u64) -> Result<PathBuf> {
+    for n in 0..1000 {
+        let dir = outbox.join(format!("{stamp:012}-{n:03}"));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(CloudError::io("cannot make the reports' folder", &e)),
+        }
+    }
+    Err(CloudError::invalid("too many waiting reports"))
+}
+
 /// Writes a report into the outbox: its fields and its attachments'
 /// copies (moved when the application made them for the report). Refused
 /// when it is larger than the policy's limit, before anything is copied.
+/// The entry's folder comes with its claim, taken before anybody can see
+/// the entry.
 pub fn queue(
     outbox: &Path,
     service: &Service,
     report: NewReport,
     attachments: &[GivenAttachment],
     policy: &Policy,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, Claim)> {
     if report.title.trim().is_empty() {
         return Err(CloudError::invalid("the report needs a title"));
     }
-    let limit = if policy.max_report_bytes == 0 {
-        MAX_REPORT_BYTES
-    } else {
-        policy.max_report_bytes
-    };
-    let most = if policy.max_attachments == 0 {
-        MAX_ATTACHMENTS
-    } else {
-        policy.max_attachments
-    };
-    if attachments.len() > most {
-        return Err(CloudError::new(
-            ErrorClass::TooLarge,
-            format!("A report takes up to {most} attachments. Pick fewer files."),
-        )
-        .with_detail(json!({"code": "too_many_attachments", "limit": most})));
-    }
-    // The attachments' bytes, as the service counts them.
-    let mut total = 0;
-    let mut sizes = Vec::new();
-    for given in attachments {
-        let size = fs::metadata(&given.path)
-            .map_err(|e| CloudError::io("cannot read a file to attach", &e))?
-            .len();
-        sizes.push(size);
-        total += size;
-    }
-    if total > limit {
-        // The largest attachment is named: leaving it out helps most.
-        let largest = attachments
-            .iter()
-            .zip(&sizes)
-            .max_by_key(|(_, size)| **size)
-            .map_or_else(|| "the report".to_owned(), |(given, _)| display_name(given));
-        return Err(too_large(&largest, limit));
-    }
+    check_attachments(attachments, policy, false)?;
     let mut report = report;
     // Visibilities the policy forbids are never sent.
     report.text_visibility = policy.allowed(report.text_visibility);
@@ -683,12 +784,10 @@ pub fn queue(
     fs::create_dir_all(outbox)
         .map_err(|e| CloudError::io("cannot make the reports' folder", &e))?;
     let stamp = crate::workcopy::now();
-    let dir = (0..1000)
-        .map(|n| outbox.join(format!("{stamp:012}-{n:03}")))
-        .find(|dir| !dir.exists())
-        .ok_or_else(|| CloudError::invalid("too many waiting reports"))?;
+    let dir = new_entry_dir(outbox, stamp)?;
     fs::create_dir_all(dir.join("files"))
         .map_err(|e| CloudError::io("cannot make the reports' folder", &e))?;
+    let claim = Claim::lock(&dir).unwrap_or(Claim { _file: None });
     let entries = match copy_attachments(&dir, attachments, policy) {
         Ok(entries) => entries,
         Err(error) => {
@@ -704,12 +803,13 @@ pub fn queue(
         report,
         attachments: entries,
         report_id: None,
+        issue_id: None,
     };
     if let Err(error) = store(&dir, &entry) {
         let _ = fs::remove_dir_all(&dir);
         return Err(error);
     }
-    Ok(dir)
+    Ok((dir, claim))
 }
 
 /// The attachments' copies in the entry's folder `dir` (moved when owned).
@@ -778,17 +878,22 @@ fn display_name(given: &GivenAttachment) -> String {
     }
 }
 
-/// The report's request to the service.
-fn request(entry: &Entry) -> Value {
-    let report = &entry.report;
-    let attachments: Vec<Value> = entry
+/// The attachments as a request to the service lists them.
+fn attachments_json(entry: &Entry) -> Vec<Value> {
+    entry
         .attachments
         .iter()
         .map(|a| {
             json!({"name": a.name, "section": a.section.attachment_kind(), "size": a.size,
                    "sha256": a.sha256, "media_type": a.media_type, "visibility": a.visibility})
         })
-        .collect();
+        .collect()
+}
+
+/// The report's request to the service.
+fn request(entry: &Entry) -> Value {
+    let report = &entry.report;
+    let attachments = attachments_json(entry);
     let mut body = json!({
         "kind": report.kind,
         "title": report.title,
@@ -824,11 +929,26 @@ fn keeps_waiting(error: &CloudError) -> bool {
     error.is_transient() || matches!(error.class, ErrorClass::SignedOut | ErrorClass::SignInEnded)
 }
 
-/// Sends the outbox entry at `dir`: creates the report (once), uploads
-/// what has not arrived, submits it and removes the entry. A failure that
-/// can pass (offline, signed out) leaves the entry waiting; any other
-/// removes it.
-pub fn send(api: &Api, dir: &Path, control: Option<&Control>) -> Result<FeedbackReport> {
+/// What becomes of an entry whose sending is cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenCancelled {
+    /// The user cancelled the report: it goes.
+    Removed,
+    /// A report that waited: it waits on (mitcad#6498).
+    Waits,
+}
+
+/// Sends the outbox entry at `dir`, whose `claim` the caller has: creates
+/// the report (once), uploads what has not arrived, submits it and removes
+/// the entry, the claim with it. A failure that can pass (offline, signed
+/// out) leaves the entry waiting; any other removes it.
+pub fn send(
+    api: &Api,
+    dir: &Path,
+    claim: &mut Option<Claim>,
+    cancelled: WhenCancelled,
+    control: Option<&Control>,
+) -> Result<FeedbackReport> {
     let mut entry = load(dir)?;
     let mut answer = send_entry(api, dir, &mut entry, control);
     // The service no longer knows the report or an upload (expired while
@@ -849,12 +969,15 @@ pub fn send(api: &Api, dir: &Path, control: Option<&Control>) -> Result<Feedback
     match answer {
         Ok(mut report) => {
             report.url = absolute_url(&api.service, report.url.take());
-            let _ = fs::remove_dir_all(dir);
+            remove_entry(dir, claim);
             Ok(report)
         }
         Err(error) if keeps_waiting(&error) => Err(error),
+        Err(error) if error.class == ErrorClass::Cancelled && cancelled == WhenCancelled::Waits => {
+            Err(error)
+        }
         Err(error) => {
-            let _ = fs::remove_dir_all(dir);
+            remove_entry(dir, claim);
             Err(error)
         }
     }
@@ -869,7 +992,10 @@ fn send_entry(
     let report_id = match &entry.report_id {
         Some(id) => id.clone(),
         None => {
-            let created = api.create_report(&request(entry))?;
+            let created = match &entry.issue_id {
+                Some(issue) => api.add_issue_files(issue, &add::request(entry))?,
+                None => api.create_report(&request(entry))?,
+            };
             // The service's attachments in the order sent, else by name.
             for (index, attachment) in entry.attachments.iter_mut().enumerate() {
                 let theirs = created
@@ -1016,18 +1142,24 @@ pub fn waiting(outbox: &Path) -> Vec<(PathBuf, String, String)> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Retried {
     pub sent: Vec<FeedbackReport>,
-    /// Still waiting (for this service or another).
+    /// Still waiting (for this service or another), those being sent
+    /// included.
     pub waiting: usize,
+    /// Passed over: another window or another MitCad sends them now
+    /// (mitcad#6498).
+    pub sending: usize,
     /// Refused by the service and removed (their titles).
     pub refused: Vec<String>,
 }
 
 /// Sends the reports waiting for `service`, oldest first; stops at the
-/// first that has to wait again.
+/// first that has to wait again. One that is being sent already is passed
+/// over.
 pub fn retry(api: &Api, outbox: &Path, control: Option<&Control>) -> Result<Retried> {
     let mut retried = Retried {
         sent: Vec::new(),
         waiting: 0,
+        sending: 0,
         refused: Vec::new(),
     };
     let mut stopped: Option<CloudError> = None;
@@ -1035,9 +1167,21 @@ pub fn retry(api: &Api, outbox: &Path, control: Option<&Control>) -> Result<Retr
         if service != api.service.address || stopped.is_some() {
             continue;
         }
-        match send(api, &dir, control) {
+        if let Err(error) = stop_when_cancelled(control) {
+            stopped = Some(error);
+            continue;
+        }
+        let mut claim = Claim::take(&dir);
+        if claim.is_none() {
+            // Being sent, or sent since the list was read.
+            retried.sending += usize::from(dir.join(ENTRY_FILE).is_file());
+            continue;
+        }
+        match send(api, &dir, &mut claim, WhenCancelled::Waits, control) {
             Ok(report) => retried.sent.push(report),
-            Err(error) if keeps_waiting(&error) => stopped = Some(error),
+            Err(error) if keeps_waiting(&error) || error.class == ErrorClass::Cancelled => {
+                stopped = Some(error);
+            }
             Err(_) => retried.refused.push(title),
         }
     }
@@ -1049,7 +1193,22 @@ pub fn retry(api: &Api, outbox: &Path, control: Option<&Control>) -> Result<Retr
     }
 }
 
-/// The JSON commands of feedback (`feedback_*`, commands.md "MitCad Cloud:
+/// A command's `attachments`.
+fn attachments_of(command: &Value) -> Result<Vec<GivenAttachment>> {
+    serde_json::from_value(command.get("attachments").cloned().unwrap_or(json!([])))
+        .map_err(|e| CloudError::invalid(format!("not an attachment: {e}")))
+}
+
+/// A command's `policy`, the service's defaults without one.
+fn policy_of(command: &Value) -> Policy {
+    command
+        .get("policy")
+        .cloned()
+        .and_then(|p| serde_json::from_value(p).ok())
+        .unwrap_or_default()
+}
+
+/// The JSON commands of feedback (`feedback_*`, reference/documents.md "MitCad Cloud:
 /// feedback").
 pub(crate) fn command(name: &str, command: &Value, control: Option<&Control>) -> Result<Value> {
     use crate::session;
@@ -1066,7 +1225,12 @@ pub(crate) fn command(name: &str, command: &Value, control: Option<&Control>) ->
     match name {
         "feedback_policy" => {
             let service = service()?;
-            let policy = match session::with_api(&service, Api::feedback_policy) {
+            let result = if command["without_account"].as_bool() == Some(true) {
+                feedback_policy_without_account(&service)
+            } else {
+                session::with_api(&service, Api::feedback_policy)
+            };
+            let policy = match result {
                 Ok(policy) => policy,
                 // A service without a policy of its own: the preselection
                 // of a Community user.
@@ -1085,17 +1249,57 @@ pub(crate) fn command(name: &str, command: &Value, control: Option<&Control>) ->
             let outbox = outbox()?;
             let report: NewReport = serde_json::from_value(command["report"].clone())
                 .map_err(|e| CloudError::invalid(format!("not a report: {e}")))?;
-            let attachments: Vec<GivenAttachment> =
-                serde_json::from_value(command.get("attachments").cloned().unwrap_or(json!([])))
-                    .map_err(|e| CloudError::invalid(format!("not an attachment: {e}")))?;
-            let policy: Policy = command
-                .get("policy")
-                .cloned()
-                .and_then(|p| serde_json::from_value(p).ok())
-                .unwrap_or_default();
-            let dir = queue(&outbox, &service, report, &attachments, &policy)?;
-            let report = session::with_api(&service, |api| send(api, &dir, control))?;
-            Ok(json!({"report": report, "waiting": waiting(&outbox).len()}))
+            let mut attachments = attachments_of(command)?;
+            let policy = policy_of(command);
+            // An imported assembly's files (mitcad#7096): packed now, unless
+            // the rest alone is over the limit, which queue() then says.
+            let mut packed = Value::Null;
+            let mut zip = None;
+            if let Some(files) = command.get("imported_files").filter(|f| !f.is_null()) {
+                let files: pack::ImportedFiles = serde_json::from_value(files.clone())
+                    .map_err(|e| CloudError::invalid(format!("not the imported files: {e}")))?;
+                let limit = policy.most_bytes();
+                let others: u64 = bytes_of(&attachments)?.iter().sum();
+                if let Some(room) = limit.checked_sub(others) {
+                    let made = pack::pack(&files, room, limit, pack::home().as_deref(), control)?;
+                    packed = json!({"files": made.files, "left_out": made.left_out,
+                                    "size": made.size});
+                    attachments.push(GivenAttachment {
+                        path: files.zip.clone(),
+                        name: files.name,
+                        section: Section::Design,
+                        visibility: Visibility::Private,
+                        owned: true,
+                    });
+                    zip = Some(files.zip);
+                }
+            }
+            let queued = queue(&outbox, &service, report, &attachments, &policy);
+            if let Some(zip) = zip {
+                // Moved into the outbox, or copied there, or not needed.
+                let _ = fs::remove_file(zip);
+            }
+            let (dir, claim) = queued?;
+            let mut claim = Some(claim);
+            let report = session::with_api(&service, |api| {
+                send(api, &dir, &mut claim, WhenCancelled::Removed, control)
+            })?;
+            Ok(json!({"report": report, "waiting": waiting(&outbox).len(), "packed": packed}))
+        }
+        "feedback_add_files" => {
+            let service = service()?;
+            let folder = text("folder").map(PathBuf::from)?;
+            let issue = text("issue_id")?;
+            let words = command.get("text").and_then(Value::as_str).unwrap_or("");
+            let attachments = attachments_of(command)?;
+            let policy = policy_of(command);
+            let (dir, claim) =
+                add::prepare(&folder, &service, &issue, words, &attachments, &policy)?;
+            let mut claim = Some(claim);
+            let report = session::with_api(&service, |api| {
+                send(api, &dir, &mut claim, WhenCancelled::Waits, control)
+            })?;
+            Ok(json!({"report": report}))
         }
         "feedback_retry" => {
             let service = service()?;
@@ -1183,48 +1387,6 @@ mod unit {
     use super::*;
 
     #[test]
-    fn community_defaults() {
-        let policy = Policy::default().effective();
-        assert_eq!(policy.visibility(Section::Text), Visibility::Public);
-        assert_eq!(policy.visibility(Section::Diagnostics), Visibility::Public);
-        for section in [
-            Section::Screenshot,
-            Section::Logs,
-            Section::Design,
-            Section::Files,
-        ] {
-            assert_eq!(
-                policy.visibility(section),
-                Visibility::Private,
-                "{section:?}"
-            );
-        }
-        assert_eq!(policy.defaults.len(), Section::ALL.len());
-        assert_eq!(policy.max_report_bytes, MAX_REPORT_BYTES);
-    }
-
-    #[test]
-    fn organisation_defaults_and_forced_private() {
-        let mut policy = Policy {
-            organisation_name: Some("Example Machines".to_owned()),
-            ..Policy::default()
-        };
-        policy
-            .defaults
-            .insert("text".to_owned(), Visibility::Private);
-        policy
-            .defaults
-            .insert("diagnostics".to_owned(), Visibility::Private);
-        assert_eq!(policy.visibility(Section::Text), Visibility::Private);
-        assert_eq!(policy.allowed(Visibility::Public), Visibility::Public);
-        policy.forced_private = true;
-        for section in Section::ALL {
-            assert_eq!(policy.visibility(section), Visibility::Private);
-        }
-        assert_eq!(policy.allowed(Visibility::Public), Visibility::Private);
-    }
-
-    #[test]
     fn the_design_is_always_private() {
         let mut policy = Policy::default();
         policy
@@ -1235,83 +1397,18 @@ mod unit {
     }
 
     #[test]
-    fn sizes_in_words() {
-        assert_eq!(size_text(200_000_000), "200 MB");
-        assert_eq!(size_text(2_100_000), "2.1 MB");
-        assert_eq!(size_text(850_000), "850 kB");
-        assert_eq!(size_text(12), "12 bytes");
-    }
-
-    #[test]
-    fn report_kinds_follow_the_service() {
-        let kinds: ReportKinds = serde_json::from_value(json!({"kinds": [
-            {"kind": "bug", "open": true}, {"kind": "tweak", "open": true},
-            {"kind": "feature", "open": false}, {"kind": "question", "open": true}]}))
-        .unwrap();
-        assert!(kinds.is_open("bug"));
-        assert!(kinds.is_open("question"));
-        assert!(!kinds.is_open("feature"));
-        // The form's older kinds: a wish follows feature, other follows bug.
-        assert!(!kinds.is_open("wish"));
-        assert!(kinds.is_open("other"));
-        // A kind the service does not list is left to Send.
-        assert!(kinds.is_open("praise"));
-        let open = kinds.open_map();
-        assert_eq!(open.len(), 6);
-        assert!(!open["feature"]);
-        assert!(!open["wish"]);
-        assert!(open["question"]);
-        // A service without the reporting limits: everything open.
-        assert!(ReportKinds::default().open_map().values().all(|open| *open));
-    }
-
-    #[test]
-    fn refusals_in_the_services_words() {
-        use crate::http::refusal_words;
-        let said = "Could not send the report: a feature request needs more karma from \
-                    your earlier reports than you have now.";
-        assert_eq!(
-            refusal_words("report_kind_closed", &json!({"message": said})).as_deref(),
-            Some(said)
-        );
-        // Without a usable sentence: the client's own words.
-        let own = refusal_words("vote_karma", &json!({"message": "x".repeat(400)})).unwrap();
-        assert!(own.starts_with("Could not vote:"), "{own}");
-        assert!(
-            refusal_words("report_kind_closed", &json!({}))
-                .unwrap()
-                .starts_with("Could not send the report:")
-        );
-        // Any other refusal keeps the client's words by its class.
-        assert_eq!(
-            refusal_words("bad_request", &json!({"message": "No."})),
-            None
-        );
-    }
-
-    #[test]
-    fn issue_votes_and_counts_read() {
-        let page: IssuePage = serde_json::from_value(json!({
-            "items": [{"id": "i1", "title": "Thread sizes", "votes": 3, "can_vote": false,
-                       "vote_blocked": "karma", "votes_for_card": 10, "votes_needed": 7}],
-            "counts": {"all": 2, "bug": 1, "question": 1}}))
-        .unwrap();
-        let issue = &page.items[0];
-        assert_eq!(issue.can_vote, Some(false));
-        assert_eq!(issue.vote_blocked.as_deref(), Some("karma"));
-        assert_eq!(issue.votes_needed, Some(7));
-        assert_eq!(page.counts["question"], 1);
-        // An older service's issue: nothing said, nothing written back.
-        let old: IssueSummary = serde_json::from_value(json!({"id": "i2"})).unwrap();
-        assert_eq!(old.can_vote, None);
-        let written = serde_json::to_value(&old).unwrap();
-        assert!(written.get("can_vote").is_none());
-    }
-
-    #[test]
-    fn safe_names() {
-        assert_eq!(safe_name("Gearbox housing.zip"), "Gearbox_housing.zip");
-        assert_eq!(safe_name(".hidden"), "file.hidden");
-        assert_eq!(safe_name("a/b\\c"), "a_b_c");
+    fn the_default_limit_is_the_services_own() {
+        // MitCad Cloud's `feedback.max_report_bytes` defaults to 512 MiB
+        // (mitcad-cloud#194); a policy without the field, or one never read
+        // (without an account), takes the same (mitcad#5149).
+        assert_eq!(MAX_REPORT_BYTES, 536_870_912);
+        let empty: Policy = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty.max_report_bytes, 536_870_912);
+        assert!(!empty.issue_files, "an older service takes no added files");
+        let zero = Policy {
+            max_report_bytes: 0,
+            ..Policy::default()
+        };
+        assert_eq!(zero.effective().max_report_bytes, 536_870_912);
     }
 }

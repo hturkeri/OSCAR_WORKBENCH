@@ -58,49 +58,17 @@
 #include "mitcad_bridge/brep_import.h"
 #include "parallel_runs.hpp"
 #include "rust/cxx.h"
+#include "stored_body.hpp"
 
 namespace {
 
 namespace fs = std::filesystem;
 using mitcad::f3d::BrepBodyData;
 using mitcad::f3d::DisplayMeshData;
+using mitcad::stored::to_body;
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kSkipped = 77;
-
-mitcad::brep::Body to_body(const BrepBodyData& d) {
-  mitcad::brep::Body b;
-  b.ints.assign(d.ints.begin(), d.ints.end());
-  b.reals.assign(d.reals.begin(), d.reals.end());
-  for (const auto& g : d.curves) {
-    b.curves.push_back({g.kind, g.int_offset, g.int_count, g.real_offset, g.real_count});
-  }
-  for (const auto& g : d.surfaces) {
-    b.surfaces.push_back({g.kind, g.int_offset, g.int_count, g.real_offset, g.real_count});
-  }
-  b.vertices.assign(d.vertices.begin(), d.vertices.end());
-  for (const auto& e : d.edges) {
-    b.edges.push_back({e.curve, e.v0, e.v1, e.t0, e.t1, e.tolerance});
-  }
-  for (const auto& f : d.faces) {
-    b.faces.push_back(
-        {f.surface, f.reversed, f.double_sided, f.first_loop, f.loop_count, f.first_point_loop, f.point_loop_count});
-  }
-  for (const auto& l : d.loops) {
-    b.loops.push_back({l.first_coedge, l.coedge_count});
-  }
-  for (const auto& c : d.coedges) {
-    b.coedges.push_back({c.edge, c.forward});
-  }
-  for (const auto& s : d.shells) {
-    b.shells.push_back({s.lump, s.first_face, s.face_count, s.closed});
-  }
-  b.shell_faces.assign(d.shell_faces.begin(), d.shell_faces.end());
-  b.point_loops.assign(d.point_loops.begin(), d.point_loops.end());
-  b.lump_count = d.lump_count;
-  b.transform.assign(d.transform.begin(), d.transform.end());
-  return b;
-}
 
 int failures = 0;
 
@@ -197,6 +165,44 @@ int self_test() {
   CHECK(cube.report.edges == 12);
   CHECK(cube.report.vertices == 8);
   CHECK(near(cube.report.bbox[3], 10.0, 1e-6));
+  // Its steps in the report (mitcad#5286): checked once after healing,
+  // valid there and not checked again; boxed (the default).
+  {
+    const auto has_step = [&](const char* name) {
+      return std::any_of(cube.report.steps.begin(), cube.report.steps.end(),
+                         [&](const auto& step) { return step.first == name && step.second >= 0.0; });
+    };
+    CHECK(has_step("built"));
+    CHECK(has_step("healed"));
+    CHECK(has_step("checked"));
+    CHECK(has_step("measured"));
+    CHECK(has_step("boxed"));
+    CHECK(!has_step("checked again"));
+    // Neither repair after healing ran on it, each named apart when it
+    // runs (mitcad#5341).
+    CHECK(!has_step("healed again: seams"));
+    CHECK(!has_step("checked: touching or crowded"));
+    CHECK(!has_step("healed again: touching or crowded"));
+  }
+  // Without the box (the imports' option): the same body, no box.
+  {
+    mitcad::brep::BuildOptions options;
+    options.box = false;
+    const auto unboxed = mitcad::brep::build_body(to_body(bodies[0]), options);
+    CHECK(unboxed.report.valid);
+    CHECK(near(unboxed.report.volume, 1000.0, 1e-9));
+    CHECK(unboxed.report.bbox[3] == 0.0);
+    CHECK(std::none_of(unboxed.report.steps.begin(), unboxed.report.steps.end(),
+                       [](const auto& step) { return step.first == "boxed"; }));
+  }
+  // Without healing the check after measuring gives the validity.
+  {
+    mitcad::brep::BuildOptions options;
+    options.fix = false;
+    const auto raw = mitcad::brep::build_body(to_body(bodies[0]), options);
+    CHECK(std::any_of(raw.report.steps.begin(), raw.report.steps.end(),
+                      [](const auto& step) { return step.first == "checked again"; }));
+  }
 
   // The ASM side face has no seam; the builder adds one.
   const auto cylinder = mitcad::brep::build_body(to_body(bodies[1]));

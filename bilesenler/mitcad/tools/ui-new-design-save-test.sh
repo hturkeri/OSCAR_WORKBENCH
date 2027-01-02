@@ -4,11 +4,10 @@
 # check-all sources: app/framework/AppSettings.cpp app/framework/TestDriver.cpp core/vcs core/ffi/src/projects.rs
 # check-all sources: tools/cli tools/ui-scripts/new-design-save.mitcad-ui
 # Save of a new design (mitcad#2183) through the real UI, by the shared
-# driver script tools/ui-scripts/new-design-save.mitcad-ui (the Windows
-# counterpart is tools/ui-windows-new-design-save-test.ps1, the macOS one
+# driver script tools/ui-scripts/new-design-save.mitcad-ui (on macOS
 # tools/ui-macos-new-design-save-test.sh). The remote project is a Cloud
-# project of the projects folder: a local git repository following a local
-# bare repository (no network). MitCad starts on a new, untitled design:
+# project of the projects folder: a local git repository following a local bare
+# repository (no network). MitCad starts on a new, untitled design:
 #   0. Without a remote project (Team hidden from the list): Save As as
 #      before, no question.
 #   1. Ctrl+S asks On this computer or To a project; Esc saves nothing.
@@ -31,7 +30,7 @@ command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-new-design-save.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-new-design-save.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
 mkdir -p "$HOME"
@@ -58,7 +57,7 @@ cli project create "$team" --author "$author" --url "$work/remotes/team.git"
 git -C "$team" config --get-regexp '^remote\.' > /dev/null || ui_fail "the project follows no remote"
 echo "ok   the remote project is made"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_TEAM=$team MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work MITCAD_TEST_TEAM=$team
 export MITCAD_TEST_INPUT=$here/ui-scripts/new-design-save.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/SweepCommands.cpp app/browser app/framework/CommandSession.cpp
 # check-all sources: core/model/src/features/equation_curve.rs core/model/src/document/equation_curves.rs
-# check-all sources: core/model/src/features/intersection_curve.rs tools/cli core/model
+# check-all sources: core/model/src/features/intersection_curve.rs tools/cli core/model core/model-commands core/model-leaves core/model-cam
 # 3D Equation Curve (mitcad#3222) through the real UI, in a design with the
 # parameters r = 10 mm, p = 5 mm, n = 6 and w = 2*PI (a turn in radians):
 #   - its panel: x(t) = r*cos(w*t), y(t) = r*sin(w*t),
@@ -133,4 +133,4 @@ ui_expect_new "Preview 3D Equation Curve: ok" "previewed as it is"
 ui_step "cancel (Esc)"                     ui_key Escape
 ui_expect_new "Command 3D Equation Curve cancelled" "nothing changed"
 
-echo "PASS: 3D equation curve"
+ui_finish "3D equation curve"

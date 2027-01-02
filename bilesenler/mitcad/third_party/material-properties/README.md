@@ -3,10 +3,10 @@
 The material dataset Mitcad bundles (mitcad#1213, GitHub mitcad/Mitcad#120):
 Browse material dataset… in the Materials manager searches it offline, and
 a material picked from it is created as the user's own with its values
-(`create_material`'s `dataset`, [commands.md](../../core/model-api/src/commands.md),
+(`create_material`'s `dataset`, [reference/app-and-agents.md](../../core/model-api/src/reference/app-and-agents.md),
 "Material properties"). The model compiles `materials.json` in
-(`core/model/src/material_dataset.rs`) and reads it with the materials
-import (`core/model/src/material_exchange.rs`), converting its units.
+(`core/model-leaves/src/material_dataset.rs`) and reads it with the materials
+import (`core/model-leaves/src/material_exchange.rs`), converting its units.
 
 - Source: https://github.com/KittyCAD/material-properties, commit
   `61088092d5a90bcf4e0beee0c6a36783776a3a88` (8.10.2024).
@@ -39,8 +39,9 @@ import (`core/model/src/material_exchange.rs`), converting its units.
 
 - One file in Mitcad's materials exchange format (format
   `mitcad-materials`, version 1, [material-files.md](../../docs/material-files.md)),
-  in the dataset's own units, which the file states: psi, lb/in³, °F and
-  µin/(in·°F). The model converts them when it reads the file.
+  in the dataset's own units, which the file states: psi, lb/in³, °F,
+  µin/(in·°F) and, for the elongation, a share of 1 (`fraction`). The model
+  converts them when it reads the file.
 - Each material is named after its file (Aluminum, Carbon steel, Cast iron,
   Low-alloy steel, Stainless steel, Titanium; none for the copper and nickel
   alloys and the printing materials, whose names say it), its material and
@@ -63,10 +64,64 @@ import (`core/model/src/material_exchange.rs`), converting its units.
   out because it is below the material's own yield strength, a slip of the
   source (ASTM A533 Class 3: 10000 psi against a yield strength of 83000
   psi): those three have no tensile strength, nothing guessed. The
-  elongation is left out: MitCad's materials have no such property. The
   dataset gives no stress–strain curves, and none are made up.
-- The dataset gives no thermal conductivity. The model adds MitCad's own
-  values to its entries when it reads them (mitcad#3333,
-  `core/model/data/thermal_conductivity.json`, MIT, each from a public
-  source: [material-files.md](../../docs/material-files.md), "Thermal
-  conductivities"); this file is not changed.
+- The elongation (`elongation`, a share of the gauge length without a
+  unit, `0.07` for 7 %) is the elongation at break (mitcad#5713), added to
+  the converted file from the source files above, as the source gives it:
+  the file's units name it `"strain": "fraction"`, and the model reads it
+  in %. 108 of the 119 entries have one; the source gives none for the
+  five gray irons (ASTM A159) and six of the printing materials (all but
+  PLA).
+- The dataset gives no thermal conductivity and no specific heat, and its
+  thermal expansion, maximum service temperature, Young's modulus and
+  Poisson's ratio only for some entries. The model adds MitCad's own
+  values to its entries when it reads them (mitcad#3333, mitcad#5713:
+  `core/model-leaves/data/<property>.json`, MIT, each from a public source:
+  [material-files.md](../../docs/material-files.md), "MitCad's own
+  values"); this file is not changed by them.
+
+## Corrected values
+
+Slips of the source, corrected in `materials.json` (the source file was
+fetched again and has them; its SHA-256 is the table's). The values of an
+open table with the same alloys are from
+https://mechanicalc.com/reference/material-properties-tables, read
+23.12.2026.
+
+| Entries | Property | Source's | Here | From |
+|---|---|---|---|---|
+| ASTM A536, grades 60-40-18, 65-45-12, 80-55-06, 100-70-03 | Young's modulus | 2450000 psi | 24500000 psi | A zero missing: the open table |
+| ASTM A536, grade 120-90-02 | Young's modulus | 2450000 psi | 23800000 psi | The open table |
+| HY-80 | Young's modulus | 2970000 psi | 29700000 psi | A zero missing: the open table |
+| 90/10 copper-nickel, annealed | Tensile strength | 380000 psi | 38000 psi | A zero too many: the open table |
+| 90/10 copper-nickel, both tempers | Young's modulus | 20300000 psi | 18000000 psi | Suppliers' pages of C70600 (18000 ksi), as https://www.suppliersonline.com/propertypages/c70600.asp |
+| ASTM A536, grade 60-40-18 | Yield strength | 45000 psi | 40000 psi | The grade's name, the standard's table and the open table; the source has the next grade's |
+| Aluminum 5052-H32 | Tensile strength | 38000 psi | 31000 psi | ASTM B209's least (215 to 265 MPa); the source has its highest |
+| Aluminum 5083-H32 | Tensile strength | 56000 psi | 44000 psi | ASTM B209's least (305 to 385 MPa); the source has its highest |
+| ASTM A159, G2500, G3000, G3500, G4000 | Young's modulus | 11800000 psi | 13500000, 14700000, 15750000, 18000000 psi | The middle of each grade's range in the open table (12 to 15, 13 to 16.4, 14.5 to 17, 16 to 20 million psi); the source has the softest grade's, G1800's, for all |
+
+The wrought metals' yield and tensile strengths are the least their
+specifications allow, not typical ones, where the source follows a
+specification.
+
+## The source's fields
+
+Every field of the source files at the commit above (re-read for
+mitcad#5713: the files fetched again and checked against the SHA-256
+values of the table) and what became of it:
+
+| Field | Entries | Here |
+|---|---|---|
+| `den` | 119 | `density` |
+| `ult_str` | 117 | `tensile_strength`, all but ASTM A533 Class 3 (above) |
+| `moe` | 112 | `youngs_modulus` |
+| `pr` | 112 | `poissons_ratio` |
+| `elongation` | 108 | `elongation` (mitcad#5713) |
+| `yield_str` | 107 | `yield_strength` |
+| `max_service_temp` | 7 | `max_service_temperature` |
+| `coef_thermal_exp` | 7 | `thermal_expansion` |
+| `min_extrude_temp`, `max_extrude_temp` | 7 | `extruder_temperature_min`, `extruder_temperature_max`, and their midpoint the `extruder_temperature` |
+| `min_bed_temp`, `max_bed_temp` | 7 | their midpoint the `bed_temperature`; the range itself stays out: MitCad's print settings have one bed temperature and no recommended bed range (`core/print-keys/src/table.rs`), so there is no property to hold it |
+
+No other field is in the source files: each field of every entry is in
+the converted file, the bed temperature range as its midpoint.

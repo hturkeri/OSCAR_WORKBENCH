@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands app/framework/CommandPanel.cpp app/framework/CommandSession.cpp
 # check-all sources: core/model/src/features/pattern.rs tools/cli
-# Circular Pattern's Axis 2 (mitcad#1588) through the real UI, as
-# tools/ui-windows-pattern-two-axes-test.ps1 does in the Windows VM:
+# Circular Pattern's Axis 2 (mitcad#1588) through the real UI:
 #   - on a 20 x 20 x 10 block at the origin (Body1, F2.b0; its centre
 #     (10, 10, 5)): Circular Pattern of Body1 about X, 3 over 180 degrees,
 #     Symmetric; Axis 2's rows hidden until its axis is picked, then about
@@ -11,12 +10,11 @@
 #     names both axes;
 #   - saved; mitcad-cli reads 12 bodies and the copies' centres, element
 #     e = k1 + 3 k2 (k1 about X: 0, 90 and -90 degrees; k2 about Z) body
-#     F3.b(e-1); opened again, the pattern's panel shows Axis 2 with its
-#     rows;
+#     F3.b(e-1);
 #   - the cubic lattice of tools/cli/tests/f4_pattern_lattice.json (one
 #     revolve with the centre ball, one pipe, one pattern about X and Z, a
-#     fillet at every joint): every feature opens in its panel, previews
-#     and is left as it was.
+#     fillet at every joint): every feature opens in its panel, the
+#     pattern's with Axis 2's rows, previews and is left as it was.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-pattern-two-axes-test.sh [screenshot.png]
@@ -103,7 +101,8 @@ expect_hidden "Panel Circular Pattern input symmetric2" "Symmetric 2 hidden with
 ui_step "the axis input"                   ui_click_logged "Panel Circular Pattern input axis"
 # The origin's axes in the view as its light bulb shows them (mitcad#1030).
 ui_show_origin
-ui_step "pick the X axis"                  ui_click_logged "Datum x"
+# By its Browser row: a block's edge covers the axis in the view, and is picked there (mitcad#7716).
+ui_pick_origin_row X
 ui_expect_new "Circular Pattern Axis: 1 axis [axis x]" "X picked"
 ui_step "quantity 3"                       ui_type_in "Panel Circular Pattern input quantity" "3"
 ui_step "angle 180"                        ui_type_in "Panel Circular Pattern input angle" "180"
@@ -116,7 +115,7 @@ ui_expect_new "Preview Circular Pattern elements: 3" "3 elements in the preview"
 echo "--- Axis 2 about Z, 4 over 360 degrees"
 ui_mark
 ui_step "the second axis input"            ui_click_logged "Panel Circular Pattern input axis2"
-ui_step "pick the Z axis"                  ui_click_logged "Datum z"
+ui_pick_origin_row Z
 ui_expect_new "Circular Pattern Axis 2: 1 axis [axis z]" "Z picked as Axis 2"
 expect_shown "Panel Circular Pattern input quantity2" "Quantity 2 shown"
 expect_shown "Panel Circular Pattern input angle2" "Total Angle 2 shown"
@@ -158,20 +157,6 @@ EOF
   { cat "$WORK/check.log"; ui_fail "the saved design"; }
 echo "ok   stored: 12 bodies, the copies about X and Z"
 
-echo "--- Opened again: the panel shows Axis 2"
-ui_stop_app
-ui_start_app --open "$WORK/block.mitcad"
-ui_mark
-ui_step "edit CircularPattern1"            edit_timeline "Timeline CircularPattern1"
-ui_expect_new "Editing F3 with Circular Pattern" "editing the pattern"
-ui_expect_new "Panel Circular Pattern checks: symmetric=on, symmetric2=off" "Symmetric checked, Symmetric 2 not"
-expect_shown "Panel Circular Pattern input quantity2" "Quantity 2 shown for the stored second axis"
-ui_expect_new "Preview Circular Pattern elements: 12" "the stored 12 elements" 30
-ui_mark
-ui_step "cancel (Esc)"                     ui_key Escape
-ui_expect_new "Command Circular Pattern cancelled" "left as it was"
-grep -q "Recompute failed" "$UI_LOG" && ui_fail "a recompute failed"
-
 echo "--- The cubic lattice: every feature opens in its panel"
 ui_stop_app
 ui_start_app --open "$WORK/lattice.mitcad"
@@ -184,6 +169,7 @@ ui_mark
 ui_step "edit CircularPattern1"            edit_timeline "Timeline CircularPattern1"
 ui_expect_new "Editing F5 with Circular Pattern" "CircularPattern1 opens in Circular Pattern"
 ui_expect_new "Panel Circular Pattern checks: symmetric=on, symmetric2=off" "the lattice's pattern: symmetric about X"
+expect_shown "Panel Circular Pattern input quantity2" "Quantity 2 shown for the stored second axis"
 ui_expect_new "Preview Circular Pattern elements: 12" "the lattice's pattern previews its 12 elements" 60
 ui_wait_idle
 ui_mark

@@ -12,9 +12,10 @@
 # screen in the Corner style (as reported) XY, YZ and XZ are each marked
 # under the pointer and a click there starts the sketch on the marked
 # plane; at 60 mm the mark is drawn in the hover's colour in the view's
-# frame; a face of the box over a plane takes the hover with no plane
-# marked; a ball the XZ plane runs through marks nothing and its click is
-# refused; Esc ends the pick and the mark.
+# frame; a face of the box beside the planes' squares, which are drawn over
+# the bodies while the pick lasts (mitcad#4299), takes the hover with no
+# plane marked; a ball the XZ plane runs through beside its square marks
+# nothing and its click is refused; Esc ends the pick and the mark.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-sketch-plane-hover-test.sh
@@ -24,9 +25,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-sketch-plane-hover.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-sketch-plane-hover.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100 MITCAD_LOG_PICKS=1
+export MITCAD_TEST_WORK=$work MITCAD_LOG_PICKS=1
 export MITCAD_TEST_INPUT=$here/ui-scripts/sketch-plane-hover.mitcad-ui
 "$cli" run "$here/ui-scripts/sketch-plane-hover.json" --save "$work/plane-hover.mitcad" || exit 1
 ui_start_display
@@ -49,5 +50,7 @@ run_layout() {
 }
 
 run_layout floating
-run_layout docked
+if ui_layout_part docked; then
+  run_layout docked
+fi
 ui_finish 'UI Create Sketch plane hover'

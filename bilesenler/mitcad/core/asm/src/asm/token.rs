@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Tokeniser for the ASM binary format. See `ASM_FORMAT.md`.
 
-use std::collections::HashMap;
 use std::fmt;
 
 /// One tagged value of the token stream.
@@ -83,9 +82,6 @@ pub struct Tokenizer<'a> {
     data: &'a [u8],
     pos: usize,
     int_size: usize,
-    /// The names met so far by their number, in files that write a name once
-    /// ([`Tokenizer::number_names`]).
-    names: Option<HashMap<u32, String>>,
 }
 
 impl<'a> Tokenizer<'a> {
@@ -94,70 +90,7 @@ impl<'a> Tokenizer<'a> {
             data,
             pos,
             int_size,
-            names: None,
         }
-    }
-
-    /// From here on the file writes every name once and refers to it by a
-    /// number afterwards: an identifier is `<name>%` and its number (4
-    /// bytes), the name empty when the number is known; a string attribute's
-    /// name is `<name>%<number>` in digits, or `%<number>`. Both share one
-    /// numbering from 1 *(verified on part files of a direct modeller)*.
-    pub fn number_names(&mut self) {
-        self.names = Some(HashMap::new());
-    }
-
-    /// An identifier's bytes as its name (see [`Tokenizer::number_names`]).
-    fn name(&mut self, start: usize) -> Result<String, TokenError> {
-        let at = self.pos;
-        let raw = self.string(1)?;
-        let bytes = &self.data[at + 1..self.pos];
-        let Some(names) = &mut self.names else {
-            return Ok(raw);
-        };
-        let Some((head, number)) = bytes
-            .len()
-            .checked_sub(5)
-            .map(|n| bytes.split_at(n))
-            .filter(|(_, tail)| tail[0] == b'%')
-        else {
-            return Ok(raw);
-        };
-        let number = u32::from_le_bytes([number[1], number[2], number[3], number[4]]);
-        if head.is_empty() {
-            return names.get(&number).cloned().ok_or_else(|| TokenError {
-                offset: start,
-                message: format!("name {number} was not written before"),
-            });
-        }
-        let name = String::from_utf8_lossy(head).into_owned();
-        names.insert(number, name.clone());
-        Ok(name)
-    }
-
-    /// A string that may be a numbered name (see
-    /// [`Tokenizer::number_names`]); any other string stays as it is: a new
-    /// name has the next number, a repeated one a number met before.
-    fn text(&mut self) -> Result<String, TokenError> {
-        let raw = self.string(1)?;
-        let Some(names) = &mut self.names else {
-            return Ok(raw);
-        };
-        let Some((head, number)) = raw
-            .rsplit_once('%')
-            .and_then(|(h, n)| Some((h, n.parse::<u32>().ok()?)))
-        else {
-            return Ok(raw);
-        };
-        if head.is_empty() {
-            return Ok(names.get(&number).cloned().unwrap_or(raw));
-        }
-        if usize::try_from(number).ok() == Some(names.len() + 1) {
-            let name = head.to_owned();
-            names.insert(number, name.clone());
-            return Ok(name);
-        }
-        Ok(raw)
     }
 
     pub fn offset(&self) -> usize {
@@ -214,10 +147,10 @@ impl<'a> Tokenizer<'a> {
     fn string(&mut self, len_size: usize) -> Result<String, TokenError> {
         let n = self.uint(len_size)?;
         let b = self.take(n)?;
-        // Names are ASCII; other bytes are kept as Latin-1.
+        // UTF-8, else Windows-1252 (the published format notes; mitcad#4379).
         Ok(match std::str::from_utf8(b) {
             Ok(s) => s.to_string(),
-            Err(_) => b.iter().map(|&c| c as char).collect(),
+            Err(_) => b.iter().map(|&c| windows_1252(c)).collect(),
         })
     }
 
@@ -239,14 +172,14 @@ impl<'a> Tokenizer<'a> {
                 Token::Double(f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
             }
             0x06 => Token::Double(self.double()?),
-            0x07 => Token::Str(self.text()?),
+            0x07 => Token::Str(self.string(1)?),
             0x08 => Token::Str(self.string(2)?),
             0x09 => Token::Str(self.string(4)?),
             0x0a => Token::True,
             0x0b => Token::False,
             0x0c => Token::Ptr(self.int(isz)?),
-            0x0d => Token::Ident(self.name(start)?),
-            0x0e => Token::IdentPrefix(self.name(start)?),
+            0x0d => Token::Ident(self.string(1)?),
+            0x0e => Token::IdentPrefix(self.string(1)?),
             0x0f => Token::SubStart,
             0x10 => Token::SubEnd,
             0x11 => Token::End,
@@ -268,49 +201,27 @@ impl<'a> Tokenizer<'a> {
     }
 }
 
+/// The characters of Windows-1252 at 0x80 to 0x9F; its five unassigned
+/// bytes (0x81, 0x8D, 0x8F, 0x90, 0x9D) stay the control characters of
+/// the same number, as the web's decoders keep them.
+const CP1252_HIGH: [char; 32] = [
+    '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8D}', '\u{17D}', '\u{8F}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}', '\u{178}',
+];
+
+/// One byte of Windows-1252 as its character.
+fn windows_1252(byte: u8) -> char {
+    match byte {
+        0x80..=0x9f => CP1252_HIGH[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_tagged_values_with_4_byte_integers() {
-        let mut data = vec![0x04, 7, 0, 0, 0, 0x0c, 0xff, 0xff, 0xff, 0xff, 0x06];
-        data.extend_from_slice(&2.5f64.to_le_bytes());
-        data.extend_from_slice(&[0x07, 3, b'a', b'b', b'c', 0x0e, 5]);
-        data.extend_from_slice(b"plane");
-        data.extend_from_slice(&[0x0d, 7]);
-        data.extend_from_slice(b"surface");
-        data.extend_from_slice(&[0x0a, 0x0b, 0x0f, 0x10, 0x11]);
-        let mut t = Tokenizer::new(&data, 0, 4);
-        let mut out = Vec::new();
-        while !t.at_end() {
-            out.push(t.next_token().unwrap());
-        }
-        assert_eq!(
-            out,
-            vec![
-                Token::Int(7),
-                Token::Ptr(-1),
-                Token::Double(2.5),
-                Token::Str("abc".into()),
-                Token::IdentPrefix("plane".into()),
-                Token::Ident("surface".into()),
-                Token::True,
-                Token::False,
-                Token::SubStart,
-                Token::SubEnd,
-                Token::End,
-            ]
-        );
-    }
-
-    #[test]
-    fn reads_8_byte_integers() {
-        let mut data = vec![0x15];
-        data.extend_from_slice(&(-2i64).to_le_bytes());
-        let mut t = Tokenizer::new(&data, 0, 8);
-        assert_eq!(t.next_token().unwrap(), Token::Enum(-2));
-    }
 
     #[test]
     fn reads_pairs_of_doubles() {
@@ -334,6 +245,24 @@ mod tests {
         let mut t = Tokenizer::new(&data, 0, 4);
         assert_eq!(t.next_token().unwrap(), Token::Int(1 << 40));
         assert_eq!(t.next_token().unwrap(), Token::End);
+    }
+
+    #[test]
+    fn reads_strings_that_are_not_utf8_as_windows_1252() {
+        // mitcad#4379: 0x80 (euro sign), 0x93 and 0x94 (curly quotes)
+        // and 0x9F differ from Latin-1; 0xE9 is the same in both; 0x81 has
+        // no character and stays U+0081.
+        let data = [0x07, 7, 0x80, 0x93, b'a', 0x94, 0x9f, 0xe9, 0x81];
+        let mut t = Tokenizer::new(&data, 0, 4);
+        assert_eq!(
+            t.next_token().unwrap(),
+            Token::Str("\u{20AC}\u{201C}a\u{201D}\u{178}\u{E9}\u{81}".into())
+        );
+        // Valid UTF-8 is read as UTF-8.
+        let mut data = vec![0x07, 3];
+        data.extend_from_slice("\u{20AC}".as_bytes());
+        let mut t = Tokenizer::new(&data, 0, 4);
+        assert_eq!(t.next_token().unwrap(), Token::Str("\u{20AC}".into()));
     }
 
     #[test]

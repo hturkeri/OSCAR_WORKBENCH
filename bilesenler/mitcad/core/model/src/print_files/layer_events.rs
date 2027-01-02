@@ -7,16 +7,14 @@
 //! filament-change and pause G-code for each event.
 //!
 //! - **PrusaSlicer** (`Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml`,
-//!   PrusaSlicer 2.9.7 `src/libslic3r/Format/3mf.cpp`,
-//!   `_add_custom_gcode_per_print_z_file_to_archive` and
-//!   `_extract_custom_gcode_per_print_z_from_archive`): a
+//!   PrusaSlicer 2.9.7): a
 //!   `custom_gcodes_per_print_z` element per bed (`bed_idx`, from 0; bed 0
 //!   always), a `code` per event (`print_z`, `type`, `extruder`, `color`,
-//!   `extra`; `type` 0 ColorChange, 1 PausePrint of `CustomGCode::Type`)
+//!   `extra`; `type` 0 ColorChange, 1 PausePrint)
 //!   and its `mode`. A change is a colour change (M600) of the plate's
 //!   one extruder: the filament's settings stay the first filament's.
 //! - **The Bambu family** (Bambu Studio, OrcaSlicer, QIDI Studio:
-//!   `Metadata/custom_gcode_per_layer.xml`, `bbs_3mf.cpp` / `qds_3mf.cpp`):
+//!   `Metadata/custom_gcode_per_layer.xml`):
 //!   `custom_gcodes_per_layer` with a `plate` per plate (`plate_info id`,
 //!   from 1), a `layer` per event (`top_z`, `type`, `extruder`, `color`,
 //!   `extra`) and its `mode`. Their G-code export leaves a colour change
@@ -29,8 +27,12 @@
 //!   scripts of the machine's settings): each event is a warning that names
 //!   its layer, to add there in Cura.
 //!
+//! A Bambu-family event's `color` is its filament's as its slot has it,
+//! with the alpha of one kept with it (`#RRGGBBAA`, mitcad#6675);
+//! PrusaSlicer's is `#RRGGBB`.
+//!
 //! Every event's height is the top of the first layer printed after it,
-//! which PrusaSlicer (`ToolOrdering::assign_custom_gcodes`: the lowest
+//! which PrusaSlicer (the lowest
 //! layer whose `print_z` is at or above it) and the Bambu family (the
 //! nearest layer) both give that very layer.
 
@@ -105,17 +107,15 @@ pub struct WrittenEvent {
     pub material: Option<String>,
 }
 
-/// A filament's colour as the slicers write it, `#RRGGBB`; white when it
-/// has none.
+/// A filament's colour as its slot has it, `#RRGGBB` or `#RRGGBBAA`
+/// (mitcad#6675); white when it has none.
 fn colour_of(settings: &EffectivePrint) -> String {
-    let rgb = settings
+    settings
         .filament
         .get("filament_colour")
         .and_then(|(v, _)| v.as_str())
-        .and_then(super::hex_rgb)
-        .unwrap_or([1.0; 3]);
-    let [r, g, b] = rgb.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-    format!("#{r:02X}{g:02X}{b:02X}")
+        .and_then(crate::print_keys::color)
+        .unwrap_or_else(|| "#FFFFFF".to_owned())
 }
 
 /// A filament's name for people: its material's, with its colour.
@@ -252,7 +252,7 @@ fn write_prusa(shared: &Shared<'_>, changes: &ChangeExport, out: &mut ExportOutp
                         && differs(start, target)
                     {
                         out.warnings.push(format!(
-                            "{}: PrusaSlicer changes the colour only at {} mm (a colour change of \
+                            "{}: PrusaSlicer changes the color only at {} mm (a color change of \
                              the one filament): {} prints with the settings of {}",
                             plate.label,
                             mm(event.height),
@@ -263,7 +263,7 @@ fn write_prusa(shared: &Shared<'_>, changes: &ChangeExport, out: &mut ExportOutp
                     let _ = writeln!(
                         lines,
                         "<code print_z=\"{z}\" type=\"0\" extruder=\"{extruder}\" color=\"{}\" extra=\"\"/>",
-                        colour_of(target)
+                        super::prusa::rgb_colour(colour_of(target))
                     );
                     out.layer_events.push(written(plate, event, Some(target)));
                 }

@@ -35,13 +35,12 @@ for candidate in "${MITCAD_MITCAD_REPORTED:-/nonexistent}"/github-1409/*.zip; do
   [ -f "$candidate" ] && [ "$(content_id "$candidate")" = a3af0732 ] && { archive=$candidate; break; }
 done
 if [ -z "$archive" ]; then
-  echo "skip the reported design of the private test files (MITCAD_MITCAD_REPORTED/github-1409)"
-  echo "PASS: UI a click on a face takes the face in a Faces/Body input (skipped)"
-  exit 0
+  echo "skipped: the reported design of the private test files is not here (MITCAD_MITCAD_REPORTED/github-1409)"
+  exit 77
 fi
 
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-faces-body-pick-reported.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-faces-body-pick-reported.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 mkdir -p "$work/reported"
 (cd "$work/reported" && cmake -E tar xf "$archive") || ui_fail 'the reported archive was not unpacked'
@@ -54,7 +53,7 @@ done < <(find "$work/reported" -name '*.mitcad' | sort)
   --save "$work/faces-body-pick-reported.mitcad" > "$work/setup.log" 2>&1 ||
   { cat "$work/setup.log" >&2; exit 1; }
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/faces-body-pick-reported.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$work/faces-body-pick-reported.mitcad"

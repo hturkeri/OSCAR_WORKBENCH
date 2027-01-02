@@ -15,8 +15,7 @@
 #   4. the Timeline item while a new fillet's preview computes, held by
 #      the worker's gate: nothing read from the design, the places painted
 #      once the preview has ended (mitcad#1600).
-# Run by tools/ui-notice-places-test.sh (Linux) and
-# tools/ui-windows-notice-places-test.ps1 (Windows).
+# Run by tools/ui-notice-places-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 command view.fit
@@ -29,7 +28,6 @@ hover-logged '^Timeline Rim at '
 expect-timeline-hover F4
 wait-log '^Notice hover highlighted: timeline: .*face F4:fillet[(][^ ]* of F1[.]b0.*point .*[(][1-9][0-9]* drawn[)]$' 10
 expect-timeline-tooltip '(?s)Rim.*The fillet runs onto a face beside it and leaves an edge there'
-screenshot '${MITCAD_TEST_SHOTS}/notice-places-timeline.png'
 mark
 timeline-leave
 wait-log '^Notice hover highlighted: none$' 10
@@ -45,7 +43,6 @@ wait-log '^Message band text at ' 10
 mark
 hover-logged '^Message band text at '
 wait-log '^Notice hover highlighted: message band: .*face F4:fillet[(][^ ]* of F1[.]b0.*point ' 10
-screenshot '${MITCAD_TEST_SHOTS}/notice-places-band.png'
 # Another message in its place, the pointer where it was (mitcad#1609): a
 # warning about no feature takes Rim's places away.
 mark
@@ -68,7 +65,6 @@ wait-log '^Panel Fillet message at ' 10
 mark
 hover-logged '^Panel Fillet message at '
 wait-log '^Notice hover highlighted: panel: .*face F4:fillet[(][^ ]* of F1[.]b0.*point .*[(][1-9][0-9]* drawn[)]$' 10
-screenshot '${MITCAD_TEST_SHOTS}/notice-places-panel.png'
 mark
 leave-widget commandMessage
 wait-log '^Notice hover highlighted: none$' 10

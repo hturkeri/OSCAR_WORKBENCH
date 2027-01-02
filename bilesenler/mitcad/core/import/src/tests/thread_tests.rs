@@ -10,9 +10,9 @@ use mitcad_model_api::DocumentApi;
 /// does not take left out, pipe threads by Mitcad's names.
 #[test]
 fn threads_come_in_on_the_faces_the_decoder_found() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut base = vec![
         circle_sketch(0),
@@ -109,9 +109,9 @@ fn threads_come_in_on_the_faces_the_decoder_found() {
 /// class Mitcad does not list for the face's side, does not.
 #[test]
 fn a_threads_handedness_comes_in_and_its_inputs_are_read() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut base = vec![
         circle_sketch(0),
@@ -192,9 +192,9 @@ fn a_threads_handedness_comes_in_and_its_inputs_are_read() {
 /// (mitcad#3606).
 #[test]
 fn modelled_threads_take_the_files_diameters() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut items = vec![
         circle_sketch(0),
@@ -270,7 +270,7 @@ fn modelled_threads_take_the_files_diameters() {
     // The file's thread ends at its face's ends, leaving the lip of a cone
     // beyond them (mitcad#1302): its ends are cut flat.
     assert_eq!(def["ends"], "flat", "{def}");
-    let spec = doc.kernel().mock.specs.borrow().join("\n");
+    let spec = doc.kernel().specs.borrow().join("\n");
     assert!(
         spec.contains(&format!(
             "thread {side} pitch 1.5 diameters 9.8500/8.1410/8.9280"
@@ -278,6 +278,10 @@ fn modelled_threads_take_the_files_diameters() {
         "{spec}"
     );
     assert!(spec.contains(" flat ends"), "{spec}");
+    // Its faces whole over all the turns, as the file keeps them
+    // (mitcad#4833).
+    assert_eq!(def["whole_faces"], true, "{def}");
+    assert!(spec.contains(" whole faces"), "{spec}");
     // Without a history the angle is not measured.
     assert!(def.get("angle").is_none(), "{def}");
     let mut doc = Document::new(kernel());
@@ -303,7 +307,7 @@ fn modelled_threads_take_the_files_diameters() {
     assert_eq!(def["thread"]["designation"], "G 1/4", "{def}");
     // The basic Whitworth profile (h = 0.640327 P, P = 25.4/19) with its
     // flanks at 27.5 degrees to the radius.
-    let spec = doc.kernel().mock.specs.borrow().join("\n");
+    let spec = doc.kernel().specs.borrow().join("\n");
     assert!(
         spec.contains(&format!("thread {pipe_side} pitch ")),
         "{spec}"
@@ -313,15 +317,22 @@ fn modelled_threads_take_the_files_diameters() {
         "{spec}"
     );
     assert!(spec.contains(" flanks 27.5000 deg"), "{spec}");
+    // Its crests and roots rounded, as the file's bodies have them
+    // (mitcad#4160): r = 0.137329 P.
+    assert_eq!(def["rounded"], true, "{def}");
+    assert!(
+        spec.contains(&format!(" rounded {:.6}", 0.137329 * 25.4 / 19.0)),
+        "{spec}"
+    );
 }
 
 /// A thread sizes its face to the thread's major diameter first, as the
 /// file does (mitcad#35); the thread keeps the item's name.
 #[test]
 fn a_thread_sizes_its_face_first() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut items = vec![
         circle_sketch(0),
@@ -386,9 +397,9 @@ fn a_thread_sizes_its_face_first() {
 /// hole's start.
 #[test]
 fn a_tapped_hole_comes_in_with_its_thread_on_the_wall() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut items = vec![
         rectangle_sketch(0),
@@ -472,85 +483,15 @@ fn a_tapped_hole_comes_in_with_its_thread_on_the_wall() {
     );
 }
 
-/// A tapped hole with a modelled thread (mitcad#1302): the thread on its
-/// wall is cut with flat ends, as the file's thread ends at the wall's
-/// ends and leaves a countersink above unthreaded.
-#[test]
-fn a_tapped_holes_modelled_thread_keeps_flat_ends() {
-    let kernel = || TestKernel {
-        face_listing: true,
-        ..TestKernel::default()
-    };
-    let mut items = vec![
-        rectangle_sketch(0),
-        extrude(1, 0, "NewBodyFeatureOperation", "d2"),
-    ];
-    let mut reference = Document::new(kernel());
-    import_design(
-        &mut reference,
-        &timeline_dump(items.clone()),
-        &mut NoGeometry,
-        &Options::default(),
-    );
-    let top = reference.bodies()[0]
-        .shape
-        .faces
-        .iter()
-        .find(|f| f.role == "end")
-        .cloned()
-        .expect("a top face");
-    items.push(json!({
-        "index": 2, "name": "Hole1", "objectType": "HoleFeature",
-        "detail": {
-            "holeType": "SimpleHoleType", "holeTapType": "TappedHoleTapType",
-            "holeDiameter": param("d6", "5 mm", 0.5, "mm"),
-            "tipAngle": param("d7", "118 deg", 2.0594885173533086, "deg"),
-            "extentDefinition": {"_type": "DistanceExtentDefinition",
-                                 "distance": param("d8", "15 mm", 1.5, "mm")},
-            "position": [2.0, 1.0, 1.0],
-            "holePositionDefinition": {"planarEntity": {
-                "kind": "face", "geometry": {"type": "Plane"},
-                "point_on_face": face_point(&top).map(|x| x / 10.0)}},
-            "tappedHoleInfo": {"_type": "ThreadInfo", "threadType": "ISO Metric profile",
-                               "threadDesignation": "M6x1", "threadClass": "6H",
-                               "isInternal": true, "minorDiameter": 0.5035},
-            "thread": {"_type": "ThreadFeature", "isModeled": true, "isFullLength": true}
-        }
-    }));
-    let mut doc = Document::new(kernel());
-    let report = import_design(
-        &mut doc,
-        &timeline_dump(items),
-        &mut NoGeometry,
-        &Options::default(),
-    );
-    assert_eq!(
-        report.items[2].outcome,
-        Outcome::Parametric,
-        "{}",
-        report.text()
-    );
-    let thread: Value =
-        serde_json::from_str::<Value>(&doc.query(r#"{"query": "feature", "uid": "F4"}"#).unwrap())
-            .unwrap()["def"]
-            .clone();
-    assert_eq!(thread["type"], "thread", "{thread}");
-    assert_eq!(thread["faces"][0]["face"], "F3:hole0.wall", "{thread}");
-    assert_eq!(thread["modeled"], true, "{thread}");
-    assert_eq!(thread["ends"], "flat", "{thread}");
-    let spec = doc.kernel().mock.specs.borrow().join("\n");
-    assert!(spec.contains(" flat ends"), "{spec}");
-}
-
 /// A hole placed at distances from two edges of its face comes in at those
 /// distances (`face_offsets`), before the point the file keeps with it
 /// (mitcad#719: the point need not be where the distances put the hole).
 #[test]
 fn a_hole_at_distances_from_two_edges_keeps_them() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
         edge_points: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut items = vec![
         rectangle_sketch(0),
@@ -597,7 +538,7 @@ fn a_hole_at_distances_from_two_edges_keeps_them() {
     let mut doc = Document::new(kernel());
     // The two edges' lines: along x and along y.
     for (side, end) in [(&sides[0], [1.0, 0.0, 0.0]), (&sides[1], [0.0, 1.0, 0.0])] {
-        doc.kernel().mock.edge_curves.borrow_mut().insert(
+        doc.kernel().edge_curves.borrow_mut().insert(
             mitcad_model::EdgeName::new(top.clone(), side.clone()).to_string(),
             mitcad_model::datum::CurveGeometry::Line {
                 start: [0.0; 3],
@@ -655,9 +596,9 @@ fn a_hole_at_distances_from_two_edges_keeps_them() {
 /// point the file keeps with it (mitcad#719).
 #[test]
 fn a_hole_on_a_shaft_at_a_distance_from_its_end_keeps_it() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut items = vec![
         circle_sketch(0),
@@ -752,12 +693,12 @@ fn a_tapped_hole_on_a_plane_threads_its_wall_in_its_components_body() {
             "tappedHoleInfo": {"_type": "ThreadInfo", "threadType": "ISO Metric profile",
                                "threadDesignation": "M6x1", "threadClass": "6H",
                                "isInternal": true, "minorDiameter": 0.5035},
-            "thread": {"_type": "ThreadFeature", "isModeled": false, "isFullLength": true}
+            "thread": {"_type": "ThreadFeature", "isModeled": true, "isFullLength": true}
         }
     }));
-    let mut doc = Document::new(TestKernel {
+    let mut doc = Document::new(MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     });
     let report = import_design(
         &mut doc,
@@ -784,6 +725,12 @@ fn a_tapped_hole_on_a_plane_threads_its_wall_in_its_components_body() {
     assert_eq!(
         thread["faces"][0],
         json!({"body": "F2.b0", "face": "F3:hole0.wall"}),
+        "{thread}"
+    );
+    // Modelled, as the file has it: ended flat, its faces whole.
+    assert_eq!(
+        (&thread["modeled"], &thread["ends"], &thread["whole_faces"]),
+        (&json!(true), &json!("flat"), &json!(true)),
         "{thread}"
     );
 }

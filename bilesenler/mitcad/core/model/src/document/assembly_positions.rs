@@ -41,6 +41,7 @@ use crate::joints::Motion;
 use crate::kernel::Kernel;
 use crate::links::{OccurrenceLink, OccurrenceLinkExt};
 use crate::notice::FeatureError;
+use crate::parameters::Parameters;
 use crate::recompute::{PositionState, position_checked, uses_positions};
 use crate::sketch::ProjectionSource;
 use crate::sketch::edit::EditReport;
@@ -61,7 +62,8 @@ const MISSING_FLEXIBLE: &str = "a flexible component the saved position moves jo
                                 again";
 
 /// The message of a Position that sets a parameter the design no longer
-/// has (renamed or deleted).
+/// has (deleted; a renamed one is followed,
+/// [`DocState::follow_renames_in_positions`]).
 const MISSING_PARAMETER: &str = "a parameter the saved position sets is no longer in the design: \
                                  capture the position again";
 
@@ -200,6 +202,16 @@ fn keep_shown(state: &mut DocState, shown: Vec<(FeatureUid, crate::features::Ske
     for (uid, def) in shown {
         if let Some(entry) = state.features.iter_mut().find(|f| f.uid == uid) {
             Arc::make_mut(entry).def = FeatureDef::Sketch(def);
+        }
+    }
+}
+
+impl DocState {
+    /// Has the parameters the saved Positions set follow their renames
+    /// since `before` (mitcad#6737).
+    pub(super) fn follow_renames_in_positions(&mut self, before: &Parameters) {
+        for position in &mut self.assembly_positions {
+            position.follow_renames(before, &self.parameters);
         }
     }
 }
@@ -681,7 +693,7 @@ impl<K: Kernel> Document<K> {
     }
 
     /// Project (or Intersect, with `section`) of an edge, a face or a
-    /// vertex of another component's body seen in the saved Position
+    /// vertex of another component's body, or of the whole body, seen in the saved Position
     /// `position` (its name or id): as [`Document::project_from`] with
     /// `linked`, the projection's link naming the Position, so that the
     /// geometry stays where the Position puts it when the design moves.
@@ -752,7 +764,7 @@ impl<K: Kernel> Document<K> {
                 .projections
                 .get_mut(projection)
                 .ok_or_else(|| "the sketch has no such projection".to_owned())?;
-            if !matches!(p.source, ProjectionSource::Topo(_)) {
+            if !matches!(p.source, ProjectionSource::Topo(_) | ProjectionSource::Body) {
                 return Err(
                     "only a projection of a body's geometry can be seen in a saved \
                             position"

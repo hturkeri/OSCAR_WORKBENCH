@@ -14,11 +14,17 @@
 // with them, in their order.
 #include "CommandSession.hpp"
 
+#include <algorithm>
+#include <exception>
 #include <utility>
 
 #include <QHash>
 #include <QSet>
 #include <QtLogging>
+
+#include "../mcp/LogNames.hpp"
+#include "Json.hpp"
+#include "ShownTargets.hpp"
 
 namespace mitcad {
 namespace {
@@ -51,26 +57,58 @@ bool CommandSession::runActivation(const QJsonArray& commands, const QString& la
   return runOutsideRange(commands, label, false, nullptr);
 }
 
+// The shown and hidden bodies of a new feature read again (mitcad#8054):
+// another component is the active one now, or every body was hidden and one
+// may be shown since. The panel's row follows. False when they are the same,
+// and for an edit, which has none.
+bool CommandSession::takeTargetsAgain() {
+  if (m_done || isEditing() || !m_analysis.isEmpty()) {
+    return false;
+  }
+  try {
+    if (!takeShownTargets(m_state, m_def, m_host)) {
+      return false;
+    }
+  } catch (const std::exception& e) {
+    qWarning().noquote() << QStringLiteral("%1: the shown bodies were not read: %2")
+                                .arg(m_def.name, logname::text(errorText(e)));
+    return false;
+  }
+  if (m_presenter) {
+    m_presenter->refresh(m_state);
+  }
+  return true;
+}
+
 // A parameter table's change (mitcad#564) goes the same way: outside the
 // range, run again where the range is taken back.
 bool CommandSession::runOutsideRange(const QJsonArray& commands, const QString& label, bool parameter,
-                                     QString* refusal) {
+                                     QString* refusal, const QString& busy) {
   if (m_done || commands.isEmpty()) {
     if (refusal != nullptr) {
       *refusal = tr("%1 has ended.").arg(m_def.name);
     }
     return false;
   }
-  const auto changed = [this, commands, parameter](bool done, bool sketchPreview) {
+  const bool activation = std::any_of(commands.begin(), commands.end(), [](const QJsonValue& command) {
+    return command.toObject().value(QStringLiteral("cmd")).toString() == QStringLiteral("activate_component");
+  });
+  const auto changed = [this, commands, parameter, activation](bool done, bool sketchPreview) {
     if (parameter) {
       parametersChanged(commands.first().toObject(), done, sketchPreview);
-    } else {
-      visibilityChanged(sketchPreview);
+      return;
+    }
+    // The bodies of the component active now are the ones to work on.
+    const bool targets = activation && done && takeTargetsAgain();
+    visibilityChanged(sketchPreview);
+    if (targets) {
+      schedulePreview();
     }
   };
   // A computation of the model in the way: said in words, nothing changed.
-  const auto refuseBusy = [this, parameter, refusal] {
-    const QString why = parameter ? tr("%1 is computing: change the parameter when it is done.").arg(m_def.name)
+  const auto refuseBusy = [this, parameter, refusal, busy] {
+    const QString why = !busy.isEmpty() ? busy
+                        : parameter ? tr("%1 is computing: change the parameter when it is done.").arg(m_def.name)
                                   : tr("%1 is computing: change the visibility when it is done.").arg(m_def.name);
     m_host.showHint(why);
     qDebug().noquote() << QStringLiteral("%1 during %2 refused: it is computing")
@@ -195,11 +233,7 @@ void CommandSession::settleVisibility() {
     return;
   }
   // The roll-back and the changes after it, back to before the roll-back.
-  for (int guard = 0; guard < 256 && undoDepth() > m_startDepth; ++guard) {
-    if (!m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}})) {
-      break;
-    }
-  }
+  undoSteps(m_startDepth).rollBack();
   if (undoDepth() <= m_startDepth) {
     m_markerMoved = false;
   }
@@ -234,6 +268,7 @@ void CommandSession::visibilityChanged(bool sketchPreviewTakenBack) {
   if (m_done) {
     return;
   }
+  m_host.forgetHandleFacts(); // of the bodies shown before (mitcad#8055)
   // What the view shows now: inputs on hidden bodies stay selected, not
   // highlighted.
   QSet<QString> shown;
@@ -251,8 +286,10 @@ void CommandSession::visibilityChanged(bool sketchPreviewTakenBack) {
     m_shownKey.clear();
     return;
   }
-  if (sketchPreviewTakenBack) {
-    schedulePreview(); // applied again, after the change
+  if (sketchPreviewTakenBack || m_everyTargetHidden) {
+    // Applied again, after the change; or refused with every body hidden, of
+    // which one may be shown now (buildDefinition, mitcad#8054).
+    schedulePreview();
   } else if (!redrawPreview()) {
     // A body shown now was changed by the command: its result was not
     // drawn, so the preview is computed again.
@@ -289,7 +326,7 @@ void CommandSession::designChangedBeside(const QString& why) {
   m_cache.clear();
   m_cacheOrder.clear();
   m_shownKey.clear();
-  qDebug().noquote() << QStringLiteral("%1 checks its picks again after %2").arg(m_def.name, why);
+  qDebug().noquote() << QStringLiteral("%1 checks its picks again after %2").arg(m_def.name, logname::text(why));
   refreshInputs();
   updateHighlights();
   if (const InputDef* input = activeInput()) {
@@ -347,6 +384,7 @@ bool CommandSession::redrawPreview() {
   preview.tool = earlier.tool;
   preview.toolShape = earlier.toolShape;
   preview.toolPlacements = earlier.toolPlacements;
+  preview.removedMaterial = earlier.removedMaterial;
   // The same exact preview: the basis of a drag proxy stays (mitcad#636).
   preview.toolMesh = earlier.toolMesh;
   preview.state = earlier.state;
@@ -373,6 +411,14 @@ bool CommandSession::onShownBody(const SelectionItem& item) const {
   default:
     return true;
   }
+}
+
+bool CommandSession::inPreviewHide(const SelectionItem& item) const {
+  const auto under = [&item](const QString& hidden) {
+    return item.occurrence == hidden || item.occurrence.startsWith(hidden + QLatin1Char('/'));
+  };
+  return std::any_of(m_previewHides.cbegin(), m_previewHides.cend(), under) ||
+         std::any_of(m_previewUnhighlighted.cbegin(), m_previewUnhighlighted.cend(), under);
 }
 
 // A feature that changes the bodies it picks, on another component's body
@@ -430,7 +476,7 @@ void CommandSession::setActivationNotice(const QString& text) {
   }
   QString logged = text;
   logged.replace(QLatin1Char('\n'), QStringLiteral(" "));
-  qDebug().noquote() << QStringLiteral("Panel %1 notice: %2").arg(m_def.name, logged);
+  qDebug().noquote() << QStringLiteral("Panel %1 notice: %2").arg(m_def.name, logname::text(logged));
   showPanelMessage(text, NoticeLevel::Information);
 }
 
@@ -449,7 +495,7 @@ void CommandSession::showRefusal(const QString& message) {
   }
   QString logged = message;
   logged.replace(QLatin1Char('\n'), QStringLiteral(" "));
-  qDebug().noquote() << QStringLiteral("Panel %1 refused: %2").arg(m_def.name, logged);
+  qDebug().noquote() << QStringLiteral("Panel %1 refused: %2").arg(m_def.name, logname::text(logged));
   showPanelMessage(message, NoticeLevel::Error);
 }
 

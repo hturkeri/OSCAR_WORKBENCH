@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+# The Parameters window after a restart with the right screen gone
+# (mitcad#6043): closed before it, it does not open by itself (mitcad#6701);
+# Edit Parameters opens it at the size it was closed at (1100 x 600), wholly
+# on a screen, with Name's dragged width. Run by
+# tools/ui-parameters-window-place-test.sh, which checks the logged place
+# (on the left screen) and width.
+expect-ever 'View area'
+expect-ever '^Opened .*parameters-window-place[.]mitcad$' 30
+wait-idle
+sleep 1000
+expect-never '^Parameters (dialog opened|window reopened)'
+mark
+command solid.parameters
+wait-log '^Parameters dialog opened$'
+focus-dialog '^Parameters( |$)'
+wait-log '^Parameters window opened at -?[0-9]+,-?[0-9]+ size 1100x600 [(]kept[)], wholly on a screen; dragged column widths: name [0-9]+$'
+wait-idle
+mark
+button '^OK$'
+focus-main
+expect-dialog-gone '^Parameters( |$)'
+wait-log '^Parameters window closed at '
+expect-never 'TestDriver: FAIL'

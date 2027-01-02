@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "bridge/surface_fills.hpp"
 
-#include <array>
 #include <cstddef>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -28,27 +26,9 @@ geometry::Continuity continuity_of(std::uint8_t value) {
     return geometry::Continuity::G1;
   case 2:
     return geometry::Continuity::G2;
-  case 3:
-    return geometry::Continuity::G3;
   default:
     throw std::invalid_argument("unknown continuity " + std::to_string(value));
   }
-}
-
-std::vector<geometry::OpeningEdges> openings_of(const rust::Vec<ChainOpening>& input) {
-  std::vector<geometry::OpeningEdges> openings;
-  for (const ChainOpening& opening : input) {
-    geometry::OpeningEdges edges;
-    edges.index = opening.index;
-    for (const rust::String& face : opening.faces) {
-      edges.faces.emplace_back(face);
-    }
-    for (std::size_t i = 0; i + 2 < opening.at.size(); i += 3) {
-      edges.at.emplace_back(opening.at[i], opening.at[i + 1], opening.at[i + 2]);
-    }
-    openings.push_back(std::move(edges));
-  }
-  return openings;
 }
 
 // The chain, its body kept alive by `bodies`.
@@ -61,7 +41,17 @@ geometry::EdgeChain chain_of(const ChainData& data, const ShapeList& bodies) {
   for (const rust::String& edge : data.edges) {
     chain.edges.emplace_back(edge);
   }
-  chain.openings = openings_of(data.openings);
+  for (const ChainOpening& opening : data.openings) {
+    geometry::OpeningEdges edges;
+    edges.index = opening.index;
+    for (const rust::String& face : opening.faces) {
+      edges.faces.emplace_back(face);
+    }
+    for (std::size_t i = 0; i + 2 < opening.at.size(); i += 3) {
+      edges.at.emplace_back(opening.at[i], opening.at[i + 1], opening.at[i + 2]);
+    }
+    chain.openings.push_back(std::move(edges));
+  }
   chain.face = std::string(data.face);
   return chain;
 }
@@ -91,6 +81,19 @@ std::vector<geometry::BoundaryCurve> curves_of(rust::Slice<const BoundaryData> i
       }
       const gp_Pnt origin(data.plane[0], data.plane[1], data.plane[2]);
       curve.plane = gp_Pln(origin, gp_Dir(data.plane[3], data.plane[4], data.plane[5]));
+      // The face a network's curve meets (mitcad#4571).
+      if (!data.face.empty()) {
+        if (data.face_body >= bodies.size()) {
+          throw std::invalid_argument("a curve's face's body is not given");
+        }
+        curve.face_body = bodies.items()[data.face_body].get();
+        curve.face = std::string(data.face);
+      }
+      // The plane the surface leaves at right angles (mitcad#6981).
+      if (data.normal_to) {
+        const gp_Pnt on(data.normal_plane[0], data.normal_plane[1], data.normal_plane[2]);
+        curve.normal_to = gp_Pln(on, gp_Dir(data.normal_plane[3], data.normal_plane[4], data.normal_plane[5]));
+      }
       break;
     }
     case 1:
@@ -111,11 +114,6 @@ std::vector<geometry::BoundaryCurve> curves_of(rust::Slice<const BoundaryData> i
 
 } // namespace
 
-std::vector<geometry::BoundaryCurve> boundary_curves(rust::Slice<const BoundaryData> input, const ShapeList& bodies,
-                                                     rust::Slice<const SweepCurve> curves) {
-  return curves_of(input, bodies, curves);
-}
-
 std::shared_ptr<geometry::Shape> blend_surface(rust::Str feature, const ShapeList& bodies, const BlendEndData& from,
                                                const BlendEndData& to, bool reverse_pairing) {
   return geometry::blend_surface(std::string(feature), end_of(from, bodies), end_of(to, bodies), reverse_pairing);
@@ -135,26 +133,8 @@ std::shared_ptr<geometry::Shape> boundary_surface(rust::Str feature, const Shape
 }
 
 std::shared_ptr<geometry::Shape> match_surface(const geometry::Shape& body, rust::Str face, const ShapeList& bodies,
-                                               const ChainData& target, std::uint8_t continuity,
-                                               const MatchEdgesData& edges) {
-  geometry::MatchEdges part;
-  for (const rust::String& edge : edges.edges) {
-    part.edges.emplace_back(edge);
-  }
-  part.openings = openings_of(edges.openings);
-  const auto range_of = [](const rust::Vec<double>& range) -> std::optional<std::array<double, 2>> {
-    if (range.empty()) {
-      return std::nullopt;
-    }
-    if (range.size() != 2) {
-      throw std::invalid_argument("a matched part has a start and an end");
-    }
-    return std::array<double, 2>{range[0], range[1]};
-  };
-  part.range = range_of(edges.range);
-  part.target_range = range_of(edges.target_range);
-  part.keep_unmet = edges.keep_unmet;
-  return geometry::match_surface(body, std::string(face), chain_of(target, bodies), continuity_of(continuity), part);
+                                               const ChainData& target, std::uint8_t continuity) {
+  return geometry::match_surface(body, std::string(face), chain_of(target, bodies), continuity_of(continuity));
 }
 
 std::shared_ptr<geometry::Shape> fair_surface(const geometry::Shape& body, rust::Slice<const rust::String> faces,

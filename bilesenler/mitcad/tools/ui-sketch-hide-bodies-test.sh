@@ -4,19 +4,21 @@
 # check-all sources: app/sketch/SketchPalette.cpp app/sketch/SketchPalette.hpp
 # check-all sources: app/sketch/SketchPreferences.cpp app/sketch/SketchPreferences.hpp
 # check-all sources: app/commands/SketchCommands.cpp app/MainWindow.cpp app/MainWindowVisibility.cpp
-# check-all sources: app/OcctViewer.cpp app/OcctViewer.hpp tools/cli
+# check-all sources: app/OcctViewer.cpp app/OcctViewer.hpp app/MainWindowSection.cpp tools/cli
 # Hide/Show Bodies and Fade Bodies while a 2D sketch is edited (mitcad#3236,
 # GitHub mitcad/Mitcad#970), through the real UI, in the Docked and the
 # Floating layout. Body1 is a 60 x 40 x 20 block; the component Part's
 # box goes from 5 below to 5 above Body1's top face (an occurrence on both
 # sides of the plane); a third box beside them is hidden in the Browser.
 # Sketch2 lies on Body1's top face, with a circle.
-#   - The Sketch Palette has Hide Bodies directly below Hide Above Sketch.
+#   - The Sketch Palette's Show section (mitcad#5804) has Bodies on Unconstrained's row and Above
+#     sketch below it, above Snap to; Bodies is checked while the bodies are
+#     shown.
 #   - V in the idle sketch hides every body shown ("Bodies shown: none"),
-#     not the 3D view's Hide/Show of the selection; the palette's box is
-#     checked at once; V again shows Body1 and Part's box, the hidden box
+#     not the 3D view's Hide/Show of the selection; the palette's Bodies is
+#     cleared at once; V again shows Body1 and Part's box, the hidden box
 #     stays hidden. The same with the circle selected, and with the box.
-#   - With Hide Above Sketch on, Part's box is cut with one cap; hidden, the
+#   - With Above Sketch cleared, Part's box is cut with one cap; hidden, the
 #     caps go too; shown again, the cap is back.
 #   - Hidden, the Point tool next to a corner of Body1 adds a point without
 #     projecting the corner (no snap); Line keeps its chain through V, and a
@@ -40,7 +42,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-sketch-hide-bodies.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-sketch-hide-bodies.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 
 # Sketch1 (F1) 60 x 40, Extrude1 (F2) 20 up: Body1 (F2.b0). Part (C1, its
@@ -154,6 +156,24 @@ palette_click() {
   ui_click_logged "$1"
 }
 
+# expect_places_settled: the palette's places logged last are those of its
+# finished layout. The wrapped Project Body References as Construction gets
+# its second line in a later pass, which moves the rows under it by a line;
+# the places are logged again then (mitcad#6699).
+expect_places_settled() {
+  local row="" high text
+  for _ in $(seq 1 50); do
+    row=$(grep '^Palette body references row ' "$UI_LOG" | tail -1)
+    read -r high text <<< "$(sed -n 's/.* row \([0-9]*\) px high, .* its text \([0-9]*\) px$/\1 \2/p' <<< "$row")"
+    if [ -n "$text" ] && [ "$high" -ge "$text" ]; then
+      echo "ok   the palette's places are logged with every row whole"
+      return
+    fi
+    sleep 0.2
+  done
+  ui_fail "the palette's places were logged before its rows had their height: '$row'"
+}
+
 # run_layout docked|floating fade: the steps in that layout, with
 # Preferences › Sketch's Fade bodies at `fade` percent (90: the default,
 # not set).
@@ -172,22 +192,28 @@ run_layout() {
 
   echo "--- The Sketch Palette"
   edit_sketch
-  ui_expect_new "Palette paletteHideBodies at" "the palette has Hide Bodies"
-  ui_expect_log "Palette palette3dSketch at" "and 3D Sketch"
-  above=$(logged_y "Palette paletteHideAbove")
-  below=$(logged_y "Palette paletteHideBodies")
-  spatial=$(logged_y "Palette palette3dSketch")
-  [ "$(logged_x "Palette paletteHideAbove")" = "$(logged_x "Palette paletteHideBodies")" ] ||
-    ui_fail "Hide Bodies is not in Hide Above Sketch's column"
-  [ "$above" -lt "$below" ] && [ "$below" -lt "$spatial" ] ||
-    ui_fail "Hide Bodies (y $below) is not between Hide Above Sketch (y $above) and 3D Sketch (y $spatial)"
-  echo "ok   Hide Bodies is directly below Hide Above Sketch"
+  ui_expect_new "Palette paletteShowBodies at" "the palette has Bodies"
+  ui_expect_log "Palette paletteShowAbove at" "and Above Sketch"
+  ui_expect_log "Palette paletteShowUnconstrained at" "and Unconstrained"
+  ui_expect_log "Palette paletteGrid at" "and Snap to's Grid"
+  expect_places_settled
+  # The Show section (mitcad#5804): Bodies on Unconstrained's row, Above
+  # sketch on the row below, both above the Snap to section.
+  bodies=$(logged_y "Palette paletteShowBodies")
+  above=$(logged_y "Palette paletteShowAbove")
+  free=$(logged_y "Palette paletteShowUnconstrained")
+  grid=$(logged_y "Palette paletteGrid")
+  [ "$bodies" = "$free" ] || ui_fail "Bodies (y $bodies) is not on Unconstrained's row (y $free)"
+  [ "$bodies" -lt "$above" ] && [ "$above" -lt "$grid" ] ||
+    ui_fail "Above Sketch (y $above) is not between Bodies (y $bodies) and Snap to's Grid (y $grid)"
+  echo "ok   Bodies and Above Sketch are in the Show section, above Snap to"
+  ui_expect_log "Palette Bodies shown" "Bodies checked as the sketch opens"
 
   echo "--- V in the idle sketch"
   toggle_key hidden "V hides the bodies"
-  ui_expect_new "Palette Hide Bodies on" "the palette's box checked at once"
+  ui_expect_new "Palette Bodies hidden" "the palette's box cleared at once"
   toggle_key usual "V shows them again"
-  ui_expect_new "Palette Hide Bodies off" "the palette's box unchecked at once"
+  ui_expect_new "Palette Bodies shown" "the palette's box checked at once"
 
   echo "--- With the circle selected"
   ui_step "click the circle"                 ui_sketch_click 25 20
@@ -198,17 +224,18 @@ run_layout() {
 
   echo "--- The palette's box"
   ui_mark
-  ui_step "check Hide Bodies"                palette_click "Palette paletteHideBodies"
+  ui_step "clear Bodies"                     palette_click "Palette paletteShowBodies"
+  ui_expect_new "Palette: Bodies unchecked" "the box cleared"
   ui_expect_new "Sketch bodies: hidden" "the box hides the bodies"
   ui_expect_new "Bodies shown: none" "no body in the view"
   ui_mark
   ui_step "V"                                ui_key v
   ui_expect_new "Sketch bodies: usual" "V shows them again"
-  ui_expect_new "Palette Hide Bodies off" "and the box follows"
+  ui_expect_new "Palette Bodies shown" "and the box follows"
 
-  echo "--- With Hide Above Sketch"
+  echo "--- With Above Sketch cleared"
   ui_mark
-  ui_step "check Hide Above Sketch"          palette_click "Palette paletteHideAbove"
+  ui_step "clear Above Sketch"               palette_click "Palette paletteShowAbove"
   ui_expect_new "Hide Above Sketch on" "on"
   ui_expect_new "Section caps: 1 face(s)" "Part's box cut at the plane, with its cap"
   toggle_key hidden "V hides the cut bodies"
@@ -216,7 +243,7 @@ run_layout() {
   toggle_key usual "V shows them again"
   ui_expect_new "Section caps: 1 face(s)" "still cut at the plane, with the cap"
   ui_mark
-  ui_step "uncheck Hide Above Sketch"        palette_click "Palette paletteHideAbove"
+  ui_step "check Above Sketch"               palette_click "Palette paletteShowAbove"
   ui_expect_new "Section caps: none" "whole again"
 
   echo "--- No snaps to hidden bodies"
@@ -326,8 +353,8 @@ run_layout() {
   expect_usual "Body1 and Part's box shown after Finish Sketch"
   edit_sketch
   ui_sync
-  [ "$(grep -E '^Palette Hide Bodies (on|off)$' "$UI_LOG" | tail -1)" = "Palette Hide Bodies off" ] ||
-    ui_fail "the palette's Hide Bodies is checked as the sketch opens again"
+  [ "$(grep -E '^Palette Bodies (shown|hidden)$' "$UI_LOG" | tail -1)" = "Palette Bodies shown" ] ||
+    ui_fail "the palette's Bodies is cleared as the sketch opens again"
   expect_none "Bodies shown: none" "the sketch opens with the bodies as usual"
   toggle_key hidden "hidden before Cancel Sketch"
   ui_mark
@@ -338,6 +365,8 @@ run_layout() {
 }
 
 ui_start_display
-run_layout docked 90
+if ui_layout_part docked; then
+  run_layout docked 90
+fi
 run_layout floating 60
 ui_finish "UI sketch Hide/Show Bodies test"

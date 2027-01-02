@@ -4,7 +4,9 @@
 //!
 //! - Points become `p<n>`, curves `c<n>` (one id space); the fixed sketch
 //!   origin becomes a fixed point at (0, 0) when something uses it. Points
-//!   of linked (projected) geometry are fixed where the file has them.
+//!   of linked (projected) geometry are fixed where the file has them; a
+//!   link to a face, an edge or a vertex follows its source as a linked
+//!   projection ([`super::sketch_links`], mitcad#5634).
 //! - Lines, circles, arcs (counter-clockwise), ellipses, splines (control
 //!   points, or fit points: `fitted_spline`) and conics (MitCad's `conic`
 //!   with the same ends, apex and Rho, mitcad#2236). Construction lines,
@@ -13,10 +15,17 @@
 //!   is its parameter (`d1 = width`); an angle from line a to line b is the
 //!   sector between the rays (the second reversed with `flip`); a point
 //!   placed by parameters (`exprs`) gets signed horizontal and vertical
-//!   distances from the origin. Left out, with the reason in the report:
-//!   pattern relations (the copies stay where they are), the angle of a
-//!   line from the x axis and an arc's sweep (other than level or upright
-//!   lines) and a slot's overall length.
+//!   distances from the origin. The angle of a line from the x axis is a
+//!   horizontal or vertical relation for a level or upright line of a
+//!   fixed value, else the angle between the line's direction and the
+//!   sketch's own x axis (mitcad#4447: a fixed construction line from the
+//!   origin, as MitCad's sketch axes are, mitcad#500), the sector of the
+//!   signed angle's size. A distance to a circle's near or far edge is a
+//!   tangent dimension, as is a slot's overall length between its caps,
+//!   and an arc's sweep its angle (mitcad#7141). Left out, with the reason
+//!   in the report: pattern relations (the copies stay where they are), a
+//!   line's angle of a formula that is level or upright now, a distance to
+//!   a circle along an axis and one between circles that cross.
 //! - Offsets ([`super::sketch_offsets`], mitcad#3980): an offset of lines
 //!   and arcs, or of a circle, as the sketch's offset record, its distance
 //!   the file's parameter; a driven one's curves held by relations, its
@@ -39,10 +48,13 @@ use std::collections::HashMap;
 
 use mitcad_model::{ComponentUid, FeatureUid, Kernel};
 use mitcad_solidcraft::Feature;
+use mitcad_solidcraft::expr::Measure;
+use mitcad_solidcraft::inputs::Kind;
 use mitcad_solidcraft::kinds::{ProfileSel, SketchFeature};
 use mitcad_solidcraft::sketch::{ConstraintKind, CurveKind, Sketch};
 use serde_json::{Value, json};
 
+use super::params::{Local, Reads};
 use super::planes::Frame;
 use super::report::SketchReport;
 use super::spatial::SpatialMade;
@@ -141,7 +153,7 @@ fn only_3d(s: &Sketch) -> bool {
 }
 
 /// The links that own 3D curves.
-fn wire_links(s: &Sketch) -> Vec<String> {
+pub(super) fn wire_links(s: &Sketch) -> Vec<String> {
     s.wires
         .iter()
         .filter_map(|w| w.get("link").and_then(Value::as_str).map(str::to_owned))
@@ -210,18 +222,55 @@ impl<K: Kernel> Importer<'_, '_, K> {
             .unwrap_or(mitcad_model::sketch::equation::DEFAULT_TOLERANCE)
             .clamp(1e-6, 10.0);
         let variable = if x.is_some() { "t" } else { "x" };
-        let local = [(variable, variable.to_owned())];
-        let y = self.params.expression_with(self.doc, &y, &local)?;
-        let x = match x {
-            Some(x) => Some(self.params.expression_with(self.doc, &x, &local)?),
-            None => None,
+        // The range: where the variable is a length, a plain end is in the
+        // design's unit; a plain `x` counts that unit too.
+        let ends = [&start, &end].map(|e| self.params.measure(e));
+        let length = if file_unit == "range" {
+            ends.contains(&Measure::LENGTH)
+        } else {
+            x.is_none()
         };
-        let start = self.params.expression(self.doc, &start)?;
-        let end = self.params.expression(self.doc, &end)?;
+        let range = Reads::Range { length };
+        let mut start = self.params.expression(self.doc, &start, &range)?;
+        let mut end = self.params.expression(self.doc, &end, &range)?;
+        // MitCad's plain `x` counts the unit of its own design, and its
+        // plain `t` takes no length (mitcad#7173).
+        let mut variable_text = variable.to_owned();
+        if file_unit == "number"
+            && let Some((one, ratio)) = self.params.other_unit(self.doc)
+        {
+            if x.is_none() {
+                variable_text = format!("({variable} / {ratio})");
+            } else {
+                for (bound, is) in [&mut start, &mut end].into_iter().zip(ends) {
+                    if is == Measure::LENGTH {
+                        *bound = format!("({bound}) / {one}");
+                    }
+                }
+            }
+        }
         let variable_unit = if file_unit == "range" {
             self.range_unit(&start, &end)?
         } else {
             VariableUnit::Plain
+        };
+        // A plain number in a sine is in degrees (format 69) unless an
+        // older design keeps radians, which MitCad's formulas take.
+        let radians = q.get("radians_trig").and_then(Value::as_bool) == Some(true);
+        let reads = Reads::Formula { degrees: !radians };
+        let local = [Local {
+            name: variable,
+            text: variable_text,
+            measure: match variable_unit {
+                VariableUnit::Plain => Measure::PLAIN,
+                VariableUnit::Length => Measure::LENGTH,
+                VariableUnit::Angle => Measure::ANGLE,
+            },
+        }];
+        let y = self.params.expression_with(self.doc, &y, &reads, &local)?;
+        let x = match x {
+            Some(x) => Some(self.params.expression_with(self.doc, &x, &reads, &local)?),
+            None => None,
         };
         let mut record = json!({
             "curve": curve,
@@ -326,10 +375,14 @@ impl<K: Kernel> Importer<'_, '_, K> {
             return Ok(Mapped::partial(notes));
         }
         let mut names = f.param_names.iter().map(String::as_str);
-        let plane = self.plane_for_sketch(&s.plane, &mut names, component)?;
+        let plane =
+            self.plane_for_sketch(&s.plane, s.sketch.plane_translation, &mut names, component)?;
         let mark = self.params.pending_mark();
         let mut t = self.translate_sketch(&s.sketch)?;
-        let definition = |t: &Translated| {
+        // Its links to faces, edges and vertices follow them as linked
+        // projections (mitcad#5634, `sketch_links`).
+        let mut projections = self.link_projections(&s.sketch, &mut t, component);
+        let definition = |t: &Translated, projections: &[Value]| {
             let mut def = json!({
                 "type": "sketch",
                 "plane": plane.geom,
@@ -339,20 +392,42 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 "equations": t.equations,
                 "offsets": t.offsets,
             });
+            if !projections.is_empty() {
+                def["projections"] = json!(projections);
+            }
             if let Some(frame) = &plane.frame {
                 def["frame"] = json!({"origin": frame.0, "x_axis": frame.1, "y_axis": frame.2});
             }
             def
         };
-        let mut def = definition(&t);
+        let mut def = definition(&t, &projections);
         let mut added = self.add(&def, Some(&f.name), component);
         // A sketch the solver refuses with its offset records comes in with
         // them left out (their curves where the file solved them) and the
         // rest of its relations kept (mitcad#3985).
+        let mut without_offsets = None;
         if added.is_err() && !t.offsets.is_empty() {
             self.params.forget_pending_since(mark);
-            t = self.translate_sketch_with(&s.sketch, Some(super::sketch_offsets::NOT_SOLVED))?;
-            def = definition(&t);
+            without_offsets = Some(super::sketch_offsets::NOT_SOLVED);
+            t = self.translate_sketch_with(&s.sketch, without_offsets)?;
+            projections = self.link_projections(&s.sketch, &mut t, component);
+            def = definition(&t, &projections);
+            added = self.add(&def, Some(&f.name), component);
+        }
+        // A sketch that does not evaluate with its links following their
+        // sources keeps their curves where the file has them, as links the
+        // import does not map, with the reason (mitcad#5634).
+        if let Err(e) = &added
+            && !projections.is_empty()
+        {
+            let why = e.clone();
+            self.params.forget_pending_since(mark);
+            t = self.translate_sketch_with(&s.sketch, without_offsets)?;
+            t.dropped.push(format!(
+                "its links to geometry stay where the file has them: the sketch does not evaluate with them following their faces and edges ({why})"
+            ));
+            projections = Vec::new();
+            def = definition(&t, &projections);
             added = self.add(&def, Some(&f.name), component);
         }
         let uid = match added {
@@ -396,8 +471,16 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 return Ok(Mapped::partial(notes));
             }
         };
+        // Links whose saved curves no longer match their sources come again
+        // from the sources as they are now (mitcad#5634).
+        let again = if projections.is_empty() {
+            Vec::new()
+        } else {
+            self.project_links_again(uid, &mut t)
+        };
         let (constraints, dimensions) = s.sketch.counts();
         let mut notes = plane.notes;
+        notes.extend(again);
         notes.extend(t.counted_out.iter().cloned());
         if !t.dropped.is_empty() {
             notes.push(format!("left out of the sketch: {}", t.dropped.join(", ")));
@@ -652,6 +735,8 @@ impl<K: Kernel> Importer<'_, '_, K> {
             })
         };
         let mut next_k = 1usize;
+        // The sketch's x axis, made for the first angle from it.
+        let mut axis_x: Option<String> = None;
         for c in &s.constraints {
             let k = format!("k{next_k}");
             next_k += 1;
@@ -703,6 +788,41 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 C::Symmetric { p, q, l } => Some(
                     json!({"type": "symmetric", "a": pid(*p)?, "b": pid(*q)?, "axis": cid(*l)?}),
                 ),
+                // The lines mirror, their ends may slide (format 76):
+                // MitCad's relation of two lines mirrors their ends, so the
+                // mirrors of one line's ends lie on the other line.
+                C::SymmetricLines { a, b, l } => {
+                    let ends = line_ends(s, *a)?;
+                    let (from, to) = line_ends(s, *l)?;
+                    let at = |i: usize| -> Result<[f64; 2], String> {
+                        s.points
+                            .get(i)
+                            .map(|p| p.pos)
+                            .ok_or_else(|| "a line's end is not in the sketch".to_owned())
+                    };
+                    let (from, to) = (at(from)?, at(to)?);
+                    let mut relations = Vec::new();
+                    for end in [ends.0, ends.1] {
+                        let id = format!("p{next}");
+                        next += 1;
+                        t.entities.push(
+                            json!({"id": id, "type": "point", "at": mirrored(at(end)?, from, to)}),
+                        );
+                        relations.push(json!({"type": "symmetric", "a": pid(end)?, "b": id,
+                            "axis": cid(*l)?}));
+                        relations
+                            .push(json!({"type": "coincident", "point": id, "entity": cid(*b)?}));
+                    }
+                    for (i, mut relation) in relations.into_iter().enumerate() {
+                        if i > 0 {
+                            next_k += 1;
+                        }
+                        relation["id"] = json!(format!("k{}", next_k - 1));
+                        t.constraints.push(relation);
+                    }
+                    t.constraints_mapped += 1;
+                    continue;
+                }
                 C::Fix { .. } => {
                     // The point is fixed where the file has it.
                     t.constraints_mapped += 1;
@@ -739,6 +859,64 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 C::LinearDiameter { p, l, .. } => {
                     Some(json!({"type": "linear_diameter", "axis": cid(*l)?, "entity": pid(*p)?}))
                 }
+                // The distances to a circle's edge as MitCad's tangent
+                // dimensions, which take a value above zero. One along an
+                // axis, or between circles that cross, has none.
+                C::LineCircleDistance {
+                    l,
+                    c,
+                    value,
+                    inside,
+                    far,
+                } if *value > 0.0 => Some(json!({"type": "tangent_distance", "circle": cid(*c)?,
+                    "line": cid(*l)?, "side": edge_side(*inside, *far)})),
+                C::PointCircleDistance {
+                    p,
+                    c,
+                    value,
+                    inside,
+                    far,
+                    axis: None,
+                } if *value > 0.0 => Some(json!({"type": "tangent_point_distance",
+                    "circle": cid(*c)?, "point": pid(*p)?, "side": edge_side(*inside, *far)})),
+                C::CircleCircleDistance {
+                    a,
+                    b,
+                    value,
+                    circles,
+                    axis: None,
+                } if *value > 0.0 => match circles.as_deref() {
+                    None | Some("apart") => Some((a, b, "outside")),
+                    Some("nested") => Some((a, b, "inside")),
+                    Some("overall") => Some((a, b, "far")),
+                    // From the first one's near side to the second's far one.
+                    Some("far_b") => Some((a, b, "near_far")),
+                    Some("far_a") => Some((b, a, "near_far")),
+                    _ => None,
+                }
+                .map(|(a, b, side)| -> Result<Value, String> {
+                    Ok(
+                        json!({"type": "tangent_circle_distance", "a": cid(*a)?, "b": cid(*b)?,
+                        "side": side}),
+                    )
+                })
+                .transpose()?,
+                // A slot's overall length: between its caps' far sides.
+                C::SlotOverallLength { a, b, value } if *value > 0.0 => Some(
+                    json!({"type": "tangent_circle_distance", "a": cid(*a)?, "b": cid(*b)?,
+                        "side": "far"}),
+                ),
+                // An arc's sweep, signed in the file, more than nothing and
+                // less than a turn in MitCad.
+                C::ArcSweep { c, value }
+                    if (1e-9..std::f64::consts::TAU - 1e-9).contains(&value.abs()) =>
+                {
+                    let mut d = json!({"type": "arc_angle", "arc": cid(*c)?});
+                    if *value < 0.0 {
+                        d["negative"] = json!(true);
+                    }
+                    Some(d)
+                }
                 C::Angle { a, b, value, flip } => {
                     let mut d = json!({"type": "angle", "a": cid(*a)?, "b": cid(*b)?});
                     if *flip {
@@ -750,11 +928,12 @@ impl<K: Kernel> Importer<'_, '_, K> {
                     }
                     Some(d)
                 }
-                C::LineAngle { l, value } if !c.driven => {
-                    // Level or upright lines only: Mitcad dimensions no line
-                    // against the sketch's axes.
+                C::LineAngle { l, value } => {
+                    // A level or upright line of a fixed value: a relation.
                     let turns = value / std::f64::consts::FRAC_PI_2;
-                    if (turns - turns.round()).abs() < 1e-9
+                    let level_or_upright = (turns - turns.round()).abs() < 1e-9;
+                    if !c.driven
+                        && level_or_upright
                         && c.param.as_deref().is_none_or(|n| {
                             self.design
                                 .params
@@ -779,7 +958,25 @@ impl<K: Kernel> Importer<'_, '_, K> {
                         t.constraints_mapped += 1;
                         continue;
                     }
-                    None
+                    // Any other (mitcad#4447): the angle between the line's
+                    // direction and the sketch's x axis, the sector of the
+                    // signed angle's size. A line along the axis has no
+                    // sector (a formula's level line is left out).
+                    let half_turns = value / std::f64::consts::PI;
+                    if value.is_finite()
+                        && value.abs() <= std::f64::consts::PI + 1e-9
+                        && (half_turns - half_turns.round()).abs() > 1e-9
+                    {
+                        let axis = x_axis(&mut t, &mut next, origin.as_deref(), &mut axis_x);
+                        let mut d = json!({"type": "angle", "a": cid(*l)?, "b": axis,
+                            "reverse_a": false, "reverse_b": false});
+                        if *value < 0.0 {
+                            d["negative"] = json!(true);
+                        }
+                        Some(d)
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             };
@@ -794,7 +991,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
             d["id"] = json!(k);
             if c.driven {
                 d["driven"] = json!(true);
-                if let Some(n) = &c.param {
+                if let Some(n) = c.reference() {
                     d["reference"] = json!(self.params.reference(self.doc, n));
                 }
             } else {
@@ -811,11 +1008,19 @@ impl<K: Kernel> Importer<'_, '_, K> {
                             format!("{v}")
                         }
                     });
+                let kind = if c.kind.is_angle() {
+                    Kind::Angle
+                } else {
+                    Kind::Length
+                };
                 let value = if negative {
                     self.params
-                        .slot_of(self.doc, c.param.as_deref(), &expr, |n| format!("abs({n})"))?
+                        .slot_of(self.doc, c.param.as_deref(), &expr, kind, |n| {
+                            format!("abs({n})")
+                        })?
                 } else {
-                    self.params.slot(self.doc, c.param.as_deref(), &expr)?
+                    self.params
+                        .slot(self.doc, c.param.as_deref(), &expr, kind)?
                 };
                 d["value"] = json!(value);
             }
@@ -833,7 +1038,8 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 ("vertical_distance", &exprs.y),
             ] {
                 let Some(e) = e else { continue };
-                let value = self.params.expression(self.doc, e)?;
+                let reads = Reads::Feature(Kind::Length);
+                let value = self.params.expression(self.doc, e, &reads)?;
                 let k = format!("k{next_k}");
                 next_k += 1;
                 t.dimensions.push(
@@ -897,15 +1103,55 @@ impl<K: Kernel> Importer<'_, '_, K> {
             let what = if is_text_link(l) {
                 "a text (its letters' outlines are fixed where they are: a new text or font does not change them)"
             } else {
-                "a link to geometry (its curves are fixed where they are)"
+                // Taken out again for a link that follows its source as a
+                // linked projection (`sketch_links`, mitcad#5634).
+                super::sketch_links::FIXED_LINK
             };
             t.dropped.push(what.to_owned());
         }
         Ok(t)
     }
 
+    /// Whether a profile of `picked` ([`Importer::profiles`]) has a hole.
+    pub(super) fn any_has_holes(&self, sketch: u64, picked: &[Value]) -> bool {
+        let Some(output) = self
+            .sketches
+            .get(&sketch)
+            .and_then(|made| self.doc.sketch_output(made.uid))
+        else {
+            return false;
+        };
+        output.region_info.iter().any(|r| {
+            let key = r.profile.key.to_string();
+            !r.holes.is_empty()
+                && picked
+                    .iter()
+                    .any(|p| p.get("region").and_then(Value::as_str) == Some(key.as_str()))
+        })
+    }
+
     /// The profile regions a selection means, as Mitcad profile references.
     pub(super) fn profiles(&self, sketch: u64, sel: &ProfileSel) -> Result<Vec<Value>, String> {
+        // A list that mixes forms: each entry as its own form, in order.
+        if let ProfileSel::Mixed { picks } = sel {
+            let mut found: Vec<Value> = Vec::new();
+            for pick in picks {
+                if matches!(
+                    pick,
+                    ProfileSel::Mixed { .. }
+                        | ProfileSel::DrawnMaterial
+                        | ProfileSel::DrawnMaterialFilled
+                ) {
+                    return Err("the mixed profile selection holds a pick of several".to_owned());
+                }
+                for reference in self.profiles(sketch, pick)? {
+                    if !found.contains(&reference) {
+                        found.push(reference);
+                    }
+                }
+            }
+            return Ok(found);
+        }
         let made = self
             .sketches
             .get(&sketch)
@@ -919,16 +1165,12 @@ impl<K: Kernel> Importer<'_, '_, K> {
         if all.is_empty() {
             return Err("the sketch has no closed profile".to_owned());
         }
-        let outer_curves = |r: &mitcad_model::sketch::regions::Region| -> Vec<String> {
-            let mut c: Vec<String> = r
-                .profile
-                .key
-                .segments()
-                .map(|s| s.curve.to_string())
-                .collect();
-            c.sort();
-            c.dedup();
-            c
+        let outer_curves = super::curve_loops::outer_curves;
+        let keys = |found: Vec<usize>| -> Vec<String> {
+            found
+                .into_iter()
+                .map(|i| all[i].profile.key.to_string())
+                .collect()
         };
         let picked: Vec<String> = match sel {
             // Every profile, a text's letters with their counters as holes:
@@ -945,9 +1187,27 @@ impl<K: Kernel> Importer<'_, '_, K> {
             ProfileSel::Indices { indices } => {
                 let mut regions: Vec<&&mitcad_model::sketch::regions::Region> =
                     all.iter().collect();
-                // SolidCraft's profile list: larger outer loops first is
-                // its usual order; the selection is checked by the result.
-                regions.sort_by(|a, b| b.area.total_cmp(&a.area));
+                // SolidCraft's profile list (`assemble` in its
+                // crates/sketch/src/profiles.rs, mitcad#4414): by the first
+                // of a profile's outer curves in the file's curve order,
+                // then larger first. A curve with no Mitcad counterpart (a
+                // link's, a text's) ranks no profile; a profile with no
+                // ranked curve goes last, as SolidCraft's `usize::MAX`.
+                // Ties keep the sketch's region order (the sort is stable).
+                let mut rank: HashMap<&str, usize> = HashMap::new();
+                for (i, c) in made.sketch.curves.iter().enumerate() {
+                    if let Some(m) = made.curves.get(&c.id) {
+                        rank.entry(m.as_str()).or_insert(i);
+                    }
+                }
+                let first = |r: &mitcad_model::sketch::regions::Region| {
+                    outer_curves(r)
+                        .iter()
+                        .filter_map(|c| rank.get(c.as_str()).copied())
+                        .min()
+                        .unwrap_or(usize::MAX)
+                };
+                regions.sort_by(|a, b| first(a).cmp(&first(b)).then(b.area.total_cmp(&a.area)));
                 indices
                     .iter()
                     .map(|i| {
@@ -958,21 +1218,52 @@ impl<K: Kernel> Importer<'_, '_, K> {
                     })
                     .collect::<Result<_, _>>()?
             }
-            ProfileSel::Curves { loops } => loops
-                .iter()
-                .map(|l| {
-                    let mut want: Vec<String> =
-                        l.iter().map(|c| made.curve(c)).collect::<Result<_, _>>()?;
-                    want.sort();
-                    want.dedup();
-                    let found: Vec<_> = all.iter().filter(|r| outer_curves(r) == want).collect();
+            // The profile the loop bounds; when it bounds none exactly (other
+            // curves cut its region, or a curve of it is gone), the ones it
+            // stands for as SolidCraft picks them (mitcad#4447).
+            ProfileSel::Curves { loops, sides } => {
+                let mut picked = Vec::new();
+                for (k, l) in loops.iter().enumerate() {
+                    // The sides saved with the loop tell twins apart, and
+                    // name its region when a curve cuts it now (mitcad#7141).
+                    let sided = || {
+                        let saved = sides.get(k).filter(|s| !s.is_empty())?;
+                        super::profile_picks::sided(made, &output.solved, &all, saved, true).ok()
+                    };
+                    let mapped: Result<Vec<String>, String> =
+                        l.iter().map(|c| made.curve(c)).collect();
+                    let found: Vec<_> = match &mapped {
+                        Ok(want) => {
+                            let mut want = want.clone();
+                            want.sort();
+                            want.dedup();
+                            all.iter().filter(|r| outer_curves(r) == want).collect()
+                        }
+                        Err(_) => Vec::new(),
+                    };
                     match found.as_slice() {
-                        [r] => Ok(r.profile.key.to_string()),
-                        [] => Err(format!("no profile is bounded by the curves {l:?}")),
-                        _ => Err(format!("several profiles are bounded by the curves {l:?}")),
+                        [r] => picked.push(r.profile.key.to_string()),
+                        [] => {
+                            let pieces =
+                                super::curve_loops::fallback(made, &output.solved, &all, l)
+                                    .or_else(sided)
+                                    .ok_or_else(|| match &mapped {
+                                        Err(e) => e.clone(),
+                                        Ok(_) => {
+                                            format!("no profile is bounded by the curves {l:?}")
+                                        }
+                                    })?;
+                            picked.extend(keys(pieces));
+                        }
+                        _ => {
+                            picked.extend(keys(sided().ok_or_else(|| {
+                                format!("several profiles are bounded by the curves {l:?}")
+                            })?));
+                        }
                     }
-                })
-                .collect::<Result<_, _>>()?,
+                }
+                picked
+            }
             ProfileSel::WholeBoundaries { profiles } => profiles
                 .iter()
                 .map(|p| {
@@ -1027,6 +1318,42 @@ impl<K: Kernel> Importer<'_, '_, K> {
                         .ok_or_else(|| "no profile is bounded by an offset's outline".to_owned())
                 })
                 .collect::<Result<_, String>>()?,
+            // The whole faces the sketch's projections outline (format 76,
+            // mitcad#4893): every profile inside them.
+            ProfileSel::LinkedFaces { links } => keys(super::curve_loops::linked_faces(
+                made,
+                &output.solved,
+                &all,
+                links,
+            )?),
+            // The formats after 63 (mitcad#7141, `profile_picks`).
+            ProfileSel::DrawnMaterial | ProfileSel::DrawnMaterialFilled => {
+                let filled = *sel == ProfileSel::DrawnMaterialFilled;
+                keys(super::profile_picks::drawn_material(
+                    made,
+                    &output.solved,
+                    &all,
+                    filled,
+                ))
+            }
+            ProfileSel::SidedCurves { loops } => {
+                let mut picked = Vec::new();
+                for l in loops {
+                    picked.extend(keys(super::profile_picks::sided(
+                        made,
+                        &output.solved,
+                        &all,
+                        l,
+                        false,
+                    )?));
+                }
+                picked
+            }
+            ProfileSel::TextRegions { links } => {
+                keys(super::profile_picks::text_letters(made, &all, links)?)
+            }
+            // Resolved above, entry by entry.
+            ProfileSel::Mixed { .. } => Vec::new(),
         };
         let mut seen = Vec::new();
         Ok(picked
@@ -1039,6 +1366,80 @@ impl<K: Kernel> Importer<'_, '_, K> {
             .map(reference)
             .collect())
     }
+}
+
+/// The sketch's own x axis as MitCad's sketches have it (mitcad#500), for
+/// an angle from it (mitcad#4447): a fixed construction line from a fixed
+/// point at the origin (the file's origin, else one made) along x, its far
+/// end fixed, both marked as the x axis. Made once; `axis` keeps its id.
+fn x_axis(
+    t: &mut Translated,
+    next: &mut usize,
+    origin: Option<&str>,
+    axis: &mut Option<String>,
+) -> String {
+    if let Some(line) = axis {
+        return line.clone();
+    }
+    let fixed_origin = origin.filter(|o| {
+        t.entities
+            .iter()
+            .any(|e| e["id"] == json!(o) && e["fixed"] == json!(true))
+    });
+    let start = match fixed_origin {
+        Some(o) => o.to_owned(),
+        None => {
+            let id = format!("p{next}");
+            *next += 1;
+            t.entities
+                .push(json!({"id": id, "type": "point", "at": [0.0, 0.0], "fixed": true}));
+            id
+        }
+    };
+    let end = format!("p{next}");
+    *next += 1;
+    let line = format!("c{next}");
+    *next += 1;
+    let length = mitcad_model::sketch::axes::AXIS_LENGTH;
+    t.entities
+        .push(json!({"id": end, "type": "point", "at": [length, 0.0],
+        "fixed": true, "axis": "x"}));
+    t.entities.push(
+        json!({"id": line, "type": "line", "start": start, "end": end,
+        "construction": true, "fixed": true, "axis": "x"}),
+    );
+    *axis = Some(line.clone());
+    line
+}
+
+/// Which side of a circle a distance to its edge measures to, by MitCad's
+/// name.
+fn edge_side(inside: bool, far: bool) -> &'static str {
+    match (far, inside) {
+        (true, _) => "far",
+        (false, true) => "inside",
+        (false, false) => "outside",
+    }
+}
+
+/// The ends of the line at `i`, as points of the sketch.
+fn line_ends(s: &Sketch, i: usize) -> Result<(usize, usize), String> {
+    match s.curves.get(i).map(|c| &c.kind) {
+        Some(CurveKind::Line { a, b }) => Ok((*a, *b)),
+        _ => Err("a symmetry of two lines names a curve that is not a line".to_owned()),
+    }
+}
+
+/// `p` mirrored about the line through `from` and `to`.
+fn mirrored(p: [f64; 2], from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
+    let d = [to[0] - from[0], to[1] - from[1]];
+    let length2 = d[0] * d[0] + d[1] * d[1];
+    if length2 == 0.0 {
+        return p;
+    }
+    let along = ((p[0] - from[0]) * d[0] + (p[1] - from[1]) * d[1]) / length2;
+    let foot = [from[0] + along * d[0], from[1] + along * d[1]];
+    [2.0 * foot[0] - p[0], 2.0 * foot[1] - p[1]]
 }
 
 fn point_ids(c: &CurveKind) -> Vec<usize> {
@@ -1078,14 +1479,14 @@ fn constraint_points(c: &ConstraintKind) -> Vec<usize> {
 
 /// Whether a link of the file's sketch is a text (`kind: "text"`; its
 /// source is a `text` too).
-fn is_text_link(l: &Value) -> bool {
+pub(super) fn is_text_link(l: &Value) -> bool {
     l.get("kind").and_then(Value::as_str) == Some("text")
         || l.pointer("/source/type").and_then(Value::as_str) == Some("text")
 }
 
 /// The MitCad ids of the curves a sketch's texts own: their letters'
 /// outlines, which come in as fixed curves.
-fn text_curves(made: &SketchMade) -> Vec<String> {
+pub(super) fn text_curves(made: &SketchMade) -> Vec<String> {
     let texts: Vec<&str> = made
         .sketch
         .links
@@ -1114,7 +1515,7 @@ fn text_curves(made: &SketchMade) -> Vec<String> {
 /// inside an odd number of larger such regions. The letter's own region
 /// has the counter as a hole already; taking the counter too would fill
 /// the letter in.
-fn text_counters(
+pub(super) fn text_counters(
     regions: &[&mitcad_model::sketch::regions::Region],
     text: &[String],
     outer_curves: &impl Fn(&mitcad_model::sketch::regions::Region) -> Vec<String>,
@@ -1152,7 +1553,7 @@ fn text_counters(
 }
 
 /// The area a closed polygon bounds.
-fn polygon_area(poly: &[[f64; 2]]) -> f64 {
+pub(super) fn polygon_area(poly: &[[f64; 2]]) -> f64 {
     let n = poly.len();
     let twice: f64 = (0..n)
         .map(|i| {

@@ -8,13 +8,12 @@
 # check-all sources: tools/ui-scripts/place-on-ground-bin.json
 # Place Component on the origin's XY plane (mitcad#2868) through the real UI, the
 # shared input script tools/ui-scripts/place-on-ground.mitcad-ui (also run
-# by tools/ui-windows-place-on-ground-test.ps1 and
-# tools/ui-macos-place-on-ground-test.sh), with a library of one synthetic
+# by tools/ui-macos-place-on-ground-test.sh), with a library of one synthetic
 # configurable bin made here (mitcad-cli) and fetched from a local git
-# repository, in an empty design: the card's options form shows every
-# value whole, the bin is previewed at the origin before a pick and
-# follows an option's change, a click where there is no geometry puts it
-# on the origin's XY plane, and Place places it there.
+# repository, in an empty design: the card's options form shows every value
+# whole, the bin is previewed at the origin before a pick and follows an
+# option's change, a click where there is no geometry puts it on the origin's
+# XY plane, and Place places it there.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-place-on-ground-test.sh
@@ -24,7 +23,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-place-on-ground.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-place-on-ground.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-ground
@@ -44,7 +43,7 @@ g "$lib" tag v1.0.0
 "$cli" run "$here/ui-scripts/place-on-ground.json" --save "$work/place-on-ground.mitcad" \
   > "$work/cli.log" 2>&1 || { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design'; }
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/place-on-ground.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$work/place-on-ground.mitcad"

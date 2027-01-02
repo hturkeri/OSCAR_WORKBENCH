@@ -44,6 +44,17 @@ struct Settings {
   int jobs = 1;
   std::uint64_t memory = 0;  // bytes per child, 0: no limit
   double timeout = 0.0;      // seconds per child, 0: none
+  // The factor of MITCAD_TEST_TIME_SCALE that `timeout` took (settings()
+  // applies it; 1 for settings made by hand): named with the limit in a
+  // child's failure, "was ended after 900 s (--file-timeout: 300 s times
+  // the time scale 3 of MITCAD_TEST_TIME_SCALE)".
+  int time_scale = 1;
+  // Seconds from the run's start after which run_all starts no more
+  // children and ends every one still running (mitcad#5073); each is
+  // reported as usual, with why it did not finish. 0: none. Not scaled by
+  // MITCAD_TEST_TIME_SCALE: it is the caller's own limit. The time the
+  // children wait for a processor does not count (DeadlineClock).
+  double deadline = 0.0;
 };
 
 // How a child ended.
@@ -57,11 +68,41 @@ struct Outcome {
                                   // with its children), committed memory
                                   // (Windows); 0 when unknown
   double seconds = 0.0;
+  bool at_deadline = false;  // ended, or not started, because the run's
+                             // deadline came (Settings::deadline)
 };
 
 // The default limit per child.
 constexpr std::uint64_t kDefaultMemory = 4ull << 30;
 constexpr double kDefaultTimeout = 3600.0;
+
+// The clock of a run's deadline (Settings::deadline, W-145). On a machine
+// with more work than processors the children take longer without doing more:
+// the time in which one of their threads waited for a processor does not
+// count. Children that hang asleep wait for none, so the deadline ends them
+// as the wall clock would; whatever they waited, kDeadlineMost times the
+// deadline on the wall clock is the end (the test runner bounds a test's own
+// limit alike, tools/testrun/src/limit.rs).
+constexpr double kDeadlineMost = 3.0;
+class DeadlineClock {
+ public:
+  // `seconds` more on the wall clock, of which the children `waited`.
+  void advance(double seconds, double waited);
+  bool over(double deadline) const { return counted_ >= deadline || wall_ >= kDeadlineMost * deadline; }
+  double wall() const { return wall_; }
+
+ private:
+  double counted_ = 0.0;
+  double wall_ = 0.0;
+};
+
+// How long, in seconds, the thread that waited longest for a processor has
+// waited since the last call, over all threads of `processes` and of the
+// processes they started; `seen` keeps each thread's wait between the calls.
+// The longest and not the sum: threads that wait at the same time delay the
+// run once. Linux (/proc/<pid>/task/<tid>/schedstat); elsewhere 0, so that
+// the deadline is the wall clock's.
+double longest_wait(const std::vector<long>& processes, std::map<long, std::uint64_t>& seen);
 
 // The settings from the options (empty when not given), else the
 // environment, else the defaults; throws on malformed values.
@@ -77,6 +118,20 @@ std::string format_size(std::uint64_t bytes);
 
 // The memory this process may still use (bytes; 0 when unknown).
 std::uint64_t available_memory();
+
+// The memory available to this process (bytes), in two parts
+// (mitcad#4837). `shared`: what the machine has free (MemAvailable on
+// Linux), less where a cgroup above this process's own is nearer its
+// limit (a check's slice, the jobs' slice: memory shared with other work);
+// 0 when unknown. `own`: what this process's own cgroup still allows
+// (memory.max less its working set: the scope a test runner gives each
+// test, which holds this test alone); 0 when it has no limit (or outside
+// Linux), at least 1 when it has one. available_memory() is the smaller.
+struct MemoryRoom {
+  std::uint64_t shared = 0;
+  std::uint64_t own = 0;
+};
+MemoryRoom memory_room();
 int processor_count();
 // min(cores / 4, available memory / memory per child), at least 1.
 int default_jobs(std::uint64_t memory);
@@ -98,10 +153,14 @@ std::string executable_path(const char* argv0);
 // bytes, tab-separated; the test runner writes it from its profiles), and
 // the longest files start first (start_order). Each child's time and peak
 // are appended to the table MITCAD_CORPUS_RECORD names (key, seconds, peak
-// bytes, "ok" or "failed"), which the runner adds to its profiles. With
-// MITCAD_CORPUS_RESERVE (bytes or a size) a child beside others starts
-// only when may_start allows it, its expected peak the table's (else the
-// limit per child).
+// bytes, "ok" or "failed"), which the runner adds to its profiles: each
+// row as its child ends (at the latest before done() is called for it),
+// also one that ends while a child before it in the commands' order still
+// runs, so that a test ended by its timeout keeps the rows of the
+// children that finished (mitcad#4837). With MITCAD_CORPUS_RESERVE (bytes or a size) a child beside
+// others starts only when may_start allows it, its expected peak the
+// table's (else the limit per child); a child held back is named on
+// standard error when it starts to wait and when it starts.
 void run_all(const std::vector<Command>& commands, const Settings& settings,
              const std::function<void(std::size_t, const Outcome&)>& done, const std::vector<double>& weights = {},
              const std::vector<std::string>& keys = {});
@@ -115,12 +174,18 @@ std::map<std::string, std::uint64_t> read_file_peaks(const std::string& path);
 // Whether a child may start now under the reserve MITCAD_CORPUS_RESERVE
 // (mitcad#872, set by the test runner's budget from the free memory): with
 // none running it always may (so that the run goes on); otherwise the
-// memory available now must exceed the reserve by the child's expected
-// peak. A reserve of 0 or an unknown available memory (0) holds nothing
-// back. run_all asks it before each start beside others and waits for a
-// child to end or the memory to come free (another job, an agent's build,
-// may take it during the run).
-bool may_start(int running, std::uint64_t available, std::uint64_t reserve, std::uint64_t expected);
+// shared memory available now must exceed the reserve by the child's
+// expected peak, and the test's own limit (room.own, where it has one)
+// must still hold that peak, without the reserve: the reserve keeps memory
+// for the machine and the other work beside the test, which its own
+// scope does not hold (mitcad#4837: on a cluster node, whose test scopes
+// are 4 GiB for a test without a history, the reserve of 2 GiB taken from
+// the scope's own room held every second design back). A reserve of 0
+// holds nothing back, an unknown shared memory (0) only the own limit.
+// run_all asks it before each start beside others and waits for a child
+// to end or the memory to come free (another job, an agent's build, may
+// take it during the run).
+bool may_start(int running, const MemoryRoom& room, std::uint64_t reserve, std::uint64_t expected);
 
 // What orders the start of the commands, the largest first: a command's
 // file's own seconds where `known` has its key; else its weight times the

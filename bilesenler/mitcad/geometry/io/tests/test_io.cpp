@@ -6,9 +6,11 @@
 #include "mitcad/io/exchange.hpp"
 #include "mitcad/io/face_mesh.hpp"
 #include "mitcad/io/mesh_compare.hpp"
+#include "mitcad/io/mesh_hold.hpp"
 #include "mitcad/io/mesh_store.hpp"
 
 #include "../../tests/step_null_face_bound.hpp"
+#include "../src/step_names.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -60,7 +62,11 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAbs_Shape.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <Geom_Circle.hxx>
 #include <Geom_Surface.hxx>
 #include <Precision.hxx>
 #include <NCollection_Array1.hxx>
@@ -147,7 +153,6 @@ const double kTurnDeviation = 1.0 - std::cos(3.14159265358979323846 / 500.0);
 
 using mitcad::io::Body;
 using mitcad::io::Color;
-using mitcad::io::FaceName;
 
 double volume(const TopoDS_Shape& shape) {
   GProp_GProps props;
@@ -212,8 +217,8 @@ TopoDS_Shape holed_block() {
 }
 
 std::vector<Body> sample_bodies() {
-  return {Body{"Filleted block", filleted_block(), Color{0.8, 0.1, 0.1}, {}, {}, {}},
-          Body{"Holed block \xC3\xA4", holed_block(), Color{0.2, 0.4, 0.9}, {}, {}, {}}};
+  return {Body{"Filleted block", filleted_block(), Color{0.8, 0.1, 0.1}, {}, {}},
+          Body{"Holed block \xC3\xA4", holed_block(), Color{0.2, 0.4, 0.9}, {}, {}}};
 }
 
 bool same_color(const std::optional<Color>& a, const std::optional<Color>& b, double tolerance) {
@@ -401,8 +406,8 @@ void test_step_assembly_structure(const std::string& dir) {
 
   // A file of parts without an assembly has no structure.
   const std::string parts = dir + "/parts.step";
-  mitcad::io::write_step(parts, {Body{"Plate", plate_shape, std::nullopt, {}, {}, {}},
-                                 Body{"Pin", pin_shape, std::nullopt, {}, {}, {}}});
+  mitcad::io::write_step(parts, {Body{"Plate", plate_shape, std::nullopt, {}, {}},
+                                 Body{"Pin", pin_shape, std::nullopt, {}, {}}});
   const mitcad::io::StepRead plain = mitcad::io::read_step_structured(parts, true);
   CHECK(!plain.assembly && plain.bodies.size() == 2);
 
@@ -415,7 +420,7 @@ void test_step_assembly_structure(const std::string& dir) {
     TopoDS_Compound compound;
     builder.MakeCompound(compound);
     builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(30.0 * i, 0.0, 0.0), 10.0, 10.0, 10.0).Shape());
-    wrapped.push_back(Body{"Block " + std::to_string(i + 1), compound, std::nullopt, {}, {}, {}});
+    wrapped.push_back(Body{"Block " + std::to_string(i + 1), compound, std::nullopt, {}, {}});
   }
   const std::string compounds = dir + "/compounds.step";
   mitcad::io::write_step(compounds, wrapped);
@@ -467,20 +472,20 @@ void test_step_tree(const std::string& dir) {
   turned.rotation = {{{0.0, -1.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}}};
   StepTree tree;
   tree.definitions.resize(5);
-  tree.definitions[0].bodies = {Body{"Loose", loose, std::nullopt, {}, {}, {}}};
+  tree.definitions[0].bodies = {Body{"Loose", loose, std::nullopt, {}, {}}};
   tree.definitions[0].instances = {
       StepTree::Instance{1, at(0.0, 0.0, -10.0, "Plate:1")}, StepTree::Instance{2, at(0.0, 100.0, 0.0, "Arm:1")},
       StepTree::Instance{2, turned}, StepTree::Instance{4, at(0.0, -100.0, 0.0, "Pair:1")}};
   tree.definitions[1].name = "Plate";
-  tree.definitions[1].bodies = {Body{"Plate body", plate_shape, Color{0.2, 0.4, 0.6}, {}, {}, {}}};
+  tree.definitions[1].bodies = {Body{"Plate body", plate_shape, Color{0.2, 0.4, 0.6}, {}, {}}};
   tree.definitions[2].name = "Arm";
   tree.definitions[2].instances = {StepTree::Instance{3, at(0.0, 0.0, 0.0, "Pin:1")},
                                    StepTree::Instance{3, at(0.0, 20.0, 0.0, "Pin:2")}};
   tree.definitions[3].name = "Pin";
-  tree.definitions[3].bodies = {Body{"Pin", pin_shape, std::nullopt, {}, {}, {}}};
+  tree.definitions[3].bodies = {Body{"Pin", pin_shape, std::nullopt, {}, {}}};
   tree.definitions[4].name = "Pair";
-  tree.definitions[4].bodies = {Body{"Left", left, Color{1.0, 0.0, 0.0}, {}, {}, {}},
-                                Body{"Right", right, Color{0.0, 0.0, 1.0}, {}, {}, {}}};
+  tree.definitions[4].bodies = {Body{"Left", left, Color{1.0, 0.0, 0.0}, {}, {}},
+                                Body{"Right", right, Color{0.0, 0.0, 1.0}, {}, {}}};
   const std::string path = dir + "/tree.step";
   mitcad::io::write_step_tree(path, tree);
 
@@ -592,9 +597,9 @@ void test_step_units(const std::string& dir) {
   const TopoDS_Shape box = BRepPrimAPI_MakeBox(25.4, 50.8, 76.2).Shape();
   const std::string inch_path = dir + "/box-inch.step";
   const std::string mm_path = dir + "/box-mm.step";
-  mitcad::io::write_step(inch_path, {Body{"Box", box, std::nullopt, {}, {}, {}}},
+  mitcad::io::write_step(inch_path, {Body{"Box", box, std::nullopt, {}, {}}},
                          {mitcad::io::StepSchema::AP214, mitcad::io::LengthUnit::Inch});
-  mitcad::io::write_step(mm_path, {Body{"Box", box, std::nullopt, {}, {}, {}}});
+  mitcad::io::write_step(mm_path, {Body{"Box", box, std::nullopt, {}, {}}});
   // The file stores inches, and the import converts them back.
   CHECK(read_text(inch_path).find("INCH") != std::string::npos);
   CHECK(near(max_step_coordinate(inch_path), 3.0, 1e-9));
@@ -618,7 +623,7 @@ void test_step_multi_solid_part() {
   builder.Add(pair, BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape());
   builder.Add(pair, BRepPrimAPI_MakeBox(gp_Pnt(20.0, 0.0, 0.0), 10.0, 10.0, 5.0).Shape());
   const std::string path = std::filesystem::temp_directory_path().string() + "/mitcad-io-pair.step";
-  mitcad::io::write_step(path, {Body{"Pair", pair, Color{0.0, 1.0, 0.0}, {}, {}, {}}});
+  mitcad::io::write_step(path, {Body{"Pair", pair, Color{0.0, 1.0, 0.0}, {}, {}}});
   const std::vector<Body> read = mitcad::io::read_step(path);
   std::filesystem::remove(path);
   CHECK(read.size() == 2);
@@ -641,7 +646,7 @@ std::vector<std::string> names_read_from_raw_bytes(const std::string& path,
     const double x = 20.0 * static_cast<double>(i);
     const std::string placeholder = std::string("MITCADRAWNAME") + static_cast<char>('A' + i);
     bodies.push_back(Body{placeholder, BRepPrimAPI_MakeBox(gp_Pnt(x, 0.0, 0.0), 10.0, 10.0, 10.0).Shape(),
-                          std::nullopt, {}, {}, {}});
+                          std::nullopt, {}, {}});
   }
   mitcad::io::write_step(path, bodies);
   std::string text = read_text(path);
@@ -671,6 +676,8 @@ std::vector<std::string> names_read_from_raw_bytes(const std::string& path,
 void test_step_name_code_pages(const std::string& dir) {
   // Names written as raw bytes (mitcad#1002). Each string literal below is
   // split where a hexadecimal escape would take the next character in.
+  // No language: the environment's would decide ties (mitcad#5274).
+  mitcad::io::set_step_name_language("");
 
   // GBK, UTF-8 and ASCII in one file: the UTF-8 name is read as UTF-8, the
   // one that is not UTF-8 as GBK, the first code page that decodes it.
@@ -698,8 +705,10 @@ void test_step_name_code_pages(const std::string& dir) {
     CHECK(shift_jis[1] == "\xE9\x83\xA8\xE5\x93\x81\xE8\xA1\xA8");
   }
 
-  // CP1252: GBK decodes only the second name and Shift-JIS only the first,
-  // CP1252 both, so it decodes the most.
+  // CP1252: GBK decodes neither name (the first's second byte is a digit,
+  // the second puts a character between two letters) and Shift-JIS only
+  // the first; CP1252 and CP1250 decode both with one letter foreign to
+  // their languages (Ø to German, Ř to German), and CP1252 is the earlier.
   const std::vector<std::string> cp1252 = names_read_from_raw_bytes(
       dir + "/names-cp1252.step", {"\xD8" "20 Rohr", "Gr\xF6\xDF" "e"});
   CHECK(cp1252.size() == 2);
@@ -707,6 +716,135 @@ void test_step_name_code_pages(const std::string& dir) {
     CHECK(cp1252[0] == "\xC3\x98" "20 Rohr");
     CHECK(cp1252[1] == "Gr\xC3\xB6\xC3\x9F" "e");
   }
+}
+
+// A STEP text with one product per name (raw bytes), recoded for
+// `language` (mitcad#5274).
+std::string recoded_names(const std::vector<std::string>& names, const std::string& language,
+                          mitcad::io::detail::StepNameRecoding& recoding) {
+  std::string text = "ISO-10303-21;\nHEADER;\nFILE_NAME('names.step','',(''),(''),'','','');\nENDSEC;\nDATA;\n";
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    text += "#" + std::to_string(i + 1) + "=PRODUCT('" + names[i] + "','',$,());\n";
+  }
+  text += "ENDSEC;\nEND-ISO-10303-21;\n";
+  recoding = mitcad::io::detail::recode_step_names(text, language);
+  return text;
+}
+
+bool contains(const std::string& text, const std::string& part) {
+  return text.find(part) != std::string::npos;
+}
+
+void test_step_name_recoding() {
+  // The code page of names written as raw bytes (mitcad#5274), chosen by
+  // recode_step_names with and without the user's language. Each string
+  // literal below is split where a hexadecimal escape would take the next
+  // character in.
+  using mitcad::io::detail::describe;
+  mitcad::io::detail::StepNameRecoding recoding;
+
+  // Hungarian names in CP1250 (Zsámoly, Lépcső, Fűrész): GBK and
+  // Shift-JIS put a character between two letters; CP1252 reads á, é, õ and
+  // û, letters of no one of its languages, CP1250 Hungarian ones; with any
+  // language or none.
+  const std::vector<std::string> hungarian{"Zs\xE1" "moly", "L\xE9" "pcs\xF5", "F\xFB" "r\xE9" "sz"};
+  for (const char* language : {"", "hu_HU.UTF-8", "hu-HU", "de_DE.UTF-8", "zh_CN"}) {
+    const std::string text = recoded_names(hungarian, language, recoding);
+    CHECK(recoding.code_page == "CP1250");
+    CHECK(recoding.decoded == 3);
+    CHECK(contains(text, "'Zs\\X2\\00E1\\X0\\moly'"));
+    CHECK(contains(text, "'L\\X2\\00E9\\X0\\pcs\\X2\\0151\\X0\\'"));
+    CHECK(contains(text, "'F\\X2\\0171\\X0\\r\\X2\\00E9\\X0\\sz'"));
+    CHECK(describe(recoding) == "STEP names: CP1250 (3 of 4 names not ASCII)");
+  }
+
+  // A name both pages read as one language's ("Tõr", Portuguese, or "Tőr",
+  // Hungarian): the earlier page, unless the language names the other.
+  recoded_names({"T\xF5" "r"}, "", recoding);
+  CHECK(recoding.code_page == "CP1252");
+  for (const char* language : {"hu", "hu_HU.ISO-8859-2", "sr-Latn-RS", "sr_RS@latin", "pl_PL"}) {
+    const std::string text = recoded_names({"T\xF5" "r"}, language, recoding);
+    CHECK(recoding.code_page == "CP1250");
+    CHECK(contains(text, "'T\\X2\\0151\\X0\\r'"));
+  }
+
+  // Polish in ISO 8859-2 (Śląsk): CP1252 and CP1250 put a symbol between
+  // two letters ("¦l±sk").
+  {
+    const std::string text = recoded_names({"\xA6" "l\xB1" "sk"}, "", recoding);
+    CHECK(recoding.code_page == "ISO-8859-2");
+    CHECK(contains(text, "'\\X2\\015A\\X0\\l\\X2\\0105\\X0\\sk'"));
+  }
+
+  // Russian in CP1251 (Деталь) with the language.
+  {
+    const std::string text = recoded_names({"\xC4\xE5\xF2\xE0\xEB\xFC"}, "ru_RU.UTF-8", recoding);
+    CHECK(recoding.code_page == "CP1251");
+    CHECK(contains(text, "'\\X2\\0414043504420430043B044C\\X0\\'"));
+  }
+
+  // A Chinese name in GBK, whatever the language: no single-byte page
+  // reads it without symbols among letters.
+  for (const char* language : {"", "hu_HU", "de_DE", "zh_CN", "ja_JP"}) {
+    const std::string text = recoded_names({"\xB4\xF3\xCD\xB7\xB5\xE6\xC6\xAC" "-1.5"}, language, recoding);
+    CHECK(recoding.code_page == "GBK");
+    CHECK(contains(text, "'\\X2\\5927593457AB7247\\X0\\-1.5'"));
+  }
+
+  // Japanese names in Shift-JIS (half-width katakana before a hyphen is no
+  // GBK), whatever the language.
+  for (const char* language : {"", "hu_HU", "de_DE", "ja_JP"}) {
+    const std::string text =
+        recoded_names({"\xC5\xAF\xC4" "-M6", "\x95\x94\x95\x69\x95\x5C"}, language, recoding);
+    CHECK(recoding.code_page == "Shift-JIS");
+    CHECK(recoding.decoded == 2);
+    CHECK(contains(text, "'\\X2\\FF85FF6FFF84\\X0\\-M6'"));
+    CHECK(contains(text, "'\\X2\\90E854C18868\\X0\\'"));
+  }
+
+  // German names in CP1252 without a language or with a Western one.
+  for (const char* language : {"", "de_DE.UTF-8", "en-US"}) {
+    const std::string text = recoded_names({"\xD8" "20 Rohr", "Gr\xF6\xDF" "e"}, language, recoding);
+    CHECK(recoding.code_page == "CP1252");
+    CHECK(contains(text, "'\\X2\\00D8\\X0\\20 Rohr'"));
+    CHECK(contains(text, "'Gr\\X2\\00F600DF\\X0\\e'"));
+  }
+
+  // Files in UTF-8 and in STEP's escapes are kept as they are.
+  for (const char* language : {"", "hu_HU"}) {
+    std::string original = recoded_names({"Gr\xC3\xB6\xC3\x9F" "e"}, "", recoding);
+    const std::string utf8 = recoded_names({"Gr\xC3\xB6\xC3\x9F" "e"}, language, recoding);
+    CHECK(utf8 == original);
+    CHECK(recoding.code_page == "UTF-8");
+    CHECK(recoding.utf8 == 1);
+    CHECK(recoding.decoded == 0);
+    CHECK(describe(recoding) == "STEP names: UTF-8 (1 of 2 names not ASCII)");
+
+    original = recoded_names({"Gr\\X2\\00F600DF\\X0\\e", "\\S\\D"}, "", recoding);
+    const std::string escaped = recoded_names({"Gr\\X2\\00F600DF\\X0\\e", "\\S\\D"}, language, recoding);
+    CHECK(escaped == original);
+    CHECK(contains(escaped, "'Gr\\X2\\00F600DF\\X0\\e'"));
+    CHECK(recoding.code_page == "UTF-8");
+    CHECK(recoding.not_ascii == 0);
+    CHECK(recoding.decoded == 0);
+  }
+}
+
+void test_step_name_central_european(const std::string& dir) {
+  // A file of Hungarian names in CP1250 (mitcad#5274) reads them right
+  // with the Hungarian language and without a language.
+  for (const char* language : {"", "hu_HU.UTF-8"}) {
+    mitcad::io::set_step_name_language(language);
+    const std::vector<std::string> names = names_read_from_raw_bytes(
+        dir + "/names-cp1250.step", {"Zs\xE1" "moly", "L\xE9" "pcs\xF5", "F\xFB" "r\xE9" "sz"});
+    CHECK(names.size() == 3);
+    if (names.size() == 3) {
+      CHECK(names[0] == "Zs\xC3\xA1" "moly");
+      CHECK(names[1] == "L\xC3\xA9" "pcs\xC5\x91");
+      CHECK(names[2] == "F\xC5\xB1" "r\xC3\xA9" "sz");
+    }
+  }
+  mitcad::io::set_step_name_language("");
 }
 
 void test_step_null_face_bound(const std::string& dir) {
@@ -967,6 +1105,15 @@ void test_mesh_all_in_place() {
   CHECK(mitcad::io::mesh_all_in_place(stopped, view, stop->Start()) == 0);
   CHECK(!mitcad::io::has_triangulation(stopped[0]));
   CHECK(!mitcad::io::has_triangulation(stopped[1]));
+  // A copy's triangles too (mitcad#6426), which says so.
+  bool cancelled = false;
+  try {
+    const occ::handle<StopAtOnce> at_once = new StopAtOnce();
+    mitcad::io::indexed_mesh(holed_block(), view, at_once->Start());
+  } catch (const mitcad::io::Cancelled&) {
+    cancelled = true;
+  }
+  CHECK(cancelled);
 
   // Nothing to mesh.
   CHECK(mitcad::io::mesh_all_in_place({}, view) == 0);
@@ -1136,6 +1283,148 @@ void test_mesh_report_and_fast_planes() {
   CHECK(delabella.nodes == slow.nodes);
   CHECK(delabella.triangles == slow.triangles);
   CHECK(face_triangles(quick) == face_triangles(plate));
+}
+
+// Triangles that lie flat across a free-form face are split onto it (the
+// mesher left a mold's lofted wall 0.6 mm off at 0.005 mm asked for), and
+// those that hold stay as they are.
+void test_deviation_held() {
+  // A wall bulging by 2 mm over its 40 mm, 16 mm high.
+  NCollection_Array2<gp_Pnt> poles(1, 3, 1, 2);
+  for (int row = 1; row <= 2; ++row) {
+    const double z = 16.0 * (row - 1);
+    poles(1, row) = gp_Pnt(0.0, 0.0, z);
+    poles(2, row) = gp_Pnt(20.0, 4.0 + z / 16.0, z);
+    poles(3, row) = gp_Pnt(40.0, 0.0, z);
+  }
+  const occ::handle<Geom_BezierSurface> wall = new Geom_BezierSurface(poles);
+  const TopoDS_Face face = BRepBuilderAPI_MakeFace(wall, 1e-7).Face();
+  // Two rows of points along its long edges, 16 pieces each, and one flat
+  // strip of triangles leaning over the middle: each long.
+  mitcad::io::FaceTriangles mesh;
+  const auto add = [&](double u, double v) {
+    mesh.parameters.emplace_back(u, v);
+    mesh.points.push_back(wall->Value(u, v));
+    return static_cast<int>(mesh.points.size() - 1);
+  };
+  constexpr int kPieces = 16;
+  std::vector<int> low;
+  std::vector<int> high;
+  for (int k = 0; k <= kPieces; ++k) {
+    low.push_back(add(static_cast<double>(k) / kPieces, 0.0));
+    high.push_back(add(static_cast<double>(k) / kPieces, 1.0));
+  }
+  // A fan from the first corner of the low edge over the whole high one,
+  // and one from the last corner of the high edge over the low one.
+  for (std::size_t k = 0; k < kPieces; ++k) {
+    mesh.triangles.push_back({low.front(), high[k + 1], high[k]});
+    mesh.triangles.push_back({high.back(), low[k], low[k + 1]});
+  }
+  const mitcad::io::FaceTriangles before = mesh;
+  CHECK(mitcad::io::triangles_deviation(face, mesh) > 1.0);
+  const auto area_of = [](const mitcad::io::FaceTriangles& m) {
+    double sum = 0.0;
+    double least = 1e9;
+    for (const std::array<int, 3>& t : m.triangles) {
+      const auto uv = [&](int i) { return m.parameters[static_cast<std::size_t>(i)].XY(); };
+      const double turned = 0.5 * (uv(t[1]) - uv(t[0])).Crossed(uv(t[2]) - uv(t[0]));
+      sum += turned;
+      least = std::min(least, turned);
+    }
+    return std::pair<double, double>(sum, least);
+  };
+  const std::size_t added = mitcad::io::hold_deviation(face, mesh, 0.005);
+  CHECK(added > 0);
+  CHECK(mesh.points.size() == before.points.size() + added);
+  CHECK(mitcad::io::triangles_deviation(face, mesh) <= 0.0051);
+  // Still the whole face once, nothing turned over.
+  CHECK(near(area_of(mesh).first, 1.0, 1e-9));
+  CHECK(area_of(mesh).second > 0.0);
+  // The boundary's pieces are the ones it had.
+  std::map<std::pair<int, int>, int> edges;
+  for (const std::array<int, 3>& t : mesh.triangles) {
+    for (std::size_t k = 0; k < 3; ++k) {
+      ++edges[std::minmax(t[k], t[(k + 1) % 3])];
+    }
+  }
+  const auto rim = std::count_if(edges.begin(), edges.end(), [](const auto& e) { return e.second == 1; });
+  CHECK(rim == 2 * kPieces + 2);
+  CHECK(std::all_of(edges.begin(), edges.end(), [](const auto& e) { return e.second <= 2; }));
+  // The same again: nothing more to split, nothing changed.
+  const mitcad::io::FaceTriangles held = mesh;
+  CHECK(mitcad::io::hold_deviation(face, mesh, 0.005) == 0);
+  CHECK(mesh.triangles == held.triangles);
+  // What an export or the view splits a face by (mitcad#8095): the wall lies
+  // off the strip, and no longer off what was held.
+  CHECK(mitcad::io::surface_left(face, before, 0.01));
+  CHECK(!mitcad::io::surface_left(face, held, 0.01));
+  // A flat sheet whose parameters run in curves: the diagonal's middle by
+  // its parameters lies 2 mm beside it, on the triangle next to it, so the
+  // two triangles cover the sheet and stay.
+  for (int row = 1; row <= 2; ++row) {
+    const double y = 16.0 * (row - 1);
+    poles(1, row) = gp_Pnt(0.0, y, 0.0);
+    poles(2, row) = gp_Pnt(20.0, y + 4.0, 0.0);
+    poles(3, row) = gp_Pnt(40.0, y, 0.0);
+  }
+  const occ::handle<Geom_BezierSurface> sheet = new Geom_BezierSurface(poles);
+  const TopoDS_Face covered = BRepBuilderAPI_MakeFace(sheet, 1e-7).Face();
+  mitcad::io::FaceTriangles two;
+  for (const auto& [u, v] : {std::pair(0.0, 0.0), std::pair(1.0, 0.0), std::pair(1.0, 1.0), std::pair(0.0, 1.0)}) {
+    two.parameters.emplace_back(u, v);
+    two.points.push_back(sheet->Value(u, v));
+  }
+  two.triangles = {{0, 1, 2}, {0, 2, 3}};
+  CHECK(mitcad::io::triangles_deviation(covered, two) > 1.0);
+  CHECK(!mitcad::io::surface_left(covered, two, 0.01));
+  // A tube: its surface closes on itself, and the mesher left no point between
+  // the two sides of the seam. The edge from the one side to the other has
+  // both ends in one place and the whole tube round between them: it is split
+  // like any other (mitcad#8095: a thin pipe kept triangles across it).
+  NCollection_Array2<gp_Pnt> rings(1, 4, 1, 2);
+  for (int row = 1; row <= 2; ++row) {
+    const double z = 16.0 * (row - 1);
+    rings(1, row) = gp_Pnt(0.0, 0.0, z);
+    rings(2, row) = gp_Pnt(6.0, 4.0, z);
+    rings(3, row) = gp_Pnt(-6.0, 4.0, z);
+    rings(4, row) = gp_Pnt(0.0, 0.0, z);
+  }
+  const occ::handle<Geom_BezierSurface> loop = new Geom_BezierSurface(rings);
+  const TopoDS_Face tube = BRepBuilderAPI_MakeFace(loop, 1e-7).Face();
+  mitcad::io::FaceTriangles pinched;
+  const auto on_tube = [&](double u, double v) {
+    pinched.parameters.emplace_back(u, v);
+    pinched.points.push_back(loop->Value(u, v));
+    return static_cast<int>(pinched.points.size() - 1);
+  };
+  constexpr int kRound = 32;
+  std::vector<int> bottom;
+  std::vector<int> top;
+  for (int k = 0; k <= kRound; ++k) {
+    bottom.push_back(on_tube(static_cast<double>(k) / kRound, 0.0));
+    top.push_back(on_tube(static_cast<double>(k) / kRound, 1.0));
+  }
+  const int left = on_tube(0.0, 0.5);
+  const int right = on_tube(1.0, 0.5);
+  CHECK(pinched.points[static_cast<std::size_t>(left)].Distance(pinched.points[static_cast<std::size_t>(right)]) < 1e-9);
+  for (std::size_t k = 0; k < kRound; ++k) {
+    pinched.triangles.push_back({left, bottom[k], bottom[k + 1]});
+    pinched.triangles.push_back({left, top[k + 1], top[k]});
+  }
+  pinched.triangles.push_back({left, bottom.back(), right});
+  pinched.triangles.push_back({left, right, top.back()});
+  CHECK(mitcad::io::surface_left(tube, pinched, 0.04));
+  CHECK(mitcad::io::hold_deviation(tube, pinched, 0.02) > 0);
+  CHECK(mitcad::io::triangles_deviation(tube, pinched) <= 0.0201);
+  CHECK(!mitcad::io::surface_left(tube, pinched, 0.04));
+  CHECK(near(area_of(pinched).first, 1.0, 1e-9));
+  CHECK(area_of(pinched).second > 0.0);
+  // A plane is left alone, whatever its triangles.
+  mitcad::io::FaceTriangles flat;
+  flat.points = {gp_Pnt(0, 0, 0), gp_Pnt(9, 0, 0), gp_Pnt(0, 9, 0)};
+  flat.parameters = {gp_Pnt2d(0, 0), gp_Pnt2d(9, 0), gp_Pnt2d(0, 9)};
+  flat.triangles = {{0, 1, 2}};
+  CHECK(mitcad::io::hold_deviation(BRepBuilderAPI_MakeFace(gp_Pln(), 0.0, 9.0, 0.0, 9.0).Face(), flat, 1e-6) == 0);
 }
 
 // The perforated plate meshed by default and with planes through Delabella,
@@ -1460,6 +1749,18 @@ double triangulated_area(const TopoDS_Face& face) {
     twice += gp_Vec(pa, triangulation->Node(b)).Crossed(gp_Vec(pa, triangulation->Node(c))).Magnitude();
   }
   return 0.5 * twice;
+}
+
+// The area (mm²) of the triangles of a shape's cones.
+double cone_mesh_area(const TopoDS_Shape& shape) {
+  double area = 0.0;
+  for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(it.Current());
+    if (BRepAdaptor_Surface(face, false).GetType() == GeomAbs_Cone) {
+      area += triangulated_area(face);
+    }
+  }
+  return area;
 }
 
 // A length x width rectangle on the xy plane, its corner at (x, 0, 0).
@@ -1890,6 +2191,38 @@ void test_abandoned_face() {
   CHECK(face_triangles(plain) == face_triangles(again));
 }
 
+// MeshOptions::abandon_seconds (mitcad#7292): a stopped meshing whose
+// options wait less for a face that does not end returns before the default
+// wait is over, here from the mesh of a job (indexed_mesh).
+void test_abandon_seconds() {
+  mitcad::io::MeshOptions options;
+  options.abandon_seconds = 0.1;
+  EndlessState state;
+  mitcad::io::use_face_algorithms_for_tests(new EndlessCylinders(state));
+  const TopoDS_Shape cylinder = BRepPrimAPI_MakeCylinder(10.0, 30.0).Shape();
+  const occ::handle<StopWhenStuck> stop = new StopWhenStuck(state, 2);
+  const std::size_t abandonedBefore = mitcad::io::abandoned_faces();
+  bool cancelled = false;
+  const auto start = std::chrono::steady_clock::now();
+  try {
+    mitcad::io::indexed_mesh(cylinder, options, stop->Start());
+  } catch (const mitcad::io::Cancelled&) {
+    cancelled = true;
+  }
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  CHECK(cancelled);
+  CHECK(mitcad::test_time::within(seconds, mitcad::io::kMeshAbandonSeconds, "stopping with a short wait"));
+  CHECK(mitcad::io::abandoned_faces() == abandonedBefore + 1);
+  mitcad::io::use_face_algorithms_for_tests(occ::handle<IMeshTools_MeshAlgoFactory>());
+
+  // The abandoned face ends before its state goes.
+  state.release = true;
+  for (int i = 0; i < 2000 && mitcad::io::abandoned_faces() != abandonedBefore; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(mitcad::io::abandoned_faces() == abandonedBefore);
+}
+
 // A meshing whose range is never stopped while a face's triangulation does
 // not end, with a time for each face (MeshOptions::face_seconds,
 // mitcad#3031: GitHub #1066's preview waited 78 s for such a face): it
@@ -2071,6 +2404,473 @@ void test_throwing_face() {
   const TopoDS_Shape plain = BRepPrimAPI_MakeCylinder(10.0, 30.0).Shape();
   CHECK(mitcad::io::mesh_in_place(plain, view));
   CHECK(mitcad::io::has_triangulation(plain));
+}
+
+// Stand-ins for a cone's triangulation (use_face_algorithms_for_tests,
+// mitcad#8122): one that fails, and the default insertion's with half of its
+// triangles left out.
+class FailingFace : public IMeshTools_MeshAlgo {
+public:
+  void Perform(const IMeshData::IFaceHandle& face, const IMeshTools_Parameters&,
+               const Message_ProgressRange&) override {
+    face->SetStatus(IMeshData_Failure);
+  }
+};
+
+class HalvedFace : public IMeshTools_MeshAlgo {
+public:
+  explicit HalvedFace(occ::handle<IMeshTools_MeshAlgo> inner) : m_inner(std::move(inner)) {}
+
+  void Perform(const IMeshData::IFaceHandle& face, const IMeshTools_Parameters& parameters,
+               const Message_ProgressRange& range) override {
+    m_inner->Perform(face, parameters, range);
+    TopLoc_Location location;
+    const occ::handle<Poly_Triangulation> whole = BRep_Tool::Triangulation(face->GetFace(), location);
+    if (whole.IsNull()) {
+      return;
+    }
+    const occ::handle<Poly_Triangulation> half =
+        new Poly_Triangulation(whole->NbNodes(), whole->NbTriangles() / 2, true, false);
+    for (int i = 1; i <= whole->NbNodes(); ++i) {
+      half->SetNode(i, whole->Node(i));
+      half->SetUVNode(i, whole->UVNode(i));
+    }
+    for (int i = 1; i <= half->NbTriangles(); ++i) {
+      half->SetTriangle(i, whole->Triangle(i));
+    }
+    BRep_Builder().UpdateFace(face->GetFace(), half);
+  }
+
+private:
+  occ::handle<IMeshTools_MeshAlgo> m_inner;
+};
+
+// The first algorithm asked for a cone fails; the next is the default
+// insertion, halved with `halved`.
+class ConeFailsFirst : public IMeshTools_MeshAlgoFactory {
+public:
+  explicit ConeFailsFirst(bool halved) : m_halved(halved) {}
+
+  occ::handle<IMeshTools_MeshAlgo> GetAlgo(const GeomAbs_SurfaceType type,
+                                           const IMeshTools_Parameters& parameters) const override {
+    if (type == GeomAbs_Cone && m_cones++ == 0) {
+      return new FailingFace();
+    }
+    const occ::handle<IMeshTools_MeshAlgo> whole = BRepMesh_MeshAlgoFactory().GetAlgo(type, parameters);
+    if (type == GeomAbs_Cone && m_halved) {
+      return new HalvedFace(whole);
+    }
+    return whole;
+  }
+
+private:
+  bool m_halved;
+  mutable std::atomic<int> m_cones{0};
+};
+
+// A 45 degree cone (the reported chamfer's radii, 9.5 to 11.5 mm) whose base
+// triangulation fails is triangulated by the other base algorithm at the
+// same deviation, with and without the face bound's hold, and counted; a
+// second triangulation that covers half of the cone is not taken, and the
+// face stays failed (mitcad#8122).
+void test_failed_cone_by_other_algorithm() {
+  const double degree = std::atan(1.0) / 45.0;
+  for (const bool hold : {true, false}) {
+    for (const bool halved : {false, true}) {
+      mitcad::io::MeshOptions view{0.01, 12.0 * degree, false, 20000, true, true};
+      view.size_deviation = 1e-3;
+      view.size_deviation_max = 0.5;
+      view.interior_angle = 15.0 * degree;
+      view.small_circle_segments = 12;
+      view.hold_face_triangles = hold;
+      const TopoDS_Shape frustum = BRepPrimAPI_MakeCone(9.5, 11.5, 2.0).Shape();
+      mitcad::io::MeshReport report;
+      mitcad::io::use_face_algorithms_for_tests(new ConeFailsFirst(halved));
+      const bool done = mitcad::io::mesh_in_place(frustum, view, Message_ProgressRange(), &report);
+      mitcad::io::use_face_algorithms_for_tests(occ::handle<IMeshTools_MeshAlgoFactory>());
+      std::printf("Failed cone (%s, %s): %s\n", hold ? "held" : "not held", halved ? "halved" : "whole",
+                  report.line().c_str());
+      CHECK(done);
+      double area = 0.0;
+      for (TopExp_Explorer it(frustum, TopAbs_FACE); it.More(); it.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(it.Current());
+        TopLoc_Location location;
+        const occ::handle<Poly_Triangulation> made = BRep_Tool::Triangulation(face, location);
+        if (BRepAdaptor_Surface(face, false).GetType() != GeomAbs_Cone || made.IsNull()) {
+          continue;
+        }
+        for (int t = 1; t <= made->NbTriangles(); ++t) {
+          int a = 0;
+          int b = 0;
+          int c = 0;
+          made->Triangle(t).Get(a, b, c);
+          const gp_Pnt p = made->Node(a);
+          area += 0.5 * gp_Vec(p, made->Node(b)).Crossed(gp_Vec(p, made->Node(c))).Magnitude();
+        }
+      }
+      if (halved) {
+        CHECK(report.failed == 1 && report.meshed == 2 && report.faces_redone == 0);
+        CHECK(area == 0.0);
+      } else {
+        const double exact = 4.0 * std::atan(1.0) * (9.5 + 11.5) * 2.0 * std::sqrt(2.0);
+        CHECK(report.failed == 0 && report.meshed == 3 && report.faces_redone == 1);
+        CHECK(report.line().find("; faces redone 1") != std::string::npos);
+        CHECK(std::abs(area - exact) <= 0.01 * exact);
+      }
+    }
+  }
+}
+
+// A cone fails, by either base algorithm, at any deviation below `least`.
+class ConeFailsFine : public IMeshTools_MeshAlgoFactory {
+public:
+  explicit ConeFailsFine(double least) : m_least(least) {}
+  occ::handle<IMeshTools_MeshAlgo> GetAlgo(const GeomAbs_SurfaceType type,
+                                           const IMeshTools_Parameters& parameters) const override {
+    if (type == GeomAbs_Cone && parameters.Deflection < m_least) {
+      return new FailingFace();
+    }
+    return BRepMesh_MeshAlgoFactory().GetAlgo(type, parameters);
+  }
+
+private:
+  double m_least;
+};
+
+// A 45 degree cone that no base algorithm triangulates finer than 0.1 mm
+// (mitcad#8122): the view (MeshOptions::coarser_on_failure) gets it whole at a
+// coarser deviation, which the triangulation records, its edges still those of
+// its neighbours. A meshing without the option neither takes that
+// triangulation over nor makes one, and an export names the face. One that no
+// attempt triangulates stays failed.
+void test_failed_cone_coarser_in_the_view() {
+  const double degree = std::atan(1.0) / 45.0;
+  const auto cone_deviation = [](const TopoDS_Shape& shape) {
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+      const TopoDS_Face& face = TopoDS::Face(it.Current());
+      TopLoc_Location location;
+      const occ::handle<Poly_Triangulation> made = BRep_Tool::Triangulation(face, location);
+      if (BRepAdaptor_Surface(face, false).GetType() == GeomAbs_Cone && !made.IsNull()) {
+        return made->Deflection();
+      }
+    }
+    return 0.0;
+  };
+  mitcad::io::MeshOptions view{0.01, 12.0 * degree, false, 20000, true, true};
+  view.size_deviation = 1e-3;
+  view.size_deviation_max = 0.5;
+  view.interior_angle = 15.0 * degree;
+  view.small_circle_segments = 12;
+  view.hold_face_triangles = true;
+  view.coarser_on_failure = true;
+  const TopoDS_Shape frustum = BRepPrimAPI_MakeCone(9.5, 11.5, 2.0).Shape();
+  const double exact = 4.0 * std::atan(1.0) * (9.5 + 11.5) * 2.0 * std::sqrt(2.0);
+
+  mitcad::io::use_face_algorithms_for_tests(new ConeFailsFine(0.1));
+  mitcad::io::MeshReport report;
+  CHECK(mitcad::io::mesh_in_place(frustum, view, Message_ProgressRange(), &report));
+  std::printf("Cone failing below 0.1 mm, for the view: %s; at %.3g mm\n", report.line().c_str(),
+              cone_deviation(frustum));
+  CHECK(report.failed == 0 && report.meshed == 3 && report.faces_coarser == 1 && report.faces_redone == 0);
+  CHECK(report.line().find("; faces coarser 1") != std::string::npos);
+  CHECK(std::abs(cone_mesh_area(frustum) - exact) <= 0.01 * exact);
+  CHECK(cone_deviation(frustum) >= 0.1);
+  CHECK(mitcad::io::torn_edges(frustum) == 0);
+
+  mitcad::io::MeshOptions strict = view;
+  strict.coarser_on_failure = false;
+  mitcad::io::MeshReport refused;
+  CHECK(mitcad::io::mesh_in_place(frustum, strict, Message_ProgressRange(), &refused));
+  CHECK(refused.failed == 1 && refused.faces_coarser == 0);
+  CHECK(cone_mesh_area(frustum) == 0.0);
+  std::string surface;
+  try {
+    mitcad::io::indexed_mesh(frustum, mitcad::io::MeshOptions{});
+  } catch (const mitcad::io::FaceError& error) {
+    surface = error.surface();
+  }
+  CHECK(surface == "cone");
+
+  mitcad::io::use_face_algorithms_for_tests(new ConeFailsFine(100.0));
+  mitcad::io::MeshReport none;
+  CHECK(mitcad::io::mesh_in_place(frustum, view, Message_ProgressRange(), &none));
+  mitcad::io::use_face_algorithms_for_tests(occ::handle<IMeshTools_MeshAlgoFactory>());
+  CHECK(none.failed == 1 && none.faces_coarser == 0);
+  CHECK(cone_mesh_area(frustum) == 0.0);
+}
+
+// A stand-in for what OCCT's mesher left of a thin pipe (mitcad#8095): the
+// default insertion's points on a closed tube's face, its parameters 0 to 1
+// each way and the seam at u = 0 and 1, with triangles straight across the
+// tube between the boundary's points alone. With points inside the seam an
+// edge runs from each to the same place on the seam's other side, the whole
+// tube round between its ends.
+class PinchedFace : public IMeshTools_MeshAlgo {
+public:
+  explicit PinchedFace(occ::handle<IMeshTools_MeshAlgo> inner) : m_inner(std::move(inner)) {}
+
+  void Perform(const IMeshData::IFaceHandle& face, const IMeshTools_Parameters& parameters,
+               const Message_ProgressRange& range) override {
+    m_inner->Perform(face, parameters, range);
+    TopLoc_Location location;
+    const occ::handle<Poly_Triangulation> whole = BRep_Tool::Triangulation(face->GetFace(), location);
+    if (whole.IsNull()) {
+      return;
+    }
+    // The points on one side of the parameters' square, in order along it.
+    const auto side = [&whole](bool of_u, double value) {
+      std::vector<std::pair<double, int>> along;
+      for (int i = 1; i <= whole->NbNodes(); ++i) {
+        const gp_Pnt2d uv = whole->UVNode(i);
+        if (std::abs((of_u ? uv.X() : uv.Y()) - value) < 1e-9) {
+          along.emplace_back(of_u ? uv.Y() : uv.X(), i);
+        }
+      }
+      std::sort(along.begin(), along.end());
+      std::vector<int> points;
+      for (const std::pair<double, int>& one : along) {
+        points.push_back(one.second);
+      }
+      return points;
+    };
+    const std::vector<int> left = side(true, 0.0);
+    const std::vector<int> right = side(true, 1.0);
+    const std::vector<int> bottom = side(false, 0.0);
+    const std::vector<int> top = side(false, 1.0);
+    if (left.size() < 2 || right.size() != left.size() || bottom.size() < 2 || top.size() < 2) {
+      face->SetStatus(IMeshData_Failure);
+      return;
+    }
+    std::vector<Poly_Triangle> across;
+    const std::size_t last = left.size() - 1;
+    // Fans over the two ends' points, and between them the seam's one side
+    // joined to its other.
+    const int low = last > 1 ? left[1] : top.back();
+    const int high = last > 1 ? left[last - 1] : left.front();
+    for (std::size_t k = 0; k + 1 < bottom.size(); ++k) {
+      across.emplace_back(low, bottom[k], bottom[k + 1]);
+    }
+    for (std::size_t k = 0; k + 1 < top.size(); ++k) {
+      across.emplace_back(high, top[k + 1], top[k]);
+    }
+    if (last > 1) {
+      across.emplace_back(low, right[0], right[1]);
+      for (std::size_t i = 1; i + 1 < last; ++i) {
+        across.emplace_back(left[i], right[i], right[i + 1]);
+        across.emplace_back(left[i], right[i + 1], left[i + 1]);
+      }
+      across.emplace_back(high, right[last - 1], right[last]);
+    }
+    const occ::handle<Poly_Triangulation> pinched =
+        new Poly_Triangulation(whole->NbNodes(), static_cast<int>(across.size()), true, false);
+    for (int i = 1; i <= whole->NbNodes(); ++i) {
+      pinched->SetNode(i, whole->Node(i));
+      pinched->SetUVNode(i, whole->UVNode(i));
+    }
+    for (std::size_t i = 0; i < across.size(); ++i) {
+      pinched->SetTriangle(static_cast<int>(i) + 1, across[i]);
+    }
+    BRep_Builder().UpdateFace(face->GetFace(), pinched);
+  }
+
+private:
+  occ::handle<IMeshTools_MeshAlgo> m_inner;
+};
+
+// Bezier faces through PinchedFace, the others through the default insertion.
+class PinchedTubes : public IMeshTools_MeshAlgoFactory {
+public:
+  occ::handle<IMeshTools_MeshAlgo> GetAlgo(const GeomAbs_SurfaceType type,
+                                           const IMeshTools_Parameters& parameters) const override {
+    const occ::handle<IMeshTools_MeshAlgo> whole = BRepMesh_MeshAlgoFactory().GetAlgo(type, parameters);
+    if (type == GeomAbs_BezierSurface && !whole.IsNull()) {
+      return new PinchedFace(whole);
+    }
+    return whole;
+  }
+};
+
+// A closed Bezier tube 3 mm across and 16 mm high, bent or straight, with its
+// two flat ends, moved and turned away from the origin.
+TopoDS_Shape moved_tube(bool bent) {
+  const int rows = bent ? 3 : 2;
+  NCollection_Array2<gp_Pnt> poles(1, 4, 1, rows);
+  for (int row = 1; row <= rows; ++row) {
+    const double z = 16.0 * (row - 1) / (rows - 1);
+    const double aside = bent && row == 2 ? 6.0 : 0.0;
+    poles(1, row) = gp_Pnt(aside, 0.0, z);
+    poles(2, row) = gp_Pnt(aside + 6.0, 4.0, z);
+    poles(3, row) = gp_Pnt(aside - 6.0, 4.0, z);
+    poles(4, row) = gp_Pnt(aside, 0.0, z);
+  }
+  const occ::handle<Geom_BezierSurface> round = new Geom_BezierSurface(poles);
+  const TopoDS_Face tube = BRepBuilderAPI_MakeFace(round, 1e-7).Face();
+  TopoDS_Compound body;
+  BRep_Builder builder;
+  builder.MakeCompound(body);
+  builder.Add(body, tube);
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+  TopExp::MapShapes(tube, TopAbs_EDGE, edges);
+  for (int i = 1; i <= edges.Extent(); ++i) {
+    const TopoDS_Edge edge = TopoDS::Edge(edges(i));
+    if (!BRep_Tool::IsClosed(edge, tube)) {
+      builder.Add(body, BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(edge).Wire(), true).Face());
+    }
+  }
+  gp_Trsf turn;
+  turn.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 2.0, 3.0)), 0.7);
+  gp_Trsf away;
+  away.SetTranslation(gp_Vec(50.0, -30.0, 20.0));
+  return body.Moved(TopLoc_Location(away * turn));
+}
+
+// The face of moved_tube that is not flat, with its triangles where the body
+// is and the deviation they record.
+struct TubeMesh {
+  TopoDS_Face face;
+  mitcad::io::FaceTriangles mesh;
+  double recorded = 0.0;
+  bool moved = false; // the face has a placement of its own
+};
+
+TubeMesh tube_mesh(const TopoDS_Shape& body) {
+  TubeMesh tube;
+  for (TopExp_Explorer it(body, TopAbs_FACE); it.More(); it.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(it.Current());
+    TopLoc_Location location;
+    const occ::handle<Poly_Triangulation> made = BRep_Tool::Triangulation(face, location);
+    if (BRepAdaptor_Surface(face, false).GetType() != GeomAbs_BezierSurface || made.IsNull()) {
+      continue;
+    }
+    tube.face = face;
+    tube.recorded = made->Deflection();
+    tube.moved = !location.IsIdentity();
+    for (int i = 1; i <= made->NbNodes(); ++i) {
+      tube.mesh.points.push_back(made->Node(i).Transformed(location.Transformation()));
+      tube.mesh.parameters.push_back(made->UVNode(i));
+    }
+    for (int i = 1; i <= made->NbTriangles(); ++i) {
+      int a = 0;
+      int b = 0;
+      int c = 0;
+      made->Triangle(i).Get(a, b, c);
+      tube.mesh.triangles.push_back({a - 1, b - 1, c - 1});
+    }
+  }
+  return tube;
+}
+
+// A tube that the mesher leaves pinched shut comes out of a whole meshing on
+// its surface (mitcad#8095), whatever OCCT or the sweeps make of a pipe: at
+// each export preset and with the view's options, in a body that is moved.
+// The mesher's points keep their numbers, so that the tube meets its ends, and
+// the view's bound of a face holds. A body meshed by its section keeps the
+// mesher's triangles, and an export stops splitting at about four times its
+// triangles a face.
+void test_pinched_tube_held() {
+  using mitcad::io::MeshOptions;
+  const double degree = std::atan(1.0) / 45.0;
+  MeshOptions view{0.01, 12.0 * degree, false, 20000, true, true};
+  view.size_deviation = 1e-3;
+  view.size_deviation_max = 0.5;
+  view.interior_angle = 15.0 * degree;
+  view.small_circle_segments = 12;
+  view.hold_face_triangles = true;
+  view.coarser_on_failure = true;
+  struct Case {
+    const char* name;
+    MeshOptions options;
+    bool in_place;
+  };
+  const std::vector<Case> cases{{"low", MeshOptions::from(mitcad::io::Refinement::Low), false},
+                                {"medium", MeshOptions::from(mitcad::io::Refinement::Medium), false},
+                                {"high", MeshOptions::from(mitcad::io::Refinement::High), false},
+                                {"the view", view, true}};
+  for (const Case& one : cases) {
+    const double asked = mitcad::io::shape_deviation(moved_tube(true), one.options);
+    const auto meshed = [&one](const MeshOptions& options) {
+      const TopoDS_Shape body = moved_tube(true);
+      if (!one.in_place) {
+        return mitcad::io::triangulate(body, options);
+      }
+      CHECK(mitcad::io::mesh_in_place(body, options));
+      return body;
+    };
+    // By a section so small that it changes nothing but the splitting: the
+    // least step it gives is the mesher's own.
+    MeshOptions by_section = one.options;
+    by_section.section = 0.4 * asked;
+    mitcad::io::use_face_algorithms_for_tests(new PinchedTubes());
+    const TopoDS_Shape left = meshed(by_section);
+    const TopoDS_Shape held = meshed(one.options);
+    mitcad::io::use_face_algorithms_for_tests(occ::handle<IMeshTools_MeshAlgoFactory>());
+
+    const TubeMesh before = tube_mesh(left);
+    const TubeMesh after = tube_mesh(held);
+    CHECK(!before.face.IsNull() && !after.face.IsNull());
+    if (before.face.IsNull() || after.face.IsNull()) {
+      continue;
+    }
+    const double off = mitcad::io::triangles_deviation(after.face, after.mesh);
+    std::printf("Pinched tube, %s: %zu triangles %.3g mm off, held %zu triangles %.3g mm off at %.3g mm\n", one.name,
+                before.mesh.triangles.size(), mitcad::io::triangles_deviation(before.face, before.mesh),
+                after.mesh.triangles.size(), off, asked);
+    // The stand-in's triangles, some of their edges with no length.
+    CHECK(mitcad::io::triangles_deviation(before.face, before.mesh) > 1.0);
+    const auto shut = [&before](const std::array<int, 3>& t) {
+      const auto a = static_cast<std::size_t>(t[0]);
+      const auto b = static_cast<std::size_t>(t[1]);
+      return before.mesh.points[a].Distance(before.mesh.points[b]) < 1e-6;
+    };
+    CHECK(std::any_of(before.mesh.triangles.begin(), before.mesh.triangles.end(), shut));
+
+    CHECK(off <= 2.0 * asked);
+    CHECK(after.mesh.triangles.size() > before.mesh.triangles.size());
+    CHECK(after.mesh.triangles.size() <= one.options.face_triangles);
+    // The points there were, by their numbers, and every point where the
+    // surface has its parameters.
+    CHECK(after.mesh.points.size() > before.mesh.points.size());
+    double moved = 0.0;
+    for (std::size_t i = 0; i < before.mesh.points.size() && i < after.mesh.points.size(); ++i) {
+      moved = std::max(moved, before.mesh.points[i].Distance(after.mesh.points[i]));
+    }
+    CHECK(moved < 1e-9);
+    const BRepAdaptor_Surface surface(after.face, false);
+    double astray = 0.0;
+    for (std::size_t i = 0; i < after.mesh.points.size(); ++i) {
+      const gp_Pnt2d& uv = after.mesh.parameters[i];
+      astray = std::max(astray, after.mesh.points[i].Distance(surface.Value(uv.X(), uv.Y())));
+    }
+    CHECK(astray < 1e-6);
+    CHECK(mitcad::io::torn_edges(held) == 0);
+    if (one.in_place) {
+      CHECK(after.moved);
+      // It records the deviation asked for: the same options keep it.
+      mitcad::io::MeshReport again;
+      CHECK(mitcad::io::mesh_in_place(held, one.options, Message_ProgressRange(), &again));
+      CHECK(again.kept == again.faces && again.meshed == 0);
+    }
+  }
+
+  // Far finer than its triangles a face allow, on a tube with no floor for
+  // its deviation (it is straight): split until it has four times as many,
+  // each round at most four for one, and recorded as off.
+  const MeshOptions few{0.0005, 15.0 * degree, false, 500, false, false};
+  mitcad::io::use_face_algorithms_for_tests(new PinchedTubes());
+  const TubeMesh ended = tube_mesh(mitcad::io::triangulate(moved_tube(false), few));
+  mitcad::io::use_face_algorithms_for_tests(occ::handle<IMeshTools_MeshAlgoFactory>());
+  CHECK(!ended.face.IsNull());
+  if (!ended.face.IsNull()) {
+    CHECK(mitcad::io::face_deviation_floor(ended.face, few.linear_deflection, few.face_triangles) <
+          few.linear_deflection);
+    const double off = mitcad::io::triangles_deviation(ended.face, ended.mesh);
+    std::printf("Pinched tube, 500 triangles a face: %zu triangles, %.3g mm off, recorded %.3g\n",
+                ended.mesh.triangles.size(), off, ended.recorded);
+    CHECK(ended.mesh.triangles.size() >= 4 * few.face_triangles);
+    CHECK(ended.mesh.triangles.size() < 16 * few.face_triangles);
+    CHECK(off > 2.0 * few.linear_deflection);
+    CHECK(ended.recorded > few.linear_deflection);
+  }
 }
 
 // A square plate of 1 650 mm, 125 to 1 775 mm from the origin on both axes,
@@ -3124,6 +3924,122 @@ void test_close_edges_of_one_wire() {
   }
 }
 
+// An arc about `centre` (axis Z) as a spline of `pieces` quadratic arcs
+// that meet at double knots, as joined curves come from exchange files: the
+// circle exactly, each piece smooth, its parameter only continuous between.
+TopoDS_Edge arc_in_pieces(const gp_Pnt& centre, double radius, double from, double to, int pieces) {
+  NCollection_Array1<gp_Pnt> poles(1, 2 * pieces + 1);
+  NCollection_Array1<double> weights(1, 2 * pieces + 1);
+  NCollection_Array1<double> knots(1, pieces + 1);
+  NCollection_Array1<int> multiplicities(1, pieces + 1);
+  const double half = (to - from) / (2.0 * pieces);
+  for (int i = 0; i <= 2 * pieces; ++i) {
+    // Each piece's middle pole is where the tangents at its ends meet.
+    const double weight = i % 2 == 0 ? 1.0 : std::cos(half);
+    const double angle = from + half * i;
+    poles(i + 1) = gp_Pnt(centre.X() + radius / weight * std::cos(angle),
+                          centre.Y() + radius / weight * std::sin(angle), centre.Z());
+    weights(i + 1) = weight;
+  }
+  for (int i = 0; i <= pieces; ++i) {
+    knots(i + 1) = i;
+    multiplicities(i + 1) = i == 0 || i == pieces ? 3 : 2;
+  }
+  const occ::handle<Geom_BSplineCurve> curve = new Geom_BSplineCurve(poles, weights, knots, multiplicities, 2);
+  return BRepBuilderAPI_MakeEdge(curve).Edge();
+}
+
+constexpr int kArcPieces = 120;
+
+// Two edges of very many pieces that run at one distance (mitcad#6833): the
+// slotted ring ten times as large, its two arcs splines of 120 pieces each.
+// Their chords cross, so the meshing asks how far apart they are, and
+// OCCT's search over all pairs of their pieces went through everything it
+// had found before again after each pair: a time that grows with the cube
+// of the pieces, while a file is opened.
+// The ring is meshed, every face triangulated and the mesh closed.
+void test_close_edges_of_many_pieces() {
+  const double kTwoPi = 8.0 * std::atan(1.0);
+  const double outer = 32.34579;
+  const double inner = outer - 1.8e-4;
+  const gp_Pnt origin(0.0, 0.0, 0.0);
+  const auto at = [](double radius, double angle) {
+    return gp_Pnt(radius * std::cos(angle), radius * std::sin(angle), 0.0);
+  };
+  const TopoDS_Edge big = arc_in_pieces(origin, outer, 0.3, kTwoPi - 0.3, kArcPieces);
+  const TopoDS_Edge small = arc_in_pieces(origin, inner, 0.37, kTwoPi - 0.37, kArcPieces);
+  BRepBuilderAPI_MakeWire wire;
+  wire.Add(big);
+  wire.Add(BRepBuilderAPI_MakeEdge(at(outer, kTwoPi - 0.3), at(inner, kTwoPi - 0.37)).Edge());
+  wire.Add(small);
+  wire.Add(BRepBuilderAPI_MakeEdge(at(inner, 0.37), at(outer, 0.3)).Edge());
+  CHECK(wire.IsDone());
+  const TopoDS_Face face = BRepBuilderAPI_MakeFace(wire.Wire(), true).Face();
+  const TopoDS_Shape shape = BRepPrimAPI_MakePrism(face, gp_Vec(0.0, 0.0, 1.0)).Shape();
+  std::string error;
+  mitcad::io::IndexedMesh mesh;
+  try {
+    mesh = mitcad::io::indexed_mesh(shape, mitcad::io::MeshOptions::from(mitcad::io::Refinement::Medium));
+  } catch (const mitcad::io::Error& failure) {
+    error = failure.what();
+  }
+  std::fprintf(stderr, "ring of arcs in %d pieces: %zu triangles %s\n", kArcPieces, mesh.triangles.size(),
+               error.c_str());
+  CHECK(error.empty());
+  CHECK(!mesh.triangles.empty());
+  CHECK(closed(mesh));
+}
+
+// How far apart two edges' curves are (mitcad#6833, edges_apart): whole
+// curves and curves of many pieces alike, 0 where they touch or cross and
+// where an edge cannot be measured.
+void test_edges_apart() {
+  using mitcad::io::edges_apart;
+  const double kTwoPi = 8.0 * std::atan(1.0);
+  const double outer = 32.34579;
+  const double inner = outer - 1.8e-4;
+  const gp_Pnt origin(0.0, 0.0, 0.0);
+  const gp_Dir up(0.0, 0.0, 1.0);
+  const TopoDS_Edge big = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(origin, up), outer), 0.3, kTwoPi - 0.3).Edge();
+  const TopoDS_Edge small = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(origin, up), inner), 0.37, kTwoPi - 0.37).Edge();
+  CHECK(near(edges_apart(big, small), 1.8e-4, 1e-7));
+
+  const TopoDS_Edge big_pieces = arc_in_pieces(origin, outer, 0.3, kTwoPi - 0.3, kArcPieces);
+  const TopoDS_Edge small_pieces = arc_in_pieces(origin, inner, 0.37, kTwoPi - 0.37, kArcPieces);
+  // Far more pairs of pieces than OCCT's search takes whole.
+  CHECK(BRepAdaptor_Curve(big_pieces).NbIntervals(GeomAbs_C1) == kArcPieces);
+  CHECK(BRepAdaptor_Curve(small_pieces).NbIntervals(GeomAbs_C1) == kArcPieces);
+  CHECK(near(edges_apart(big_pieces, small_pieces), 1.8e-4, 1e-7));
+  CHECK(near(edges_apart(small_pieces, big_pieces), 1.8e-4, 1e-7));
+  // 0.1 mm smaller and 0.05 mm off the centre: nearest at one place.
+  const TopoDS_Edge beside =
+      arc_in_pieces(gp_Pnt(-0.05, 0.0, 0.0), outer - 0.1, 0.37, kTwoPi - 0.37, kArcPieces);
+  CHECK(near(edges_apart(big_pieces, beside), 0.05, 1e-6));
+  // As large, 0.05 mm off the centre: they cross.
+  const TopoDS_Edge across = arc_in_pieces(gp_Pnt(-0.05, 0.0, 0.0), outer, 0.37, kTwoPi - 0.37, kArcPieces);
+  CHECK(edges_apart(big_pieces, across) == 0.0);
+
+  // What cannot be measured is as if it touched.
+  TopoDS_Edge degenerate;
+  for (TopExp_Explorer it(BRepPrimAPI_MakeSphere(5.0).Shape(), TopAbs_EDGE); it.More(); it.Next()) {
+    if (BRep_Tool::Degenerated(TopoDS::Edge(it.Current()))) {
+      degenerate = TopoDS::Edge(it.Current());
+    }
+  }
+  CHECK(!degenerate.IsNull());
+  CHECK(edges_apart(big, degenerate) == 0.0);
+  BRep_Builder builder;
+  TopoDS_Edge without_curve;
+  builder.MakeEdge(without_curve);
+  CHECK(edges_apart(big, without_curve) == 0.0);
+  CHECK(edges_apart(without_curve, big) == 0.0);
+  const occ::handle<Geom_Circle> circle = new Geom_Circle(gp_Ax2(origin, up), 5.0);
+  TopoDS_Edge short_edge;
+  builder.MakeEdge(short_edge, circle, Precision::Confusion());
+  builder.Range(short_edge, 0.0, 1e-9);
+  CHECK(edges_apart(big, short_edge) == 0.0);
+}
+
 // A face a meshing leaves without a triangulation is named in the error
 // (mitcad#1568): its index among the shape's faces and its surface's kind.
 void test_untriangulated_face_named() {
@@ -3206,7 +4122,7 @@ void test_obj(const std::string& dir) {
   const Color grey{0.5, 0.5, 0.5};
   const Color green{0.0, 1.0, 0.0};
   const Body colored{
-      "Block", BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape(), grey, {}, {mitcad::io::FaceColor{5, green}}, {}};
+      "Block", BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape(), grey, {}, {mitcad::io::FaceColor{5, green}}};
   const std::string colored_path = dir + "/face-colors.obj";
   mitcad::io::write_obj(colored_path, {colored}, {mesh, mitcad::io::LengthUnit::Millimeter});
   const std::vector<Body> back = mitcad::io::read_obj(colored_path);
@@ -3260,8 +4176,8 @@ void test_placements(const std::string& dir) {
   CHECK(!turned.is_identity() && Placement{}.is_identity());
   const TopoDS_Shape pin = BRepPrimAPI_MakeBox(20.0, 10.0, 5.0).Shape();
   const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(-50.0, -50.0, 0.0), 10.0, 10.0, 10.0).Shape();
-  const std::vector<Body> bodies = {Body{"Pin", pin, Color{0.1, 0.6, 0.2}, {turned, moved}, {}, {}},
-                                    Body{"Block", block, std::nullopt, {}, {}, {}}};
+  const std::vector<Body> bodies = {Body{"Pin", pin, Color{0.1, 0.6, 0.2}, {turned, moved}, {}},
+                                    Body{"Block", block, std::nullopt, {}, {}}};
   const Box first{{90.0, 0.0, 0.0}, {100.0, 20.0, 5.0}};
   const Box second{{0.0, 50.0, 0.0}, {20.0, 60.0, 5.0}};
   const Box own = bbox(block);
@@ -3344,7 +4260,7 @@ void test_placements(const std::string& dir) {
   CHECK(from_brep.size() == 1 && count(from_brep[0].shape, TopAbs_SOLID) == 3);
   std::vector<Body> solids;
   for (TopExp_Explorer it(from_brep[0].shape, TopAbs_SOLID); it.More(); it.Next()) {
-    solids.push_back(Body{"", it.Current(), std::nullopt, {}, {}, {}});
+    solids.push_back(Body{"", it.Current(), std::nullopt, {}, {}});
   }
   CHECK(with_box(solids, first, 1e-6) && with_box(solids, second, 1e-6) && with_box(solids, own, 1e-6));
   const std::string stl = dir + "/placed.stl";
@@ -3354,7 +4270,7 @@ void test_placements(const std::string& dir) {
   // A mesh body moves too (OBJ, BRep), by its location.
   const std::string pin_stl = dir + "/pin.stl";
   mitcad::io::write_stl(pin_stl, {pin});
-  const Body scan{"Scan", mitcad::io::read_stl(pin_stl).shape, std::nullopt, {turned}, {}, {}};
+  const Body scan{"Scan", mitcad::io::read_stl(pin_stl).shape, std::nullopt, {turned}, {}};
   const std::string mesh_obj = dir + "/scan.obj";
   mitcad::io::write_obj(mesh_obj, {scan}, {mesh, mitcad::io::LengthUnit::Millimeter});
   const std::vector<Body> scan_obj = mitcad::io::read_obj(mesh_obj);
@@ -3500,7 +4416,7 @@ void test_face_colors(const std::string& dir) {
   tree.definitions[0].instances = {mitcad::io::StepTree::Instance{1, {}}};
   tree.definitions[1].name = "Pair";
   const TopoDS_Shape plain = BRepPrimAPI_MakeBox(gp_Pnt(50.0, 0.0, 0.0), 5.0, 5.0, 5.0).Shape();
-  tree.definitions[1].bodies = {colored, Body{"Plain", plain, Color{0.0, 0.0, 1.0}, {}, {}, {}}};
+  tree.definitions[1].bodies = {colored, Body{"Plain", plain, Color{0.0, 0.0, 1.0}, {}, {}}};
   const std::string tree_path = dir + "/face-colors-tree.step";
   mitcad::io::write_step_tree(tree_path, tree);
   const std::vector<Body> read_tree = mitcad::io::read_step(tree_path);
@@ -3531,55 +4447,6 @@ void test_face_colors(const std::string& dir) {
   for (const Body& body : mitcad::io::read_step(plain_path)) {
     CHECK(body.face_colors.empty());
   }
-}
-
-// Faces named by face selection sets (Body::face_names) are written as the
-// faces' names, ADVANCED_FACE('inlet', ...), the boundary names meshers
-// read: by write_step and in a part of several bodies by write_step_tree;
-// a body without them writes every face unnamed, as before.
-void test_face_names(const std::string& dir) {
-  const auto count = [](const std::string& text, const std::string& what) {
-    int n = 0;
-    for (std::size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
-      ++n;
-    }
-    return n;
-  };
-  const TopoDS_Shape pipe = BRepPrimAPI_MakeCylinder(10.0, 50.0).Shape();
-  const Body named{"Pipe", pipe, std::nullopt, {}, {}, {FaceName{1, "inlet"}, FaceName{2, "outlet"}}};
-  const std::string path = dir + "/face-names.step";
-  mitcad::io::write_step(path, {named});
-  const std::string text = read_text(path);
-  CHECK(count(text, "ADVANCED_FACE('inlet'") == 1);
-  CHECK(count(text, "ADVANCED_FACE('outlet'") == 1);
-  CHECK(count(text, "ADVANCED_FACE(''") == 1);
-  // The names are read back on the same faces.
-  const std::vector<Body> back = mitcad::io::read_step(path);
-  CHECK(back.size() == 1);
-  CHECK(back[0].face_names.size() == 2);
-  CHECK(back[0].face_names[0].face == 1 && back[0].face_names[0].name == "inlet");
-  CHECK(back[0].face_names[1].face == 2 && back[0].face_names[1].name == "outlet");
-
-  mitcad::io::StepTree tree;
-  tree.definitions.resize(1);
-  const Body box{"Box", BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape(), std::nullopt, {}, {}, {FaceName{0, "wall"}}};
-  tree.definitions[0].bodies = {named, box};
-  const std::string tree_path = dir + "/face-names-tree.step";
-  mitcad::io::write_step_tree(tree_path, tree);
-  const std::string tree_text = read_text(tree_path);
-  CHECK(count(tree_text, "ADVANCED_FACE('inlet'") == 1);
-  CHECK(count(tree_text, "ADVANCED_FACE('wall'") == 1);
-  std::size_t read_names = 0;
-  for (const Body& body : mitcad::io::read_step(tree_path)) {
-    read_names += body.face_names.size();
-  }
-  CHECK(read_names == 3);
-
-  const std::string plain_path = dir + "/face-names-none.step";
-  mitcad::io::write_step(plain_path, {Body{"Pipe", pipe, std::nullopt, {}, {}, {}}});
-  const std::string plain = read_text(plain_path);
-  CHECK(count(plain, "ADVANCED_FACE('") == count(plain, "ADVANCED_FACE(''"));
-  CHECK(mitcad::io::read_step(plain_path)[0].face_names.empty());
 }
 
 // A design of its own bodies only, as a component tree (mitcad#2861): two
@@ -3633,8 +4500,8 @@ void test_step_tree_design_bodies(const std::string& dir) {
     if (framed) {
       placements.push_back(frame);
     }
-    const std::vector<Body> bodies = {Body{"Left", left, red, placements, {mitcad::io::FaceColor{top, green}}, {}},
-                                      Body{"Right", right, blue, placements, {}, {}}};
+    const std::vector<Body> bodies = {Body{"Left", left, red, placements, {mitcad::io::FaceColor{top, green}}},
+                                      Body{"Right", right, blue, placements, {}}};
     for (const mitcad::io::StepSchema schema : {mitcad::io::StepSchema::AP214, mitcad::io::StepSchema::AP242}) {
       const bool ap242 = schema == mitcad::io::StepSchema::AP242;
       const std::string name = std::string(framed ? "framed" : "roots") + (ap242 ? "242" : "214");
@@ -3672,7 +4539,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
       placements.push_back(frame);
     }
     const std::string path = dir + (framed ? "/one-framed.step" : "/one.step");
-    mitcad::io::write_step_tree(path, design({Body{"Only", left, red, placements, {}, {}}}));
+    mitcad::io::write_step_tree(path, design({Body{"Only", left, red, placements, {}}}));
     const std::string text = read_text(path);
     CHECK(count(text, "PRODUCT('") == 1);
     CHECK(count(text, "PRODUCT('Only'") == 1);
@@ -3695,7 +4562,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   const Box sheet_box = bbox(sheet);
   const std::string mixed = dir + "/sheet-and-solid.step";
   mitcad::io::write_step_tree(mixed,
-                              design({Body{"Solid", left, red, {}, {}, {}}, Body{"Sheet", sheet, blue, {}, {}, {}}}));
+                              design({Body{"Solid", left, red, {}, {}}, Body{"Sheet", sheet, blue, {}, {}}}));
   {
     const std::string text = read_text(mixed);
     CHECK(count(text, "PRODUCT('") == 1);
@@ -3724,7 +4591,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   builder.Add(pair, BRepPrimAPI_MakeBox(gp_Pnt(40.0, 0.0, 0.0), 5.0, 5.0, 5.0).Shape());
   const Box pair_box = bbox(pair);
   const std::string shared = dir + "/pair-and-solid.step";
-  mitcad::io::write_step_tree(shared, design({Body{"Solid", left, red, {}, {}, {}}, Body{"Pair", pair, blue, {}, {}, {}}}));
+  mitcad::io::write_step_tree(shared, design({Body{"Solid", left, red, {}, {}}, Body{"Pair", pair, blue, {}, {}}}));
   {
     const std::string text = read_text(shared);
     CHECK(count(text, "PRODUCT('") == 1);
@@ -3747,7 +4614,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   // The pair alone (mitcad#2958): one product named after it, read back as
   // one body of two solids.
   const std::string alone = dir + "/pair-alone.step";
-  mitcad::io::write_step_tree(alone, design({Body{"Pair", pair, blue, {}, {}, {}}}));
+  mitcad::io::write_step_tree(alone, design({Body{"Pair", pair, blue, {}, {}}}));
   {
     const std::string text = read_text(alone);
     CHECK(count(text, "PRODUCT('") == 1);
@@ -3768,7 +4635,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   // back as two bodies.
   const std::string same_names = dir + "/same-names.step";
   mitcad::io::write_step_tree(same_names,
-                              design({Body{"Block", left, red, {}, {}, {}}, Body{"Block", right, blue, {}, {}, {}}}));
+                              design({Body{"Block", left, red, {}, {}}, Body{"Block", right, blue, {}, {}}}));
   {
     const std::string text = read_text(same_names);
     CHECK(count(text, "PRODUCT('") == 2);
@@ -3784,7 +4651,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   component.definitions.resize(2);
   component.definitions[0].instances = {StepTree::Instance{1, Placement{}}};
   component.definitions[1].name = "Twins";
-  component.definitions[1].bodies = {Body{"Block", left, red, {}, {}, {}}, Body{"Block", right, blue, {}, {}, {}}};
+  component.definitions[1].bodies = {Body{"Block", left, red, {}, {}}, Body{"Block", right, blue, {}, {}}};
   const std::string twins = dir + "/component-same-names.step";
   mitcad::io::write_step_tree(twins, component);
   {
@@ -3878,10 +4745,10 @@ void test_step_tree_design_sheets(const std::string& dir) {
     if (framed) {
       placements.push_back(frame);
     }
-    const std::vector<Body> bodies = {Body{"Left", left, red, placements, {mitcad::io::FaceColor{top, green}}, {}},
-                                      Body{"Right", right, blue, placements, {}, {}},
-                                      Body{"Cup", cup, yellow, placements, {}, {}},
-                                      Body{"Patch", patch, cyan, placements, {}, {}}};
+    const std::vector<Body> bodies = {Body{"Left", left, red, placements, {mitcad::io::FaceColor{top, green}}},
+                                      Body{"Right", right, blue, placements, {}},
+                                      Body{"Cup", cup, yellow, placements, {}},
+                                      Body{"Patch", patch, cyan, placements, {}}};
     const std::vector<Body> sheets = {bodies[2], bodies[3]};
     for (const mitcad::io::StepSchema schema : {mitcad::io::StepSchema::AP214, mitcad::io::StepSchema::AP242}) {
       const bool ap242 = schema == mitcad::io::StepSchema::AP242;
@@ -3968,9 +4835,9 @@ void test_step_tree_design_sheets(const std::string& dir) {
       placements.push_back(frame);
     }
     const std::vector<Body> bodies = {
-        Body{"Single", left, red, placements, {mitcad::io::FaceColor{top, green}}, {}},
-        Body{"Pair", pair, blue, placements, {mitcad::io::FaceColor{pair_top, green}}, {}},
-        Body{"Cup", cup, yellow, placements, {}, {}}, Body{"Sheets", two_shells, cyan, placements, {}, {}}};
+        Body{"Single", left, red, placements, {mitcad::io::FaceColor{top, green}}},
+        Body{"Pair", pair, blue, placements, {mitcad::io::FaceColor{pair_top, green}}},
+        Body{"Cup", cup, yellow, placements, {}}, Body{"Sheets", two_shells, cyan, placements, {}}};
     for (const mitcad::io::StepSchema schema : {mitcad::io::StepSchema::AP214, mitcad::io::StepSchema::AP242}) {
       const bool ap242 = schema == mitcad::io::StepSchema::AP242;
       const std::string name = std::string(framed ? "framed-pieces" : "pieces") + (ap242 ? "242" : "214");
@@ -4211,8 +5078,13 @@ const IoCase kIoCases[] = {
     {"mesh_reuse", [](const std::string&) { test_reuse_join_on_end(); }},
     {"mesh_reuse", [](const std::string&) { test_display_mesh_bytes(); }},
     {"mesh_compare", [](const std::string&) { test_compare_meshing(); }},
+    {"mesh", [](const std::string&) { test_deviation_held(); }},
     {"mesh", [](const std::string&) { test_checked_planes(); }},
-    {"mesh_stopped", [](const std::string&) { test_abandoned_face(); }},
+    {"mesh_stopped",
+     [](const std::string&) {
+       test_abandoned_face();
+       test_abandon_seconds();
+     }},
     {"mesh_stopped", [](const std::string&) { test_throwing_face(); }},
     {"mesh", [](const std::string&) { test_nearly_cocircular_planes(); }},
     {"mesh", [](const std::string&) { test_face_checker_wire_boxes(); }},
@@ -4233,7 +5105,6 @@ const IoCase kIoCases[] = {
     {"placements", [](const std::string& dir) { test_placements(dir); }},
     {"placements", [](const std::string& dir) { test_dispatch(dir); }},
     {"face_colors", [](const std::string& dir) { test_face_colors(dir); }},
-    {"face_names", [](const std::string& dir) { test_face_names(dir); }},
     {"step", [](const std::string& dir) { test_step_tree_design_bodies(dir); }},
     {"step", [](const std::string& dir) { test_step_tree_design_sheets(dir); }},
     {"mesh", [](const std::string&) { test_close_edges_of_one_wire(); }},
@@ -4241,6 +5112,13 @@ const IoCase kIoCases[] = {
     {"mesh_reuse", [](const std::string&) { test_kept_face_meets_its_edges(); }},
     {"mesh_reuse", [](const std::string&) { test_restore_meets_meshed_faces(); }},
     {"mesh_reuse", [](const std::string&) { test_joined_fins_meet_base(); }},
+    {"step", [](const std::string&) { test_step_name_recoding(); }},
+    {"step", [](const std::string& dir) { test_step_name_central_european(dir); }},
+    {"mesh", [](const std::string&) { test_edges_apart(); }},
+    {"mesh", [](const std::string&) { test_close_edges_of_many_pieces(); }},
+    {"mesh", [](const std::string&) { test_failed_cone_by_other_algorithm(); }},
+    {"mesh", [](const std::string&) { test_failed_cone_coarser_in_the_view(); }},
+    {"mesh", [](const std::string&) { test_pinched_tube_held(); }},
 };
 
 } // namespace

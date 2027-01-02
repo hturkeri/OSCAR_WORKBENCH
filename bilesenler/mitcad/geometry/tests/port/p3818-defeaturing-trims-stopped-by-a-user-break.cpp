@@ -8,26 +8,42 @@
 // rounded with 10, from z = 0 to 20 (port patch 3708's), its top outline
 // rounded with 10, then its bottom outline with 9.99, a rounding 0.1 %
 // smaller than half the thickness: a strip 0.01 high of each side face is
-// left between the two roundings. Those six strips removed by OCCT's
+// left between the two roundings. Those six strips are removed by OCCT's
 // defeaturing, as MitCad's 0.1 % smaller retry removes the strips it
-// leaves, with a progress indicator that asks for a break once kBreakAt
-// seconds have passed. The defeaturing grows the faces round the strips,
-// the 9.99 rounding's corners among them (spindle tori), and trims each by
-// a general fuse: before the patch without the range, so no break was asked
-// for up to 81 s while one face was trimmed, and the defeaturing returned
-// that long after the break. With the patch it returns within kReach of
-// it (the longest stretch left is one edge-face intersection against a
-// spindle torus's piece, about 14 s on the lab's nodes: mitcad#3973), as
-// a failure (stopped). The times are written for a plain build; they are
-// multiplied by MITCAD_TEST_TIME_SCALE.
+// leaves, with the bottom's two straight roundings (so that the corner
+// roundings next to them are grown all the way round: with port patch 4956
+// the strips alone come away in a few seconds, the corner roundings grown
+// across the strips only).
+//
+// The defeaturing grows the faces round the strips and trims each by a
+// general fuse of its own. The progress indicator asks for a break as soon
+// as the progress comes from inside such a trim: before the patch the trims
+// ran without the range, so nothing came from inside them, no break was
+// asked for (up to 81 s, while one face was trimmed) and the removal ran to
+// its end. With the patch the removal returns stopped, within kReach of the
+// break. (The test broke at a set time while the removal took 55 s; with
+// port patch 6423 it takes about 2 s.) The time is written for a plain
+// build; it is multiplied by MITCAD_TEST_TIME_SCALE.
+//
+// The second patch of the same number (3818-intpatch-singular-boundary-
+// sampling): the scan of a surface's boundaries for a singular point
+// (IntPatch_Intersection::CheckSingularPoints) takes its five samples
+// whatever the boundary's length. A boundary on a sphere's pole of no
+// length, or shorter than its parameters can be told apart, has a step that
+// changes nothing: the scan stayed at its first sample for ever. Here such
+// boundaries refuse the 1000th sample, so that the test ends without the
+// patch too; with it the pole is found, at its distance from a plane.
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <mutex>
+#include <cstring>
 #include <vector>
 
+#include <Adaptor2d_Line2d.hxx>
+#include <Adaptor3d_TopolTool.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -36,13 +52,20 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <Bnd_Box.hxx>
 #include <GC_MakeSegment.hxx>
+#include <GeomAdaptor_Surface.hxx>
 #include <Geom_Circle.hxx>
+#include <Geom_Plane.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <IntPatch_Intersection.hxx>
 #include <Message_ProgressIndicator.hxx>
 #include <Message_ProgressScope.hxx>
 #include <NCollection_List.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Dir2d.hxx>
+#include <gp_Pnt2d.hxx>
 #include <gp_Vec.hxx>
 
 #include "port_test.hpp"
@@ -51,55 +74,45 @@
 namespace {
 
 using test::kPi;
-using Clock = std::chrono::steady_clock;
+using Clock = mitcad::test_time::WorkClock;
 
-// The break is asked for this long after the defeaturing starts (seconds).
-constexpr double kBreakAt = 20.0;
 // The defeaturing returns within this of the break (seconds, times the
 // time scale).
-constexpr double kReach = 30.0;
+constexpr double kReach = 5.0;
 
 double seconds_of(Clock::duration duration) { return std::chrono::duration<double>(duration).count(); }
 
-// A progress indicator that asks for a break once `after` seconds have
-// passed since it was made, and remembers when it first did and how often
-// it was asked.
-class BreakAfter final : public Message_ProgressIndicator {
+// A progress indicator that asks for a break from the first progress made
+// inside the trim of a grown face on, and remembers when that was and how
+// often it was asked.
+class BreakInsideTrim final : public Message_ProgressIndicator {
 public:
-  explicit BreakAfter(double after) : m_start(Clock::now()), m_after(after) {}
-
   bool UserBreak() override {
-    const Clock::time_point now = Clock::now();
     ++m_asked;
-    if (seconds_of(now - m_start) < m_after) {
-      return false;
-    }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_said) {
-      m_said = true;
-      m_first = now;
-    }
-    return true;
+    return m_inside.load();
   }
 
-  void Show(const Message_ProgressScope&, const bool) override {}
+  // (Never called concurrently for one indicator)
+  void Show(const Message_ProgressScope& scope, const bool) override {
+    if (m_inside.load()) {
+      return;
+    }
+    for (const Message_ProgressScope* outer = scope.Parent(); outer != nullptr; outer = outer->Parent()) {
+      if (outer->Name() != nullptr && std::strcmp(outer->Name(), "Trimming faces") == 0) {
+        m_first = Clock::now();
+        m_inside.store(true);
+        return;
+      }
+    }
+  }
 
-  bool said() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_said;
-  }
-  Clock::time_point first() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_first;
-  }
+  bool said() const { return m_inside.load(); }
+  Clock::time_point first() const { return m_first; }
   long long asked() const { return m_asked.load(); }
 
 private:
-  Clock::time_point m_start;
-  double m_after;
   std::atomic<long long> m_asked{0};
-  std::mutex m_mutex;
-  bool m_said = false;
+  std::atomic<bool> m_inside{false};
   Clock::time_point m_first;
 };
 
@@ -146,6 +159,18 @@ NCollection_List<TopoDS_Shape> strips_of(const TopoDS_Shape& shape) {
   return strips;
 }
 
+// The straight roundings of radius r of `shape` (cylinders of that radius).
+NCollection_List<TopoDS_Shape> straight_roundings_of(const TopoDS_Shape& shape, double r) {
+  NCollection_List<TopoDS_Shape> roundings;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    BRepAdaptor_Surface surface(TopoDS::Face(ex.Current()));
+    if (surface.GetType() == GeomAbs_Cylinder && std::abs(surface.Cylinder().Radius() - r) < 1.0e-9) {
+      roundings.Append(ex.Current());
+    }
+  }
+  return roundings;
+}
+
 void test_strips_removal_stopped_by_a_break() {
   const TopoDS_Shape body = wedge(120.0, 10.0);
   const auto at_height = [](double z) {
@@ -165,15 +190,18 @@ void test_strips_removal_stopped_by_a_break() {
   std::printf("the wedge's top rounded with 10, its bottom with 9.99: %d faces, %d strips\n",
               port::count_of(smaller, TopAbs_FACE), strips.Extent());
   CHECK(strips.Extent() == 6);
-  if (strips.Extent() != 6) {
+  const NCollection_List<TopoDS_Shape> bottom = straight_roundings_of(smaller, 9.99);
+  CHECK(bottom.Extent() == 2);
+  if (strips.Extent() != 6 || bottom.Extent() != 2) {
     return;
   }
   BRepAlgoAPI_Defeaturing defeaturing;
   defeaturing.SetShape(smaller);
   defeaturing.AddFacesToRemove(strips);
+  defeaturing.AddFacesToRemove(bottom);
   defeaturing.SetRunParallel(false);
   defeaturing.SetToFillHistory(false);
-  const occ::handle<BreakAfter> breaker = new BreakAfter(kBreakAt);
+  const occ::handle<BreakInsideTrim> breaker = new BreakInsideTrim;
   const Clock::time_point start = Clock::now();
   try {
     OCC_CATCH_SIGNALS
@@ -192,6 +220,68 @@ void test_strips_removal_stopped_by_a_break() {
   CHECK(mitcad::test_time::within(after, kReach, "the strips' removal after the break"));
 }
 
+// A line of a surface's parameters that gives 1000 points and then throws.
+class CountedLine final : public Adaptor2d_Line2d {
+public:
+  CountedLine(const gp_Pnt2d& from, const gp_Dir2d& along, double first, double last)
+      : Adaptor2d_Line2d(from, along, first, last) {}
+
+  gp_Pnt2d Value(const double x) const override {
+    if (++m_asked >= 1000) {
+      throw Standard_Failure("the boundary was sampled 1000 times");
+    }
+    return Adaptor2d_Line2d::Value(x);
+  }
+
+  int asked() const { return m_asked; }
+
+private:
+  mutable int m_asked = 0;
+};
+
+// The boundaries of a surface: one line.
+class OneBoundary final : public Adaptor3d_TopolTool {
+public:
+  explicit OneBoundary(const occ::handle<CountedLine>& line) : m_line(line) {}
+
+  void Init() override { m_more = true; }
+  bool More() override { return m_more; }
+  void Next() override { m_more = false; }
+  occ::handle<Adaptor2d_Curve2d> Value() override { return m_line; }
+
+private:
+  occ::handle<CountedLine> m_line;
+  bool m_more = false;
+};
+
+// A sphere's pole on a boundary of no length, on one a last digit long (its
+// quarter is rounded away) and on a whole one: found, 2 from the plane.
+void test_singular_boundary_scanned_in_five_samples() {
+  const occ::handle<GeomAdaptor_Surface> sphere =
+      new GeomAdaptor_Surface(new Geom_SphericalSurface(gp_Ax3(), 5.0));
+  const occ::handle<GeomAdaptor_Surface> plane =
+      new GeomAdaptor_Surface(new Geom_Plane(gp_Pnt(0.0, 0.0, 7.0), gp::DZ()));
+  for (const double last : {1.0, std::nextafter(1.0, 2.0), 2.0}) {
+    const occ::handle<CountedLine> pole =
+        new CountedLine(gp_Pnt2d(0.0, 0.5 * kPi), gp_Dir2d(1.0, 0.0), 1.0, last);
+    const occ::handle<OneBoundary> boundary = new OneBoundary(pole);
+    double distance = 0.0;
+    bool singular = false;
+    try {
+      OCC_CATCH_SIGNALS
+      singular = IntPatch_Intersection::CheckSingularPoints(sphere, boundary, plane, distance);
+    } catch (const Standard_Failure& failure) {
+      std::fprintf(stderr, "the pole's boundary, %g long: %s\n", last - 1.0, failure.what());
+    }
+    CHECK(singular);
+    CHECK(pole->asked() == 5);
+    if (singular) {
+      CHECK_NEAR(distance, 2.0);
+    }
+  }
+}
+
 MITCAD_PORT_TEST("3818", test_strips_removal_stopped_by_a_break);
+MITCAD_PORT_TEST("3818", test_singular_boundary_scanned_in_five_samples);
 
 } // namespace

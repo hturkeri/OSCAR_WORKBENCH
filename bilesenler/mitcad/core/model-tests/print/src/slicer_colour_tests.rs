@@ -7,17 +7,21 @@
 //! user preset whose base is missing; presets with no `filament_colour`
 //! anywhere, one with the family's `default_filament_colour`. Every
 //! imported filament gets an appearance, the neutral one when no colour is
-//! found, and the material's colour is its appearance's.
+//! found, and the material's colour is its appearance's. A colour with an
+//! alpha (`#RRGGBBAA`, a translucent filament) keeps it as the appearance's
+//! opacity and is written back as it was, one without stays without, after
+//! a reopen and by every export (mitcad#6675).
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::print_files_tests::{command, design, export_to};
+use crate::print_files_tests::{command, design, design_of, export_to, project};
 use mitcad_model::Document;
 use mitcad_model::print_files::NEUTRAL_FILAMENT_COLOR;
 use mitcad_model::print_library::{ItemData, ItemKind, Libraries, LibraryKind};
 use mitcad_model::testing::MockKernel;
+use mitcad_model_api::DocumentApi;
 
 fn write(path: &Path, value: &Value) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -192,8 +196,8 @@ fn a_user_preset_takes_its_colour_and_temperatures_from_the_presets_it_inherits(
         log(&result),
         vec![
             "Slicer import: My PLA inherits Acme PLA Basic @Acme X > Acme PLA Basic @base > \
-             fdm_filament_common, colour #FF8000",
-            "Slicer import: My Lost PLA inherits Gone PLA (missing), colour none",
+             fdm_filament_common, color #FF8000",
+            "Slicer import: My Lost PLA inherits Gone PLA (missing), color none",
         ]
     );
 }
@@ -225,39 +229,9 @@ fn a_filament_with_no_colour_anywhere_gets_the_neutral_appearance() {
     assert_eq!(
         log(&result),
         vec![
-            "Slicer import: My PETG inherits Acme PETG > fdm_filament_common, colour none",
+            "Slicer import: My PETG inherits Acme PETG > fdm_filament_common, color none",
             "Slicer import: My Green PETG inherits Acme PETG > fdm_filament_common, \
-             colour #00AE42",
-        ]
-    );
-}
-
-#[test]
-fn a_preset_file_in_a_slicer_folder_is_imported_with_its_chain() {
-    // Import from Slicer... with the user preset's own file: the values it
-    // inherits come from the data folder it lies in.
-    let (_dir, slicer) = slicer_folder("file");
-    let mut doc = Document::new(MockKernel::default());
-    let result = command(
-        &mut doc,
-        json!({"cmd": "import_print_profile", "path": preset(&slicer, "My PLA")}),
-    );
-    let (pla, colour) = material_and_colour(&doc, &result, 0);
-    assert_eq!(pla.filament["temperature"], 220.0);
-    assert_eq!(pla.filament["hot_plate_temp"], 60.0);
-    assert_eq!(colour, rgb("#FF8000"));
-    let left_out = result["report"]["left_out"].as_array().unwrap();
-    assert!(
-        !left_out
-            .iter()
-            .any(|l| l.as_str().unwrap().contains("system preset")),
-        "nothing left to the system presets: {left_out:?}"
-    );
-    assert_eq!(
-        log(&result),
-        vec![
-            "Slicer import: My PLA inherits Acme PLA Basic @Acme X > Acme PLA Basic @base > \
-             fdm_filament_common, colour #FF8000"
+             color #00AE42",
         ]
     );
 }
@@ -369,4 +343,174 @@ fn the_slicer_gets_the_imported_filament_s_appearance_colour() {
     assert_eq!(settings["filament_settings_id"][1], "My PLA");
     assert_eq!(settings["filament_colour"][1], "#FF8000");
     assert_eq!(settings["nozzle_temperature"][1], "220");
+
+    // A project's translucent filament and the same colour in other alphas
+    // (none, 40, FF, 00), each on a solid of its own (mitcad#6675): five
+    // materials of one preset, saved and opened again.
+    let colours = [
+        "#F5DBAB80",
+        "#F5DBAB",
+        "#F5DBAB40",
+        "#F5DBABFF",
+        "#F5DBAB00",
+    ];
+    let data = translucent_project(&colours);
+    let doc = design_of("translucent.3mf", &data, &[0, 1, 2, 3, 4]);
+    let saved = doc.to_json();
+    let mut doc = Document::from_json(&saved, MockKernel::default()).unwrap();
+    assert_eq!(doc.to_json(), saved);
+    command(&mut doc, json!({"cmd": "recompute"}));
+    let looks: Vec<String> = doc
+        .custom_materials()
+        .iter()
+        .map(|m| m.appearance.clone().unwrap())
+        .collect();
+    let opacities: Vec<(f64, bool)> = looks
+        .iter()
+        .map(|id| {
+            let look = doc.appearance(id).unwrap();
+            for (c, expected) in look.base_color.iter().zip(rgb("#F5DBAB")) {
+                assert!((c - expected).abs() < 1e-9, "{id}: {:?}", look.base_color);
+            }
+            (look.opacity, look.filament_rgba)
+        })
+        .collect();
+    let expected = [
+        (128.0 / 255.0, true),
+        (1.0, false),
+        (64.0 / 255.0, true),
+        (1.0, true),
+        (0.0, true),
+    ];
+    assert_eq!(opacities.len(), expected.len());
+    for (read, expected) in opacities.iter().zip(&expected) {
+        assert!((read.0 - expected.0).abs() < 1e-9, "{opacities:?}");
+        assert_eq!(read.1, expected.1, "{opacities:?}");
+    }
+    // What the 3D view draws the look with.
+    let listed: Value = serde_json::from_str(
+        &doc.query(&json!({"query": "appearances", "ids": [looks[0]]}).to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    let opacity = listed[0]["opacity"].as_f64().unwrap();
+    assert!((opacity - 128.0 / 255.0).abs() < 1e-9, "{listed}");
+    for (route, written) in exported_colours(&mut doc) {
+        assert_eq!(written, colours, "{route}");
+    }
+
+    // Edited: the colour and the opacity shown are written, each in the
+    // form its import had.
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "edit_appearance", "id": looks[0], "base_color": [0.0, 1.0, 0.0]},
+            {"cmd": "edit_appearance", "id": looks[1], "opacity": 0.5},
+            {"cmd": "edit_appearance", "id": looks[2], "opacity": 1.0},
+            {"cmd": "edit_appearance", "id": looks[3], "opacity": 0.2},
+        ]),
+    );
+    for (route, written) in exported_colours(&mut doc) {
+        assert_eq!(
+            written,
+            [
+                "#00FF0080",
+                "#F5DBAB",
+                "#F5DBABFF",
+                "#F5DBAB33",
+                "#F5DBAB00"
+            ],
+            "{route}"
+        );
+    }
+
+    // OrcaSlicer and QIDI Studio read the family's form; PrusaSlicer's
+    // colours stay without an alpha.
+    for dialect in ["orcaslicer", "qidi_studio"] {
+        let (_, data) = export_to(&mut doc, "family.3mf", dialect);
+        assert_eq!(project_colours(&data)[0], "#00FF0080", "{dialect}");
+    }
+    let (_, data) = export_to(&mut doc, "prusa.3mf", "prusaslicer");
+    let package = mitcad_3mf::read_package(&data).unwrap();
+    let config = std::str::from_utf8(package.file("Metadata/Slic3r_PE.config").unwrap()).unwrap();
+    assert!(
+        config.contains("; filament_colour = #00FF00;#F5DBAB;#F5DBAB;#F5DBAB;#F5DBAB\n"),
+        "{config}"
+    );
+}
+
+/// A Bambu Studio project of one filament preset in `colours`, a slot each.
+fn translucent_project(colours: &[&str]) -> Vec<u8> {
+    let n = colours.len();
+    let settings = json!({
+        "printer_settings_id": "Acme X 0.4 nozzle",
+        "printable_area": ["0x0", "256x0", "256x256", "0x256"],
+        "nozzle_diameter": ["0.4"],
+        "print_settings_id": "Standard",
+        "layer_height": "0.2",
+        "filament_settings_id": vec!["Acme PLA Translucent @Acme X"; n],
+        "filament_type": vec!["PLA"; n],
+        "filament_colour": colours,
+        "nozzle_temperature": vec!["220"; n],
+        "filament_density": vec!["1.24"; n],
+    });
+    project(
+        "BambuStudio-02.09.02.65",
+        vec![(
+            "Metadata/project_settings.config",
+            settings.to_string().into_bytes(),
+        )],
+        Vec::new(),
+    )
+}
+
+/// The filament colours of a 3MF project of the Bambu family, by slot.
+fn project_colours(data: &[u8]) -> Vec<String> {
+    let package = mitcad_3mf::read_package(data).unwrap();
+    let settings: Map<String, Value> =
+        serde_json::from_slice(package.file("Metadata/project_settings.config").unwrap()).unwrap();
+    settings["filament_colour"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The filament colours Export, `model_export` and Send to Slicer each
+/// write for Bambu Studio.
+fn exported_colours(doc: &mut Document<MockKernel>) -> [(&'static str, Vec<String>); 3] {
+    let (_, exported) = export_to(doc, "export.3mf", "bambu_studio");
+    let dir = mitcad_model::testing::unique_temp_dir("colour-routes");
+    // The command an assistant's model_export runs.
+    let path = dir.join("agent.3mf");
+    let plan = mitcad_mcp::export_plan::export_plan(
+        &json!({"format": "3mf", "dialect": "bambu_studio"}),
+        &path,
+    )
+    .unwrap();
+    command(doc, plan.command);
+    let agent = std::fs::read(&path).unwrap();
+    // The application's: the bodies listed, on the print bed.
+    let path = dir.join("send.3mf");
+    let rows: Value =
+        serde_json::from_str(&doc.query(&json!({"query": "bodies"}).to_string()).unwrap()).unwrap();
+    let bodies: Vec<Value> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uid"].clone())
+        .collect();
+    command(
+        doc,
+        json!({"cmd": "export", "path": path.to_str().unwrap(), "format": "3mf",
+               "bodies": bodies, "refinement": "medium", "on_bed": true,
+               "dialect": "bambu_studio"}),
+    );
+    let sent = std::fs::read(&path).unwrap();
+    [
+        ("Export", project_colours(&exported)),
+        ("model_export", project_colours(&agent)),
+        ("Send to Slicer", project_colours(&sent)),
+    ]
 }

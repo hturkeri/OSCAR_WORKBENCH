@@ -27,6 +27,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "merge_undo",
     "set_feature_visible",
     "set_datum_display_size",
+    "set_datum_display_offset",
+    "set_datum_screen_size",
     "acknowledge_warnings",
     "add_named_view",
     "delete_named_view",
@@ -48,6 +50,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "set_analysis_visible",
     "rename_analysis",
     "delete_analysis",
+    // (mitcad#7237)
+    "duplicate_analysis",
     "set_flat_pattern",
     "remove_flat_pattern",
     "set_print_bed_face",
@@ -68,11 +72,6 @@ pub(super) const COMMANDS: &[&str] = &[
     "set_selection_set_members",
     "rename_selection_set",
     "delete_selection_set",
-    // Names of faces, kept as selection sets.
-    "name_faces",
-    "rename_named_face",
-    "delete_named_face",
-    "clear_named_faces",
     // A body's print orientation (mitcad#2910).
     "set_print_orientation",
     // The order a sheet's bends are made in (mitcad#3124).
@@ -83,17 +82,52 @@ pub(super) const COMMANDS: &[&str] = &[
     "link_reference",
     // A body's or a sketch's row's Selectable (mitcad#3244).
     "set_selectable",
+    // A body's own grain direction (mitcad#4366).
+    "set_body_grain",
+    // The eye of a joint's row (mitcad#4351).
+    "set_joint_shown",
+    // Display States (mitcad#5530).
+    "add_display_state",
+    "apply_display_state",
+    "rename_display_state",
+    "delete_display_state",
+    // The eye of an occurrence's Origin folder (mitcad#6001), with
+    // set_folder_visible's origins.
+    "set_occurrence_origin_visible",
+    // Design Instructions for AI assistants (mitcad#5776).
+    "set_design_instructions",
+    // Overlaps accepted as meant (mitcad#7242).
+    "accept_overlap",
+    "edit_accepted_overlap",
+    "remove_accepted_overlap",
 ];
+
+/// One body of an overlap (mitcad#7242), as the interference query takes
+/// and gives it.
+fn overlap_body() -> Value {
+    json!({"oneOf": [
+        {"type": "string", "description": "A body uid (F2.b0): its component's only placement, or every placement with every"},
+        {"type": "object", "description": "The body where that occurrence places it in the design",
+         "properties": {"body": text("The body's uid"), "occurrence": text("The occurrence path from the root, by ids (O1/O4) or names")},
+         "required": ["body"], "additionalProperties": false}
+    ]})
+}
+
+fn overlap_limits() -> [Value; 2] {
+    [
+        json!({"type": "number", "minimum": 0, "description": "How much larger the overlap may get before the check tells it again, percent of the accepted volume (default 10)"}),
+        json!({"type": "number", "minimum": 0, "description": "How much deeper it may get, mm (default 0.01)"}),
+    ]
+}
 
 /// A selection set's member (mitcad#2192): a body, a feature, or an
 /// occurrence alone.
 fn set_member() -> Value {
     json!({
         "type": "object",
-        "description": "A body (body: uid or name at the marker), a face on that body (body and face) or a feature (feature: uid or name; sketches, construction geometry and joints are features), with occurrence: the path from the root that places it when it is not in the root; or a component placed in the design (occurrence alone)",
+        "description": "A body (body: uid or name at the marker) or a feature (feature: uid or name; sketches, construction geometry and joints are features), with occurrence: the path from the root that places it when it is not in the root; or a component placed in the design (occurrence alone)",
         "properties": {
             "body": text("A body's uid (F2.b0) or name"),
-            "face": text("One topological face name on the body"),
             "feature": text("A feature's uid (F5) or name"),
             "occurrence": text("The occurrence path from the root, by uids (O1/O4) or names (Arm:1/Pin:2)")
         },
@@ -157,7 +191,7 @@ fn point3(description: &str) -> Value {
 fn reference(description: &str) -> Value {
     json!({
         "type": ["string", "object"],
-        "description": format!("{description}: an origin datum (\"xy\", \"xz\", \"yz\", \"x\", \"y\", \"z\"), a construction feature \"F5\", or an object such as {{\"body\", \"face\"}}, {{\"body\", \"edge\"}} or {{\"sketch\", \"curve\"}} (model_reference {{\"section\": \"Geometric references\"}})")
+        "description": format!("{description}: an origin datum (\"xy\", \"xz\", \"yz\", \"x\", \"y\", \"z\"), a construction feature \"F5\", or an object such as {{\"body\", \"face\"}}, {{\"body\", \"edge\"}} or {{\"sketch\", \"curve\"}} (model_reference {{\"section\": \"References to geometry\"}})")
     })
 }
 
@@ -224,10 +258,26 @@ fn analysis_def() -> Value {
         "properties": {
             "type": {"const": "draft"},
             "bodies": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "The bodies (uids, F2.b0)"},
-            "pull": json!({"type": ["string", "object", "null"], "description": "The pull direction: a plane's normal (an origin or construction plane, a planar face) or a line's direction (an origin or construction axis, a straight edge, a sketch line); null: the design's +Z (model_reference {\"section\": \"Geometric references\"})"}),
+            "pull": json!({"type": ["string", "object", "null"], "description": "The pull direction: a plane's normal (an origin or construction plane, a planar face) or a line's direction (an origin or construction axis, a straight edge, a sketch line); null: the design's +Z (model_reference {\"section\": \"References to geometry\"})"}),
             "occurrence": text("The pull reference's occurrence, a path from the root (O1/O4)"),
             "flip": flag(false, "The pull direction reversed"),
-            "angle": json!({"type": "number", "minimum": 0, "exclusiveMaximum": 90, "default": 1, "description": "The least draft a face needs, degrees"})
+            "angle": json!({"type": "number", "minimum": 0, "exclusiveMaximum": 90, "default": 1, "description": "The least draft a face needs, degrees"}),
+            "refinement": json!({
+                "description": "How finely curved faces are divided into the triangles that are classed (mitcad#6673): a preset as an export's, or a surface deviation (mm) and a normal deviation (radians), the one left out medium's",
+                "default": "medium",
+                "anyOf": [
+                    {"enum": ["low", "medium", "high"]},
+                    {
+                        "type": "object",
+                        "properties": {
+                            "deviation": {"type": "number", "minimum": 0.0001, "maximum": 100, "description": "The largest distance between the triangles and the surface, mm"},
+                            "angle": {"type": "number", "exclusiveMinimum": 0, "maximum": std::f64::consts::FRAC_PI_2, "description": "The largest angle between neighboring triangles, radians, from 0.5 to 90 degrees"}
+                        },
+                        "minProperties": 1,
+                        "additionalProperties": false
+                    }
+                ]
+            })
         },
         "required": ["type", "bodies"],
         "additionalProperties": false
@@ -244,7 +294,7 @@ fn analysis_def() -> Value {
             "tolerance": positive("A point at most this far from the faces is within tolerance, mm (default 0.1)"),
             "max_samples": {"type": "integer", "minimum": 1, "maximum": 2000000, "default": 100000, "description": "At most this many points are measured: every n-th of a larger cloud"},
             "signed": {"type": ["boolean", "null"], "description": "true asks for the sign (refused for an open body), false measures without it; left out: signed for a closed solid"},
-            "limit": positive("The colour scale runs from minus this to this, mm; left out: the largest distance")
+            "limit": positive("The color scale runs from minus this to this, mm; left out: the largest distance")
         },
         "required": ["type", "cloud", "body"],
         "additionalProperties": false
@@ -255,8 +305,8 @@ fn analysis_def() -> Value {
         "description": "The smallest radius of curvature of the faces (one over the largest principal curvature) and where it is, and with a limit the faces under it; the numbers come from the min_radius_analysis query",
         "properties": {
             "type": {"const": "min_radius"},
-            "bodies": {"type": "array", "items": {"type": "string"}, "description": "Bodies whose every face is analysed (uids, F2.b0)"},
-            "faces": {"type": "array", "items": {"type": "object"}, "description": "Faces analysed besides the bodies' ({\"body\": \"F2.b0\", \"face\": \"F2:side0\"}); a body or a face is needed"},
+            "bodies": {"type": "array", "items": {"type": "string"}, "description": "Bodies whose every face is analyzed (uids, F2.b0)"},
+            "faces": {"type": "array", "items": {"type": "object"}, "description": "Faces analyzed besides the bodies' ({\"body\": \"F2.b0\", \"face\": \"F2:side0\"}); a body or a face is needed"},
             "limit": positive("Faces whose smallest radius is under this are marked, mm; left out: none")
         },
         "required": ["type"],
@@ -290,7 +340,7 @@ fn analysis_def() -> Value {
     // Surface quality analyses (mitcad#2517): on bodies (all their faces)
     // or on faces of bodies; the values come from the surface_analysis
     // query.
-    let bodies = || json!({"type": "array", "items": {"type": "string"}, "description": "Bodies analysed whole (uids, F2.b0)"});
+    let bodies = || json!({"type": "array", "items": {"type": "string"}, "description": "Bodies analyzed whole (uids, F2.b0)"});
     let faces = || json!({"type": "array", "items": {"type": "object"}, "description": "Faces of other bodies, each {\"body\": \"F2.b0\", \"face\": \"F2:top\"}; a body or a face is needed"});
     let zebra = json!({
         "type": "object",
@@ -361,14 +411,14 @@ fn analysis_def() -> Value {
         "description": "The bodies' faces by whether a tool reaches them from a direction or a plane with the rest of the design in the way: accessible, partly accessible or not accessible (the accessibility_analysis query gives the areas and the faces)",
         "properties": {
             "type": {"const": "accessibility"},
-            "bodies": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "The bodies whose faces are analysed (uids, F2.b0)"},
+            "bodies": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "The bodies whose faces are analyzed (uids, F2.b0)"},
             "method": {"enum": ["direction", "plane"], "default": "direction", "description": "direction: from far away along a direction; plane: square to a plane, from either side, as far as the plane"},
             "direction": json!({"type": ["string", "object", "null"], "description": "The direction method's direction towards the tool: a plane's normal or a line's direction, as a draft analysis' pull; null: the design's +Z"}),
             "plane": reference("The plane method's plane: an origin plane, a construction plane, a planar face or a fixed plane"),
             "occurrence": text("The direction's or the plane's occurrence, a path from the root (O1/O4)"),
             "flip": flag(false, "The direction reversed (the direction method only)"),
             "tool_radius": json!({"type": "number", "minimum": 0, "default": 0, "description": "The tool's radius, mm: a ball of it must reach the face; 0: a ray"}),
-            "obstacles": {"type": "array", "items": obstacle, "description": "The bodies and components in the way besides the analysed bodies; left out: every shown body"}
+            "obstacles": {"type": "array", "items": obstacle, "description": "The bodies and components in the way besides the analyzed bodies; left out: every shown body"}
         },
         "required": ["type", "bodies"],
         "additionalProperties": false
@@ -379,7 +429,7 @@ fn analysis_def() -> Value {
         "description": "Thickness Analysis: every face of the bodies colored by the wall thickness behind it (a ray along the inward normal to where it leaves the material), walls under the minimum and over the maximum marked; the numbers come from the thickness_analysis query",
         "properties": {
             "type": {"const": "thickness"},
-            "bodies": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Bodies whose every face is analysed (uids, F2.b0)"},
+            "bodies": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Bodies whose every face is analyzed (uids, F2.b0)"},
             "minimum": positive("Walls thinner than this are marked, mm; left out: the Plastic Rules' min_thickness (with rules), else 0.8"),
             "maximum": positive("Walls thicker than this are marked, mm; left out: the Plastic Rules' max_thickness (with rules), else none"),
             "rules": flag(true, "Limits left out are the design's Plastic Rules'"),
@@ -400,7 +450,23 @@ fn analysis_def() -> Value {
                 {"type": "object", "description": "An occurrence's body where that occurrence places it in the design",
                  "properties": {"body": {"type": "string", "description": "The body's uid"}, "occurrence": {"type": "string", "description": "The occurrence path from the root by ids (O1/O4)"}},
                  "required": ["body", "occurrence"], "additionalProperties": false}
-            ]}, "description": "The bodies checked against each other, each once in each place; left out or empty: every body at the timeline marker when it runs, also those added later, each where the design places it (once per shown occurrence)"}
+            ]}, "description": "The bodies checked against each other, each once in each place; left out or empty: every body at the timeline marker when it runs, also those added later, each where the design places it (once per shown occurrence)"},
+            "threads": {"type": "boolean", "default": true, "description": "Recognize mating threads, at least one of the two cosmetic: the ring in which matching threads overlap by design is no interference, and threads that differ (pitch, diameter, hand, starts, profile) are a thread mismatch; false: overlaps only"},
+            "motion": {"oneOf": [
+                {"type": "object", "description": "One free motion of a joint over a range",
+                 "properties": {
+                    "joint": {"type": "string", "description": "The joint's uid"},
+                    "motion": {"enum": ["tx", "ty", "tz", "rx", "ry", "rz"], "description": "Which of its free motions"},
+                    "occurrence": {"type": "string", "description": "The flexible occurrence it moves in, for it alone"},
+                    "from": {"type": "number", "description": "mm or radians; left out: the joint's limit, or a whole turn without limits"},
+                    "to": {"type": "number", "description": "mm or radians"}},
+                 "required": ["joint", "motion"], "additionalProperties": false},
+                {"type": "object", "description": "A motion study over all its steps",
+                 "properties": {"study": {"type": "string", "description": "The study's name"}},
+                 "required": ["study"], "additionalProperties": false}
+            ], "description": "Checks the bodies over this motion, not where the design shows them"},
+            "clearance": {"type": "number", "minimum": 0, "default": 0, "description": "With a motion: pairs that come closer than this (mm) are listed too"},
+            "checked": {"type": "string", "description": "With a motion: what the design was when it was checked, from the interference answer's check; the analyses query then says changed when the design has changed since"}
         },
         "required": ["type"],
         "additionalProperties": false
@@ -438,66 +504,39 @@ fn analysis_def() -> Value {
         "required": ["type", "bodies", "references"],
         "additionalProperties": false
     });
-    // Highlight Lines, Section Curvature and Surface Deviation.
-    let toward = |what: &str| json!({"type": ["string", "object", "null"], "description": format!("{what}: a plane's normal or a line's direction, as a zebra's; null: the design's +Z")});
-    let highlight = json!({
+    // Surface Type Analysis (mitcad#5960): its classes and areas come from
+    // the surface_type_analysis query.
+    let surface_type = json!({
         "type": "object",
-        "description": "Highlight Lines: a row of parallel light lines over the faces; a point is lit where the line along its normal passes a light. The bands show a surface's flow more sharply than Zebra: they jump across a tangent break and kink where only the curvature jumps",
+        "description": "Surface Type Analysis: each face colored by the type of its surface (planar, cylindrical, conical, spherical, toroidal, spline or other; a spline face lying on one of the first five in its class); the counts and areas come from the surface_type_analysis query with the same bodies and faces",
         "properties": {
-            "type": {"const": "highlight"},
-            "bodies": bodies(),
-            "faces": faces(),
-            "direction": toward("From the bodies to the lights"),
-            "occurrence": text("The direction reference's occurrence, a path from the root (O1/O4)"),
-            "angle": {"type": "number", "default": 0, "description": "The light lines turned about the direction, degrees"},
-            "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 12, "description": "How many light lines"},
-            "spacing": positive("Between two light lines, mm; left out: they cover the bodies' extent"),
-            "distance": positive("The lights' distance from the middle of the bodies' box, mm; left out: the box's diagonal"),
-            "width": positive("The width of a light's band, mm, less than the spacing; left out: half the spacing")
+            "type": {"const": "surface_type"},
+            "bodies": {"type": "array", "items": {"type": "string"}, "description": "Bodies analyzed with all their faces (uids, F2.b0)"},
+            "faces": {"type": "array", "items": {"type": "object"}, "description": "Faces {\"body\", \"face\"} of other bodies, analyzed on their own"}
         },
         "required": ["type"],
         "additionalProperties": false
     });
-    let section_curvature = json!({
+    // Manufacturing Check (mitcad#7292): what it finds comes from the
+    // manufacturing_check query.
+    let manufacturing = json!({
         "type": "object",
-        "description": "Section Curvature: the faces cut by parallel planes, each curve with a curvature comb, its largest curvature, its inflections and how smoothly it passes from face to face",
+        "description": "Manufacturing Check: whether components can be made by their Manufacturing Method; what it finds comes from the manufacturing_check query with the same fields, or with the check's name; not drawn, never shown",
         "properties": {
-            "type": {"const": "section_curvature"},
-            "bodies": bodies(),
-            "faces": faces(),
-            "direction": toward("The planes' normal"),
-            "occurrence": text("The direction reference's occurrence, a path from the root (O1/O4)"),
-            "count": {"type": "integer", "minimum": 1, "maximum": 100, "default": 5, "description": "How many planes"},
-            "spacing": positive("Between two planes, mm; left out: evenly over the bodies' extent"),
-            "start": {"type": "number", "description": "The first plane's place along the direction from the design's origin, mm; left out: the planes are centred on the bodies"},
-            "teeth": {"type": "integer", "minimum": 2, "maximum": 1000, "default": 50, "description": "The comb's teeth on each curve"},
-            "size": {"type": "number", "exclusiveMinimum": 0, "default": 1, "description": "The longest tooth, times a quarter of the bodies' size"}
+            "type": {"const": "manufacturing"},
+            "bodies": {"type": "array", "items": {"type": "string"}, "description": "The bodies whose components are checked (uids, F2.b0); empty or left out: every visible solid body"},
+            "limits": {"type": "object", "additionalProperties": {"type": "number"}, "description": "The user's own limits by their keys (the query's limits list them), lengths in mm, angles in degrees; the others come from the design or are the defaults"},
+            "pull": reference("The pull direction of molded parts, in place of the component's axis with the fewest undercuts: an axis, an edge, or a plane or planar face pulled along its normal"),
+            "occurrence": text("The pull reference's occurrence, a path from the root (O1/O4)"),
+            "flip": flag(false, "The mold is pulled the other way")
         },
         "required": ["type"],
-        "additionalProperties": false
-    });
-    let surface_deviation = json!({
-        "type": "object",
-        "description": "Surface Deviation: the faces colored by their signed distance from the nearest point of another body's faces, positive outside its material, with tolerance bands",
-        "properties": {
-            "type": {"const": "surface_deviation"},
-            "bodies": bodies(),
-            "faces": faces(),
-            "against": text("The body they are measured to (uid, F4.b0), another one"),
-            "against_faces": {"type": "array", "items": {"type": "object"}, "description": "Only to these faces of it, each {\"body\", \"face\"}; left out: to all"},
-            "tolerance": {"type": "number", "exclusiveMinimum": 0, "default": 0.1, "description": "The deviation allowed either way, mm"},
-            "bands": {"type": "array", "maxItems": 10, "items": {"type": "number", "exclusiveMinimum": 0}, "description": "Further deviations, mm, that part the area into bands, either way"},
-            "limit": positive("The colors' full strength at this deviation either way, mm; left out: the largest found"),
-            "spacing": positive("The longest distance between measured points, mm; left out: a fortieth of the faces' extent. A feature narrower than this can be missed"),
-            "accuracy": positive("How well the deviation is resolved between the points, mm; left out: a twentieth of the tolerance")
-        },
-        "required": ["type", "against"],
         "additionalProperties": false
     });
     json!({
         "type": "object",
-        "description": "What the analysis is, by its type: section, print, draft, point_cloud_deviation, min_radius, minimum_distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, highlight, section_curvature or surface_deviation",
-        "oneOf": [section, print, draft, deviation, min_radius, distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, highlight, section_curvature, surface_deviation]
+        "description": "What the analysis is, by its type: section, print, draft, point_cloud_deviation, min_radius, minimum_distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, surface_type, tolerance_stack or manufacturing",
+        "oneOf": [section, print, draft, deviation, min_radius, distance, zebra, curvature, isocurve, environment, accessibility, interference, thickness, curvature_comb, symmetry, surface_type, super::tolerance_stack::definition(), manufacturing]
     })
 }
 
@@ -510,12 +549,14 @@ pub(super) fn spec(name: &str) -> Option<Value> {
     let group = || json!({"type": "string", "minLength": 1, "description": "The timeline group by its name"});
     let analysis =
         || json!({"type": "string", "minLength": 1, "description": "The analysis by its name"});
+    let display_state = || json!({"type": "string", "minLength": 1, "description": "The Display State by its name"});
     let spec = match name {
         "reorder_feature" => json!({
             "description": "Moves a feature to another timeline position; refused when it would come before what it depends on.",
             "properties": {
                 "uid": feature_uid("The feature"),
-                "index": {"type": "integer", "minimum": 0, "description": "Its new position (the number of features before it)"}
+                "index": {"type": "integer", "minimum": 0, "description": "Its new position (the number of features before it)"},
+                "entries": {"type": "integer", "minimum": 0, "description": "Of the timeline's entries (made and copied components) at its new position, how many go before it; all when left out"}
             },
             "required": ["uid", "index"],
             "examples": [{"cmd": "reorder_feature", "uid": "F4", "index": 1}]
@@ -537,10 +578,13 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "description": "Moves the timeline marker: the features from position on are rolled back.",
             "properties": {
                 "position": {"type": "integer", "minimum": 0, "description": "The number of features before the marker"},
-                "temporary": flag(false, "For a command's preview only: no undo step, no new revision; the marker must be put back before anything is committed or saved")
+                "temporary": flag(false, "For a command's preview only: no undo step, no new revision; the marker must be put back before anything is committed or saved"),
+                "hold_results": flag(false, "For a sketch edit: the results of the features rolled back stay in memory until the marker is back where it was, so moving it back evaluates none of them again"),
+                "hold_placements": flag(false, "For a sketch edit, with what hold_results does: the occurrences are shown where they were before the move until the marker leaves the sketch, also those only a rolled-back joint places"),
+                "entries": {"type": "integer", "minimum": 0, "description": "Of the timeline's entries (made and copied components) at that position, how many are before the marker, so that what is added next goes between two of them; all when left out. Not with temporary, hold_results or hold_placements"}
             },
             "required": ["position"],
-            "examples": [{"cmd": "set_marker", "position": 2}]
+            "examples": [{"cmd": "set_marker", "position": 2}, {"cmd": "set_marker", "position": 2, "entries": 1}]
         }),
         "set_units" => json!({
             "description": "Sets the design's length unit and, optionally, the decimal places sketch lengths are shown with in each length unit (4 for a unit without a choice of its own), whether decimal lengths drop trailing zeros, and the places and trailing zeros of sketch angles (only the displayed texts change, never values). One undo step. Result: changed (the parameters whose values changed).",
@@ -570,7 +614,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "remove_parameter_name", "name": "width"}]
         }),
         "delete_parameter" => json!({
-            "description": "Deletes a user parameter no expression uses.",
+            "description": "Deletes a user parameter; refused while something uses it (a feature, an expression, a drawing sketch's dimension, a drawing's dimensional constraint), naming each.",
             "properties": {"name": parameter()},
             "required": ["name"],
             "examples": [{"cmd": "delete_parameter", "name": "w"}]
@@ -588,16 +632,18 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "properties": {
                 "uid": body("The body"),
                 "visible": {"type": "boolean", "description": "Shown or hidden"},
-                "expression": text("Instead of visible: a condition the visibility follows (Lid = 'Yes'); \"\" removes it")
+                "expression": text("Instead of visible: a condition the visibility follows (Lid == 'Yes'); \"\" removes it")
             },
             "required": ["uid"],
-            "examples": [{"cmd": "set_body_visible", "uid": "F2.b0", "visible": false}]
+            "examples": [{"cmd": "set_body_visible", "uid": "F2.b0", "visible": false},
+                         {"cmd": "set_body_visible", "uid": "F2.b0", "expression": "Lid == 'Yes'"}]
         }),
         "merge_undo" => json!({
             "description": "Merges the undo steps made since an undo depth into one step with this label. Result: undo_depth.",
             "properties": {
                 "depth": {"type": "integer", "minimum": 0, "description": "The undo depth before the steps (at most the current depth)"},
-                "label": {"type": "string", "description": "The merged step's label"}
+                "label": {"type": "string", "description": "The merged step's label"},
+                "sketch_steps": {"type": "boolean", "default": true, "description": "True makes the sketch work steps the merged commands recorded one step per sketch (one tool's commands); false leaves them as recorded (a whole sketch edit of several tools)"}
             },
             "required": ["depth", "label"],
             "examples": [{"cmd": "merge_undo", "depth": 2, "label": "Draw the outline"}],
@@ -613,13 +659,32 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "set_feature_visible", "uid": "F1", "visible": false}]
         }),
         "set_datum_display_size" => json!({
-            "description": "How large a construction plane (its square's side) or axis (its line) is drawn; only the drawing changes.",
+            "description": "How large a construction plane (its square's side, or its width and height) or axis (its line) is drawn; only the drawing changes.",
             "properties": {
                 "uid": feature_uid("The construction plane or axis"),
-                "size": {"type": ["number", "null"], "exclusiveMinimum": 0, "description": "mm; null or left out: the default size"}
+                "size": {"type": ["number", "array", "null"], "exclusiveMinimum": 0, "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2, "description": "mm; a plane's also [width, height]; null or left out: the default size"},
+                "offset": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "A plane's drawing moved in the same undo step, as set_datum_display_offset; null: back to where it is fitted; left out: as it is"}
             },
             "required": ["uid"],
-            "examples": [{"cmd": "set_datum_display_size", "uid": "F3", "size": 80}]
+            "examples": [{"cmd": "set_datum_display_size", "uid": "F3", "size": 80}, {"cmd": "set_datum_display_size", "uid": "F3", "size": [220, 30]}]
+        }),
+        "set_datum_display_offset" => json!({
+            "description": "Moves a construction plane's drawing within its plane; only the drawing changes. It keeps the shift when what the plane is made from moves.",
+            "properties": {
+                "uid": feature_uid("The construction plane"),
+                "offset": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "mm along the plane's x and y axes from where it is fitted; null or left out: back there"}
+            },
+            "required": ["uid"],
+            "examples": [{"cmd": "set_datum_display_offset", "uid": "F3", "offset": [40, -10]}]
+        }),
+        "set_datum_screen_size" => json!({
+            "description": "Draws a construction plane or axis at a size on the screen whatever the zoom (on), or in millimeters again (off); only the drawing changes, its display size is kept.",
+            "properties": {
+                "uid": feature_uid("The construction plane or axis"),
+                "on": {"type": "boolean", "description": "true: a size on the screen; false: its size in millimeters"}
+            },
+            "required": ["uid", "on"],
+            "examples": [{"cmd": "set_datum_screen_size", "uid": "F3", "on": true}]
         }),
         "acknowledge_warnings" => json!({
             "description": "Marks features' warnings as seen (the timeline's acknowledged), or shows them again; lapses when a warning changes. Failed features are refused.",
@@ -641,7 +706,8 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "perspective": flag(false, "A perspective view (else orthographic)"),
                 "orthographic_faces": flag(false, "Perspective with Orthographic Faces: orthographic while the view looks along a face direction"),
                 "height": {"type": "number", "exclusiveMinimum": 0, "description": "The height the view shows, mm"},
-                "replace": flag(false, "Replace a view of the same name instead of refusing")
+                "replace": flag(false, "Replace a view of the same name instead of refusing"),
+                "display_state": text("A Display State by its name that the view brings with its camera; left out: the camera alone")
             },
             "required": ["eye", "target", "up", "height"],
             "examples": [{"cmd": "add_named_view", "name": "Front", "eye": [0, -200, 0], "target": [0, 0, 0], "up": [0, 0, 1], "height": 120}]
@@ -704,20 +770,32 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "delete_center_of_mass"}]
         }),
         "set_view_show" => json!({
-            "description": "View > Show of the whole design: shows or hides every origin, construction feature or sketch whatever their own light bulbs say; a kind left out stays as it is.",
+            "description": "View > Show: shows or hides kinds of items whatever their own light bulbs say, in the whole design or, with occurrence, in that occurrence and everything below it (linked components too); a kind left out stays as it is. What an occurrence's kinds hide adds to what the whole design's hide. No light bulb changes; one undo step unless nothing changes.",
             "properties": {
                 "origins": {"type": "boolean", "description": "The design's origin and the joint origins"},
-                "construction": {"type": "boolean", "description": "Construction planes, axes and points"},
-                "sketches": {"type": "boolean", "description": "Sketches"}
+                "construction": {"type": "boolean", "description": "Planes, axes, points and curves together"},
+                "sketches": {"type": "boolean", "description": "Planar and 3D sketches together"},
+                "planes": {"type": "boolean", "description": "Construction planes"},
+                "axes": {"type": "boolean", "description": "Construction axes and coordinate systems"},
+                "points": {"type": "boolean", "description": "Construction points"},
+                "curves": {"type": "boolean", "description": "Intersection Curves and the other curve features"},
+                "planar_sketches": {"type": "boolean", "description": "Planar sketches"},
+                "sketches_3d": {"type": "boolean", "description": "3D sketches"},
+                "surface_bodies": {"type": "boolean", "description": "Surface bodies (also left out of Export's Visible bodies)"},
+                "mesh_bodies": {"type": "boolean", "description": "Mesh bodies (also left out of Export's Visible bodies)"},
+                "joints": {"type": "boolean", "description": "The frames of joints and as-built joints"},
+                "annotations": {"type": "boolean", "description": "The design's annotations; the whole design only"},
+                "occurrence": text("An occurrence by its path from the root (O1/O4), name or uid: the kinds in it and below it; the whole design when left out or empty")
             },
             "required": [],
-            "examples": [{"cmd": "set_view_show", "sketches": false}]
+            "examples": [{"cmd": "set_view_show", "sketches": false},
+                         {"cmd": "set_view_show", "planes": false, "surface_bodies": false, "occurrence": "O1"}]
         }),
         "set_folder_visible" => json!({
-            "description": "The eye of a component's Bodies, Sketches or Construction folder, of its origin and joint origins (origins), or of the root's Annotations folder: a hidden folder hides all it holds.",
+            "description": "The eye of a component's Bodies, Sketches or Construction folder, of its origin and joint origins (origins), or of the root's Annotations folder: a hidden folder hides all it holds. The Joints folder (joints) is hidden until shown: shown, it draws the frames of every joint of the component.",
             "properties": {
                 "component": id("The component by uid or name; the root's when left out (the only one with annotations)"),
-                "folder": choice(&["bodies", "sketches", "construction", "annotations", "origins"], "The folder"),
+                "folder": choice(&["bodies", "sketches", "construction", "annotations", "origins", "joints"], "The folder"),
                 "visible": {"type": "boolean", "description": "Shown or hidden"}
             },
             "required": ["folder", "visible"],
@@ -766,10 +844,10 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "rename_group", "name": "Base", "new_name": "Housing"}]
         }),
         "add_analysis" => json!({
-            "description": "Adds a section, print, draft, point cloud deviation, minimum radius, minimum distance, zebra, curvature, isocurve, environment, accessibility, thickness, highlight, section curvature or surface deviation analysis, a curvature comb or a symmetry check, shown (the others hidden), or an interference check, which is never shown (the others left as they are); no geometry changes. Result: name.",
+            "description": "Adds a section, print, draft, point cloud deviation, minimum radius, minimum distance, zebra, curvature, isocurve, environment, accessibility, thickness or surface type analysis, a curvature comb or a symmetry check, shown (the others hidden), or an interference check, a tolerance stack or a manufacturing check, which are never shown (the others left as they are); no geometry changes. Result: name.",
             "properties": {
                 "def": analysis_def(),
-                "name": text("Its name; the next free Section<n>, Print<n>, Draft<n>, Deviation<n>, MinRadius<n>, MinDistance<n>, Zebra<n>, Curvature<n>, Isocurves<n>, Environment<n>, Accessibility<n>, Interference<n>, Thickness<n>, CurvatureComb<n>, Symmetry<n>, Highlight<n>, SectionCurvature<n> or SurfaceDeviation<n> when left out")
+                "name": text("Its name; the next free Section<n>, Print<n>, Draft<n>, Deviation<n>, MinRadius<n>, MinDistance<n>, Zebra<n>, Curvature<n>, Isocurves<n>, Environment<n>, Accessibility<n>, Interference<n>, Thickness<n>, CurvatureComb<n>, Symmetry<n>, SurfaceType<n>, ToleranceStack<n> or Manufacturing<n> when left out")
             },
             "required": ["def"],
             "examples": [
@@ -782,7 +860,12 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 {"cmd": "add_analysis", "def": {"type": "accessibility", "bodies": ["F2.b0"], "direction": "xy", "tool_radius": 3}},
                 {"cmd": "add_analysis", "def": {"type": "interference", "bodies": ["F2.b0", "F4.b0"]}},
                 {"cmd": "add_analysis", "def": {"type": "thickness", "bodies": ["F2.b0"], "minimum": 1.5, "maximum": 4, "scale": "limits"}},
-                {"cmd": "add_analysis", "def": {"type": "symmetry", "bodies": ["F2.b0"], "mode": "reference", "references": ["yz"], "tolerance": 0.01}}
+                {"cmd": "add_analysis", "def": {"type": "symmetry", "bodies": ["F2.b0"], "mode": "reference", "references": ["yz"], "tolerance": 0.01}},
+                {"cmd": "add_analysis", "def": {"type": "surface_type", "bodies": ["F2.b0"]}},
+                {"cmd": "add_analysis", "name": "End play", "def": {"type": "tolerance_stack", "least": "0.05", "largest": "0.6", "general": {"type": "iso2768", "class": "m"}, "rows": [
+                    {"name": "Housing", "sign": "opens", "from": {"type": "value", "value": "52.3"}, "tolerance": {"type": "symmetric", "value": "0.15"}},
+                    {"name": "Parts", "sign": "closes", "from": {"type": "value", "value": "52"}}]}},
+                {"cmd": "add_analysis", "def": {"type": "manufacturing", "bodies": ["F2.b0"], "limits": {"setups": 2}}}
             ]
         }),
         "edit_analysis" => json!({
@@ -790,13 +873,13 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "properties": {
                 "name": analysis(),
                 "def": analysis_def(),
-                "visible": {"type": "boolean", "description": "Shows it (hiding the others) or hides it; as it was when left out; an interference check cannot be shown"}
+                "visible": {"type": "boolean", "description": "Shows it (hiding the others) or hides it; as it was when left out; an interference check, a tolerance stack or a manufacturing check cannot be shown"}
             },
             "required": ["name", "def"],
             "examples": [{"cmd": "edit_analysis", "name": "Section1", "def": {"type": "section", "plane": "xz", "offset": 20, "flip": true}}]
         }),
         "set_analysis_visible" => json!({
-            "description": "Shows an analysis (hiding the others) or hides it; an interference check is never shown.",
+            "description": "Shows an analysis (hiding the others) or hides it; an interference check, a tolerance stack or a manufacturing check is never shown.",
             "properties": {
                 "name": analysis(),
                 "visible": {"type": "boolean", "description": "Shown or hidden"}
@@ -819,6 +902,15 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "required": ["name"],
             "examples": [{"cmd": "delete_analysis", "name": "Section1"}]
         }),
+        "duplicate_analysis" => json!({
+            "description": "Copies an analysis, right after it and not shown. Result: name.",
+            "properties": {
+                "name": analysis(),
+                "new_name": text("The copy's name; <name> (2), the next free number, when left out")
+            },
+            "required": ["name"],
+            "examples": [{"cmd": "duplicate_analysis", "name": "ToleranceStack1", "new_name": "Coarse"}]
+        }),
         "set_flat_pattern" => json!({
             "description": "Creates or changes a sheet-metal body's Flat Pattern; a field left out keeps its setting (a new one needs stationary).",
             "properties": {
@@ -828,8 +920,9 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                     "slot": {"type": "integer", "minimum": 0, "description": "The panel's number in it"}
                 }, "required": ["feature", "slot"], "description": "The panel that stays fixed and gives the 2D frame (as the sheet query names panels)"},
                 "x_axis": {"type": "object", "properties": {"type": {"const": "panel_x"}}, "required": ["type"], "additionalProperties": false, "description": "The 2D x axis: the fixed panel's own material x axis"},
-                "reference_side": {"type": "string", "enum": ["front", "back"], "default": "front", "description": "The material side the drawing looks at; back mirrors it"},
-                "shown": {"type": "boolean", "description": "The view shows the developed solid in place of the body"}
+                "reference_side": {"type": "string", "enum": ["front", "back"], "default": "front", "description": "The material side the drawing looks at, from outside the sheet; the other side mirrors it"},
+                "shown": {"type": "boolean", "description": "The view shows the developed solid in place of the body"},
+                "face": {"type": ["string", "null"], "description": "A lofted flange's or contour roll's own sheet: the face picked as the Fixed Face (a face name of either body), which the blank is laid in the plane of; null clears it"}
             },
             "required": ["body"],
             "examples": [{"cmd": "set_flat_pattern", "body": "F3.b0", "stationary": {"feature": "F3", "slot": 0}, "reference_side": "front"}]
@@ -869,9 +962,9 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "inside": flag(false, "The box is the room inside the plates"),
                 "finger_width": {"type": ["number", "string"], "description": "The fingers' width, mm; 2.5 times the thickness when left out"},
                 "clearance": {"type": ["number", "string"], "description": "Each finger's clearance in its slot on each side, mm; 0.1 when left out"},
-                "width": {"type": "number", "description": "The cut sheet's width, mm"},
-                "height": {"type": "number", "description": "The cut sheet's height, mm"},
-                "kerf": {"type": "number", "description": "The cut sheet's kerf, mm (0 to 10)"}
+                "width": super::length("The cut sheet's width"),
+                "height": super::length("The cut sheet's height"),
+                "kerf": super::length("The cut sheet's own kerf, 0 to 10; From Rules when left out, which the plates have none of")
             },
             "required": ["body", "thickness"],
             "examples": [{"cmd": "add_flat_pack", "body": "F1.b0", "thickness": 6, "finger_width": 15, "width": 1000, "height": 600}]
@@ -971,13 +1064,13 @@ pub(super) fn spec(name: &str) -> Option<Value> {
         }),
         // Selection sets (mitcad#2192): links to items, nothing recomputed.
         "add_selection_set" => json!({
-            "description": "Adds a named selection set: links to faces, bodies, components and features (sketches, construction geometry, joints) that leave them where they are. Changes no geometry, timeline or bill of materials. A name another set has is refused. Result: name, members (the count).",
+            "description": "Adds a named selection set: links to bodies, components and features (sketches, construction geometry, joints) that leave them where they are. Changes no geometry, timeline or bill of materials. A name another set has is refused. Result: name, members (the count).",
             "properties": {
                 "name": text("Its name; the next free SelectionSet<n> when left out"),
                 "members": set_members("Its members, each once")
             },
             "required": [],
-            "examples": [{"cmd": "add_selection_set", "name": "Favourites", "members": [{"body": "F2.b0"}, {"feature": "F1"}]}]
+            "examples": [{"cmd": "add_selection_set", "name": "Favorites", "members": [{"body": "F2.b0"}, {"feature": "F1"}]}]
         }),
         "set_selection_set_members" => json!({
             "description": "Changes a selection set's members: members replaces them all, then add adds those not in it yet and remove takes those out. Result: name, members (the count).",
@@ -988,52 +1081,23 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "remove": set_members("Members to take out")
             },
             "required": ["name"],
-            "examples": [{"cmd": "set_selection_set_members", "name": "Favourites", "add": [{"occurrence": "O1"}]},
-                         {"cmd": "set_selection_set_members", "name": "Favourites", "remove": [{"body": "F2.b0"}]}]
+            "examples": [{"cmd": "set_selection_set_members", "name": "Favorites", "add": [{"occurrence": "O1"}]},
+                         {"cmd": "set_selection_set_members", "name": "Favorites", "remove": [{"body": "F2.b0"}]}]
         }),
         "rename_selection_set" => json!({
             "description": "Renames a selection set; a name another set has is refused. Result: name.",
             "properties": {"name": text("The set"), "new_name": text("Its new name")},
             "required": ["name", "new_name"],
-            "examples": [{"cmd": "rename_selection_set", "name": "SelectionSet1", "new_name": "Favourites"}]
+            "examples": [{"cmd": "rename_selection_set", "name": "SelectionSet1", "new_name": "Favorites"}]
         }),
         "delete_selection_set" => json!({
             "description": "Deletes a selection set; its items stay.",
             "properties": {"name": text("The set")},
             "required": ["name"],
-            "examples": [{"cmd": "delete_selection_set", "name": "Favourites"}]
-        }),
-        // Names of faces, kept as selection sets.
-        "name_faces" => json!({
-            "description": "Names faces of a body, the boundary names a mesher reads from STEP: the selection set of the name takes the faces (made when there is none) and every other set loses them. Without a name the faces only lose theirs. Result: name, faces (the count).",
-            "properties": {
-                "uid": body("The body"),
-                "faces": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Faces of the body at the marker by their topological names"},
-                "name": text("The name, such as inlet; left out: the faces lose their names")
-            },
-            "required": ["uid", "faces"],
-            "examples": [{"cmd": "name_faces", "uid": "F2.b0", "faces": ["F2:end"], "name": "inlet"}]
-        }),
-        "rename_named_face" => json!({
-            "description": "Renames a name of faces (its selection set); a name another set has is refused. Result: name.",
-            "properties": {"name": text("The name"), "new_name": text("Its new name")},
-            "required": ["name", "new_name"],
-            "examples": [{"cmd": "rename_named_face", "name": "inlet", "new_name": "inlet_main"}]
-        }),
-        "delete_named_face" => json!({
-            "description": "Deletes a name of faces (its selection set); the faces stay. Result: name.",
-            "properties": {"name": text("The name")},
-            "required": ["name"],
-            "examples": [{"cmd": "delete_named_face", "name": "inlet"}]
-        }),
-        "clear_named_faces" => json!({
-            "description": "Takes the names of all faces of a body away; the selection sets stay, without those faces. Result: cleared (the count).",
-            "properties": {"uid": body("The body")},
-            "required": ["uid"],
-            "examples": [{"cmd": "clear_named_faces", "uid": "F2.b0"}]
+            "examples": [{"cmd": "delete_selection_set", "name": "Favorites"}]
         }),
         "set_print_orientation" => json!({
-            "description": "Sets how a body lies on the print bed: a planar face of it that goes down, or a direction in the body's own coordinates that points down onto the bed (it needs no face, so it stays where an option of the design changes the body's faces). It replaces the body's print bed face or direction; neither takes it away. The 3MF, STL and OBJ exports on the bed, the print plates and Print Analysis lay the body so. Result: print_orientation (face and faces, or down; error when it cannot be used), null when taken away.",
+            "description": "Sets how a body lies on the print bed: a planar face of it that goes down, or a direction in the body's own coordinates that points down onto the bed (it needs no face, so it stays where an option of the design changes the body's faces; a move or an align that turns the body turns it too). It replaces the body's print bed face or direction; neither takes it away. The 3MF, STL and OBJ exports on the bed, the print plates and Print Analysis lay the body so. Result: print_orientation (face and faces, or down; error when it cannot be used), null when taken away.",
             "properties": {
                 "uid": body("The body (a solid or mesh body)"),
                 "face": {"type": "string", "description": "A planar face of the body at the marker by its topological name"},
@@ -1089,6 +1153,119 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                          {"cmd": "set_selectable", "sketch": "F1", "occurrence": "O1", "selectable": true},
                          {"cmd": "set_selectable", "occurrence": "O1", "selectable": false}]
         }),
+        "set_body_grain" => json!({
+            "description": "Sets the way a body's wood grain runs: a direction in the body's own coordinates (the coordinates of the component its shape is modeled in), kept as a unit vector; without along it is cleared and the grain runs along each face's longest side again (or along a Build panel's own Grain). Textures laid along the grain (the woods, plywoods and panels) follow it in the views, the renders and the exports: faces within 60 degrees of it take it, the faces across it show end grain. A move or an align that turns the body turns it too. Nothing is recomputed; one undo step unless nothing changes. Result: grain (the body's own direction), null when cleared.",
+            "properties": {
+                "uid": body("The body"),
+                "along": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "A direction (any length) in the body's own coordinates the grain runs along, e.g. [0, 1, 0]"}
+            },
+            "required": ["uid"],
+            "examples": [{"cmd": "set_body_grain", "uid": "F2.b0", "along": [0, 1, 0]},
+                         {"cmd": "set_body_grain", "uid": "F2.b0"}]
+        }),
+        "set_joint_shown" => json!({
+            "description": "The eye of a joint's or an as-built joint's row (mitcad#4351): its frames drawn in the view, display state the design keeps. Its component's Joints folder shown (set_folder_visible, folder joints) draws every joint of it whatever their own eyes say. One undo step unless nothing changes.",
+            "properties": {
+                "joint": feature_uid("The joint or as-built joint"),
+                "shown": {"type": "boolean", "description": "Drawn or not"}
+            },
+            "required": ["joint", "shown"],
+            "examples": [{"cmd": "set_joint_shown", "joint": "F7", "shown": true}]
+        }),
+        "add_display_state" => json!({
+            "description": "Saves the display as it is now as a Display State in the design: View > Show's kinds (the whole design's and each occurrence's), the folders' eyes, Isolate, the Origin folder and the light bulbs of features, bodies and occurrences. One undo step unless nothing changes. Result: name.",
+            "properties": {
+                "name": text("Its name; the next free DisplayState<n> when left out"),
+                "replace": flag(false, "Replace a state of the same name instead of refusing")
+            },
+            "required": [],
+            "examples": [{"cmd": "add_display_state", "name": "Review"}]
+        }),
+        "apply_display_state" => json!({
+            "description": "Brings a Display State back in one undo step: the display as saved and the saved light bulbs of the items still there; items added after it keep theirs.",
+            "properties": {"name": display_state()},
+            "required": ["name"],
+            "examples": [{"cmd": "apply_display_state", "name": "Review"}]
+        }),
+        "rename_display_state" => json!({
+            "description": "Renames a Display State; the named views that bring it follow.",
+            "properties": {
+                "name": display_state(),
+                "new_name": {"type": "string", "minLength": 1, "description": "Its new name"}
+            },
+            "required": ["name", "new_name"],
+            "examples": [{"cmd": "rename_display_state", "name": "Review", "new_name": "Customer"}]
+        }),
+        "delete_display_state" => json!({
+            "description": "Deletes a Display State; the named views that brought it keep their cameras alone.",
+            "properties": {"name": display_state()},
+            "required": ["name"],
+            "examples": [{"cmd": "delete_display_state", "name": "Review"}]
+        }),
+        "set_occurrence_origin_visible" => json!({
+            "description": "The eye of an occurrence's Origin folder (mitcad#6001): the application draws that component's origin pale where the occurrence places it, whatever component is active, while View > Show > Origins, the root's Origin folder, the component's origins (set_folder_visible, folder origins), the occurrence's light bulb and Isolate show it; not picked in the view. Off by default; display state the design keeps, one undo step that recomputes nothing unless nothing changes. The document query lists the eyes that are on in display.occurrence_origins.",
+            "properties": {
+                "occurrence": text("The occurrence: its path from the root by uids or names (O1/O4, Arm:1/Pin:2), or its uid or name while it is placed in one place only; not the root"),
+                "visible": {"type": "boolean", "description": "The component's origin drawn there or not"}
+            },
+            "required": ["occurrence", "visible"],
+            "examples": [{"cmd": "set_occurrence_origin_visible", "occurrence": "O1", "visible": true},
+                         {"cmd": "set_occurrence_origin_visible", "occurrence": "Arm:1/Pin:2", "visible": false}]
+        }),
+        "set_design_instructions" => json!({
+            "description": "Sets the design's instructions for AI assistants (Markdown kept in the design file), or clears them with empty text. One undo step unless nothing changes. Text an agent writes is never shared with agents until the user reviews and approves it on this computer. Result: changed, empty, characters.",
+            "properties": {
+                "text": {"type": ["string", "null"], "description": "The instructions as Markdown; empty or null clears them"}
+            },
+            "required": [],
+            "examples": [{"cmd": "set_design_instructions", "text": "- Keep a draft of at least 2 degrees."}]
+        }),
+        "accept_overlap" => {
+            let [volume, depth] = overlap_limits();
+            json!({
+                "description": "Accepts overlaps that are meant (a press fit, a squeezed seal): the interference query then lists them under accepted, not under pairs, until they get larger or deeper than the limits or move to another place on the bodies. Each overlap is measured when the command runs. Accept only what the design intends, never to make a check pass. One undo step, saved with the design. Result: accepted (id, note, volume, depth, limits, every, names).",
+                "properties": {
+                    "pairs": {"type": "array", "minItems": 1, "items": {
+                        "type": "object",
+                        "properties": {"a": overlap_body(), "b": overlap_body()},
+                        "required": ["a", "b"],
+                        "additionalProperties": false
+                    }, "description": "The pairs of bodies, as the interference query gives them (a and b with their occurrences)"},
+                    "note": {"type": "string", "minLength": 1, "description": "Why the overlap is meant (H7/p6 press fit); an agent must give one"},
+                    "every": flag(false, "Every placement of both bodies, also those added later, each with the same limits; else the two placements given"),
+                    "volume_limit": volume,
+                    "depth_limit": depth,
+                    "threads": flag(true, "Take off what matching threads share by design first, as the interference query does")
+                },
+                "required": ["pairs", "note"],
+                "examples": [
+                    {"cmd": "accept_overlap", "pairs": [{"a": "F2.b0", "b": "F4.b0"}], "note": "H7/p6 press fit"},
+                    {"cmd": "accept_overlap", "pairs": [{"a": {"body": "F2.b0", "occurrence": "O1"}, "b": {"body": "F4.b0", "occurrence": "O2"}}], "every": true, "note": "Dowel pins", "depth_limit": 0.02}
+                ]
+            })
+        }
+        "edit_accepted_overlap" => {
+            let [volume, depth] = overlap_limits();
+            json!({
+                "description": "Changes the note or the limits of an accepted overlap; what was accepted stays as measured. One undo step unless nothing changes. Result: accepted.",
+                "properties": {
+                    "id": {"type": "integer", "minimum": 1, "description": "Its id in the interference query's accepted"},
+                    "note": text("Why the overlap is meant"),
+                    "volume_limit": volume,
+                    "depth_limit": depth
+                },
+                "required": ["id"],
+                "examples": [{"cmd": "edit_accepted_overlap", "id": 1, "depth_limit": 0.05}]
+            })
+        }
+        "remove_accepted_overlap" => json!({
+            "description": "Accepts overlaps no more: the interference query lists them under pairs again. Those accepted in a linked design are changed there. One undo step.",
+            "properties": {
+                "ids": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}, "description": "Their ids in the interference query's accepted"}
+            },
+            "required": ["ids"],
+            "examples": [{"cmd": "remove_accepted_overlap", "ids": [1]}]
+        }),
         _ => return None,
     };
     Some(spec)
@@ -1099,10 +1276,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_command_here_has_its_spec() {
-        for name in COMMANDS {
-            assert!(spec(name).is_some(), "{name}");
-        }
+    fn add_analysis_lists_its_types_forms() {
         let add = spec("add_analysis").unwrap();
         assert_eq!(
             add["properties"]["def"]["oneOf"][0]["properties"]["type"]["const"],

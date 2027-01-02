@@ -2,8 +2,7 @@
 //! Blend Surface (mitcad#455): a surface bridging two chains of edges (of
 //! one body or two), each end leaving its chain repeating the face beside
 //! it up to its continuity (G0 through the edges, G1 tangent, G2 also
-//! curved as the face, G3 its curvature also changing as the face's) and as
-//! full as its bulge asks. A new surface body
+//! curved as the face) and as full as its bulge asks. A new surface body
 //! of one face `<feature>:blend`; with `stitch` the blend is sewn onto the
 //! two bodies where the edges meet, into the first body (the second is
 //! consumed).
@@ -16,8 +15,8 @@ use super::face_refs::kernel_error;
 use super::mapping::map_params;
 use super::sheet_edges::{self, OpeningEdgesRef};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::ids::BodyUid;
 use crate::kernel::Kernel;
@@ -130,6 +129,19 @@ impl FeatureInfo for BlendSurfaceDef {
 
     fn creates_bodies(&self) -> bool {
         !self.stitch
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        let sides = [self.from.body, self.to.body];
+        if self.stitch {
+            ChangedBodies::these(sides)
+        } else {
+            ChangedBodies::uses(sides)
+        }
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 

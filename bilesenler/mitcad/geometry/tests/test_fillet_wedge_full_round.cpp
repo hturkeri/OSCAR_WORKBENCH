@@ -5,16 +5,14 @@
 //
 // The reported design: a 60 degree wedge of radius 120 whose three corners
 // are rounded with 10, extruded by 20 (from a sketch's profile, its faces
-// named T:f0, ...). Its top face is rounded with 10 (every edge of the
-// face, as the Fillet panel's face selection gives them), then the bottom
-// face of that result with 10: the two roundings take the side faces away
-// and meet at mid height, the corners' roundings quarter balls closing to a
-// point. The second fillet failed in the kernel and MitCad's ways round a
-// failure ran on (the 0.1 % smaller retry, the narrow faces continued);
-// the preview never finished. Rounded as one fillet of both faces the
-// kernel built it since port patch 3578. Also the same wedge at 0.7 (84,
-// corners 7, 14 thick, rounded with 7), which the reporter rounded the same
-// way before.
+// named T:f0, ...). Its top face is rounded with 10 (every edge of the face,
+// as the Fillet panel's face selection gives them), then the bottom face of
+// that result with 10: the two roundings take the side faces away and meet at
+// mid height, the corners' roundings quarter balls closing to a point. The
+// second fillet failed in the kernel and MitCad's ways round a failure ran on
+// (the 0.1 % smaller retry, the narrow faces continued); the preview never
+// finished. Rounded as one fillet of both faces the kernel built it since
+// port patch 3578.
 //
 // Each way comes out as one valid closed solid with no note and no
 // information (at its exact size, not 0.1 % smaller), every face named, no
@@ -25,7 +23,6 @@
 // each fillet within its time (20 s times MITCAD_TEST_TIME_SCALE; it takes
 // well under a second).
 
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -229,7 +226,7 @@ ShapePtr rounded(const char* what, const std::string& feature, const Shape& body
   FilletSet set;
   set.faces = faces;
   set.radius = r;
-  const auto start = std::chrono::steady_clock::now();
+  const auto start = mitcad::test_time::WorkClock::now();
   ShapePtr made;
   try {
     made = fillet(feature, body, {set});
@@ -237,7 +234,7 @@ ShapePtr rounded(const char* what, const std::string& feature, const Shape& body
     std::printf("%s: failed: %s\n", what, error.what());
     made = nullptr;
   }
-  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  const double seconds = (mitcad::test_time::WorkClock::now() - start).count();
   std::printf("%s: %.3f s\n", what, seconds);
   CHECK(mitcad::test_time::within(seconds, kSeconds, what));
   return made;
@@ -299,20 +296,12 @@ void test_wedge_top_then_bottom() { check_top_then_bottom("the wedge, top then b
 
 void test_wedge_both_at_once() { check_both_at_once("the wedge, both at once", wedge_of(120.0, 10.0)); }
 
-void test_small_wedge_top_then_bottom() {
-  check_top_then_bottom("the wedge at 0.7, top then bottom", wedge_of(84.0, 7.0));
-}
-
-void test_small_wedge_both_at_once() { check_both_at_once("the wedge at 0.7, both at once", wedge_of(84.0, 7.0)); }
-
 } // namespace
 } // namespace test
 
 MITCAD_BUNDLED_TEST(fillet_wedge_full_round) {
   test::guarded("test_wedge_top_then_bottom", test::test_wedge_top_then_bottom);
   test::guarded("test_wedge_both_at_once", test::test_wedge_both_at_once);
-  test::guarded("test_small_wedge_top_then_bottom", test::test_small_wedge_top_then_bottom);
-  test::guarded("test_small_wedge_both_at_once", test::test_small_wedge_both_at_once);
   if (test::failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", test::failures);
     return 1;

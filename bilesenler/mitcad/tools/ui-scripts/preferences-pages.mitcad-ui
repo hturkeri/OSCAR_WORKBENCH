@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: MIT
+# Preferences' pages under their groups (mitcad#5812) on a new design, in
+# the Preferences dialog and in macOS's Settings window:
+#   1. The old page id `display` opens Appearance, the first page, in the
+#      list's row 1 under the Look heading; the page starts with its name.
+#      Every row of the forms has a place (no "Preferences row not placed").
+#   2. The search finds the settings it found before, on their new pages:
+#      "anaglyph" and "calibrate" on 3D View, "autosave" on Files and
+#      Saving (the page as a whole, by its keyword), "slicer" on 3D Print,
+#      "dark" Appearance's Theme and Sketch's dark value fields, "render
+#      device", "gpu" and "cuda" Graphics (mitcad#6956). The list
+#      shows the page found; the headings are never counted. Navigation
+#      may follow the page: its gesture lists name commands such as
+#      Anaglyph 3D, Calibrate Image Reference and Send to Slicer.
+#   3. Extrude's card has a page of its own under Work: Extrude starts with
+#      and the line saying where Default distance and Use drop-down lists for
+#      command options are; Selection card's page holds the card's lines.
+#   4. A setting split off Display's rows: Small circles on 3D View, Sketch
+#      pen pointer on Sketch, the render device's place on Graphics; Ground
+#      first component on Design (mitcad#6108), as Use drop-down lists for
+#      command options (mitcad#7660); Drag the Timeline out by its
+#      edge on Browser and Timeline, on (mitcad#6989).
+#   5. AI Assistants, Updates and Diagnostics opened by their commands.
+# Run by tools/ui-preferences-pages-test.sh (Linux),
+# tools/ui-windows-preferences-pages-test.ps1 (Windows) and
+# tools/ui-macos-preferences-pages-test.sh (macOS).
+expect-ever 'View area'
+wait-idle
+
+# 1. The old id opens Appearance.
+mark
+command tools.preferences.display
+focus-dialog '^(Preferences|Settings)$'
+expect-widget-property preferencesPages currentRow 1
+expect-widget-property preferencesPageTitle text Appearance
+expect-widget-property preferencesTheme visible true
+expect-no-log '^Preferences row not placed'
+
+# 2. The search words.
+mark
+type anaglyph
+wait-log '^Preferences search: "anaglyph": [0-9]+ matches on 3D View(, Navigation)?$'
+expect-log '^Preferences search on 3D View: .*Anaglyph 3D'
+expect-widget-property preferencesPages currentRow 2
+mark
+invoke-widget preferencesSearch setText calibrate
+wait-log '^Preferences search: "calibrate": [0-9]+ matches on 3D View(, Navigation)?$'
+mark
+invoke-widget preferencesSearch setText autosave
+wait-log '^Preferences search: "autosave": 1 matches on Files and Saving$'
+expect-widget-property preferencesPages currentRow 15
+mark
+invoke-widget preferencesSearch setText slicer
+wait-log '^Preferences search: "slicer": [0-9]+ matches on 3D Print(, Navigation)?$'
+expect-widget-property preferencesPages currentRow 11
+mark
+invoke-widget preferencesSearch setText dark
+wait-log '^Preferences search: "dark": [0-9]+ matches on Appearance, (.*, )?Sketch(, .*)?$'
+expect-log '^Preferences search on Appearance: .*Theme'
+expect-log '^Preferences search on Sketch: .*Dark value fields on a dark view'
+expect-widget-property preferencesTheme preferencesSearchMatch true
+mark
+invoke-widget preferencesSearch setText 'render device'
+wait-log '^Preferences search: "render device": [0-9]+ matches on (.*, )?Graphics(, .*)?$'
+mark
+invoke-widget preferencesSearch setText gpu
+wait-log '^Preferences search: "gpu": [0-9]+ matches on (.*, )?Graphics(, .*)?$'
+mark
+invoke-widget preferencesSearch setText cuda
+wait-log '^Preferences search: "cuda": [0-9]+ matches on (.*, )?Graphics(, .*)?$'
+focus-widget preferencesSearch
+key Escape
+expect-widget-property preferencesSearch text ''
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Preferences|Settings)$'
+focus-main
+wait-idle
+
+# 3. Extrude's and the selection card's pages.
+command tools.preferences.extrude
+focus-dialog '^(Preferences|Settings)$'
+expect-widget-property preferencesPages currentRow 12
+expect-widget-property preferencesPageTitle text Extrude
+expect-widget-property preferencesExtrudeStart visible true
+expect-widget-property extrudeDropDowns visible false
+expect-widget-property preferencesPageNote visible true
+click-row preferencesPages 13
+expect-widget-property preferencesPages currentRow 13
+expect-widget-property preferencesPageTitle text 'Selection card'
+expect-widget-property selectionCardFields visible true
+
+# 4. Settings that were on Display, on their pages now.
+click-row preferencesPages 2
+expect-widget-property preferencesPageTitle text '3D View'
+expect-widget-property preferencesSmallCircles visible true
+expect-widget-property preferencesCamera visible true
+# Drag the Timeline out by its edge in the Timeline section, on (mitcad#6989).
+click-row preferencesPages 3
+expect-widget-property preferencesPageTitle text 'Browser and Timeline'
+expect-widget-property timelinePresentation visible true
+expect-widget-property timelineDragOut visible true
+expect-widget-property timelineDragOut checked true
+click-row preferencesPages 8
+expect-widget-property preferencesPageTitle text Sketch
+expect-widget-property sketchPenPointer visible true
+expect-widget-property sketchPrecisionCross visible true
+click-row preferencesPages 7
+expect-widget-property preferencesPageTitle text Design
+expect-widget-property preferencesDefaultDistance visible true
+expect-widget-property extrudeDropDowns visible true
+expect-widget-property activePickPriority visible true
+# Ground first component beside Default design preset (mitcad#6108).
+expect-widget-property newDesignPreset visible true
+expect-widget-property groundFirstComponent visible true
+# Default material under it (mitcad#6570).
+expect-widget-property newDesignMaterial visible true
+
+# 5. The Connect group's pages by their commands.
+focus-widget preferencesSearch
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Preferences|Settings)$'
+focus-main
+wait-idle
+command tools.preferences.agents
+focus-dialog '^(Preferences|Settings)$'
+expect-widget-property preferencesPageTitle text 'AI Assistants'
+focus-widget preferencesSearch
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Preferences|Settings)$'
+focus-main
+wait-idle
+command tools.preferences.updates
+focus-dialog '^(Preferences|Settings)$'
+expect-widget-property preferencesPageTitle text Updates
+focus-widget preferencesSearch
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Preferences|Settings)$'
+focus-main
+wait-idle
+command tools.preferences.diagnostics
+focus-dialog '^(Preferences|Settings)$'
+expect-widget-property preferencesPageTitle text Diagnostics
+expect-widget-property debugLog visible true
+expect-widget-property showFrameRate visible true
+expect-widget-property showFrameRate checked false
+focus-widget preferencesSearch
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Preferences|Settings)$'
+focus-main
+wait-idle
+expect-never 'Preferences row not placed'
+expect-never 'TestDriver: FAIL'

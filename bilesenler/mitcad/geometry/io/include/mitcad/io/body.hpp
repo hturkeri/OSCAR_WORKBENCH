@@ -33,7 +33,7 @@ public:
 // cancel. Nothing of the file is given back.
 class Cancelled : public Error {
 public:
-  Cancelled() : Error("the operation was cancelled") {}
+  Cancelled() : Error("the operation was canceled") {}
 };
 
 // Display colour as sRGB components in [0, 1].
@@ -71,15 +71,6 @@ struct FaceColor {
   bool operator==(const FaceColor& other) const { return face == other.face && color == other.color; }
 };
 
-// A face of a body and its name (Body::face_names): the face's index in
-// the body's shape, as TopExp::MapShapes finds the faces, from 0.
-struct FaceName {
-  std::size_t face = 0;
-  std::string name;
-
-  bool operator==(const FaceName& other) const { return face == other.face && name == other.name; }
-};
-
 // A body read from or written to a file: a solid (or another shape) with
 // its name and colour. Mesh bodies (from STL and OBJ files) are faces that
 // carry only a triangulation (see mesh.hpp).
@@ -96,18 +87,12 @@ struct FaceName {
 // colour. The OBJ writer writes them as the faces' materials and the OBJ
 // reader gives the triangles of a material other than the body's as such
 // faces (mitcad#3837); the other mesh formats neither read nor write them.
-//
-// `face_names`: the faces named by the design's face selection sets. The
-// STEP writer writes them as the faces' names (the names of their
-// ADVANCED_FACE items, which meshers read as boundary names); the other
-// writers and every reader leave them out.
 struct Body {
   std::string name;
   TopoDS_Shape shape;
   std::optional<Color> color;
   std::vector<Placement> placements;
   std::vector<FaceColor> face_colors;
-  std::vector<FaceName> face_names;
 };
 
 // The bodies where their placements put them: a copy per placement, moved

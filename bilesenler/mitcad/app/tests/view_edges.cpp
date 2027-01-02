@@ -5,13 +5,17 @@
 // a highlight of an edge takes the body's copy, so that it lies on the
 // polyline the body is drawn with; the same curve gives the same polyline.
 // A face without a surface whose edges keep p-curves on it (mitcad#3047)
-// leaves all its edges drawn and does not crash the seam check.
+// leaves all its edges drawn and does not crash the seam check. A body's
+// copies are taken from the bodies made before by their curves, and made
+// on another thread for the view to take (mitcad#5609).
 #include "view/ViewEdges.hpp"
 #include "view/ViewTessellation.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -29,6 +33,8 @@
 #include <BRep_Tool.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom2d_Curve.hxx>
+#include <Geom_Circle.hxx>
+#include <Geom_Line.hxx>
 #include <Geom_Surface.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_IndexedMap.hxx>
@@ -40,6 +46,7 @@
 #include <TopLoc_Location.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <gp.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
@@ -362,6 +369,168 @@ void faceWithoutSurfaceDrawn() {
   CHECK(lines.drawnCount() == 3);
   CHECK(lines.size() == 3);
 }
+
+// A body's copies shared with the bodies made before by their curves
+// (mitcad#5609): a model's operation works on a copy of its input's
+// topology that keeps its curves, so the next state's body has edges of
+// its own on the same curves. Its copies are taken from the body before,
+// none made; a body on other curves takes none; once the body before is
+// let go, nothing is taken from it.
+TopoDS_Shape edgesOn(const occ::handle<Geom_Curve>& arc, const occ::handle<Geom_Curve>& line, double length) {
+  TopoDS_Compound compound;
+  BRep_Builder builder;
+  builder.MakeCompound(compound);
+  builder.Add(compound, BRepBuilderAPI_MakeEdge(arc, 0.0, kPi).Edge());
+  builder.Add(compound, BRepBuilderAPI_MakeEdge(line, 0.0, length).Edge());
+  return compound;
+}
+
+TopoDS_Edge firstEdge(const TopoDS_Shape& shape) {
+  TopExp_Explorer it(shape, TopAbs_EDGE);
+  return it.More() ? TopoDS::Edge(it.Current()) : TopoDS_Edge();
+}
+
+void bodyCopiesByCurve() {
+  const occ::handle<Geom_Curve> arc = new Geom_Circle(gp_Circ(gp_Ax2(gp_Pnt(500, 0, 0), gp::DZ()), 8.0));
+  const occ::handle<Geom_Curve> line = new Geom_Line(gp_Pnt(500, 0, 0), gp::DX());
+  // The same curves and ranges in edges of their own, as the model's
+  // InputCopy leaves them to the next state's body.
+  const TopoDS_Shape body = edgesOn(arc, line, 30.0);
+  const TopoDS_Shape next = edgesOn(arc, line, 30.0);
+  const TopoDS_Edge arcOfBody = firstEdge(body);
+  const TopoDS_Edge arcOfNext = firstEdge(next);
+  CHECK(!arcOfBody.IsNull() && !arcOfNext.IsNull());
+  if (arcOfBody.IsNull() || arcOfNext.IsNull()) return;
+  CHECK(arcOfBody.TShape() != arcOfNext.TShape());
+
+  std::shared_ptr<const mitcad::ViewEdges> before = mitcad::ViewEdges::forBody(body);
+  CHECK(before->made() == 2);
+  CHECK(before->fromBodies() == 0);
+  {
+    const std::shared_ptr<const mitcad::ViewEdges> after = mitcad::ViewEdges::forBody(next);
+    CHECK(after->size() == 2);
+    CHECK(after->made() == 0);
+    CHECK(after->fromBodies() == 2);
+    CHECK(after->copyOf(arcOfNext).TShape() == before->copyOf(arcOfBody).TShape());
+    CHECK(after->drawnCount() == 2);
+    CHECK(samePolyline(after->copyOf(arcOfNext), mitcad::ViewEdges(arcOfNext).copyOf(arcOfNext)));
+  }
+  {
+    // Another arc: made; the same line taken.
+    const occ::handle<Geom_Curve> otherArc = new Geom_Circle(gp_Circ(gp_Ax2(gp_Pnt(500, 0, 0), gp::DZ()), 9.0));
+    const std::shared_ptr<const mitcad::ViewEdges> partly =
+        mitcad::ViewEdges::forBody(edgesOn(otherArc, line, 30.0));
+    CHECK(partly->made() == 1);
+    CHECK(partly->fromBodies() == 1);
+    // The line in another range: made; the other arc taken from `partly`.
+    const std::shared_ptr<const mitcad::ViewEdges> shorter =
+        mitcad::ViewEdges::forBody(edgesOn(otherArc, line, 20.0));
+    CHECK(shorter->made() == 1);
+    CHECK(shorter->fromBodies() == 1);
+  }
+  // The constructor takes none by curve.
+  CHECK(mitcad::ViewEdges(next).made() == 2);
+  // Every body on these curves let go: nothing of them is found.
+  before.reset();
+  const std::shared_ptr<const mitcad::ViewEdges> alone = mitcad::ViewEdges::forBody(next);
+  CHECK(alone->made() == 2);
+  CHECK(alone->fromBodies() == 0);
+}
+
+// A body's copies made in a model's job (mitcad#5609, prepareEdgeCopies):
+// made on another thread, kept until the view takes them, made once.
+void bodyCopiesPreparedForTheView() {
+  const TopoDS_Shape body = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 700, 0), gp::DZ()), 5.0, 20.0).Shape();
+  CHECK(!mitcad::ViewEdges::madeForBody(body));
+  const mitcad::ViewEdges* made = nullptr;
+  std::thread job([&body, &made] {
+    const std::shared_ptr<const mitcad::ViewEdges> prepared = mitcad::ViewEdges::prepareForBody(body, nullptr);
+    made = prepared.get();
+  });
+  job.join();
+  CHECK(made != nullptr);
+  // Kept for the view after the job let go of it, and not made again.
+  CHECK(mitcad::ViewEdges::madeForBody(body));
+  CHECK(mitcad::ViewEdges::prepareForBody(body, nullptr) == nullptr);
+  std::shared_ptr<const mitcad::ViewEdges> taken = mitcad::ViewEdges::takeForBody(body);
+  CHECK(taken.get() == made);
+  CHECK(taken && taken->size() == 3);
+  CHECK(taken && taken->seamCount() == 1);
+  // Taken: no longer kept for the view, only by whoever took it.
+  taken.reset();
+  CHECK(!mitcad::ViewEdges::madeForBody(body));
+  CHECK(mitcad::ViewEdges::takeForBody(body) == nullptr);
+}
+
+// A body of more edges than its smooth seams are judged one by one
+// (mitcad#5649: on all cores): each cylinder's seam left out, every other
+// edge drawn, and the steps' times kept for the log.
+void manySeamsAndTheirSteps() {
+  BRep_Builder builder;
+  TopoDS_Compound body;
+  builder.MakeCompound(body);
+  constexpr int kCylinders = 30;
+  for (int i = 0; i < kCylinders; ++i) {
+    builder.Add(body,
+                BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20.0 * i, 900, 0), gp::DZ()), 5.0, 10.0).Shape());
+  }
+  const std::shared_ptr<const mitcad::ViewEdges> edges = mitcad::ViewEdges::forBody(body);
+  CHECK(edges->size() == 3 * kCylinders);
+  CHECK(edges->seamCount() == kCylinders);
+  CHECK(edges->drawnCount() == 2 * kCylinders);
+  const mitcad::ViewEdges::Steps& steps = edges->steps();
+  // The times kept for the log: 0 each until they are measured.
+  CHECK(steps.seams + steps.walk + steps.made + steps.drawn > 0.0);
+}
+
+// A large body's picks made on all cores (mitcad#6402) are those OCCT makes
+// one by one: the same faces, edges and vertices in the same order, ranked
+// alike, but its smooth seams, each owned by the body's object.
+void largeBodysPicksOnAllCores() {
+  BRep_Builder builder;
+  TopoDS_Compound body;
+  builder.MakeCompound(body);
+  for (int i = 0; i < 420; ++i) {
+    builder.Add(body, BRepPrimAPI_MakeBox(gp_Pnt(20.0 * i, 1200, 0), 10.0, 10.0, 5.0).Shape());
+  }
+  for (int i = 0; i < 10; ++i) {
+    builder.Add(body,
+                BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20.0 * i, 1300, 0), gp::DZ()), 5.0, 10.0).Shape());
+  }
+  const auto edges = std::make_shared<const mitcad::ViewEdges>(body);
+  const occ::handle<AIS_Shape> object = new AIS_Shape(body);
+  mitcad::setViewTessellation(object->Attributes());
+  object->Attributes()->SetAutoTriangulation(false);
+  for (const TopAbs_ShapeEnum type : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
+    const int mode = AIS_Shape::SelectionMode(type);
+    const occ::handle<SelectMgr_Selection> made = new SelectMgr_Selection(mode);
+    CHECK(mitcad::partPicksOnAllCores(made, object, mode, edges));
+    object->RecomputePrimitives(mode);
+    const occ::handle<SelectMgr_Selection> expected = object->Selection(mode);
+    mitcad::dropSmoothSeams(expected, *edges);
+    mitcad::drawOwnersFrom(expected, edges);
+    CHECK(made->Entities().Length() == expected->Entities().Length());
+    CHECK(made->Sensitivity() == expected->Sensitivity());
+    bool same = made->Entities().Length() == expected->Entities().Length();
+    for (int i = 0; same && i < made->Entities().Length(); ++i) {
+      const occ::handle<Select3D_SensitiveEntity>& a = made->Entities().Value(i)->BaseSensitive();
+      const occ::handle<Select3D_SensitiveEntity>& b = expected->Entities().Value(i)->BaseSensitive();
+      const auto ownerA = occ::handle<StdSelect_BRepOwner>::DownCast(a->OwnerId());
+      const auto ownerB = occ::handle<StdSelect_BRepOwner>::DownCast(b->OwnerId());
+      same = !ownerA.IsNull() && !ownerB.IsNull() && a->DynamicType() == b->DynamicType() &&
+             a->NbSubElements() == b->NbSubElements() && ownerA->Shape().IsEqual(ownerB->Shape()) &&
+             ownerA->Priority() == ownerB->Priority() &&
+             ownerA->ComesFromDecomposition() == ownerB->ComesFromDecomposition() &&
+             ownerA->Selectable() == ownerB->Selectable();
+    }
+    CHECK(same);
+  }
+  // The whole body, and a small one, are AIS_Shape's.
+  CHECK(!mitcad::partPicksOnAllCores(new SelectMgr_Selection(0), object, 0, edges));
+  const TopoDS_Shape box = BRepPrimAPI_MakeBox(1.0, 1.0, 1.0).Shape();
+  CHECK(!mitcad::partPicksOnAllCores(new SelectMgr_Selection(4), new AIS_Shape(box), 4,
+                                     std::make_shared<const mitcad::ViewEdges>(box)));
+}
 } // namespace
 
 MITCAD_BUNDLED_TEST(view_edges) {
@@ -370,6 +539,10 @@ MITCAD_BUNDLED_TEST(view_edges) {
   sketchCurvesCutAsBodyEdges();
   smoothSeamsLeftOut();
   faceWithoutSurfaceDrawn();
+  bodyCopiesByCurve();
+  bodyCopiesPreparedForTheView();
+  manySeamsAndTheirSteps();
+  largeBodysPicksOnAllCores();
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;

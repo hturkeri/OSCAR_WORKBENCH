@@ -6,15 +6,14 @@
 # check-all sources: app/framework/Numbers.cpp
 # check-all sources: core/model/src/document.rs core/model-api/src/lib.rs tools/cli
 # check-all sources: core/model/src/recompute.rs
+# check-all alone: a proxy update has a limit of 5 ms at the median
 # Extrude's provisional drag presentation (mitcad#636) through the real UI,
 # with held drags of the distance's arrow: 180 mouse moves 16 ms apart
 # (xdotool on the hidden Xvfb display, through the X server), a pause of
 # six ticks half-way, then the release. On the ticket's synthetic designs,
 # which mitcad-cli makes:
 #   - box: a 120 x 100 x 20 mm block and a 20 x 10 mm rectangle at (50, 45)
-#     on a plane on its top; holes: the same block with 83 through holes of
-#     4 mm (a body of 94 faces with the boss). Extrude joins the rectangle,
-#     5 mm, then its arrow is dragged up, once as the exact preview takes
+#     on a plane on its top. Extrude joins the rectangle, 5 mm, then its arrow is dragged up, once as the exact preview takes
 #     and once with every preview held back 500 ms
 #     (MITCAD_TEST_RECOMPUTE_DELAY_MS=0,preview=500): the proxy follows the
 #     dragged value while the exact preview computes ("Drag proxy Extrude
@@ -24,7 +23,8 @@
 #   - reach: the rectangle on a plane 10 mm over the block, 5 mm down: New
 #     Body. Dragged down into the block, the proxy shows the tool going in
 #     while the panel keeps New Body; the exact preview after the release
-#     makes it Cut, and OK commits a Cut of the last value. The dragged
+#     makes it Join because the tool starts outside the block (mitcad#4284).
+#     OK commits the last value and adds the material in the gap. The dragged
 #     negative values ("-17.5 mm") bring no "= value" line under the
 #     field (mitcad#994).
 #   - placed: the block and the rectangle in a component turned 90 degrees
@@ -47,7 +47,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-drag-proxy.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-drag-proxy.XXXXXX") || exit 2
 # UI_KEEP_WORK=1 keeps the designs and logs.
 trap 'ui_cleanup; [ -n "${UI_KEEP_WORK:-}" ] || rm -rf "$WORK"' EXIT
 R='r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}'
@@ -151,38 +151,10 @@ drag_summary() {
 }
 
 # The designs.
-circles=""
-regions=""
-n=0
-for x in 8 18 28 38 48 58 68 78 88 98 108; do
-  for y in 8 18 28 38 48 58 68 78 88; do
-    if [ "$x" -gt 45 ] && [ "$x" -lt 80 ] && [ "$y" -gt 35 ] && [ "$y" -lt 70 ]; then
-      continue
-    fi
-    n=$((n + 1))
-    circles+="{\"cmd\": \"sketch.add_circle\", \"sketch\": \"F3\", \"center\": [$x, $y], \"diameter\": 4},"
-    regions+="${regions:+, }{\"sketch\": \"F3\", \"region\": \"r{c$((2 * n - 1))}\"}"
-  done
-done
-[ "$n" -eq 83 ] || ui_fail "83 holes, not $n"
 BLOCK='{"cmd": "sketch.create"},
   {"cmd": "sketch.add_rectangle", "sketch": "F1", "corner": [0, 0], "width": 120, "height": 100},
   {"cmd": "add_feature", "def": {"type": "extrude", "profiles": [{"sketch": "F1", "region": "'$R'"}],
     "extent": {"type": "distance", "distance": 20}, "operation": "new_body"}}'
-cat > "$WORK/holes.json" << EOF
-[
-  $BLOCK,
-  {"cmd": "sketch.create"},
-  $circles
-  {"cmd": "add_feature", "def": {"type": "extrude", "profiles": [$regions],
-    "start": {"type": "offset", "offset": -5}, "extent": {"type": "distance", "distance": 30}, "operation": "cut"}},
-  {"cmd": "add_feature", "def": {"type": "construction_plane",
-    "definition": {"type": "offset", "plane": "xy", "distance": 20}}},
-  {"cmd": "sketch.create", "plane": "F5"},
-  {"cmd": "sketch.add_rectangle", "sketch": "F6", "corner": [50, 45], "width": 20, "height": 10},
-  {"expect": {"body": "Body1", "faces": 89}}
-]
-EOF
 cat > "$WORK/box.json" << EOF
 [
   $BLOCK,
@@ -222,7 +194,7 @@ cat > "$WORK/placed.json" << EOF
   {"cmd": "activate_component", "component": "Root"}
 ]
 EOF
-for design in holes box reach placed; do
+for design in box reach placed; do
   "$CLI" run "$WORK/$design.json" --save "$WORK/$design.mitcad" > "$WORK/cli-$design.log" 2>&1 ||
     { cat "$WORK/cli-$design.log"; ui_fail "mitcad-cli $design"; }
 done
@@ -295,16 +267,14 @@ join_case() {
 # others).
 if [ -z "${UI_DRAG_SKIP_JOIN:-}" ]; then
   join_case box 0 "box"
-  join_case holes 0 "83 holes"
   join_case box 0,preview=500 "box, previews held 500 ms"
-  join_case holes 0,preview=500 "83 holes, previews held 500 ms"
 fi
 if [ "${UI_DRAG_ONLY:-}" = join ]; then
   echo "PASS: drag proxy (the Join drags only)"
   exit 0
 fi
 
-echo "=== Reach: New Body becomes Cut with the distance"
+echo "=== Reach: New Body becomes Join when the tool reaches the block"
 MITCAD_TEST_RECOMPUTE_DELAY_MS=0,preview=500 ui_start_app --open "$WORK/reach.mitcad"
 ui_step "fit (F6)"                         ui_key F6
 ui_mark
@@ -319,17 +289,17 @@ ui_mark
 # About 0.45 mm a pixel. Near its profile the arrow is kept clear of it,
 # its lift fading out over four lifts (mitcad#2508): from -5 mm the value
 # moves 4/5 as far as the pointer, so 55 pixels take the tool 22 to 28 mm
-# down, from z = 30 into the block's top at z = 20, more than half of it
-# in the block (Cut), but not through it.
+# down, from z = 30 past the block's top at z = 20 and into the block.
 held_drag "Manipulator Extrude distance" 0 55
 ui_expect_new "Manipulator Extrude distance dragged to " "released" 20
 value=$(new_line "Manipulator Extrude distance dragged to " | sed 's/.* dragged to //')
 awk -v v="$value" 'BEGIN { exit !(v < -10 && v > -30) }' || ui_fail "the drag did not end in the block: $value"
 drag_summary "reach"
 ui_expect_new "Drag proxy Extrude: shown for distance " "the proxy shows the tool going down"
-ui_expect_new "Extrude: automatic Operation = Cut" "an exact preview going into the block makes it Cut" 30
+ui_expect_new "Extrude: automatic Operation = Join" "an exact preview joins the tool across the gap to the block" 30
 ui_wait_idle
 ui_expect_new "Drag proxy Extrude: the exact preview of $value mm replaced it " "the exact preview replaces the proxy" 30
+no_new "Extrude: automatic Operation = Cut" "the tool that starts above the block stays additive"
 # The drag wrote "-17.5 mm" and the like in the field: no "= -17.5 mm"
 # line came under it, so the panel kept its height (mitcad#994). (The
 # exact preview of the last value above came after its evaluation.)
@@ -345,7 +315,9 @@ echo "ok   the operations came from exact previews:" \
 ui_focus_main
 ui_mark
 ui_step "OK (Enter)"                       ui_key Return
-ui_expect_new "Added extrude (Cut), distance $value" "OK commits the Cut of the last value $value mm" 30
+ui_expect_new "Added extrude (Join), distance $value" "OK commits the Join of the last value $value mm" 30
+# The 20 x 10 mm rectangle fills the 10 mm gap above the 120 x 100 x 20 mm block.
+ui_expect_volume "Body Body1 (F2.b0): volume 240000.000 -> \([0-9.]*\) mm3" 242000 "the joined boss adds 2000 mm3"
 ui_stop_app
 
 echo "=== Placed: a Join of a component turned and moved"

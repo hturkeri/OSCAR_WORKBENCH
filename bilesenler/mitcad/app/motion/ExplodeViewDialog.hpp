@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// The Explode panel (mitcad#2113; commands.md, "Exploded views"): an
+// The Explode panel (mitcad#2113; reference/assemblies.md, "Exploded views"): an
 // explode view of the design with its steps in a list (Add Step, Edit Step
 // and a double-click open Explode Step's panel; Remove, Up and Down change
-// the list), Trail lines for every step, Auto Explode with its factor, and
-// a play bar: Play and Play Back run the steps in order from assembled to
-// exploded and back, each in its own time, Previous and Next go a step,
-// and the slider scrubs. The view shows the explode at the panel's time;
-// closing the panel leaves the view shown exploded (the Browser's row
-// shows it assembled again).
+// the list), Trail lines for every step, Auto Explode with its factor (for a
+// view with steps it asks first: Replace, Add after Existing or Cancel,
+// mitcad#6261), Create Instructions… (Create Drawing for a drawing of
+// assembly instructions of the view, mitcad#7285), and a play bar: Play and
+// Play Back run the steps in order from assembled to exploded and back, each
+// in its own time, Previous and Next go a step, and the slider scrubs. The
+// view shows the explode at the panel's time; closing the panel leaves the
+// view shown exploded (the Browser's row shows it assembled again).
 
 #include <functional>
 #include <optional>
@@ -46,6 +48,8 @@ struct ExplodeViewHost {
   // Explode Step's panel for a step of a view (-1: a new step; an empty
   // view: a new view with it).
   std::function<void(const QString& view, int step)> editStep;
+  // Create Drawing for assembly instructions of a view (mitcad#7285).
+  std::function<void(const QString& view)> createInstructions;
   // Whether a command can start now (no command, sketch or job).
   std::function<bool()> ready;
   std::function<void(const QString& message, bool error)> status;
@@ -112,6 +116,7 @@ private:
   QCheckBox* m_trails = nullptr;
   QDoubleSpinBox* m_factor = nullptr;
   QPushButton* m_auto = nullptr;
+  QPushButton* m_instructions = nullptr;
   QPushButton* m_play = nullptr;
   QPushButton* m_back = nullptr;
   QPushButton* m_previous = nullptr;

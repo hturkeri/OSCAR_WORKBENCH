@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Convert Mesh (mitcad#1082; commands.md, "Convert Mesh"): a mesh body made
-// a solid, in the SOLID tab's MODIFY group and at the top of a mesh body's
+// Convert Mesh (mitcad#1082; reference/import-export.md, "Convert Mesh:
+// mesh_convert"): a mesh body made a solid, in the SOLID tab's MODIFY group and at the top of a mesh body's
 // context menus. Faceted Solid (the default) welds the mesh's vertices,
 // merges its triangles into planar faces and makes a new solid body, the
 // mesh body hidden; Analytic rebuilds one profile extruded straight as
@@ -60,9 +60,9 @@ CommandDef convertMeshCommand(const CommandContext& context) {
             return faceted(state) ? QObject::tr("Weld Tolerance") : QObject::tr("Tolerance");
           })
           .withTooltip(
-              QObject::tr("Corners closer than this become one (Analytic: the faces' distance from the mesh)")),
+              QObject::tr("Corners closer than this become one; for Analytic, the faces' distance from the mesh")),
       valueInput(QStringLiteral("angle"), QObject::tr("Merge Angle"), ValueKind::Angle, QStringLiteral("0.5 deg"))
-          .withTooltip(QObject::tr("Neighbouring triangles whose normals lie within this angle become one flat "
+          .withTooltip(QObject::tr("Neighboring triangles whose normals lie within this angle become one flat "
                                    "face"))
           .withVisible(faceted),
   };

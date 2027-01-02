@@ -3,11 +3,10 @@
 # check-all sources: app/files app/projects app/MainWindow.cpp app/framework/TestDriver.cpp
 # check-all sources: core/vcs core/ffi/src/vcs.rs tools/cli tools/ui-scripts/slow-remote.mitcad-ui tools/ui-scripts/slow-ssh.sh
 # A Cloud project with a slow server (mitcad#1895) through the real UI, by
-# the shared driver script tools/ui-scripts/slow-remote.mitcad-ui (the
-# Windows counterpart is tools/ui-windows-slow-remote-test.ps1, the macOS
-# one tools/ui-macos-slow-remote-test.sh). The project's server is a local
-# bare repository behind an ssh that waits 5 s per connection
-# (tools/ui-scripts/slow-ssh.sh); edit locks are on; a loose design is open:
+# the shared driver script tools/ui-scripts/slow-remote.mitcad-ui. The
+# project's server is a local bare repository behind an ssh that waits 5 s per
+# connection (tools/ui-scripts/slow-ssh.sh); edit locks are on; a loose design
+# is open:
 #   1. Save to Project's New Folder: the folder is a version at once, sent
 #      in the background.
 #   2. Save in the new folder: saved and recorded at once, the window takes
@@ -30,7 +29,7 @@ command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-slow-remote.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-slow-remote.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
 mkdir -p "$HOME"
@@ -71,7 +70,7 @@ printf '[projects]\npanel=true\npanelTopBar=true\n' >> "$UI_CONFIG/Mitcad/Mitcad
 
 # Every connection waits 5 s; a gap of the UI thread over 4 s is logged.
 export SLOW_SSH_SECONDS=5 MITCAD_TEST_UI_STALL_MS=4000 MITCAD_TEST_REMOTE_RETRY_SECONDS=2
-export MITCAD_TEST_WORK=$work MITCAD_TEST_SHOP=$shop MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work MITCAD_TEST_SHOP=$shop
 export MITCAD_TEST_INPUT=$here/ui-scripts/slow-remote.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$loose/gear.mitcad"

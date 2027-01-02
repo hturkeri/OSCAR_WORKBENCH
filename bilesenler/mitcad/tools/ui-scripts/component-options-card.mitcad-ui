@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: MIT
 # Options on tool cards (mitcad#2778), on component-options-card.json
-# (Baseplate:1, a grid of 2 x 1 cells of 42 mm, 17640 mm3) with the bin of
+# (Baseplate:1, a grid of 2 x 1 cells of 42 mm, 17640 mm3; and plate:1, a
+# linked design without options, 100 mm3, mitcad#2865) with the bin of
 # component-options-card-bin.json in the test's library: Size One cell (a
 # bin 42 x 42 x 21, 37044 mm3) or Two cells (84 x 42 x 21, 74088 mm3),
 # published in the group Size, its foot frame's footprint the cells.
 #   1. Insert from Library: the bin's form, its row Single; Insert starts
-#      Place Component, whose card shows the same form.
+#      Place Component, whose card shows the same form, with no text box
+#      above it, its own fields in the form's columns (mitcad#5567), or all
+#      under their labels where they have not the room in the form's
+#      column, ending where the form's controls end (mitcad#5731). A click
+#      on Flip's row toggles it, on its label beside the box where the rows
+#      are under their labels (mitcad#6893).
 #   2. The pointer over the cells before a click (mitcad#3997): the grid's
 #      cells drawn, the preview on the cell under it, cell (1, 1) then
 #      (2, 1); a click on the first cell: the bin's foot on cell (1, 1)
@@ -18,23 +24,32 @@
 #   5. The gear after the bin's name in the Browser opens Edit Options as a
 #      tool card; One cell previewed live (37044 mm3); Cancel (Esc) puts the
 #      bin back as it was, no undo step.
-#   6. The gear again, One cell, OK: one undo step; Undo takes it back.
+#   6. The linked plate without options (mitcad#2865): its row never had a
+#      gear nor room kept for one (the Browser logs a gear's place whether
+#      or not it is painted), while the bin's row has one.
+#   7. The bin placed again with the card as it opened (mitcad#5555),
+#      dropped in at the origin: its row has the gear, Edit Options shows
+#      its form, Two cells there is kept with OK in one undo step (its
+#      Undo: edit-options-component.mitcad-ui).
+#   8. Its foot frame, hidden by the insert (Show Origins off), stays
+#      hidden in the view and in the Browser's menu over that change, which
+#      replaces the component, and over a second one (mitcad#7602); taken
+#      back and shown by Show Origins, it stays shown over the change.
 # Run by tools/ui-component-options-card-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 key F6
 wait-idle
-expect-model-bodies 2 17640
+expect-model-bodies 3 17740
 capture-undo-depth start
 
-# 1. Insert from Library: the form; Insert starts Place Component with it.
+# 1. Insert from Library: Insert starts Place Component with the form.
 mark
 command insert.library_component
 focus-dialog '^Insert from Library$'
 focus-widget librarySearch
 type 'Bin'
 wait-log '^Library browser selected test-cards/bin: version '
-wait-log '^Library form of test-cards/bin$'
 wait-idle
 mark
 button '^Insert$' libraryPrimary
@@ -44,6 +59,28 @@ wait-log '^Command Place Component started$'
 wait-log '^Placing options form of test-cards/bin$'
 wait-log '^Parameter form: row Single; .*Size = One cell'
 wait-log '^Pick places:'
+wait-idle
+# mitcad#5567: no intro box above the options before a pick (the view's
+# hint says where to click and what Enter does); the card's own fields and
+# the form's controls in one column, Mount Frame's drop-down and the form's
+# Size ending at one x, Place On's ✕ ending there too. mitcad#5731: the
+# card's rows all on their lines in the form's column (Mount Frame then
+# starting where Size does), or, where the card's widest field (Rotate's
+# value with its buttons) has not the room there, as in the 262 px
+# Floating card, all under their labels, never a column of their own.
+wait-log '^Panel Place Component (input columns from [0-9]+ to [0-9]+|inputs under their labels, ending at [0-9]+)$' 30
+wait-idle
+expect-widget-property commandResult visible false
+expect-widgets-edges right input_frame clear_at parameterFormField_Size
+# mitcad#6893: the middle of Flip's check box, which is on its label where
+# the card's rows are under their labels, turns it on and off again (the
+# test reads its row's height from the log).
+expect-widget-property input_flip checked false
+click-logged '^Panel Place Component input flip at '
+expect-widget-property input_flip checked true
+wait-idle
+click-logged '^Panel Place Component input flip at '
+expect-widget-property input_flip checked false
 wait-idle
 
 # 2. The pointer over the cells, then the first cell clicked: the bin's foot
@@ -81,7 +118,7 @@ wait-log '^Placed part Bin [(]linked[)] from test-cards ' 30
 wait-log "^Placed component .* with options Size = 'double' \(row Double\)$"
 capture bin "^Placed component (.*) with options Size = 'double'"
 wait-idle
-expect-model-bodies 3 91728
+expect-model-bodies 4 91828
 expect-undo-depth ${start} 1
 key Escape
 wait-idle
@@ -103,19 +140,93 @@ key Up
 wait-log "^Edit Options tried: Size = 'single'"
 wait-log '^Preview Edit Options: ok'
 wait-idle
-expect-model-bodies 3 54684
+expect-model-bodies 4 54784
 mark
 focus-main
 key Escape
 wait-log '^Edit Options closed without a change$'
 wait-idle
-expect-model-bodies 3 91728
+expect-model-bodies 4 91828
 expect-undo-depth ${placed} 0
 
-# 6. The gear again, One cell, OK: one undo step; Undo takes it back.
+# 6. The linked plate without options (mitcad#2865): its row, never a gear
+#    on it (nor room kept for one); the bin's row has one.
+expect-ever '^Browser Root/plate:1 at '
+expect-never '^Browser gear Root/plate:1 at '
+expect-ever '^Browser gear Root/${bin}:1 at '
+
+# 7. The bin placed with the card as it opened (mitcad#5555): no value
+#    changed, Place without a pick drops it in at the origin in its row
+#    Single (37044 mm3). It is a component with options all the same: the
+#    gear on its row opens Edit Options with its form, and Two cells there
+#    (74088 mm3) is kept with OK in one undo step.
+capture-undo-depth before_unchanged
 mark
-hover-logged '^Browser Root/${bin}:1 at '
-click-logged '^Browser gear Root/${bin}:1 at '
+command insert.library_component
+focus-dialog '^Insert from Library$'
+focus-widget librarySearch
+key Ctrl+A
+type 'Bin'
+wait-log '^Library browser selected test-cards/bin: version ' 30
+wait-idle
+mark
+button '^Insert$' libraryPrimary
+wait-log '^Part picker chose test-cards/bin$'
+focus-main
+wait-log '^Command Place Component started$'
+wait-log '^Placing options form of test-cards/bin$'
+wait-log '^Parameter form: row Single; .*Size = One cell'
+wait-log '^Pick places:'
+wait-idle
+mark
+click-logged '^Panel Place Component OK at '
+wait-log '^Inserted component .* from test-cards .*dropped in' 30
+capture unchanged '^Inserted component (.*) \([a-z]+\) from test-cards '
+expect-no-log '^Inserted component .*: reused$'
+wait-idle
+key Escape
+wait-idle
+expect-model-bodies 5 128872
+expect-undo-depth ${before_unchanged} 1
+capture-undo-depth unchanged_placed
+# Its row is the last one, below the rows in sight: the baseplate's row
+# folded makes room for it, and the rows' places are logged again.
+mark
+click-logged '^Browser arrow Root/Baseplate:1 at '
+wait-log '^Browser row collapsed: Root/Baseplate:1$'
+wait-log '^Browser Root/${unchanged:re}:1 at ' 30
+wait-idle
+mark
+hover-logged '^Browser Root/${unchanged:re}:1 at '
+click-logged '^Browser gear Root/${unchanged:re}:1 at '
+wait-log '^Browser gear click Root/${unchanged:re}:1$'
+wait-log '^Command Edit Options started$'
+wait-log '^Edit Options form of '
+wait-log '^Parameter form Size at '
+wait-log '^Panel Edit Options OK at '
+expect-no-log 'has no options'
+wait-idle
+focus-widget parameterFormField_Size
+key Down
+wait-log "^Edit Options tried: Size = 'double'"
+wait-log '^Preview Edit Options: ok'
+wait-idle
+# No frame of a bin drawn in the preview (8.).
+expect-no-log '^Datum F[0-9]+ in O(?!1 at )[0-9/]+ at '
+mark
+click-logged '^Panel Edit Options OK at '
+wait-log "^Edit Options accepted: Size = 'double'"
+wait-log "^Edit Options of .*: Size = 'double'"
+wait-idle
+expect-model-bodies 5 165916
+expect-undo-depth ${unchanged_placed} 1
+# 8. Nor after OK (the view logs where each datum it draws is; O1 is the
+#    baseplate, whose grid is shown).
+expect-no-log '^Datum F[0-9]+ in O(?!1 at )[0-9/]+ at '
+# A second size, from the row's menu.
+mark
+context-menu-logged '^Browser Root/${unchanged:re}:1 at ' 'Edit Options…'
+wait-log '^Command Edit Options started$'
 wait-log '^Edit Options form of '
 wait-log '^Parameter form Size at '
 wait-log '^Panel Edit Options OK at '
@@ -125,14 +236,46 @@ key Up
 wait-log "^Edit Options tried: Size = 'single'"
 wait-log '^Preview Edit Options: ok'
 wait-idle
-mark
 click-logged '^Panel Edit Options OK at '
-wait-log "^Edit Options accepted: Size = 'single'"
 wait-log "^Edit Options of .*: Size = 'single'"
 wait-idle
-expect-model-bodies 3 54684
-expect-undo-depth ${placed} 1
+expect-model-bodies 5 128872
+expect-no-log '^Datum F[0-9]+ in O(?!1 at )[0-9/]+ at '
+# Both changes taken back: the bin as it was placed. Its menu offers Show
+# Origins, so they are hidden there too; chosen, the frame is drawn.
 command edit.undo
 wait-idle
-expect-model-bodies 3 91728
-expect-undo-depth ${placed} 0
+command edit.undo
+wait-idle
+expect-model-bodies 5 128872
+expect-undo-depth ${unchanged_placed} 0
+expect-no-log '^Datum F[0-9]+ in O(?!1 at )[0-9/]+ at '
+mark
+context-menu-logged '^Browser Root/${unchanged:re}:1 at ' 'In the View/Show Origins'
+wait-log '^Show Origins of '
+wait-log '^Datum F[0-9]+ in O(?!1 at )[0-9/]+ at ' 30
+wait-idle
+capture frame '^Datum (F[0-9]+) in O(?!1 at )[0-9/]+ at '
+# The change that replaces the bin again: the new one's frame is drawn, and
+# its menu offers Hide Origins.
+mark
+context-menu-logged '^Browser Root/${unchanged:re}:1 at ' 'Edit Options…'
+wait-log '^Command Edit Options started$'
+wait-log '^Edit Options form of '
+wait-log '^Parameter form Size at '
+wait-log '^Panel Edit Options OK at '
+wait-idle
+focus-widget parameterFormField_Size
+key Down
+wait-log "^Edit Options tried: Size = 'double'"
+wait-log '^Preview Edit Options: ok'
+wait-idle
+click-logged '^Panel Edit Options OK at '
+wait-log "^Edit Options of .*: Size = 'double'"
+wait-idle
+expect-model-bodies 5 165916
+wait-log '^Datum (?!${frame} )F[0-9]+ in O(?!1 at )[0-9/]+ at ' 30
+mark
+context-menu-logged '^Browser Root/${unchanged:re}:1 at ' 'In the View/Hide Origins'
+wait-log '^Hide Origins of '
+wait-idle

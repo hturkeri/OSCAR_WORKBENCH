@@ -77,6 +77,7 @@ namespace mitcad::geometry::routing {
 namespace {
 
 using detail::el;
+using detail::FlexFollowed;
 using detail::FlexMesh;
 using detail::FlexNearest;
 using detail::FlexSurfacePoint;
@@ -600,9 +601,14 @@ bool relax(Band& band, const Making& making, bool drawn, std::int64_t& work) {
   std::vector<gp_XYZ> down;
   const double thick = self_thickness(making);
   std::vector<std::pair<int, int>> beside;
+  // What the mesh keeps of each point, and of the two places off_bodies_between
+  // asks for in each stretch, from pass to pass (mitcad#6057).
+  std::vector<FlexFollowed> followed(p.size());
+  std::vector<FlexFollowed> followed_middle(p.size());
+  std::vector<FlexFollowed> followed_nearest(p.size());
 
   const auto off_bodies = [&](int i, bool push) {
-    const FlexNearest hit = mesh.nearest(el(p, i));
+    const FlexNearest hit = mesh.nearest(el(p, i), el(followed, i));
     el(seen, i) = 1;
     if (hit.triangle < 0) {
       el(known, i) = 0;
@@ -676,18 +682,25 @@ bool relax(Band& band, const Making& making, bool drawn, std::int64_t& work) {
             std::max(el(rest, i), el(rest, i + 1)) + 2.0 * making.deflection) {
       return;
     }
-    const FlexNearest middle = mesh.nearest(a + along * 0.5);
+    const gp_XYZ centre = a + along * 0.5;
+    const FlexNearest middle = mesh.nearest(centre, el(followed_middle, i));
     if (middle.triangle < 0) {
       return;
     }
     const double t = std::clamp((middle.point - a).Dot(along) / run, 0.0, 1.0);
     const gp_XYZ q = a + along * t;
-    const FlexNearest hit = mesh.nearest(q);
+    const double keep = std::min(el(rest, i), el(rest, i + 1));
+    // (q is nearer to a body than the middle by no more than the way between
+    // the two: far enough off by that, nothing is lacking there and it is
+    // not looked at, mitcad#6057.)
+    if (!middle.inside && middle.distance - (q - centre).Modulus() >= keep - 5.0e-10) {
+      return;
+    }
+    const FlexNearest hit = mesh.nearest(q, el(followed_nearest, i));
     if (hit.triangle < 0) {
       return;
     }
     const detail::FlexTriangle& triangle = mesh.triangle(hit.triangle);
-    const double keep = std::min(el(rest, i), el(rest, i + 1));
     gp_XYZ way = q - hit.point;
     double distance = way.Modulus();
     const bool inside = hit.inside && distance > 1.0e-6;
@@ -1202,8 +1215,10 @@ Fitted kept_off(const Band& band, const Making& making) {
   }
   const double tolerance = 1.0e-4;
   // How much nearer than half the height to the bodies a point is.
+  // (Asked for along the curve, each point near the one before.)
+  FlexFollowed followed;
   const auto missing_at = [&](const gp_XYZ& point, FlexNearest& hit) {
-    hit = mesh.nearest(point);
+    hit = mesh.nearest(point, followed);
     if (hit.triangle < 0) {
       return 0.0;
     }
@@ -1731,6 +1746,7 @@ FlexRoute FlexRouter::Impl::route(const std::vector<FlexNode>& nodes, const Flex
   std::vector<int> lies_face(static_cast<std::size_t>(count), -1);
   const std::vector<Twist> twists = twists_of(making, made.node_at, length);
   int span = 0;
+  FlexFollowed followed;
   for (int i = 0; i < count; ++i) {
     while (span + 2 < isize(made.node_at) && el(at, i) > el(made.node_at, span + 1)) {
       ++span;
@@ -1738,7 +1754,7 @@ FlexRoute FlexRouter::Impl::route(const std::vector<FlexNode>& nodes, const Flex
     const bool from_port = (making.first_direction && el(at, i) < making.lead) ||
                            (making.last_direction && length - el(at, i) < making.lead);
     el(exempt, i) = static_cast<char>(from_port);
-    const FlexNearest hit = mesh.nearest(el(points, i));
+    const FlexNearest hit = mesh.nearest(el(points, i), followed);
     if (hit.triangle < 0) {
       continue;
     }
@@ -2128,7 +2144,7 @@ std::string plain_name(const std::string& name, const std::string& feature) {
   return prefix + (given ? argument : "side" + argument) + tail;
 }
 
-// The swept solid with its faces named so.
+// The swept solid with its faces named so, and what was measured of it.
 ShapePtr plainly_named(const Shape& shape, const std::string& feature) {
   std::vector<Shape::NamedFace> faces;
   for (int i = 0; i < shape.face_count(); ++i) {
@@ -2142,6 +2158,7 @@ ShapePtr plainly_named(const Shape& shape, const std::string& feature) {
   }
   ShapePtr out = std::make_shared<Shape>(shape.occt(), faces);
   out->copy_notes(shape);
+  out->keep_measures_of(shape);
   return out;
 }
 
@@ -2525,6 +2542,7 @@ ShapePtr build_solid(const std::string& feature, const Path& path, const std::ve
     spec.path = path;
     spec.size = section.width;
     spec.thickness = std::max(section.wall, 0.0);
+    spec.caller_measures = swept_area > 0.0;
     try {
       return whole_solid(pipe(spec), least_volume(samples));
     } catch (const Cancelled&) {
@@ -2562,6 +2580,11 @@ ShapePtr build_solid(const std::string& feature, const Path& path, const std::ve
   const FlexSample& first = samples.front();
   SweepSpec spec;
   spec.feature = feature;
+  // (The item's warning tells where its route bends too tightly.)
+  spec.bends_warned = true;
+  // (mitcad#7561) One turned inside out holds less than nothing, far from the
+  // least volume asked for below. (None is asked for along an outline.)
+  spec.caller_measures = swept_area > 0.0;
   spec.frame.origin = first.point;
   spec.frame.x_axis = first.tangent.Crossed(first.down);
   spec.frame.y_axis = first.down.Reversed();

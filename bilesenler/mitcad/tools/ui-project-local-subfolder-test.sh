@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/projects app/files app/framework/TestDriver.cpp app/framework/AppSettings.cpp
-# check-all sources: core/vcs core/model/src/file core/ffi/src/vcs.rs core/ffi/src/projects.rs core/ffi/src/remote.rs
+# check-all sources: core/vcs core/model/src/file core/model-leaves/src/file core/ffi/src/vcs.rs core/ffi/src/projects.rs core/ffi/src/remote.rs
 # New Project's Create as Local for Now in a folder that holds a file
 # (mitcad#1601) through the real UI, by the shared driver script
-# tools/ui-scripts/project-local-subfolder.mitcad-ui (the Windows counterpart
-# is tools/ui-windows-project-local-subfolder-test.ps1):
+# tools/ui-scripts/project-local-subfolder.mitcad-ui:
 #   1. New Project on the folder offers Create in a New Subfolder, named
 #      New Project.
 #   2. Cloud with an address that is not reached offers Create as Local for
@@ -41,7 +40,7 @@ mkdir -p "$workshop"
 printf 'notes\n' > "$workshop/notes.txt"
 echo "ok   the folder is made"
 
-export MITCAD_TEST_WORKSHOP=$workshop MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORKSHOP=$workshop
 export MITCAD_TEST_UNREACHABLE=https://127.0.0.1:9/nobody/nothing.git
 export MITCAD_TEST_INPUT=$here/ui-scripts/project-local-subfolder.mitcad-ui
 ui_start_display

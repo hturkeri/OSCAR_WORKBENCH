@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/MainWindow.cpp app/MainWindowContextMenu.cpp app/framework/Command.cpp
+# check-all sources: app/MainWindow.cpp app/MainWindowContextMenu.cpp app/framework/Command.cpp app/framework/KindSubmenu.cpp
 # check-all sources: app/framework/Command.hpp app/browser app/build app/commands tools/cli
 # check-all sources: core/model/src/build core/model-build core/vcs/src/library
 # The view's context menu (mitcad#494) through the real UI, on a design
@@ -39,7 +39,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-context-menu.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-context-menu.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 export MITCAD_LIBRARIES_DIR=$WORK/cache
 LIB=$WORK/test-timber
@@ -176,7 +176,7 @@ shown=$(grep "^Bodies shown: " "$UI_LOG" | tail -1)
 
 echo "--- A face of an ordinary body"
 right_click face F2.b0 O1 "F2:end("
-has "" Solid Construct "Create Sketch" Measure "Appearance..." Delete Hide "Find in Browser" "Clear Selection"
+has "" Solid Construct "Create Sketch" Measure Appearance Delete Hide "Find in Browser" "Clear Selection"
 lacks "" Build
 has " Solid" "Press Pull" Fillet Chamfer Shell "Offset Face" "Delete Face" More
 has " Solid More" Draft Hole "Split Face" "Replace Face" "Plastic Feature" Joint Box Cylinder Sphere Torus Coil Gear Loft

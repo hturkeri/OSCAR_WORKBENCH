@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/BuildCommands.cpp app/build/BuildModel.cpp app/framework/Selection.cpp
+# check-all sources: app/commands/BuildCommands.cpp app/build/BuildModel.cpp app/build/BuildParts.cpp app/framework/Selection.cpp
 # check-all sources: app/MainWindow.cpp app/MainWindowJoints.cpp app/OcctViewer.cpp app/framework/TestDriver.cpp
 # check-all sources: core/model/src/joints.rs core/model/src/document/joints.rs core/model/src/build
 # check-all sources: core/model-build core/model-api/src/build.rs core/model-api/src/joints.rs core/solver tools/cli
@@ -10,15 +10,13 @@
 # Drags leave BUILD's placed parts at their Offset and a carriage slides
 # within its travel limits (mitcad#2088, GitHub mitcad/Mitcad#411), through
 # the real UI, the shared input script
-# tools/ui-scripts/build-drag-travel.mitcad-ui (also run by
-# tools/ui-windows-build-drag-travel-test.ps1 and
-# tools/ui-macos-build-drag-travel-test.sh), with a library of a synthetic
-# profile, guide rail and carriage made here (mitcad-cli; no supplier's
-# files), fetched from a local git repository, and a frame placed from it
-# by build-drag-travel.json: a drag of a placed profile is refused in words
-# that say to use Placement, Placement moves it and the part on it follows,
-# the carriage dragged along its rail stops at its limit with the rail
-# staying, and Placement reads and sets its Min and Max.
+# tools/ui-scripts/build-drag-travel.mitcad-ui, with a library of a synthetic
+# profile, guide rail and carriage made here (mitcad-cli; no supplier's files),
+# fetched from a local git repository, and a frame placed from it by
+# build-drag-travel.json: a drag of a placed profile is refused in words that
+# say to use Placement, Placement moves it and the part on it follows, the
+# carriage dragged along its rail stops at its limit with the rail staying, and
+# Placement reads and sets its Min and Max.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-build-drag-travel-test.sh
@@ -28,7 +26,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-build-drag-travel.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-build-drag-travel.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-profiles
@@ -52,7 +50,7 @@ sed "s|LIBRARY_URL|$lib|" "$here/ui-scripts/build-drag-travel.json" > "$work/bui
 "$cli" run "$work/build-drag-travel.json" --save "$work/build-drag-travel.mitcad" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design'; }
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/build-drag-travel.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$work/build-drag-travel.mitcad"

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/MainWindowMcp.cpp app/mcp app/view/ViewController.cpp app/framework/SettingsTransfer.cpp
 # check-all sources: core/mcp core/ffi/src/mcp.rs core/model-api/src/classes.rs tools/cli
-# check-all sources: core/model/src/print_library.rs core/model/src/document/library_items.rs
+# check-all sources: core/model-leaves/src/print_library.rs core/model/src/document/library_items.rs
 # The print libraries for live MCP agents (mitcad#2224) through the live
 # bridge (mitcad-cli mcp --connect), with My library in the test's own
 # folder (MITCAD_PRINT_LIBRARY_DIR), which mitcad-cli gives a printer,
@@ -30,7 +30,7 @@ command -v jq > /dev/null || { echo "jq is required"; exit 2; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-mcp-print-libraries.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-mcp-print-libraries.XXXXXX") || exit 2
 BRIDGE=""
 trap '[ -n "$BRIDGE" ] && kill "$BRIDGE" 2> /dev/null; ui_cleanup; rm -rf "$WORK"' EXIT
 FILE=$WORK/design.mitcad
@@ -158,6 +158,8 @@ expect_result '.result.items | any(.id == "bench-x" and .place == "user" and .li
   "library_items lists Bench X in My library"
 expect_result '.result.items | any(.id == "bench-x" and .in_design == null)' "the design has no copy of it yet"
 
+mcp_tool model_query "$(jq -cn --arg d "$DOC" '{document: $d, query: {query: "document"}}')"
+UNDO_DEPTH=$(jq '.result.undo_depth' "$WORK/result.json")
 mcp_tool model_command "$(jq -cn --arg d "$DOC" '{document: $d, command: {cmd: "set_property", owner: "C0",
   set: "Print Printer", key: "profile", value: "bench-x", library: "user"}}')"
 expect_result '.applied == true' "set_property chooses Bench X from My library"
@@ -165,7 +167,8 @@ mcp_tool model_query "$(jq -cn --arg d "$DOC" '{document: $d, query: {query: "li
 expect_result '.result.items | any(.id == "bench-x" and .in_design != null and .chosen == true)' \
   "the design's root chose its copy of Bench X"
 mcp_tool model_query "$(jq -cn --arg d "$DOC" '{document: $d, query: {query: "document"}}')"
-expect_result '.result.undo | endswith("(agent)")' "one undo step labelled (agent)"
+expect_result '.result.undo | endswith("(agent)")' "its undo step is labelled (agent)"
+expect_result ".result.undo_depth == $UNDO_DEPTH + 1" "the choice with its copy is one undo step"
 
 mcp_refused model_query "$(jq -cn --arg d "$DOC" --arg p "$WORK/other" \
   '{document: $d, query: {query: "library_items", kind: "printer", project: $p}}')" \

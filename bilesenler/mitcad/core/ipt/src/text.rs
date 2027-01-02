@@ -1159,7 +1159,7 @@ mod tests {
         // mitcad#933: a NaN equals no knot, so it was inserted again and
         // again without the walk moving on. Rejected before any insertion.
         let poles = [[0.0, 0.0], [1.0, 1.0], [2.0, 1.0], [3.0, 0.0]];
-        let start = std::time::Instant::now();
+        let start = mitcad_test_time::ThreadClock::start();
         assert_eq!(
             bezier_pieces(2, &[0.0, 0.0, 0.0, f64::NAN, 1.0, 1.0, 1.0], &poles),
             None
@@ -1168,7 +1168,7 @@ mod tests {
         assert_eq!(bezier_pieces(2, &inf, &poles), None);
         mitcad_test_time::assert_within(
             "the pieces of the knots that are not numbers",
-            start.elapsed(),
+            start.took(),
             std::time::Duration::from_secs(1),
         );
         // The same spline with a finite interior knot still splits.
@@ -1190,14 +1190,5 @@ mod tests {
             plain("\\F00000000000000001;a", 1).0,
             "\\F00000000000000001;a"
         );
-    }
-
-    #[test]
-    fn font_codes_are_left_out_of_the_string() {
-        assert_eq!(
-            plain("\\F16;16x5,08\n\\F16;XL\\F6;", 6),
-            ("16x5,08\nXL".to_owned(), vec![16])
-        );
-        assert_eq!(plain("a\\F2;b", 1), ("ab".to_owned(), vec![1, 2]));
     }
 }

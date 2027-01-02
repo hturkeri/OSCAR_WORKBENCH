@@ -11,8 +11,7 @@
 # centre (100, 0)), Box1 (F4, corner (100, 30)), Sphere1 (F5), Torus1 (F6),
 # Coil1 (F7), Pulley1 (F8), Gear1 (F9), Bearing1 (F10); Hole1 (F11) by `at`
 # on a fixed plane at Z 20 (the block's top), Box2 (F12) by `at` on the
-# fixed plane at Z 36 with an x axis. The Windows counterpart is
-# tools/ui-windows-fixed-plane-test.ps1 (ctest app.ui-windows-fixed-plane):
+# fixed plane at Z 36 with an x axis:
 #   1. Every feature type Place On places opens for editing (canEdit no
 #      longer refuses a fixed plane), its Place On row listing the plane
 #      as "Plane at Z 36 mm (fixed)", drawn in the view where it lies.
@@ -29,11 +28,18 @@ source "$(dirname "$0")/ui-test-lib.sh"
 
 SHOT=${1:-}
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
-WORK=$(mktemp -d /tmp/mitcad-ui-fixed-plane.XXXXXX)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/mitcad-ui-fixed-plane.XXXXXX") || exit 2
 FILE=$WORK/fixed.mitcad
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 RECT='r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}'
 Z36='{"origin": [0, 0, 36], "normal": [0, 0, 1]}'
+# No multisampling (mitcad#7581, as mitcad#5989): the test reads logged
+# places, volumes and the saved file, never the view's pixels. The Floating
+# layout's view is the whole window, 2.6 times the Docked one's pixels, and
+# with four samples each on the software renderer the test took 64 to 74 s of
+# CPU time instead of 41 s. The samples are drawn by the UI tests that read
+# pixels.
+export MITCAD_VIEWPORT_AA=off
 
 cat > "$WORK/model.json" << EOF
 [

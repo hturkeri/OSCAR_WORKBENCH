@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/BrowserController.cpp app/browser/DocumentSnapshot.cpp
 # check-all sources: app/framework/TestDriver.cpp app/framework/TestDriverModel.cpp tools/cli
-# check-all sources: core/model/src/document/assembly_policy.rs core/model/src/policy.rs
+# check-all sources: core/model-commands/src/document/assembly_policy.rs core/model/src/policy.rs
 # check-all sources: core/model/src/features/component_pattern.rs core/model-api/src/assembly_policy.rs
 # check-all sources: tools/ui-scripts/assembly-release-copy.mitcad-ui tools/ui-scripts/assembly-release-copy.json
 # check-all sources: tools/ui-scripts/assembly-release-copy-check.json
@@ -26,11 +26,10 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-assembly-release-copy.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-assembly-release-copy.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 "$cli" run "$here/ui-scripts/assembly-release-copy.json" --save "$work/assembly-release-copy.mitcad" \
   > "$work/cli.log" 2>&1 || { cat "$work/cli.log"; echo "FAIL: mitcad-cli: the design"; exit 1; }
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/assembly-release-copy.mitcad-ui
 export MITCAD_TEST_WORK=$work
 ui_start_display

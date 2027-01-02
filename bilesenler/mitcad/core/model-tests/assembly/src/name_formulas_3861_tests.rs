@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Component and body names given by text formulas (mitcad#3861) on the
-//! mock kernel: Rename's formula with a design parameter and a text
-//! function names a component and a body; the names follow parameter
-//! edits, configuration switches, undo and redo, save and reopen, and the
-//! occurrences' labels follow their component; an invalid, blank or taken
-//! result is refused on entry, and one that comes later keeps the last
-//! name with the reason; a literal rename takes the formula off.
+//! Component and body names given by text formulas (mitcad#3861) on the mock
+//! kernel: Rename's formula with a design parameter and a text function names
+//! a component and a body; the names follow parameter edits, configuration
+//! switches, undo and redo, save and reopen, and the occurrences' labels
+//! follow their component; an invalid, blank or taken result is refused on
+//! entry, and one that comes later keeps the last name with the reason.
 
 use serde_json::{Value, json};
 
@@ -15,7 +14,6 @@ use mitcad_model::ids::{BodyUid, ComponentUid};
 use mitcad_model::test_support::{extrude, num};
 use mitcad_model::testing::MockKernel;
 use mitcad_model_api::DocumentApi;
-use mitcad_model_api::script_export::export_script;
 
 const PLATE: ComponentUid = ComponentUid(1);
 
@@ -196,6 +194,23 @@ fn a_component_and_a_body_follow_their_formulas() {
     );
     assert_eq!(loaded.assembly().name(PLATE), "Panel 300 mm");
 
+    // A name typed over the formula's stays from then on.
+    command(
+        &mut loaded,
+        json!({"cmd": "rename_component", "component": "C1", "name": "Panel 300 mm"}),
+    );
+    command(
+        &mut loaded,
+        json!({"cmd": "rename_body", "uid": body, "name": "Lid"}),
+    );
+    for change in [
+        json!({"cmd": "set_parameter", "name": "Width", "value": 450}),
+        json!({"cmd": "set_parameter", "name": "Wood", "expression": "'Oak'"}),
+    ] {
+        command(&mut loaded, change);
+    }
+    assert_eq!(loaded.assembly().name(PLATE), "Panel 300 mm");
+    assert_eq!(loaded.body_name(body), "Lid");
     // A design without formulas saves none.
     let (plain, _) = design();
     let file: Value = serde_json::from_str(&plain.to_json()).unwrap();
@@ -351,53 +366,38 @@ fn a_later_problem_keeps_the_last_name_and_says_why() {
         component_row(&doc, PLATE)["name_formula"]["formula"],
         "concat(Timber)"
     );
-    // A parameter deleted: the name stays, and Rename says why.
-    command(
+    // The parameter is not deleted under the formula (mitcad#6697).
+    let message = refused(
         &mut doc,
         json!({"cmd": "delete_parameter", "name": "Timber"}),
     );
-    assert_eq!(doc.assembly().name(PLATE), "Elm");
+    assert!(
+        message.ends_with("parameter Timber is used by the name of the component Elm"),
+        "{message}"
+    );
+
+    // A value the formula cannot be worked out with: the name stays, and
+    // Rename says why.
+    command(
+        &mut doc,
+        json!({"cmd": "add_parameter", "name": "Count", "expression": "2", "unit": ""}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "rename_component", "component": "Elm",
+               "formula": "Timber & ' ' & 6 / Count"}),
+    );
+    assert_eq!(doc.assembly().name(PLATE), "Elm 3");
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "Count", "expression": "0"}),
+    );
+    assert_eq!(doc.assembly().name(PLATE), "Elm 3");
     let problem = component_row(&doc, PLATE)["name_formula"]["problem"].clone();
     assert!(
         problem
             .as_str()
             .is_some_and(|p| p.contains("cannot be evaluated")),
         "{problem}"
-    );
-}
-
-#[test]
-fn a_literal_rename_takes_the_formula_off() {
-    let (mut doc, body) = named_by_formulas();
-    // The same name typed over the formula's: literal from then on.
-    command(
-        &mut doc,
-        json!({"cmd": "rename_component", "component": "C1", "name": "Panel 600 mm"}),
-    );
-    assert_eq!(component_row(&doc, PLATE).get("name_formula"), None);
-    command(
-        &mut doc,
-        json!({"cmd": "rename_body", "uid": body, "name": "Lid"}),
-    );
-    assert_eq!(body_row(&doc, body).get("name_formula"), None);
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "Width", "value": 450}),
-    );
-    assert_eq!(doc.assembly().name(PLATE), "Panel 600 mm");
-    assert_eq!(doc.body_name(body), "Lid");
-}
-
-#[test]
-fn a_script_export_names_by_the_formulas() {
-    let (doc, body) = named_by_formulas();
-    let script = export_script(&doc, None).unwrap().script;
-    assert!(
-        script.contains(&json!({"cmd": "rename_component", "component": "C1",
-                                    "formula": "'Panel ' & Width"}))
-    );
-    assert!(
-        script.contains(&json!({"cmd": "rename_body", "uid": body.to_string(),
-                                    "formula": "concat(Wood; ' top')"}))
     );
 }

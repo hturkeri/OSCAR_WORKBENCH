@@ -33,7 +33,7 @@
   {"expect":{"body":"F8.b0","volume":4850.265482457437,"min":[70,50,0],"max":[102.17256661176918,90,32.172566611769184]}},
   {"expect":{"query":{"query":"sheet_state","body":"F8.b0"},"result":{"status":"valid","charts":[{"regions":[{}]},{"regions":[{}]},{"regions":[{}]}],"bends":[{}]}}},
   {"cmd":"set_flat_pattern","body":"F8.b0","stationary":{"feature":"F8","slot":0}},
-  {"expect":{"query":{"query":"flat_pattern","body":"F8.b0"},"result":{"status":"valid","area":2400,"volume":4800,"bounds":{"min":[70,50],"max":[130,90]},"regions":[{}]},"tolerance":2.5e-8}},
+  {"expect":{"query":{"query":"flat_pattern","body":"F8.b0"},"result":{"status":"valid","area":2400,"volume":4800,"bounds":{"min":[-130,50],"max":[-70,90]},"regions":[{}]},"tolerance":2.5e-8}},
 
   {"comment":"Real overlaps stay refused. The same sheet at x = 170..230 mirrored as a new body about y = 65, its image over y = 60..80, half on the sheet, and joined with Combine: the Combine keeps the joined solid, and the sheet is invalid with the reason (the sheet-domain adapter cannot re-derive a bend joined over another). The same sheet at x = 270..330 mirrored with Join about y = 65: the halves overlap, the mirror fails, and the failed join blocks the sheet, as any failed joined mirror of a sheet does."},
   {"cmd":"sketch.create"},
@@ -49,6 +49,7 @@
   {"cmd":"add_feature","def":{"type":"combine","target":"F14.b0","tools":["F17.b0"],"operation":"join"}},
   {"expect":{"feature":"F18","status":"ok","bodies":3}},
   {"expect":{"query":{"query":"sheet_state","body":"F14.b0"},"result":{"status":"invalid"}}},
+  {"expect":{"command":{"cmd":"export_flat_pattern_dxf","body":"F14.b0","path":"sheet_mirror_bend_join_refused.dxf"},"error_contains":"this body is no longer sheet metal: Combine2 changed it in a way its sheet metal cannot hold"}},
   {"cmd":"sketch.create"},
   {"cmd":"sketch.add_rectangle","sketch":"F19","corner":[270,50],"width":60,"height":20},
   {"cmd":"add_feature","def":{"type":"sheet_face","rules":"F1","profiles":[{"sketch":"F19","region":"r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}"}]}},

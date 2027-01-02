@@ -23,6 +23,7 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHideEvent>
 #include <QEvent>
 #include <QJsonArray>
 #include <QKeyEvent>
@@ -35,6 +36,7 @@
 #include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QStyle>
 #include <QTimer>
 #include <QToolButton>
@@ -49,6 +51,7 @@
 #include "cef/CefView.hpp"
 #include "framework/PanelTree.hpp"
 #include "framework/ShutdownModuleStep.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -174,7 +177,8 @@ ComponentBrowser::ComponentBrowser(ComponentBrowserHost* host, QWidget* parent) 
   connect(m_view, &CefView::loadFinished, this, [this](bool ok) {
     updateNavigation();
     if (!ok) {
-      qDebug().noquote() << QStringLiteral("Component browser page failed: %1").arg(m_view->url().toDisplayString());
+      qDebug().noquote() << QStringLiteral("Component browser page failed: %1")
+                                .arg(logname::text(m_view->url().toDisplayString()));
       return;
     }
     m_view->runJavaScript(QString::fromLatin1(kOnPageLoaded));
@@ -190,7 +194,7 @@ ComponentBrowser::ComponentBrowser(ComponentBrowserHost* host, QWidget* parent) 
       // (Not of MitCad's own start page.)
       if (m_view->url().scheme() != QStringLiteral("data")) {
         qDebug().noquote() << QStringLiteral("Component browser page: %1 (%2 links)")
-                                  .arg(url, message.mid(int(qstrlen("mitcad:links:"))));
+                                  .arg(url, logname::text(message.mid(int(qstrlen("mitcad:links:")))));
       }
       return;
     }
@@ -382,6 +386,20 @@ void ComponentBrowser::clickLink(const QString& text) {
   m_view->runJavaScript(m_click.start(text, false, tutorialrules::monotonicMs()));
 }
 
+void ComponentBrowser::logLoop() { qDebug().noquote() << cef::loopReport(QStringLiteral("asked")); }
+
+void ComponentBrowser::showEvent(QShowEvent* event) {
+  // The loop's report of the time the window was closed (mitcad#5745),
+  // before the shown browser's own work (its view's show came first).
+  cef::browserShown(true);
+  QDialog::showEvent(event);
+}
+
+void ComponentBrowser::hideEvent(QHideEvent* event) {
+  QDialog::hideEvent(event);
+  cef::browserShown(false);
+}
+
 void ComponentBrowser::askLinkAgain() {
   // The same click asked again a moment later, unless another one replaced
   // it meanwhile (mitcad#3423).
@@ -528,7 +546,8 @@ QString ComponentBrowser::downloadStarting(const QString& suggestedName, const Q
   const QString from = url.toDisplayString();
   const WebFileCheck check = checkWebFileName(name);
   if (check.kind == WebFileKind::Refused) {
-    qInfo().noquote() << QStringLiteral("Component browser refused %1 from %2: %3").arg(name, from, check.note);
+    qInfo().noquote() << QStringLiteral("Component browser refused %1 from %2: %3")
+                             .arg(logname::file(name), from, logname::text(check.note));
     showNote(check.note, true);
     return QString();
   }
@@ -541,7 +560,7 @@ QString ComponentBrowser::downloadStarting(const QString& suggestedName, const Q
   m_progress->setRange(0, 0);
   m_progress->show();
   showNote(tr("Downloading %1…").arg(name), false);
-  qInfo().noquote() << QStringLiteral("Component browser download: %1 from %2").arg(name, from);
+  qInfo().noquote() << QStringLiteral("Component browser download: %1 from %2").arg(logname::file(name), from);
   return QDir(folder).filePath(name);
 }
 
@@ -566,8 +585,9 @@ void ComponentBrowser::downloadUpdated(quint32 /*id*/, qint64 received, qint64 t
   if (state != static_cast<int>(CefView::DownloadState::Complete)) {
     const bool cancelled = state == static_cast<int>(CefView::DownloadState::Canceled);
     qInfo().noquote() << QStringLiteral("Component browser download of %1 %2%3")
-                             .arg(name, cancelled ? QStringLiteral("canceled") : QStringLiteral("failed"),
-                                  cancelled ? QString() : QStringLiteral(": ") + reason);
+                             .arg(logname::file(name),
+                                  cancelled ? QStringLiteral("canceled") : QStringLiteral("failed"),
+                                  cancelled ? QString() : QStringLiteral(": ") + logname::text(reason));
     showNote(cancelled ? tr("The download of %1 was canceled.").arg(name)
                        : tr("The download of %1 failed: %2").arg(name, reason),
              !cancelled);
@@ -575,7 +595,7 @@ void ComponentBrowser::downloadUpdated(quint32 /*id*/, qint64 received, qint64 t
     return;
   }
   qInfo().noquote() << QStringLiteral("Component browser downloaded %1 (%2 bytes)")
-                           .arg(name)
+                           .arg(logname::file(name))
                            .arg(QFileInfo(path).size());
   showNote(QString(), false);
   // After CEF's own handler: the import runs the model and may open a
@@ -590,7 +610,7 @@ void ComponentBrowser::downloadUpdated(quint32 /*id*/, qint64 received, qint64 t
     if (!keep) {
       m_folders.remove(folder);
       qDebug().noquote() << QStringLiteral("Component browser removed the temporary files of %1")
-                                .arg(QFileInfo(path).fileName());
+                                .arg(logname::file(QFileInfo(path).fileName()));
     }
   });
 }
@@ -610,7 +630,8 @@ bool ComponentBrowser::importFile(const QString& path, bool* keep) {
   file.close();
   if (!opened || (head.isEmpty() && QFileInfo(path).size() > 0)) {
     qInfo().noquote() << QStringLiteral("Component browser could not read %1: %2")
-                             .arg(name, QFileInfo::exists(path) ? readError : QStringLiteral("the file is gone"));
+                             .arg(logname::file(name),
+                                  QFileInfo::exists(path) ? logname::text(readError) : QStringLiteral("the file is gone"));
     showNote(tr("MitCad could not read the downloaded file %1.").arg(name), true);
     return false;
   }
@@ -618,21 +639,24 @@ bool ComponentBrowser::importFile(const QString& path, bool* keep) {
   if (check.kind == WebFileKind::Refused || check.kind == WebFileKind::Zip) {
     const QString note = check.kind == WebFileKind::Zip ? tr("%1 is a zip inside a zip: unpack it first.").arg(name)
                                                         : check.note;
-    qInfo().noquote() << QStringLiteral("Component browser refused %1: %2").arg(name, note);
+    qInfo().noquote() << QStringLiteral("Component browser refused %1: %2")
+                             .arg(logname::file(name), logname::text(note));
     showNote(note, true);
     return false;
   }
   QString note;
   const WebImportResult result = m_host->importDownload(path, check.kind, &note);
   if (result == WebImportResult::Failed) {
-    qInfo().noquote() << QStringLiteral("Component browser could not import %1: %2").arg(name, note);
+    qInfo().noquote() << QStringLiteral("Component browser could not import %1: %2")
+                             .arg(logname::file(name), logname::text(note));
     showNote(tr("Could not import %1: %2").arg(name, note), true);
     return false;
   }
   if (result == WebImportResult::Waiting) {
     // The host has its own copy until the open command closes
     // (mitcad#2281): the download's file may go.
-    qInfo().noquote() << QStringLiteral("Component browser: %1 waits: %2").arg(name, note);
+    qInfo().noquote() << QStringLiteral("Component browser: %1 waits: %2")
+                             .arg(logname::file(name), logname::text(note));
     showNote(note, false);
     return true;
   }
@@ -657,20 +681,23 @@ void ComponentBrowser::importZip(const QString& path, const QString& folder, boo
   file.close();
   if (!opened || (head.isEmpty() && QFileInfo(path).size() > 0)) {
     qInfo().noquote() << QStringLiteral("Component browser could not read %1: %2")
-                             .arg(zipName, QFileInfo::exists(path) ? openError : QStringLiteral("the file is gone"));
+                             .arg(logname::file(zipName),
+                                  QFileInfo::exists(path) ? logname::text(openError) : QStringLiteral("the file is gone"));
     showNote(tr("MitCad could not read the downloaded file %1.").arg(zipName), true);
     return;
   }
   const WebFileCheck check = checkWebFileContent(path, head);
   if (check.kind != WebFileKind::Zip) {
-    qInfo().noquote() << QStringLiteral("Component browser refused %1: %2").arg(zipName, check.note);
+    qInfo().noquote() << QStringLiteral("Component browser refused %1: %2")
+                             .arg(logname::file(zipName), logname::text(check.note));
     showNote(check.note, true);
     return;
   }
   QString readError;
   const QString listed = m_host->zipList(path, &readError);
   if (!readError.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Component browser could not read %1: %2").arg(zipName, readError);
+    qInfo().noquote() << QStringLiteral("Component browser could not read %1: %2")
+                             .arg(logname::file(zipName), logname::text(readError));
     showNote(tr("Could not read %1: %2").arg(zipName, readError), true);
     return;
   }
@@ -689,7 +716,7 @@ void ComponentBrowser::importZip(const QString& path, const QString& folder, boo
     }
   }
   qInfo().noquote() << QStringLiteral("Component browser zip %1: %2 file(s) MitCad imports: %3; %4 other(s)")
-                           .arg(zipName)
+                           .arg(logname::file(zipName))
                            .arg(supported.size())
                            .arg(fileList(supported))
                            .arg(others);
@@ -740,7 +767,7 @@ void ComponentBrowser::importZip(const QString& path, const QString& folder, boo
     });
     m_host->fitWindow(&dialog, QSize(520, 320));
     if (m_host->execDialog(&dialog) != QDialog::Accepted) {
-      qDebug().noquote() << QStringLiteral("Component browser zip %1: nothing imported").arg(zipName);
+      qDebug().noquote() << QStringLiteral("Component browser zip %1: nothing imported").arg(logname::file(zipName));
       return;
     }
     for (int row = 0; row < list->topLevelItemCount(); ++row) {
@@ -753,7 +780,8 @@ void ComponentBrowser::importZip(const QString& path, const QString& folder, boo
   const QString unpacked = QDir(folder).filePath(QStringLiteral("unpacked"));
   QString unpackError;
   if (!m_host->zipExtract(path, chosen, unpacked, &unpackError)) {
-    qInfo().noquote() << QStringLiteral("Component browser could not unpack %1: %2").arg(zipName, unpackError);
+    qInfo().noquote() << QStringLiteral("Component browser could not unpack %1: %2")
+                             .arg(logname::file(zipName), logname::text(unpackError));
     showNote(tr("Could not read %1: %2").arg(zipName, unpackError), true);
     return;
   }
@@ -770,6 +798,12 @@ void ComponentBrowser::importZip(const QString& path, const QString& folder, boo
 // the application (webbrowser/MainWindowComponentWeb.cpp).
 extern "C" Q_DECL_EXPORT int mitcad_component_browser_abi() { return mitcad::kComponentBrowserAbi; }
 
+// The names in this module's log lines are marked while the application's
+// log takes the marks out (mitcad#7048).
+extern "C" Q_DECL_EXPORT void mitcad_browser_log_marks(const std::atomic<bool>* marking) {
+  mitcad::logname::detail::g_markingAt.store(marking);
+}
+
 extern "C" Q_DECL_EXPORT QDialog* mitcad_create_component_browser(mitcad::ComponentBrowserHost* host,
                                                                   QWidget* parent) {
   if (host == nullptr) {
@@ -779,7 +813,7 @@ extern "C" Q_DECL_EXPORT QDialog* mitcad_create_component_browser(mitcad::Compon
   QString error;
   if (!mitcad::cef::startEngine(host->componentFolder(), host->profileFolder(), mitcad::cef::EngineUse::ComponentBrowser,
                                 &error)) {
-    qWarning().noquote() << QStringLiteral("Component browser: %1").arg(error);
+    qWarning().noquote() << QStringLiteral("Component browser: %1").arg(mitcad::logname::text(error));
     return nullptr;
   }
   return new mitcad::ComponentBrowser(host, parent);

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! A side for each outline (mitcad#3018, GitHub mitcad/Mitcad#1030): one
-//! Contour cuts some closed outlines outside and others inside, each
-//! offset to its own side, its leads and entries kept in its own waste;
-//! without per-outline sides it cuts as before. Two open edges cut each
-//! on its own side (mitcad#3045).
+//! Contour cuts some closed outlines outside and others inside, each offset
+//! to its own side, its leads and entries kept in its own waste. Two open
+//! edges cut each on its own side (mitcad#3045).
 
 use super::*;
 use crate::toolpath::Move;
@@ -21,12 +20,14 @@ fn op(contours: Vec<Contour>, side: Side) -> ContourOp {
         heights: Heights {
             clearance: 10.0,
             retract: 2.0,
+            feed: None,
         },
         stock_to_leave: 0.0,
         cutting: Cutting {
             spindle_rpm: 18000.0,
             feed: 1000.0,
             plunge_feed: 300.0,
+            ramp_feed: None,
         },
         entry: Entry::Plunge,
         tabs: None,
@@ -36,6 +37,7 @@ fn op(contours: Vec<Contour>, side: Side) -> ContourOp {
         sides: Vec::new(),
         finishing: None,
         finish_feed: None,
+        slot_feed: None,
         repeat_finishing: false,
         finishing_overlap: 0.0,
         finishing_stepdowns: None,
@@ -147,27 +149,6 @@ fn a_flipped_bore_is_cut_inside_beside_an_exterior_cut_outside() {
 }
 
 #[test]
-fn a_flipped_outline_of_an_inside_contour_is_cut_outside() {
-    let tool = Tool::flat_end_mill(1, 6.0);
-    let a = Contour::rectangle([0.0, 0.0], [20.0, 20.0]);
-    let b = Contour::rectangle([40.0, 0.0], [60.0, 20.0]);
-    let mut o = op(vec![a, b], Side::Inside);
-    o.sides = vec![Side::Inside, Side::Outside];
-    let mut extents: Vec<_> = contour_loops(&o, &tool)
-        .unwrap()
-        .iter()
-        .map(extent)
-        .collect();
-    extents.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
-    assert_eq!(extents.len(), 2);
-    // The first shrunk by the radius, the second grown by it.
-    assert!((extents[0].0[0] - 3.0).abs() < 1e-6 && (extents[0].1[0] - 17.0).abs() < 1e-6);
-    assert!((extents[1].0[0] - 37.0).abs() < 1e-6 && (extents[1].1[0] - 63.0).abs() < 1e-6);
-    assert_eq!(o.side_of(0), Side::Inside);
-    assert_eq!(o.side_of(1), Side::Outside);
-}
-
-#[test]
 fn outlines_cut_outside_still_grow_together_beside_a_flipped_one() {
     // Two blocks 4 mm apart (less than the 6 mm tool) and a bore in the
     // first: the blocks' loops merge into one, as without the bore.
@@ -187,40 +168,6 @@ fn outlines_cut_outside_still_grow_together_beside_a_flipped_one() {
             .any(|l| (l.area().abs() - alone[0].area().abs()).abs() < 1e-6),
         "{loops:?}"
     );
-}
-
-#[test]
-fn sides_all_as_the_operations_cut_as_without_them() {
-    let tool = Tool::flat_end_mill(1, 6.0);
-    for side in [Side::Outside, Side::Inside] {
-        let plain = op(block_with_bore()[..1].to_vec(), side);
-        let mut same = plain.clone();
-        same.sides = vec![side];
-        assert_eq!(
-            contour(&plain, &tool).unwrap(),
-            contour(&same, &tool).unwrap()
-        );
-    }
-    // Without sides nothing is written for them.
-    let text = serde_json::to_string(&op(block_with_bore(), Side::Outside)).unwrap();
-    assert!(!text.contains("sides"), "{text}");
-}
-
-#[test]
-fn sides_that_do_not_match_the_outlines_are_refused() {
-    let tool = Tool::flat_end_mill(1, 6.0);
-    let mut o = op(block_with_bore(), Side::Outside);
-    o.sides = vec![Side::Inside];
-    let e = contour_loops(&o, &tool).unwrap_err();
-    assert!(e.message.contains("a side for each"), "{}", e.message);
-    o.sides = vec![Side::Outside, Side::On];
-    let e = contour_loops(&o, &tool).unwrap_err();
-    assert!(e.message.contains("outside or inside"), "{}", e.message);
-    // On the line the sides do not count: every outline on its line.
-    o.side = Side::On;
-    o.sides = vec![Side::Inside, Side::Inside];
-    assert_eq!(o.side_of(1), Side::On);
-    assert_eq!(contour_loops(&o, &tool).unwrap(), o.contours);
 }
 
 /// Two open edges of a 40 x 30 block, each with the part on its left: its

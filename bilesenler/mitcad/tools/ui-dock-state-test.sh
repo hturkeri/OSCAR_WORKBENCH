@@ -38,7 +38,7 @@
 # The Render workspace opens from the Docked layout's workspace selector,
 # as in the Floating layout, and closes with its Design (mitcad#2082). The
 # same steps run on Windows (tools/ui-windows-dock-state-test.ps1) and
-# macOS (tools/ui-macos-dock-state-test.sh).
+# macOS.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh). MitCad is started here, not
 # with ui_start_app, which moves the window to the screen's corner once it
@@ -47,8 +47,8 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/ui-test-lib.sh"
+ui_layout_only docked "the Docked layout's docks kept between starts"
 trap 'ui_cleanup' EXIT
-export MITCAD_TEST_STEP_MS=100
 CONF=$XDG_CONFIG_HOME/Mitcad/Mitcad.conf
 
 # run name script: one Docked start of MitCad running

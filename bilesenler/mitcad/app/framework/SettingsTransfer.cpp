@@ -4,12 +4,14 @@
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaType>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -42,7 +44,11 @@ struct SettingsRule {
 
 // The keys each group carries. Nothing else is written or read: what a
 // chat allowed always (chat/always), notices, window places, file dialogs'
-// folders, caches and the like stay on their machine.
+// folders, caches and the like stay on their machine. Every setting that
+// settings sync carries has a row here or a reason in the core test
+// every_synced_setting_is_exported (core/cloud/src/tests/
+// settings_catalogue.rs, mitcad#6470); a row added later also stands in
+// kKeptWhenAbsent.
 const SettingsRule kRules[] = {
     // Navigation and 3D mouse: Preferences › Navigation.
     {"view/navigationScheme", "navigation", PathKind::None},
@@ -65,6 +71,12 @@ const SettingsRule kRules[] = {
     {"view/keepZoomOnFaces", "navigation", PathKind::None},
     {"view/turntableSpeed", "navigation", PathKind::None}, // View › Turntable (mitcad#3249)
     {"mouseGestures/", "navigation", PathKind::None},      // the mouse gestures (mitcad#3225)
+    {"view/middleClickAccepts", "navigation", PathKind::None}, // Middle click accepts (mitcad#4136)
+    {"view/orbitEdgeRoll", "navigation", PathKind::None},      // Roll near the edge (mitcad#5006)
+    {"view/orbitStyle", "navigation", PathKind::None},         // the orbit style (mitcad#5956)
+
+    // My Library's files (mitcad#6225), values of the file only.
+    {kMyLibraryPrefix, "my_library", PathKind::None},
 
     // Folders and programs on this machine (off by default).
     {"textures/folders", "folders", PathKind::Folders},
@@ -86,24 +98,40 @@ const SettingsRule kRules[] = {
     {"documents/openInCurrentWindow", "preferences", PathKind::None},
     {"documents/openDesignsIn", "preferences", PathKind::None},
     {"documents/quitOnLastClose", "preferences", PathKind::None},
+    {"documents/lockDesigns", "preferences", PathKind::None},     // mitcad#5170
+    {"documents/idleMinutes", "preferences", PathKind::None},     // mitcad#6378
     {"documents/newDesignSave", "preferences", PathKind::None},
+    {"documents/newDesignName", "preferences", PathKind::None}, // mitcad#8218
+    {"documents/followInitialFolder", "preferences", PathKind::None}, // mitcad#7912
     {"documents/newDesignPreset", "preferences", PathKind::None}, // mitcad#3547
+    {"documents/groundFirstComponent", "preferences", PathKind::None}, // mitcad#6033
+    {"documents/newDesignMaterial", "preferences", PathKind::None}, // mitcad#6570
+    {"designPolicy/ownPresets", "preferences", PathKind::None},   // own design presets, mitcad#4973
     {"documents/startAction", "preferences", PathKind::None},     // mitcad#3546
+    {"documents/showSplash", "preferences", PathKind::None},      // mitcad#8097
+    {"documents/designSwitchOrder", "preferences", PathKind::None}, // Ctrl+Tab switches, mitcad#4515
     {"interface/language", "preferences", PathKind::None},
     {"components/askActivate", "preferences", PathKind::None},
     {"view/showVersion", "preferences", PathKind::None},
     {"browser/consumeSketches", "preferences", PathKind::None},
     {"browser/sketchButtons", "preferences", PathKind::None},     // mitcad#3199
     {"browser/sketchButtonClick", "preferences", PathKind::None},
+    {"browser/sketchButtonEyes", "preferences", PathKind::None},  // mitcad#7398
     {"extrude/startOperation", "preferences", PathKind::None},
+    {"simulate/gpu", "preferences", PathKind::None}, // mitcad#3282
+    {"simulate/glyphStyle", "preferences", PathKind::None}, // mitcad#6728
     {"panels/defaultDistance", "preferences", PathKind::None}, // mitcad#3245
     {"menus/sort", "preferences", PathKind::None},             // mitcad#3260
+    {"panels/ctrlHidesPreview", "preferences", PathKind::None}, // mitcad#4357
+    {"components/warnAfterDrag", "preferences", PathKind::None}, // mitcad#6028
     // Display.
     {"view/perspective", "preferences", PathKind::None},
     {"view/orthographicFaces", "preferences", PathKind::None}, // mitcad#2473
     {"view/cubeProjection", "preferences", PathKind::None},
     {"view/cubeSize", "preferences", PathKind::None},
     {"view/cubeLabelHeight", "preferences", PathKind::None}, // mitcad#3131
+    {"view/cubeStyle", "preferences", PathKind::None},       // mitcad#4774
+    {"view/orientationCube", "preferences", PathKind::None}, // mitcad#5428
     {"view/focalLength", "preferences", PathKind::None},
     {"view/anaglyph", "preferences", PathKind::None},
     {"view/anaglyphFocalLength", "preferences", PathKind::None},
@@ -113,11 +141,13 @@ const SettingsRule kRules[] = {
     {"view/top", "preferences", PathKind::None},
     {"view/bottom", "preferences", PathKind::None},
     {"view/ghostInactive", "preferences", PathKind::None},
+    {"view/inactiveOpacity", "preferences", PathKind::None}, // mitcad#8085
     {"view/activePickPriority", "preferences", PathKind::None},
     {"view/navigationBar", "preferences", PathKind::None},
     {"view/selectionColor", "preferences", PathKind::None},
     {"view/selectedLineWidth", "preferences", PathKind::None},
     {"view/hoverColor", "preferences", PathKind::None}, // mitcad#3270
+    {"view/selectedFaceColor", "preferences", PathKind::None}, // mitcad#4295
     {"view/menuBar", "preferences", PathKind::None},
     {"view/windowMenuBar", "preferences", PathKind::None},
     {"view/smallCircles", "preferences", PathKind::None},
@@ -130,10 +160,13 @@ const SettingsRule kRules[] = {
     {"quickAccess/visible", "preferences", PathKind::None},
     {"drawing/alwaysShowCorners", "preferences", PathKind::None},
     {"drawing/cornerDotSize", "preferences", PathKind::None},
+    {"drafting/classicSelection", "preferences", PathKind::None}, // mitcad#4739
     {"browser/activateButtonPlace", "preferences", PathKind::None}, // mitcad#2223
     {"browser/showEyePlace", "preferences", PathKind::None},
     {"timeline/presentation", "preferences", PathKind::None}, // mitcad#2427
     {"browser/rowSpacing", "preferences", PathKind::None},    // mitcad#2513
+    {"timeline/historyRowSpacing", "preferences", PathKind::None}, // mitcad#4121
+    {"timeline/sketchSteps", "preferences", PathKind::None},       // mitcad#5214
     {"browser/highlightActiveComponent", "preferences", PathKind::None}, // mitcad#2618
     {"browser/showDesignPolicy", "preferences", PathKind::None},         // mitcad#4042
     {"view/compactView", "preferences", PathKind::None},                // mitcad#3093
@@ -144,9 +177,17 @@ const SettingsRule kRules[] = {
     {"view/cubePlace", "preferences", PathKind::None},                  // mitcad#3347
     {"view/darkShadedBrightness", "preferences", PathKind::None},       // mitcad#3285
     {"view/sketchPenPointer", "preferences", PathKind::None},           // mitcad#3911
+    {"view/sketchPrecisionCross", "preferences", PathKind::None},       // mitcad#4442
+    {"view/pointerWarnings/", "preferences", PathKind::None},           // mitcad#4510
+    {"view/messageBandHints", "preferences", PathKind::None},           // mitcad#4535
+    {"view/messageBandTime", "preferences", PathKind::None},            // mitcad#6253
+    {"view/selectionCard/", "preferences", PathKind::None},             // mitcad#4624
+    {"view/lights/", "preferences", PathKind::None},                    // mitcad#4698
+    {"view/screenCalibrations", "preferences", PathKind::None},         // mitcad#5164
     // The View menu.
     {"view/style", "preferences", PathKind::None},
     {"view/componentColors", "preferences", PathKind::None},
+    {"view/componentColorGrouping", "preferences", PathKind::None}, // mitcad#5523
     {"view/grid", "preferences", PathKind::None},
     {"view/gridSpacing", "preferences", PathKind::None},
     {"view/snapToGrid", "preferences", PathKind::None},
@@ -167,7 +208,9 @@ const SettingsRule kRules[] = {
     {"print/deviation", "preferences", PathKind::None},
     {"print/angle", "preferences", PathKind::None},
     {"print/reuseWindow", "preferences", PathKind::None},
+    {"print/mergeOnePart", "preferences", PathKind::None},
     {"diagnostics/debugLog", "preferences", PathKind::None},
+    {"diagnostics/showFrameRate", "preferences", PathKind::None}, // mitcad#7962
     {"textures/allowNetwork", "preferences", PathKind::None},
     {"textures/resolution", "preferences", PathKind::None},
     // AI Assistants (never chat/always, chat/notice/ or API keys, which
@@ -191,6 +234,8 @@ const SettingsRule kRules[] = {
     {"sketch/projectFaceOnCreate", "preferences", PathKind::None},
     {"sketch/hideUsedSketches", "preferences", PathKind::None},
     {"sketch/fitOnEdit", "preferences", PathKind::None},
+    {"sketch/fitOnCreate", "preferences", PathKind::None}, // mitcad#8197
+    {"sketch/lookAtOnOpen", "preferences", PathKind::None}, // mitcad#5163
     {"sketch/fitZoom", "preferences", PathKind::None},
     {"sketch/circleDimension", "preferences", PathKind::None},
     {"sketch/constrainedCustomStyle", "preferences", PathKind::None}, // mitcad#3201
@@ -200,13 +245,84 @@ const SettingsRule kRules[] = {
     {"sketch/showViewportSize", "preferences", PathKind::None},
     {"sketch/hidePlanesWhileSketching", "preferences", PathKind::None}, // mitcad#3315
     {"sketch/showSketchPoints", "preferences", PathKind::None},         // mitcad#3625
+    {"sketch/showCenterPoints", "preferences", PathKind::None},         // mitcad#4705
     {"sketch/showAutoselectAfterSketching", "preferences", PathKind::None}, // mitcad#3797
     {"sketch/linkProjectedGeometry", "preferences", PathKind::None},        // mitcad#3836
+    {"sketch/addConstraintsWhileDrawing", "preferences", PathKind::None},   // mitcad#4341
+    {"sketch/profileFillColor", "preferences", PathKind::None},             // mitcad#4496
+    {"sketch/projectGeometryType", "preferences", PathKind::None},          // mitcad#4700
+    {"sketch/profileFillOpacity", "preferences", PathKind::None},
+    {"sketch/keepSelectionAfterConstraint", "preferences", PathKind::None}, // mitcad#4537
+    {"sketch/projectedLineWidth", "preferences", PathKind::None}, // mitcad#4536
+    {"view/planeColor", "preferences", PathKind::None},           // mitcad#4680
+    {"sketch/constructionColor", "preferences", PathKind::None},
+    {"sketch/alignmentHintsPauseKey", "preferences", PathKind::None}, // mitcad#4771
+    {"sketch/darkValueFields", "preferences", PathKind::None},        // mitcad#5162
+    {"sketch/valueFieldCharacters", "preferences", PathKind::None},   // mitcad#5161
+    {"sketch/snapToAlignmentGuides", "preferences", PathKind::None},  // mitcad#5755
+    {"sketch/hideFinishedConstruction", "preferences", PathKind::None}, // mitcad#5841
+    // From the Sketch Palette to Preferences › Sketch (mitcad#5804).
+    {"sketch/dimensionText", "preferences", PathKind::None},
+    {"toolVariants/remember", "preferences", PathKind::None},
+    {"toolVariants/sync", "preferences", PathKind::None},
+    {"sketch/projectBodyReferencesAsConstruction", "preferences", PathKind::None}, // mitcad#5897
     {"suppliers/region", "preferences", PathKind::None},
     {"suppliers/shops", "preferences", PathKind::None},
     {"assembly/jointComponent", "preferences", PathKind::None},
     {"browser/componentActivationAction", "preferences", PathKind::None}, // mitcad#3417
     {"browser/linkedRowEditInPlace", "preferences", PathKind::None},     // mitcad#3617
+    {"assembly/warnNoGroundedComponent", "preferences", PathKind::None}, // mitcad#6027
+    {"drafting/background/", "preferences", PathKind::None},            // mitcad#5227
+    // Body edge color and width (mitcad#3839) and Ignore body appearances
+    // in wireframe styles (mitcad#5819).
+    {"view/bodyEdgeColor", "preferences", PathKind::None},
+    {"view/bodyEdgeWidth", "preferences", PathKind::None},
+    {"view/bodyEdgeIgnoreAppearances", "preferences", PathKind::None},
+    // With a control in Preferences, missing here until mitcad#6470.
+    {"view/quick_snapshot_format", "preferences", PathKind::None},
+    {"panels/extrudeDropDowns", "preferences", PathKind::None},
+    {"sketch/angleDecimals", "preferences", PathKind::None},
+    {"sketch/trimAngleZeros", "preferences", PathKind::None},
+    {"sketch/trimLengthZeros", "preferences", PathKind::None},
+    {"drawing/previewViewsWhilePlacing", "preferences", PathKind::None},
+    {"assembly/jointNamesByType", "preferences", PathKind::None},
+    {"assembly/jointNamesFollowType", "preferences", PathKind::None},
+    {"assembly/motionLinkNamesByType", "preferences", PathKind::None},
+    {"assembly/motionLinkNamesFollowType", "preferences", PathKind::None},
+    // The choices remembered outside Preferences (mitcad#6470): the View
+    // menu's, the Timeline's, the Start page's, the Sketch Palette's, and
+    // what a panel or a dialog was last given.
+    {"view/sketchesThroughBodies", "preferences", PathKind::None},
+    {"view/selectionThroughBodies", "preferences", PathKind::None},
+    {"view/bodyCycleStep", "preferences", PathKind::None},
+    {"timeline/subcomponents", "preferences", PathKind::None},
+    {"start/compactList", "preferences", PathKind::None},
+    {"start/browseView", "preferences", PathKind::None},
+    {"measure/show_other_unit", "preferences", PathKind::None},
+    {"measure/show_components", "preferences", PathKind::None},
+    {"curvatureComb/", "preferences", PathKind::None},
+    {"import/boardBomExcluded", "preferences", PathKind::None},
+    {"import/boardCopper", "preferences", PathKind::None},
+    {"import/boardHoles", "preferences", PathKind::None},
+    {"import/boardSilkscreen", "preferences", PathKind::None},
+    {"import/boardStandIns", "preferences", PathKind::None},
+    {"import/designsLinked", "preferences", PathKind::None},
+    {"import/iamPartsHistory", "preferences", PathKind::None},
+    {"insertMesh/convertToSolid", "preferences", PathKind::None},
+    {"insertMesh/moveToOrigin", "preferences", PathKind::None},
+    {"print/advancedSettings", "preferences", PathKind::None},
+    {"print_analysis/", "preferences", PathKind::None},
+    {"hole/user_presets", "preferences", PathKind::None},
+    {"sketch/showAxes", "preferences", PathKind::None},
+    {"sketch/showConstraints", "preferences", PathKind::None},
+    {"sketch/showDimensions", "preferences", PathKind::None},
+    {"sketch/showOpenEnds", "preferences", PathKind::None},
+    {"sketch/pointAlignment", "preferences", PathKind::None},
+    {"createDrawing/", "preferences", PathKind::None},
+    // Preferences › Browser and Timeline › Drag the Timeline out by its edge
+    // (mitcad#6989); the Timeline window's place (floating/timelineWindow/)
+    // stays with this computer's screens.
+    {"floating/timelineDragOut", "preferences", PathKind::None},
 
     // Keyboard shortcuts: "shortcuts/<id>" and "shortcuts.<context>/<id>".
     {"shortcuts/", "shortcuts", PathKind::None},
@@ -232,21 +348,23 @@ const SettingsRule kRules[] = {
     {"recentCommandOrder", "preferences", PathKind::None},
 
     // The ribbon's and panels' layout: the left column's split, the panels'
-    // and cards' widths, the command panels' lists of picks (mitcad#2064),
-    // the Configuration card's disclosure.
+    // and cards' widths, the Configuration card's disclosure. The command
+    // panels' lists of picks are not remembered (mitcad#4783).
     {"floating/leftSplit", "layout", PathKind::None},
     {"native/leftSplit", "layout", PathKind::None},
     {"commandPanel/dockWidth", "layout", PathKind::None},
-    {"commandPanel/picksShown", "layout", PathKind::None},
-    // The lists of an operation's target bodies (mitcad#3545).
-    {"commandPanel/targetPicksShown", "layout", PathKind::None},
     {"browser/cardWidth", "layout", PathKind::None},
     {"inspector/cardWidth", "layout", PathKind::None},
     {"projects/cardWidth", "layout", PathKind::None},
     {"projects/dockWidth", "layout", PathKind::None},
     {"projects/panel", "layout", PathKind::None},
+    {"projects/previews", "layout", PathKind::None}, // Show Previews (mitcad#7411)
     {"drawings/panelWidth", "layout", PathKind::None},
     {"configuration/panelCollapsed", "layout", PathKind::None},
+    // The Browser's and the History list's cards (mitcad#6572); a design's
+    // folds (designFolds/) name this computer's files and stay on it.
+    {"browser/cardCollapsed", "layout", PathKind::None},
+    {"timeline/listCardCollapsed", "layout", PathKind::None},
     // The Projects panel shown or hidden in both layouts of Windows and
     // Linux (mitcad#1990), and the Docked layout's panels: each known
     // panel's side, place and visibility (mitcad#3258,
@@ -257,6 +375,10 @@ const SettingsRule kRules[] = {
     // layouts (mitcad#3663): the Timeline's visibility, which the Docked
     // arrangement's timelineDock entry no longer decides alone.
     {"view/timelineHidden", "layout", PathKind::None},
+    // View › Panels › Toolbar Panel's, kept the same way (mitcad#6470).
+    {"view/toolbarPanelHidden", "layout", PathKind::None},
+    // The command search's width, dragged at its right edge (mitcad#4112).
+    {"commandSearch/width", "layout", PathKind::None},
     // Not here: the window's place (mainWindow/, mitcad#1710) and the Docked
     // layout's kept dock arrangement (dockState/, mitcad#2070). They name
     // this machine's screens, and Qt warns against restoreState with data
@@ -276,12 +398,36 @@ const SettingsRule kRules[] = {
 // slicer's name and arguments stay with this machine's program.
 const char* const kSlicerCompanions[] = {"print/slicerName", "print/slicerArguments", "print/slicerArgumentsAfter"};
 
-// Rules added after files were written without them (mitcad#3258): a file
-// that has no key of such a rule leaves this machine's keys of it as they
-// are, rather than taking them back to their defaults with the rest of the
-// group. The Docked panels' arrangement is one whole: a file with any of it
+// Rules added after files were written without them (mitcad#3258,
+// mitcad#6470): a file that has no key of such a rule leaves this machine's
+// keys of it as they are, rather than taking them back to their defaults
+// with the rest of the group. The Docked panels' arrangement is one whole: a file with any of it
 // replaces all of it.
-const char* const kKeptWhenAbsent[] = {"projects/panelTopBar", "dockLayout/", "view/timelineHidden"};
+const char* const kKeptWhenAbsent[] = {
+    "projects/panelTopBar", "dockLayout/", "view/timelineHidden", "commandSearch/width",
+    // mitcad#6470
+    "view/quick_snapshot_format", "panels/extrudeDropDowns", "sketch/angleDecimals", "sketch/trimAngleZeros",
+    "sketch/trimLengthZeros", "drawing/previewViewsWhilePlacing", "assembly/jointNamesByType",
+    "assembly/jointNamesFollowType", "assembly/motionLinkNamesByType", "assembly/motionLinkNamesFollowType",
+    "view/sketchesThroughBodies", "view/selectionThroughBodies", "view/bodyCycleStep",
+    "timeline/subcomponents", "start/compactList", "start/browseView", "measure/show_other_unit",
+    "measure/show_components", "curvatureComb/", "import/boardBomExcluded", "import/boardCopper",
+    "import/boardHoles", "import/boardSilkscreen", "import/boardStandIns", "import/designsLinked",
+    "import/iamPartsHistory", "insertMesh/convertToSolid", "insertMesh/moveToOrigin",
+    "print/advancedSettings", "print_analysis/", "hole/user_presets", "sketch/showAxes",
+    "sketch/showConstraints", "sketch/showDimensions", "sketch/showOpenEnds", "sketch/pointAlignment",
+    "createDrawing/", "view/toolbarPanelHidden",
+    // mitcad#6989
+    "floating/timelineDragOut",
+    // mitcad#7411
+    "projects/previews",
+    // mitcad#7912
+    "documents/followInitialFolder",
+    // mitcad#8097
+    "documents/showSplash",
+    // mitcad#8218
+    "documents/newDesignName",
+};
 
 bool matches(const char* rule, const QString& key) {
   const QLatin1String text(rule);
@@ -349,7 +495,59 @@ bool isFolderSource(const QString& url) {
   return !url.trimmed().isEmpty();
 }
 
+const QString kMyLibraryGroup = QStringLiteral("my_library");
+// The folders of My Library that are carried.
+const char* const kMyLibraryFolders[] = {"symbols", "threads"};
+
+// A place in My Library's folder that an import may write: one of its two
+// folders and a plain file name, no path and no hidden file.
+bool isMyLibraryFile(const QString& place) {
+  static const QRegularExpression plain(
+      QStringLiteral(R"(^(symbols|threads)/[^./\\:*?"<>|\x00-\x1f][^/\\:*?"<>|\x00-\x1f]{0,120}\.json$)"));
+  return plain.match(place).hasMatch();
+}
+
 } // namespace
+
+QMap<QString, QVariant> myLibraryValues(const QString& folder) {
+  QMap<QString, QVariant> values;
+  if (folder.isEmpty()) {
+    return values;
+  }
+  for (const char* name : kMyLibraryFolders) {
+    const QString part = QLatin1String(name);
+    const QDir files(QDir(folder).filePath(part));
+    for (const QString& file : files.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name)) {
+      const QString place = part + QLatin1Char('/') + file;
+      QFile in(files.filePath(file));
+      if (isMyLibraryFile(place) && in.open(QIODevice::ReadOnly)) {
+        values.insert(QLatin1String(kMyLibraryPrefix) + place, QString::fromUtf8(in.readAll()));
+      }
+    }
+  }
+  return values;
+}
+
+bool writeMyLibraryFiles(const QString& folder, const QMap<QString, QString>& files, QString* error, int* count) {
+  int written = 0;
+  for (auto it = files.cbegin(); it != files.cend(); ++it) {
+    const QString path = QDir(folder).filePath(it.key());
+    const QByteArray text = it.value().toUtf8();
+    QSaveFile out(path);
+    if (folder.isEmpty() || !isMyLibraryFile(it.key()) || !QDir().mkpath(QFileInfo(path).path()) ||
+        !out.open(QIODevice::WriteOnly) || out.write(text) != text.size() || !out.commit()) {
+      if (error != nullptr) {
+        *error = QCoreApplication::translate("Settings", "My Library's folder could not be written.");
+      }
+      return false;
+    }
+    ++written;
+  }
+  if (count != nullptr) {
+    *count = written;
+  }
+  return true;
+}
 
 const QList<SettingsGroup>& settingsGroups() {
   static const QList<SettingsGroup> groups = {
@@ -359,6 +557,7 @@ const QList<SettingsGroup>& settingsGroups() {
       {"pins", QT_TRANSLATE_NOOP("Settings", "Navigation bar, toolbar and quick-access pins"), true},
       {"layout", QT_TRANSLATE_NOOP("Settings", "Toolbar and panels layout"), true},
       {"libraries", QT_TRANSLATE_NOOP("Settings", "Library sources"), true},
+      {"my_library", QT_TRANSLATE_NOOP("Settings", "My Library: symbols and thread sizes"), true},
       {"recent", QT_TRANSLATE_NOOP("Settings", "Recent files"), false},
       {"folders", QT_TRANSLATE_NOOP("Settings", "Folders and programs on this computer"), false},
   };
@@ -443,7 +642,7 @@ QString settingsFileProblemText(const SettingsFileContents& contents) {
 }
 
 bool writeSettingsFile(const QSettings& from, const QStringList& groups, const QString& path, QString* error,
-                       int* count) {
+                       int* count, const QMap<QString, QVariant>& library) {
   // Written by Qt as INI text in a folder of its own, then with LF line
   // ends (Qt writes CRLF on Windows) in place of the file.
   QTemporaryDir folder;
@@ -457,8 +656,9 @@ bool writeSettingsFile(const QSettings& from, const QStringList& groups, const Q
   int written = 0;
   QStringList kept;
   for (const SettingsGroup& group : settingsGroups()) {
-    if (groups.contains(QLatin1String(group.id))) {
-      kept << QLatin1String(group.id);
+    const QString id = QLatin1String(group.id);
+    if (groups.contains(id) && (id != kMyLibraryGroup || !library.isEmpty())) {
+      kept << id;
     }
   }
   {
@@ -470,8 +670,15 @@ bool writeSettingsFile(const QSettings& from, const QStringList& groups, const Q
                   QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     file.setValue(kHeader + QStringLiteral("groups"), kept);
     for (const QString& key : from.allKeys()) {
-      if (kept.contains(settingsGroupOf(key))) {
+      const QString group = settingsGroupOf(key);
+      if (group != kMyLibraryGroup && kept.contains(group)) {
         file.setValue(key, from.value(key));
+        ++written;
+      }
+    }
+    if (kept.contains(kMyLibraryGroup)) {
+      for (auto it = library.cbegin(); it != library.cend(); ++it) {
+        file.setValue(it.key(), it.value());
         ++written;
       }
     }
@@ -566,6 +773,13 @@ SettingsImportPlan planSettingsImport(const SettingsFileContents& contents, cons
     const QString& key = it.key();
     const QString group = settingsGroupOf(key);
     if (!plan.groups.contains(group)) {
+      continue;
+    }
+    if (group == kMyLibraryGroup) {
+      const QString place = key.mid(QLatin1String(kMyLibraryPrefix).size());
+      if (isMyLibraryFile(place)) {
+        plan.myLibrary.insert(place, it.value().toString());
+      }
       continue;
     }
     switch (kindOf(key)) {

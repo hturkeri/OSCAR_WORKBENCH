@@ -27,7 +27,7 @@ root=$(cd "$here/.." && pwd)
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 command -v curl > /dev/null || { echo "curl is required (apt-get install curl)" >&2; exit 2; }
 mkdir -p "$root/build"
-WORK=$(mktemp -d "$root/build/ui-cloud-mitcad.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$root/build}/ui-cloud-mitcad.XXXXXX") || exit 2
 SHOTS=${UI_CLOUD_SHOTS:-$WORK/shots}
 mkdir -p "$SHOTS"
 SERVER=""
@@ -81,7 +81,7 @@ export MITCAD_CLOUD_SHOTS=$SHOTS
 echo "--- 1. The shared steps"
 start_server journeys
 ui_start_display
-MITCAD_TEST_INPUT=$here/ui-scripts/cloud-mitcad.mitcad-ui MITCAD_TEST_STEP_MS=100 \
+MITCAD_TEST_INPUT=$here/ui-scripts/cloud-mitcad.mitcad-ui \
   ui_start_app --ui=qt --no-mcp
 sized
 for _ in $(seq 1 900); do
@@ -104,7 +104,7 @@ echo "ok   no token in the log"
 
 echo "--- 2. Offline, someone saved first, storage full"
 start_server troubles
-MITCAD_TEST_INPUT=$here/ui-scripts/cloud-mitcad-troubles.mitcad-ui MITCAD_TEST_STEP_MS=100 \
+MITCAD_TEST_INPUT=$here/ui-scripts/cloud-mitcad-troubles.mitcad-ui \
   ui_start_app --ui=qt --no-mcp
 sized
 for _ in $(seq 1 900); do

@@ -13,14 +13,13 @@
 #   - A new user parameter is in mm, the grid's fixed spacing in mm, and
 #     Physical Properties weighs steel (7.85 g/cm3) in kg.
 #   - Default units for new designs (mitcad#1036): mm by default; set to in
-#     in Preferences > General, the empty untitled design starts again in
+#     in Preferences > Design, the empty untitled design starts again in
 #     inches (mitcad#1452), New makes a design in inches (Units: in in the
 #     browser, not modified) whose rectangle typed 2 x 1 is 2 x 1 in and
 #     extrude distance 1 is an inch; that design, with its body, stays in
 #     inches when the preference changes; the untitled design at a new
 #     start is in inches, an opened design in mm keeps mm; set back to mm,
 #     New is in mm again.
-#     tools/ui-windows-default-units-test.ps1 does the same on Windows.
 # The model's defaults: core/model-tests/api/src/metric_defaults_tests.rs.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
@@ -128,7 +127,7 @@ ui_mark
 ui_step "Edit Parameters (search)"       ui_command "Edit Parameters"
 ui_expect_new "Parameters new name at" "the dialog opened"
 ui_expect_new "Parameters new row: unit mm" "a new parameter (the empty row, mitcad#2202) is in millimetres"
-ui_focus_dialog '^Parameters$'
+ui_focus_dialog '^Parameters( |$)'
 ui_step "close the parameters (Esc)"       ui_key Escape
 ui_focus_main
 ui_mark
@@ -165,13 +164,13 @@ expect_units() {
   ui_expect_new "Browser Root/Design Settings/Units: $1 at" "$2"
 }
 
-# new_design_units unit keys...: Preferences > General > Default units for
+# new_design_units unit keys...: Preferences > Design > Default units for
 # new designs (Alt+U) moved with the keys, OK; the choice saved.
 new_design_units() {
   local unit=$1
   shift
   ui_mark
-  ui_step "Preferences: General (search)"  ui_command "Preferences: General"
+  ui_step "Preferences: Design (search)"   ui_command "Preferences: Design"
   ui_focus_dialog '^Preferences$'
   ui_step "Default units for new designs (Alt+U)" ui_key alt+u
   ui_step "choose $unit ($*)"              ui_key "$@"

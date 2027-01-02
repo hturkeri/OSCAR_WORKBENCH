@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// C++ half of core/ffi/src/kernel/sheet.rs.
+// C++ half of core/ffi-kernel/src/kernel/sheet.rs.
 
 #include <cstddef>
 #include <memory>
@@ -55,5 +55,9 @@ rust::Vec<SheetFootprintFace> sheet_cylinder_footprint(const geometry::Shape& sh
 SheetDevelopedFace sheet_face_development(const geometry::Shape& shape, rust::Slice<const rust::String> faces,
                                           double neutral_depth, double thickness);
 SheetFaceBending sheet_face_bending(const geometry::Shape& shape, rust::Str face);
+
+// A cylindrical or conical face laid flat at its own surface (mitcad#4131,
+// Export Face as DXF).
+SheetDevelopedFace face_own_development(const geometry::Shape& shape, rust::Str face);
 
 } // namespace mitcad::bridge

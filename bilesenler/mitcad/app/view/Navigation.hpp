@@ -31,21 +31,10 @@ namespace mitcad {
 // and a right tap with the middle held zooms) and MiddlePanCtrlShiftZoom
 // (middle pans, Shift + middle orbits, Ctrl + Shift + middle zooms). Only
 // their presets show them in Preferences.
-// LeftOrbit (MiHAD): the plain left drag orbits, Shift or Ctrl + left drag
-// selects with a window, and the middle button is Middle Pan's.
 enum class NavigationScheme {
   MiddlePan, AltButtons, MiddlePanF4, MiddleOrbit, RightOrbit, Trackpad, TrackpadShift, Custom, PointerMove,
   MiddleOrbitShiftPan, MiddleRightOrbit, MiddleRightTapZoom, MiddlePanCtrlShiftZoom,
-  LeftOrbit,
 };
-
-// The scheme the settings give (MiHAD): Left Orbit instead of Middle Pan
-// while `chosen` is false, that is without settings, or with ones saved
-// before Left Orbit was the default, which hold Middle Pan though nobody
-// chose it. Any other scheme, and Middle Pan chosen since, stays.
-inline NavigationScheme leftOrbitByDefault(NavigationScheme saved, bool chosen) {
-  return saved == NavigationScheme::MiddlePan && !chosen ? NavigationScheme::LeftOrbit : saved;
-}
 
 enum class NavigationAction { None, Orbit, Pan, Zoom };
 // PointerMove (mitcad#2784): the pointer moved with every button up (a
@@ -58,8 +47,8 @@ enum class NavigationAction { None, Orbit, Pan, Zoom };
 // ThreeFingerScroll (mitcad#3398, GitHub mitcad/Mitcad#1084): three fingers
 // slid on a trackpad, as the platform hands the view a continuous swipe of
 // three fingers (threeFingerScrollDelivered), or as MitCad reads them from
-// a Windows precision touchpad (mitcad#3624); without keys only, and no
-// scheme binds it: a Custom table may.
+// raw macOS contacts (mitcad#3622) or a Windows precision touchpad
+// (mitcad#3624); without keys only, and no scheme binds it: a Custom table may.
 // LeftRightButtons (mitcad#3864): the left and the right button held
 // together and dragged (view/LeftRightChord.hpp); without keys only, and
 // no scheme binds it: a Custom table may. Its number comes after every
@@ -86,11 +75,8 @@ inline bool navigationInputIsChord(NavigationInput input) {
 //   two-finger slide stays a scroll. A desktop that keeps three-finger
 //   swipes for itself (its workspace switch or overview) gets them, and the
 //   view nothing.
-// - macOS: Qt gives no continuous gesture of three fingers (only the
-//   pinch, the rotation, the smart zoom and the system's discrete page
-//   swipe); by default the system keeps three-finger swipes for Mission Control and
-//   switching spaces, and the accessibility three-finger drag comes as a
-//   left button's drag, which cannot be told from a click and drag.
+// - macOS: Qt gives no continuous gesture of three fingers, but Cocoa
+//   forwards the touchpad contacts to the view (OcctViewer::macTrackpadTouch).
 // - Windows: a precision touchpad's three-finger gestures go to the system,
 //   and set to do nothing there, they reach no application as gestures;
 //   MitCad reads the touchpad's own reports instead (mitcad#3624,
@@ -107,14 +93,15 @@ inline bool threeFingerScrollDelivered(const QString& platform) {
 enum class ThreeFingerOffer { Hidden, Offered, SystemKeepsIt };
 
 // The offer on `platform`: where Qt delivers the slide as a gesture
-// (threeFingerScrollDelivered), Offered; on Windows ("windows"), where
+// (threeFingerScrollDelivered) or where it delivers raw Cocoa touchpad
+// contacts, Offered; on Windows ("windows"), where
 // MitCad reads a precision touchpad's contacts itself
 // (platform/PrecisionTouchpad.hpp), Hidden without such a touchpad,
 // SystemKeepsIt while Windows' own three-finger swipes are not set to
 // Nothing (`systemSwipesOff`), else Offered; elsewhere Hidden.
 inline ThreeFingerOffer threeFingerScrollOffer(const QString& platform, bool precisionTouchpad,
                                                bool systemSwipesOff) {
-  if (threeFingerScrollDelivered(platform)) {
+  if (threeFingerScrollDelivered(platform) || platform == QLatin1String("cocoa")) {
     return ThreeFingerOffer::Offered;
   }
   if (platform == QLatin1String("windows") && precisionTouchpad) {
@@ -144,7 +131,7 @@ inline bool navigationPansRecognizedTouchpad(NavigationScheme scheme) {
   (void)scheme;
   return false;
 #else
-  return scheme == NavigationScheme::MiddlePan || scheme == NavigationScheme::LeftOrbit;
+  return scheme == NavigationScheme::MiddlePan;
 #endif
 }
 
@@ -175,6 +162,43 @@ inline const char* touchpadScrollEvidenceName(const TouchpadScrollEvidence& evid
                                    : "none";
 }
 
+// Where the view sends a scroll (mitcad#4327, OcctViewer::wheelEvent):
+// - Table: a trackpad's two-finger scroll in a scheme whose scroll follows
+//   the table (navigationScrollFollowsTable) pans, orbits or zooms as the
+//   Two-finger scroll row of its keys says;
+// - DefaultPan: the default mapping's recognized two-finger scroll without
+//   keys pans (navigationPansRecognizedTouchpad, mitcad#3794);
+// - WheelZoom: everything else zooms as a mouse wheel does.
+// A trackpad's scroll is one with a phase or pixel deltas, or from a
+// touchpad on xcb (`trackpadScroll`, OcctViewer's isTrackpadScroll), or
+// one the view recognizes (recognizedTouchpadScroll): on Windows a
+// precision touchpad's two-finger scroll comes as wheel messages without a
+// phase or pixel deltas, and only two fingers on the pad tell it from a
+// mouse wheel's, with any keys held.
+enum class ScrollRoute { Table, DefaultPan, WheelZoom };
+
+// Whether the route needs the scroll's evidence (touchpadScrollEvidence),
+// asked at most once per scroll event as the precision touchpad's watch
+// counts the answers: in a table scheme for a scroll that is not plainly a
+// trackpad's, in the default mapping for one without keys.
+inline bool navigationScrollNeedsEvidence(NavigationScheme scheme, bool trackpadScroll, bool anyKey) {
+  if (navigationScrollFollowsTable(scheme)) {
+    return !trackpadScroll;
+  }
+  return navigationPansRecognizedTouchpad(scheme) && !anyKey;
+}
+
+inline ScrollRoute navigationScrollRoute(NavigationScheme scheme, bool trackpadScroll, bool anyKey,
+                                         const TouchpadScrollEvidence& evidence) {
+  if (navigationScrollFollowsTable(scheme)) {
+    return trackpadScroll || recognizedTouchpadScroll(evidence) ? ScrollRoute::Table : ScrollRoute::WheelZoom;
+  }
+  if (navigationPansRecognizedTouchpad(scheme) && !anyKey && recognizedTouchpadScroll(evidence)) {
+    return ScrollRoute::DefaultPan;
+  }
+  return ScrollRoute::WheelZoom;
+}
+
 // What a mouse orbit turns about (mitcad#1791, `view/orbitCenter`): the
 // middle of what is shown, or the model point under the cursor where the
 // orbit starts (the middle when the cursor is over empty space). A fixed
@@ -189,50 +213,87 @@ inline OrbitCenter orbitCenterFromId(const QString& id) {
   return id == QLatin1String("cursor") ? OrbitCenter::Cursor : OrbitCenter::Model;
 }
 
+// How a mouse orbit drag and the trackpad's scroll orbit turn the view
+// (mitcad#5956, GitHub mitcad/Mitcad#1845; `view/orbitStyle`), in the
+// order Preferences lists them. Free and Turntable are OCCT's orbits
+// (unlocked, and Z up locked); the other three are view/OrbitTurn.hpp's,
+// turned by OcctViewer::styledOrbit. The orientation cube's drag and the
+// 3D mouse keep their own behaviour.
+//   - Free (the default): the view at the press turned by the pointer's
+//     offset from the press, about the screen's vertical and horizontal
+//     axes as they were at the press; the pointer back at the press point
+//     gives the view back as it was.
+//   - Turntable (Z stays up): left and right turn about Z, up and down tilt.
+//   - Trackball Classic: each move turns the view about the screen's
+//     horizontal and vertical axes as they are then; a circle rolls it.
+//   - Trackball: the model point under the pointer follows the pointer on a
+//     virtual ball in the middle of the view; outside the ball the view
+//     rolls about its line of sight.
+//   - Rounded Arcball: the same ball, eased into a smooth sheet past its
+//     rim instead of rolling there.
+enum class OrbitStyle { Free, Turntable, TrackballClassic, Trackball, RoundedArcball };
+
+inline constexpr OrbitStyle kOrbitStyles[] = {OrbitStyle::Free, OrbitStyle::Turntable, OrbitStyle::TrackballClassic,
+                                              OrbitStyle::Trackball, OrbitStyle::RoundedArcball};
+
+inline const char* orbitStyleId(OrbitStyle style) {
+  switch (style) {
+  case OrbitStyle::Free: return "free";
+  case OrbitStyle::Turntable: return "turntable";
+  case OrbitStyle::TrackballClassic: return "trackballClassic";
+  case OrbitStyle::Trackball: return "trackball";
+  case OrbitStyle::RoundedArcball: return "roundedArcball";
+  }
+  return "free";
+}
+
+// The style of an id; `fallback` for an unknown one.
+inline OrbitStyle orbitStyleFromId(const QString& id, OrbitStyle fallback = OrbitStyle::Free) {
+  for (const OrbitStyle style : kOrbitStyles) {
+    if (id == QLatin1String(orbitStyleId(style))) {
+      return style;
+    }
+  }
+  return fallback;
+}
+
 // The named presets (mitcad#3138, GitHub mitcad/Mitcad#987 and #1061): the
 // default mouse navigation of six programs, named by their abbreviation
-// only, each as that program's public documentation describes it (the
-// pages below). A preset is a scheme and what a middle click does: one that
-// equals an earlier scheme uses it (SW, I), the others have schemes of
-// their own. None binds a left drag without a key: where a program
-// navigates with the left button, the preset takes its documented
-// alternative or leaves the gesture out, and its tooltip says so
-// (navigationPresetTip in NavigationPreferences.hpp). No page states which
-// way the wheel zooms by default, so every preset keeps the wheel as
-// Reverse the zoom direction sets it; a drag zoom comes closer as it goes
-// up, as the pages that say it describe it.
+// only, each as that program's public documentation describes it. A preset
+// is a scheme and what a middle click does: one that equals an earlier
+// scheme uses it (SW, I), the others have schemes of their own. None binds
+// a left drag without a key: where a program navigates with the left button,
+// the preset takes its other way to do it or leaves the gesture out, and its
+// tooltip says so
+// (navigationPresetTip in NavigationPreferences.hpp). The documentation read
+// for the presets does not state which way the wheel zooms by default, so
+// every preset keeps the wheel as Reverse the zoom direction sets it; a drag
+// zoom comes closer as it goes up, as where the documentation gives a
+// direction.
 //
-// SW: the vendor's help page r_Middle_Mouse_Button.htm (2021, English),
-//   its pages t_roll_view.htm and t_zoom_in_out.htm: middle drag orbits,
-//   Ctrl + middle pans, Shift + middle zooms; a middle click on a vertex, an
-//   edge or a face, then a middle drag, turns about it. The roll with Alt +
+// SW (as of 2021): middle drag orbits, Ctrl + middle pans, Shift + middle
+//   zooms; a middle click on a vertex, an edge or a face, then a middle drag,
+//   turns about it. The roll with Alt +
 //   middle is left out: MitCad has no roll drag.
-// I: the vendor's help pages GUID-5D371AC3-EBC4-4B8D-9A9B-4B9B2B290D8B,
-//   GUID-08AFE9FE-E8BD-4648-B52C-F25CEE881FB6 and
-//   GUID-DEEB0723-DFC7-4B28-95F4-099CC1E1EBF8 (2025, 2026): middle pans,
+// I (as of 2025 and 2026): middle pans,
 //   Shift + middle orbits, F4 orbits (with the left button). F2 and F3 with
 //   the left button (pan, zoom) are left out: MitCad's bindings have F4
 //   only.
-// F: the vendor's preferences reference
-//   GUID-878489CD-3A23-4303-8450-C2F4F8E410B1 and its step-by-step guide
-//   211004_SBS_M4-01_Navigation-and-display-settings.pdf: middle pans,
+// F: middle pans,
 //   Shift + middle orbits, Ctrl + Shift + middle zooms; a middle
-//   double-click fits everything ("Zoom Extents").
-// FC: https://wiki.freecad.org/Mouse_navigation (the default style):
+//   double-click fits everything.
+// FC (its default style):
 //   middle pans; middle and then left or right held orbit (the left one
 //   left out: it selects); a middle click re-centers the view on the
 //   pointer. Its one-click modes with Ctrl, Shift and the right button are
 //   left out.
-// BL: https://docs.blender.org/manual/en/latest/editors/3dview/navigate/navigation.html:
-//   middle orbits, Shift + middle pans, Ctrl + middle zooms. Shift + the
+// BL: middle orbits, Shift + middle pans, Ctrl + middle zooms. Shift + the
 //   wheel's pan is left out: the wheel zooms in every scheme.
-// CA: http://catiadoc.free.fr/online/basug_C2/basugbt1201.htm and
-//   basugbt1802.htm (a copy of the vendor's user's guide), the drag direction from
-//   https://www.3ds.com/fileadmin/3dxml/dircopy_official/PlrUserMap/plr-t-Player-CurrentViewTransform.htm:
-//   middle pans; middle and then right held orbit (the left one left out);
+// CA: middle pans; middle and then right held orbit (the left one left out);
 //   with the middle held, a click of the right one and a drag up zooms in,
 //   down out; a middle click centers the view there and sets the center of
-//   rotation. The guide says the wheel does not zoom; here it still does.
+//   rotation. By its documentation the wheel does not zoom; here it still
+//   does.
 //   A middle double-click begun on empty space fits everything, one begun
 //   on the model shows the home view (a user's request, mitcad#3397).
 enum class NavigationPreset { None, Sw, I, F, Fc, Bl, Ca };
@@ -291,7 +352,7 @@ inline NavigationPreset navigationPresetFromId(const QString& id) {
 
 // Whether only a preset gives the scheme (the schemes made for them).
 inline bool navigationSchemeOfPresetOnly(NavigationScheme scheme) {
-  return int(scheme) > int(NavigationScheme::PointerMove) && scheme != NavigationScheme::LeftOrbit;
+  return int(scheme) > int(NavigationScheme::PointerMove);
 }
 
 // The preset a scheme stands for when the settings name none: the one
@@ -318,7 +379,12 @@ struct NavigationSettings {
   NavigationScheme scheme = NavigationScheme::MiddlePan;
   bool zoomToCursor = true;
   bool reverseZoom = false;
-  bool constrainedOrbit = false;
+  // The orbit style (mitcad#5956, `view/orbitStyle`), Free by default.
+  OrbitStyle orbitStyle = OrbitStyle::Free;
+  // Constrained orbit (Z stays up, `view/constrainedOrbit`): the Turntable
+  // style, read by Roll near the edge, rollView, the guide and the 3D
+  // mouse's Lock horizon default.
+  bool constrainedOrbit() const { return orbitStyle == OrbitStyle::Turntable; }
   bool animate = true;
   QVector<NavigationBinding> customBindings;
   double orbitSpeed = 1.0;
@@ -357,6 +423,17 @@ struct NavigationSettings {
   // Mouse gestures (mitcad#3225, MouseGestures.hpp, `mouseGestures/…`):
   // off, no direction assigned, by default.
   MouseGestureSettings gestures;
+  // Middle click accepts (mitcad#4136, GitHub mitcad/Mitcad#1374;
+  // `view/middleClickAccepts`), off by default: a still middle click in
+  // the 3D view is a command panel's OK and Enter in a 2D or 3D sketch
+  // tool (OcctViewer::setMiddleClickAccepts); outside them the mapping's
+  // own middle click (navigationMiddleClick) as before.
+  bool middleClickAccepts = false;
+  // Roll near the edge (mitcad#5006, GitHub mitcad/Mitcad#1650;
+  // `view/orbitEdgeRoll`), off by default: a mouse orbit drag pressed in the
+  // band along the 3D view's edges (view/OrbitRoll.hpp) rolls the view about
+  // its centre instead; nothing with the Turntable orbit style.
+  bool orbitEdgeRoll = false;
 };
 
 // The preset in effect: the settings' one while its scheme is chosen, and
@@ -475,12 +552,9 @@ inline bool navigationBindingAllowed(const NavigationBinding& binding) {
   if (binding.input == NavigationInput::PointerMove) {
     return binding.modifiers != Qt::NoModifier;
   }
-  // A left drag with Shift or Ctrl alone belongs to the window selection; the
-  // plain one navigates where its row says so (MiHAD, LeftOrbit) and selects
-  // where it says None. The orientation cube always keeps its own gesture,
-  // and a component its joints move its own drag, regardless of this table.
-  return binding.input != NavigationInput::LeftButton || binding.modifiers == Qt::NoModifier ||
-         binding.modifiers.testFlag(Qt::AltModifier);
+  // Left drag without Alt belongs to selection and component dragging. The
+  // orientation cube always keeps its own gesture, regardless of this table.
+  return binding.input != NavigationInput::LeftButton || binding.modifiers.testFlag(Qt::AltModifier);
 }
 
 inline QVector<NavigationBinding> navigationBindings(NavigationScheme scheme) {
@@ -532,12 +606,8 @@ inline QVector<NavigationBinding> navigationBindings(NavigationScheme scheme) {
   switch (scheme) {
   case NavigationScheme::MiddlePan:
   case NavigationScheme::MiddlePanF4:
-  case NavigationScheme::LeftOrbit:
     bind(Input::MiddleButton, Qt::NoModifier, Action::Pan);
     bind(Input::MiddleButton, Qt::ShiftModifier, Action::Orbit);
-    if (scheme == NavigationScheme::LeftOrbit) {
-      bind(Input::LeftButton, Qt::NoModifier, Action::Orbit);
-    }
     if (scheme == NavigationScheme::MiddlePanF4) {
       bind(Input::LeftButton, Qt::NoModifier, Action::Orbit, true);
     }
@@ -679,6 +749,17 @@ inline void loadNavigationDetails(const QSettings& store, NavigationSettings& se
   settings.reverseScrollOrbit = store.value(prefix + QStringLiteral("reverseScrollOrbit"), false).toBool();
   // Face turns keep the zoom (mitcad#2684), off unless saved on.
   settings.keepZoomOnFaces = store.value(prefix + QStringLiteral("keepZoomOnFaces"), false).toBool();
+  // Middle click accepts (mitcad#4136), off unless saved on.
+  settings.middleClickAccepts = store.value(prefix + QStringLiteral("middleClickAccepts"), false).toBool();
+  // Roll near the edge (mitcad#5006), off unless saved on.
+  settings.orbitEdgeRoll = store.value(prefix + QStringLiteral("orbitEdgeRoll"), false).toBool();
+  // The orbit style (mitcad#5956) by its id; without one, from Constrained
+  // orbit as earlier versions saved it: on Turntable, off Free.
+  const bool constrained = store.value(prefix + QStringLiteral("constrainedOrbit"), false).toBool();
+  const OrbitStyle earlier = constrained ? OrbitStyle::Turntable : OrbitStyle::Free;
+  settings.orbitStyle = store.contains(prefix + QStringLiteral("orbitStyle"))
+                            ? orbitStyleFromId(store.value(prefix + QStringLiteral("orbitStyle")).toString(), earlier)
+                            : earlier;
   // View › Turntable's speed (mitcad#3249), 30 degrees a second unless saved.
   bool turntableOk = false;
   const double turntable =
@@ -737,6 +818,12 @@ inline void saveNavigationDetails(QSettings& store, const NavigationSettings& se
   store.setValue(prefix + QStringLiteral("reversePanVertical"), settings.reversePanVertical);
   store.setValue(prefix + QStringLiteral("reverseScrollOrbit"), settings.reverseScrollOrbit);
   store.setValue(prefix + QStringLiteral("keepZoomOnFaces"), settings.keepZoomOnFaces);
+  store.setValue(prefix + QStringLiteral("middleClickAccepts"), settings.middleClickAccepts); // mitcad#4136
+  store.setValue(prefix + QStringLiteral("orbitEdgeRoll"), settings.orbitEdgeRoll);           // mitcad#5006
+  // The orbit style (mitcad#5956), and Constrained orbit beside it for
+  // earlier versions and the 3D mouse's Lock horizon default.
+  store.setValue(prefix + QStringLiteral("orbitStyle"), QLatin1String(orbitStyleId(settings.orbitStyle)));
+  store.setValue(prefix + QStringLiteral("constrainedOrbit"), settings.constrainedOrbit());
   store.setValue(prefix + QStringLiteral("turntableSpeed"), sanitizeTurntableSpeed(settings.turntableSpeed));
   if (const NavigationPresetSpec* preset = navigationPresetSpec(navigationPresetInEffect(settings))) {
     store.setValue(prefix + QStringLiteral("navigationPreset"), QLatin1String(preset->id)); // mitcad#3138

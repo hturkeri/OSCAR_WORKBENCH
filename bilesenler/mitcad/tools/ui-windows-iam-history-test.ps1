@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-# check-all sources: app/files core/ipt core/import core/import-base core/f3d core/ffi/src/iam_import.rs core/ffi/src/ipt_import.rs
+# check-all sources: app/files core/ipt core/import core/import-base core/f3d core/ffi-imports/src/iam_import.rs core/ffi-imports/src/ipt_import.rs
 # check-all sources: core/import-replay core/import-joints core/import-sheet core/import-primitives core/import-appearances
-# check-all sources: core/ffi/src/ipt_history.rs core/model/src/document/components.rs core/tests
+# check-all sources: core/ffi-imports/src/ipt_history.rs core/model/src/document/components.rs core/tests
 # Input-driven Windows UI test of an .iam assembly's parts with their
 # design history (mitcad#507), in the build VM (tools/ui-windows-lib.ps1
 # says how the input is posted), as tools/ui-iam-history-test.sh on Linux:
@@ -14,11 +14,6 @@
 #   2. Off (Alt+H): every part as its stored bodies, one base feature per
 #      part; the components' volumes are those of the import with the
 #      history. The next dialog shows the choice made last; Esc cancels.
-#   3. With the test files' assembly 1dc60c2a (seven parts; never
-#      committed): MITCAD_IAM_UI_ASSEMBLY, else found by its content id
-#      under the folders of MITCAD_IPT_CORPUS (an INDEX.tsv or index.tsv
-#      naming it by its SHA-256, else every .iam hashed): the same both
-#      ways, each part's replayed feature count listed. Skipped without it.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File tools\ui-windows-iam-history-test.ps1 [-App build\dev\mitcad.exe] [-Out dir] [-QtBin dir]
 param(
@@ -37,16 +32,13 @@ New-Item -ItemType Directory -Force $work | Out-Null
 & $testExchange --write-iam (Join-Path $work 'iam')
 if ($LASTEXITCODE -ne 0) { Ui-Fail 'the test assemblies were not written' }
 $top = Join-Path $work 'iam\top.iam'
-# How long an import may take (a real assembly's parts replayed).
-$importWait = 1200
+# How long an import may take, in seconds.
+$importWait = 120
 
 # A path typed into a file dialog's focused field, then Enter.
 function Type-Into-Dialog([string]$Title, [string]$Path) {
   Ui-FocusDialog $Title
-  Ui-Key 'ctrl+a'
-  Ui-Type $Path
-  Start-Sleep -Milliseconds 300
-  Ui-Key 'Return'
+  Ui-TypePath $Path
 }
 
 # A new app, File > Open (Ctrl+O) of the assembly; the mark set.
@@ -181,57 +173,5 @@ if (New-Lines | Where-Object { $_.Contains('Import of top.iam started') -or $_.C
   Ui-Fail 'the cancelled import started'
 }
 Write-Host 'ok   the import did not start'
-
-# The test files' seven-part assembly (content id 1dc60c2a), never committed.
-$assembly = $env:MITCAD_IAM_UI_ASSEMBLY
-if (-not $assembly -and $env:MITCAD_IPT_CORPUS) {
-  $folders = @($env:MITCAD_IPT_CORPUS -split ';' | Where-Object { $_ -and (Test-Path -PathType Container $_) })
-  foreach ($folder in $folders) {
-    foreach ($index in @('INDEX.tsv', 'index.tsv')) {
-      $file = Join-Path $folder $index
-      if ($assembly -or -not (Test-Path $file)) { continue }
-      foreach ($row in Get-Content -Encoding UTF8 $file) {
-        $cells = $row -split "`t"
-        if (@($cells | Select-Object -Skip 1 | Where-Object { $_ -like '1dc60c2a*' }).Count -gt 0) {
-          $candidate = Join-Path $folder ($cells[0] -replace '/', '\')
-          if (Test-Path $candidate) { $assembly = $candidate; break }
-        }
-      }
-    }
-  }
-  if (-not $assembly) {
-    foreach ($folder in $folders) {
-      $found = Get-ChildItem -Recurse -File -Filter '*.iam' $folder -ErrorAction SilentlyContinue |
-        Where-Object { (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant().StartsWith('1dc60c2a') } |
-        Select-Object -First 1
-      if ($found) { $assembly = $found.FullName; break }
-    }
-  }
-}
-if ($assembly -and (Test-Path $assembly)) {
-  $name = Split-Path -Leaf $assembly
-  Write-Host '--- The assembly 1dc60c2a, parts with their design history'
-  Import-Assembly $assembly 'on' 'real-on'
-  $realOn = $script:ImportLines
-  if (-not ($realOn | Where-Object { $_.Contains("Import of ${name}: part 1 of ") })) { Ui-Fail 'the progress did not follow the parts' }
-  $parts = @(Part-Lines $realOn)
-  $replayed = @($parts | Where-Object { $_ -match ': replayed, ' })
-  Write-Host "ok   $($parts.Count) parts, $($replayed.Count) replayed:"
-  $parts | ForEach-Object { Write-Host "       $($_ -replace '.*Import report part: ', '')" }
-  if ($replayed.Count -eq 0) { Ui-Fail 'no part of 1dc60c2a was replayed' }
-  $realOnComponents = Components $realOn
-  $featured = @($realOnComponents.Keys | Where-Object { $realOnComponents[$_].features -gt 1 })
-  if ($featured.Count -eq 0) { Ui-Fail 'no component of 1dc60c2a has its features' }
-  Write-Host "ok   $($featured.Count) components with their parts' features"
-  Write-Host '--- The assembly 1dc60c2a, the parts'' stored bodies'
-  Import-Assembly $assembly 'off' 'real-off'
-  $realOff = $script:ImportLines
-  if (Part-Lines $realOff | Where-Object { -not $_.EndsWith(': stored bodies: the stored bodies chosen') }) {
-    Ui-Fail 'a part of 1dc60c2a came in otherwise than as its stored bodies'
-  }
-  Compare-Volumes $realOnComponents (Components $realOff)
-} else {
-  Write-Host 'skip the assembly 1dc60c2a: neither MITCAD_IAM_UI_ASSEMBLY nor MITCAD_IPT_CORPUS has it'
-}
 
 Ui-Finish 'UI Windows .iam history test'

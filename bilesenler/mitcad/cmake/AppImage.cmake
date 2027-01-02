@@ -66,6 +66,8 @@ install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
   DESTINATION ${mitcad_doc_dir})
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/fonts/droid-sans/LICENSE.txt"
   DESTINATION ${mitcad_doc_dir}/licenses/droid-sans)
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/fonts/relief-singleline/OFL.txt"
+  DESTINATION ${mitcad_doc_dir}/licenses/relief-singleline)
 # The annotations' technical lettering (mitcad#902): a file of its own in
 # share/mitcad/fonts, loaded at run time (LGPL-3.0 with the font exception).
 if(EXISTS "${PROJECT_SOURCE_DIR}/third_party/fonts/iso-lettering/lettering.ttf")
@@ -97,6 +99,22 @@ install(FILES "${PROJECT_SOURCE_DIR}/third_party/material-properties/LICENSE"
 # SolidCraft's format upgrade steps, adapted for the .solidcraft import (third_party/solidcraft).
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/solidcraft/LICENSE-MIT"
   DESTINATION ${mitcad_doc_dir}/licenses/solidcraft)
+# FieldCraft's volume mesher, the simulation studies' (third_party/fieldcraft, mitcad#2630).
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/fieldcraft/LICENSE-MIT"
+  DESTINATION ${mitcad_doc_dir}/licenses/fieldcraft)
+# faer, the simulation's sparse direct solver, and the algorithms it ported (third_party/faer, mitcad#3331).
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/faer/LICENSE-MIT"
+              "${PROJECT_SOURCE_DIR}/third_party/faer/COPYING.SUITE_SPARSE.AMD.BSD"
+              "${PROJECT_SOURCE_DIR}/third_party/faer/COPYING.SUITE_SPARSE.COLAMD.BSD"
+              "${PROJECT_SOURCE_DIR}/third_party/faer/COPYING.LAPACK.BSD"
+              "${PROJECT_SOURCE_DIR}/third_party/faer/COPYING.EIGEN.MPL2"
+  DESTINATION ${mitcad_doc_dir}/licenses/faer)
+# CADCraft's drafting store, adapted for the drawings' 2D drafting (third_party/cadcraft, mitcad#4734).
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/cadcraft/LICENSE-MIT"
+  DESTINATION ${mitcad_doc_dir}/licenses/cadcraft)
+# The trained section model of the aerodynamics studies, compiled in as numbers (third_party/airfoil-model, mitcad#6077).
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/airfoil-model/LICENSE"
+  DESTINATION ${mitcad_doc_dir}/licenses/airfoil-model)
 # QtKeychain, linked statically (cmake/Keychain.cmake).
 install(FILES "${MITCAD_QTKEYCHAIN_LICENSE}" DESTINATION ${mitcad_doc_dir}/licenses/qtkeychain)
 set(mitcad_vcpkg_share "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share")
@@ -154,4 +172,45 @@ if(BUILD_TESTING)
     COMMAND bash "${PROJECT_SOURCE_DIR}/tools/appimage-test.sh" --skip-stale
             "${CMAKE_BINARY_DIR}/${mitcad_appimage}" "$<TARGET_FILE:mitcad>" "$<TARGET_FILE:mitcad-release>")
   set_tests_properties(app.appimage PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200)
+endif()
+
+# --- System packages (prototype, mitcad#5282) ---------------------------------
+
+# A .deb and an .rpm (docs/linux-packages.md) from the AppDir the appimage
+# target left in appimage/AppDir: no second build, so the target depends on
+# nothing; run it after appimage. packaging/linux/make-linux-packages.sh
+# needs dpkg-dev, and rpmbuild for the .rpm. Wherever the target makes the
+# packages, it then checks what they hold, as the ctest app.linux-packages
+# does (mitcad#5340): a build that makes them never leaves them unchecked.
+add_custom_target(linux-packages
+  COMMAND bash "${PROJECT_SOURCE_DIR}/packaging/linux/make-linux-packages.sh"
+          --version "${MITCAD_VERSION_TEXT}" "${CMAKE_BINARY_DIR}/appimage/AppDir" "${CMAKE_BINARY_DIR}/linux-packages"
+  COMMAND bash "${PROJECT_SOURCE_DIR}/tools/linux-packages-test.sh" --contents-only
+          "${CMAKE_BINARY_DIR}/linux-packages"
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+  COMMENT "Making the Linux system packages of ${MITCAD_VERSION_TEXT} from appimage/AppDir"
+  VERBATIM
+  USES_TERMINAL)
+# What they hold (tools/linux-packages-test.sh without its clean systems);
+# skipped until the linux-packages target has made this build's packages.
+if(BUILD_TESTING)
+  add_test(NAME app.linux-packages
+    COMMAND bash "${PROJECT_SOURCE_DIR}/tools/linux-packages-test.sh" --skip-stale --contents-only
+            "${CMAKE_BINARY_DIR}/linux-packages" "$<TARGET_FILE:mitcad>")
+  set_tests_properties(app.linux-packages PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  # The steps a clean system's container runs, with stand-ins for the package
+  # manager and MitCad's programs (mitcad#7025): no package, no container.
+  add_test(NAME repo.linux-packages-clean-system
+    COMMAND bash "${PROJECT_SOURCE_DIR}/tools/check-linux-packages-clean-system.sh"
+            "${CMAKE_BINARY_DIR}/linux-packages-clean-system-self-test")
+endif()
+
+# The AppImage's strip step (packaging/linux/strip-elf-files.sh) with
+# stand-ins for readelf and strip (mitcad#7769): no AppImage.
+if(BUILD_TESTING)
+  add_test(NAME repo.strip-elf-files
+    COMMAND bash "${PROJECT_SOURCE_DIR}/tools/check-strip-elf-files.sh"
+            "${CMAKE_BINARY_DIR}/strip-elf-files-self-test")
+  set_tests_properties(repo.strip-elf-files PROPERTIES REQUIRED_FILES
+    "${PROJECT_SOURCE_DIR}/packaging/linux/strip-elf-files.sh")
 endif()

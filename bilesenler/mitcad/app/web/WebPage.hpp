@@ -26,6 +26,7 @@
 // seen from the front, right and above), "created" (UTC, ISO 8601),
 // "generator" ("MitCad <version>")}.
 
+#include <functional>
 #include <vector>
 
 #include <QByteArray>
@@ -50,6 +51,18 @@ struct PageOptions {
   // The folder that relative texture paths are relative to (the design
   // file's); empty: such textures are left out. writePageOfFile sets it.
   QString designFolder;
+  // Only what the view shows while Isolate is on (mitcad#4280: File ›
+  // Export's web page and glTF types, as their Visible bodies of STL and
+  // 3MF); off: every visible body, whatever is isolated (a project's web
+  // viewer pages, mitcad-cli).
+  bool followIsolate = false;
+  // Also a wing that is only its structure's reference (mitcad#7196): a
+  // page shows the design as the view does. A file of the design's bodies
+  // (glTF) leaves it out unless it is named.
+  bool references = true;
+  // Every visible body or none: one that cannot be meshed throws instead of
+  // being left out with a warning (mitcad#8141).
+  bool whole = false;
 };
 
 struct PageResult {
@@ -64,7 +77,7 @@ struct PageResult {
 };
 
 // The visible bodies of the design in `context` as placed (the `instances`
-// query's), each body meshed once within the options' deflections (on a
+// query's; with options.followIsolate those its `shown` lists), each body meshed once within the options' deflections (on a
 // copy: the design's shapes are not changed), with their appearances and
 // their faces' (texture images found as the view finds them, relative ones
 // in options.designFolder). What is not as in the design (a body that
@@ -89,6 +102,13 @@ PageResult writePageOfFile(const QString& designPath, const QString& path, const
 // designs (mitcad#2387). The title and the texture folder default to the
 // design's name and folder. Usable from a worker thread.
 GltfResult writeGltfOfFile(const QString& designPath, const QString& path, const GltfOptions& options);
+
+// A design file loaded so as a library component's 3D view at `path`
+// (web/ComponentView.hpp, mitcad#8141): in its default size, at most
+// `maxBytes` large. `cancelled` is asked before each try. Usable from a
+// worker thread.
+GltfResult writeComponentViewOfFile(const QString& designPath, const QString& path, qint64 maxBytes,
+                                    const std::function<bool()>& cancelled);
 
 // The page from a data JSON object (the format above, "glb" filled) — used
 // by both and by tests. Empty when a viewer file is missing from the

@@ -40,8 +40,10 @@
 #include "OcctViewer.hpp"
 #include "render/RenderLights.hpp"
 
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 
+#include "../mcp/LogNames.hpp"
 #include "../platform/MacDialogs.hpp"
 
 namespace mitcad {
@@ -254,6 +256,18 @@ QJsonValue RenderEnvironmentPanel::value(const QString& key) const {
 }
 
 void RenderEnvironmentPanel::refresh() {
+  if (m_host.modelHeld()) {
+    // Once, when no job holds the model (mitcad#6319): an open command's
+    // preview may compute while a setting is changed here.
+    if (!m_refreshWaits) {
+      m_refreshWaits = true;
+      m_host.whenIdle(this, [this] {
+        m_refreshWaits = false;
+        refresh();
+      });
+    }
+    return;
+  }
   try {
     m_settings = m_host.model().queryObject({{QStringLiteral("query"), QStringLiteral("render_settings")}});
   } catch (const std::exception& e) {
@@ -383,7 +397,8 @@ void RenderEnvironmentPanel::change(const QString& key, const QJsonValue& value)
     emit changed();
   } else {
     m_message->setText(mitcad::modelMessage(m_host.lastError()));
-    qDebug().noquote() << QStringLiteral("Render setting %1 = %2 refused: %3").arg(key, text, m_host.lastError());
+    qDebug().noquote() << QStringLiteral("Render setting %1 = %2 refused: %3")
+                              .arg(key, text, logname::text(m_host.lastError()));
   }
   refresh();
 }
@@ -422,6 +437,9 @@ void RenderEnvironmentPanel::reset() {
 }
 
 void RenderEnvironmentPanel::logLayout() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible()) {
     return;
   }
@@ -893,7 +911,8 @@ void RenderEnvironmentPanel::changeLight(const QJsonObject& fields, const QStrin
     emit changed();
   } else {
     m_message->setText(mitcad::modelMessage(m_host.lastError()));
-    qDebug().noquote() << QStringLiteral("Render light %1 %2 refused: %3").arg(m_lightId, what, m_host.lastError());
+    qDebug().noquote() << QStringLiteral("Render light %1 %2 refused: %3")
+                              .arg(m_lightId, what, logname::text(m_host.lastError()));
   }
   refresh();
 }
@@ -986,7 +1005,7 @@ bool RenderEnvironmentPanel::eventFilter(QObject* watched, QEvent* event) {
   if (!hit) {
     // A missed click is a hint, not an error (mitcad#1174): the secondary
     // text's colour until the aim ends.
-    setRoleStyleSheet(m_message, ColorRole::TextSecondary);
+    setRoleStyleSheet(m_message, quietTextRole());
     m_message->setText(tr("No face there: click a body's face (Esc cancels)."));
     qDebug().noquote() << "Render light aim: no face there";
     return true;

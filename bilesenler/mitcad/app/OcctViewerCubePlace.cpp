@@ -16,21 +16,28 @@
 #include "OcctViewer.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <utility>
+#include <vector>
 
 #include <QApplication>
 #include <QCursor>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPen>
+#include <QStringList>
 #include <QTimer>
+#include <QToolButton>
 #include <QWidget>
 #include <QtLogging>
 
+#include "framework/Diagnostics.hpp"
 #include "framework/Theme.hpp"
 #include "view/ViewCube.hpp"
 
@@ -48,6 +55,14 @@ constexpr int kCubeSnapReach = 16;
 // right, where no arrow is (they are at the sides, below and at the upper
 // right).
 constexpr int kHandleRight = 60;
+
+// Widget pixels per unit of the cube's own coordinates (device pixels at
+// the cube's size: sizeViewCube gave it baseSize at ratio 1 and 100 %,
+// times the device pixel ratio and the cube's size in percent).
+double cubeWidgetScale(const AIS_ViewCube& cube, double baseSize, int percent) {
+  const double size = viewCubeSize(cube);
+  return size > 0.0 ? baseSize * percent / 100.0 / size : 1.0;
+}
 constexpr int kHandleDown = 62;
 
 // The snapped edges of the free area while the corner is dragged: thin
@@ -118,7 +133,9 @@ void OcctViewer::setupCubeMove() {
   m_cubeHandle->setFocusPolicy(Qt::TabFocus);
   m_cubeHandle->setCursor(Qt::OpenHandCursor);
   m_cubeHandle->setToolTip(
-      tr("Drag to move the orientation cube; when focused, the arrow keys move it and Delete resets it"));
+      //: %1 a key's name: "… and Del resets it".
+      tr("Drag to move the orientation cube; when focused, the arrow keys move it and %1 resets it")
+          .arg(QKeySequence(Qt::Key_Delete).toString(QKeySequence::NativeText)));
   m_cubeHandle->setAccessibleName(tr("Move the orientation cube"));
   m_cubeHandle->hide();
   m_cubeSnapLines = new CubeSnapLines(this);
@@ -129,6 +146,8 @@ void OcctViewer::setupCubeMove() {
 }
 
 QWidget* OcctViewer::cubeHandle() const { return m_cubeHandle; }
+
+QWidget* OcctViewer::homeButton() const { return m_homeButton; }
 
 QRect OcctViewer::defaultCubeSquare() const {
   const int area = cubeAreaSize();
@@ -158,6 +177,61 @@ QPoint OcctViewer::cubeMiddle() const {
   return cubeSquare().topLeft() + QPoint(cubeAreaSize() - cubeOffset(), cubeOffset());
 }
 
+int OcctViewer::cubeCornerDepth() const {
+  if (!m_cubeShown || m_orientationCube.IsNull()) {
+    return 0;
+  }
+  const double reach = viewCubeAxesReach(*m_orientationCube) *
+                       cubeWidgetScale(*m_orientationCube, m_cubeBaseSize, m_cubeScale);
+  return std::max(cubeAreaSize(), cubeOffset() + static_cast<int>(std::ceil(reach)));
+}
+
+std::vector<std::pair<QString, QRectF>> OcctViewer::cubeAxisLetterBoxes() const {
+  std::vector<std::pair<QString, QRectF>> boxes;
+  if (!m_cubeShown || m_orientationCube.IsNull() || m_view.IsNull()) {
+    return boxes;
+  }
+  // The cube turns with the camera (its transform persistence keeps the
+  // camera's rotation): a point of its coordinates lies along the camera's
+  // right and up from its middle.
+  const occ::handle<Graphic3d_Camera>& camera = m_view->Camera();
+  const gp_XYZ up = camera->OrthogonalizedUp().XYZ();
+  const gp_XYZ right = camera->Direction().XYZ().Crossed(up);
+  const double scale = cubeWidgetScale(*m_orientationCube, m_cubeBaseSize, m_cubeScale);
+  const double height = viewCubeAxisLetterHeight(*m_orientationCube) * scale;
+  const QPointF middle(cubeMiddle());
+  const std::array<gp_XYZ, 3> letters = viewCubeAxisLetters(*m_orientationCube);
+  const std::array<QString, 3> names{QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z")};
+  for (std::size_t i = 0; i < letters.size(); ++i) {
+    const QPointF at = middle + QPointF(letters[i].Dot(right), -letters[i].Dot(up)) * scale;
+    boxes.emplace_back(names[i], QRectF(at.x(), at.y() - height, height, height));
+  }
+  return boxes;
+}
+
+void OcctViewer::logCubeAxes() {
+  const std::vector<std::pair<QString, QRectF>> boxes = cubeAxisLetterBoxes();
+  if (boxes.empty()) {
+    m_loggedCubeAxes.clear(); // logged again once shown
+    return;
+  }
+  QStringList under;
+  for (const auto& [name, box] : boxes) {
+    const QRectF letter = box;
+    if (std::any_of(m_covered.begin(), m_covered.end(),
+                    [&letter](const QRect& card) { return QRectF(card).intersects(letter); })) {
+      under << name;
+    }
+  }
+  const QString line = under.isEmpty()
+                           ? QStringLiteral("Orientation cube axes clear of the cards")
+                           : QStringLiteral("Orientation cube axes under a card: %1").arg(under.join(QStringLiteral(", ")));
+  if (line != m_loggedCubeAxes) {
+    m_loggedCubeAxes = line;
+    qDebug().noquote() << line;
+  }
+}
+
 CubeAnchor OcctViewer::cubePersistenceAnchor() const {
   if (m_cubeMove) {
     return cubePlaceOf(m_cubeMove->square, cubeRoom()).anchor;
@@ -169,7 +243,7 @@ CubeAnchor OcctViewer::cubePersistenceAnchor() const {
 }
 
 QRect OcctViewer::movedCubeArea() const {
-  if (m_cubePlace.isDefault() && !m_cubeMove) {
+  if (!m_cubeShown || (m_cubePlace.isDefault() && !m_cubeMove)) {
     return {};
   }
   return cubeSquare();
@@ -212,6 +286,34 @@ void OcctViewer::setBadgeArea(const QRect& area) {
   if (cubeSquare() != before) {
     cubeCornerMoved();
   }
+  emit badgeAreaChanged();
+}
+
+std::vector<QRect> OcctViewer::cubeControlRects() const {
+  std::vector<QRect> rects;
+  if (!m_cubeShown) {
+    return rects;
+  }
+  rects.push_back(cubeSquare());
+  const auto shown = [&rects](const QWidget* control) {
+    if (control != nullptr && !control->isHidden()) {
+      rects.push_back(control->geometry());
+    }
+  };
+  shown(m_homeButton);
+  shown(m_cubePan);
+  shown(m_cubeZoom);
+  // The arrows where they show when the view is face on (the native ones
+  // take the same spots), shown or not: what keeps clear of them does not
+  // move as the view turns. The handle shows only under the pointer and
+  // inside the corner.
+  for (const auto& [id, arrow] : m_cubeArrows) {
+    (void)id;
+    if (arrow != nullptr) {
+      rects.push_back(arrow->geometry());
+    }
+  }
+  return rects;
 }
 
 void OcctViewer::cubeCornerMoved() {
@@ -239,7 +341,8 @@ void OcctViewer::placeCubeHandle() {
   }
   const QPoint at = cubeMiddle() + QPoint(cubeScaled(kHandleRight), cubeScaled(kHandleDown));
   m_cubeHandle->move(at - QPoint(m_cubeHandle->width() / 2, m_cubeHandle->height() / 2));
-  const bool shown = !m_nativeControls && (m_cubeHover || m_cubeMove.has_value() || m_cubeHandle->hasFocus());
+  const bool shown = m_cubeShown && !m_nativeControls &&
+                     (m_cubeHover || m_cubeMove.has_value() || m_cubeHandle->hasFocus());
   if (shown == m_cubeHandle->isHidden()) {
     m_cubeHandle->setVisible(shown);
   }
@@ -247,7 +350,7 @@ void OcctViewer::placeCubeHandle() {
     m_cubeHandle->raise();
   }
   // Where it shows, for UI tests (not each step of a move).
-  if (!m_cubeMove) {
+  if (!m_cubeMove && uiPlacesLogged()) {
     const QPoint inWindow = mapTo(window(), m_cubeHandle->geometry().center());
     const QString line = shown ? QStringLiteral("Orientation cube handle at %1,%2").arg(inWindow.x()).arg(inWindow.y())
                                : QStringLiteral("Orientation cube handle hidden");
@@ -263,7 +366,10 @@ void OcctViewer::logCubePlace() {
   if (m_cubeMove) {
     return; // logged where it is dropped
   }
-  m_cubePlacement = resolvedCubePlacement();
+  m_cubePlacement = resolvedCubePlacement(); // for every user
+  if (!uiPlacesLogged()) {
+    return;
+  }
   const QRect square = m_cubePlacement.square;
   const QPoint at = mapTo(window(), square.topLeft());
   QString line = QStringLiteral("Orientation cube place: %1 %2,%3; shown at %4,%5 %6x%7")
@@ -319,6 +425,9 @@ bool OcctViewer::cubeMoveEvent(QObject* watched, QEvent* event) {
   }
   if (m_cubeHandle == nullptr || watched == nullptr || !watched->isWidgetType()) {
     return false; // the window's own copy of an input event comes first
+  }
+  if (!m_cubeShown) {
+    return false; // a hidden corner (mitcad#5428): no hover, handle, Space move or keys
   }
   auto* widget = static_cast<QWidget*>(watched);
   const bool ours = widget == this || isAncestorOf(widget);
@@ -498,6 +607,63 @@ void OcctViewer::setCubeHover(bool over) {
   updateCubeMoveCursor();
 }
 
+void OcctViewer::setCubeShown(bool shown) {
+  m_cubeWanted = shown;
+  updateCubeShown();
+}
+
+void OcctViewer::updateCubeShown() {
+  // A small pane of Multiple Viewports has no room for it (mitcad#7663).
+  const qint64 square = cubeAreaSize();
+  const bool room = !m_inPanes || 4 * square * square <= static_cast<qint64>(width()) * height();
+  const bool shown = m_cubeWanted && room;
+  if (shown == m_cubeShown) {
+    return;
+  }
+  if (!shown) {
+    // A move or a Pan or Zoom drag of the corner ends where it began.
+    if (m_cubeMove) {
+      endCubeMove(true);
+    }
+    if (m_cubeNavigate) {
+      endCubeNavigate(true);
+    }
+    m_spaceHeld = false;
+    m_cubePress = false;
+    setCubeHover(false);
+  }
+  m_cubeShown = shown;
+  qDebug().noquote() << (shown ? QStringLiteral("Orientation cube shown") : QStringLiteral("Orientation cube hidden"));
+  if (!shown) {
+    // Taken out, not only erased: shown again, it is drawn anew at the
+    // camera's eye, place, size and style of then.
+    if (m_context->IsDisplayed(m_orientationCube)) {
+      m_context->Remove(m_orientationCube, false);
+    }
+    if (m_homeButton->hasFocus() || m_cubeHandle->hasFocus()) {
+      setFocus(Qt::OtherFocusReason); // the keyboard back to the view, not lost with the button
+    }
+  } else if (m_glAttached) {
+    // Before the view has its window the first attach displays it.
+    applyCubePlacement();
+    if (!m_context->IsDisplayed(m_orientationCube)) {
+      m_context->Display(m_orientationCube, 0, 0, false);
+    }
+    updateCubeEye();
+  }
+  placeHomeButton();
+  updateCubeArrows();
+  placeCubeArrows(); // the native arrows, the handle and the Pan and Zoom controls
+  sceneChanged();
+  m_loggedCamera.clear();
+  m_restTimer->start();
+  // The Floating layout's upper right cards and Compact view's nest, the
+  // watermark, the view's hint and the sketch overlay use or leave the corner.
+  emit cubeAreaChanged();
+  emit overlayInsetsChanged();
+  requestFrame();
+}
+
 void OcctViewer::beginCubeMove(const QPoint& at, bool handle) {
   const QRect square = cubeSquare();
   CubeMove started;
@@ -595,7 +761,12 @@ void OcctViewer::stepCubePlace(const QPoint& step) {
 
 void OcctViewer::updateCubeMoveCursor() {
   // The closed hand while moving; the open one while Space is held over the
-  // corner (the handle shows its own open hand).
+  // corner (the handle shows its own open hand). Not while a cube drag
+  // hides the pointer (mitcad#4234): its override is on top until the
+  // release, which calls this again.
+  if (m_cubeDragHidden) {
+    return;
+  }
   const int wanted = m_cubeMove ? int(Qt::ClosedHandCursor)
                      : (m_spaceHeld && m_cubeHover) ? int(Qt::OpenHandCursor)
                                                     : -1;

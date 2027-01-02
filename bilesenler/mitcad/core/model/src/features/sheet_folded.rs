@@ -5,7 +5,8 @@ use super::geom_ref::{GeomRef, Want};
 use super::mapping::map_params;
 use super::sheet::{Allowance, Relief, warn_legacy_bend_relief};
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput, References,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput,
+    References,
 };
 use crate::ids::{BodyUid, EntityUid, FeatureUid};
 use crate::kernel::Kernel;
@@ -30,6 +31,11 @@ pub enum SheetPosition {
     /// sin(min(|angle|, 90 degrees))` (mitcad#242, the `.f3d` flanges
     /// "tangent to the side face", hems among them).
     SideTangent,
+    /// The moving tangent line on the fold's line: the bend starts its
+    /// whole allowance before the line and ends at it (mitcad#7179, the
+    /// `.solidcraft` folds at `end`). A Fold's and a Jog's; a flange refuses
+    /// it (`check_flange_position`).
+    BendEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +78,13 @@ pub enum SheetFlangeWidth<P> {
     Between {
         from: Box<GeomRef>,
         to: Box<GeomRef>,
+        /// `from`, a joint origin, is read as a point, its origin, not as
+        /// its plane ([`SheetLength::to_point`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_point: bool,
+        /// `to` likewise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        to_point: bool,
         #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
         root: Option<P>,
     },
@@ -236,7 +249,15 @@ pub struct SheetMiterCorner {
 ///   flat pattern, from where its tangent line on the face ends (the inner
 ///   corner of the two bends' tangent lines, or the end of the edge across
 ///   a recorded gap) to the end of its wall; the miter is not used. Needs a
-///   Corner Gap above 0 and one bend on each edge.
+///   Corner Gap above 0 and one bend on each edge;
+/// - `trim_walls_to_bend` (mitcad#4385): the walls are not mitred; each
+///   wall, and its bend, ends square where it reaches the plane through the
+///   other bend's tangent line on the face, square to the face, so neither
+///   wall reaches into the corner and the zone where the bends would cross
+///   stays open, with no corner relief cut beyond it; the miter and the
+///   corner gap are not used. Only at a corner of two edges of one flat
+///   face whose bends leave it on either side of the corner, and with one
+///   bend on each edge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SheetCornerShape {
@@ -245,6 +266,7 @@ pub enum SheetCornerShape {
     TrimToBend,
     WeldGap,
     Diagonal,
+    TrimWallsToBend,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +284,13 @@ pub struct SheetLength<P> {
     /// then not used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<GeomRef>,
+    /// `to`, a joint origin, is read as a point, its origin, not as its
+    /// plane (mitcad#6945): a part's mount frame is read as a point, and
+    /// Convert to Features puts a joint origin in its place, so it sets this
+    /// and the wall keeps its length. Without it a joint origin is its
+    /// plane. Of no effect on a pick that is no plane of the design.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_point: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -306,9 +335,11 @@ pub struct SheetFlangeDef<P = ParamId> {
     pub profile: Option<FeatureUid>,
     /// Further straight boundaries after `boundary` (mitcad#1872): one
     /// wall on each, all of the flange's angle, length, position and
-    /// radius. The edges are connected at their ends (at a common vertex,
-    /// or across the side of a bend between their faces); where two of
-    /// them meet, their walls are mitred ([`SheetMiter`]).
+    /// radius. Edges connected at their ends (at a common vertex, or
+    /// across the side of a bend between their faces) make chains or
+    /// loops, and where two of them meet their walls are mitred
+    /// ([`SheetMiter`]); an edge that meets none of the others gets a wall
+    /// with free ends (mitcad#4051).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boundaries: Vec<BoundaryRef>,
     /// The gap between the walls at a corner of a flange on several edges
@@ -353,6 +384,15 @@ pub struct SheetFlangeDef<P = ParamId> {
     /// (mitcad#3125); none: `miter`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_shape: Option<SheetCornerShape>,
+    /// Where a free side of the panel leans outward from an end of the
+    /// whole edge (a chamfered corner beside it), so that the panel is
+    /// wider at the bend's start than at the edge, the wall keeps the
+    /// edge's own width and the bend's end runs, straight in the flat
+    /// pattern, from the panel's corner to the wall's (mitcad#6439, the
+    /// `.ipt` import's flanges). Without it the bend and its wall are as
+    /// wide as the panel there (mitcad#1576).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_width: bool,
 }
 
 impl<P> SheetFlangeDef<P> {
@@ -468,6 +508,17 @@ pub struct SheetFoldDef<P = ParamId> {
     pub body: BodyUid,
     pub panel: PanelId,
     pub line: FoldLine,
+    /// The further curves of a bend line of several (mitcad#6787): with
+    /// `line`'s curve, which gives its direction, one open chain of lines and
+    /// arcs of that sketch. A curved line folds a sheet of board with a sharp
+    /// crease; `position`, `radius`, `relief` and `allowance` are a straight
+    /// fold's.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "mitcad_sketch::internal::curves_serde"
+    )]
+    pub chain: Vec<EntityUid>,
     pub stationary_side: StationarySide,
     pub angle: P,
     #[serde(default)]
@@ -551,7 +602,7 @@ pub(super) fn map_relief<P, Q, E>(
 }
 
 /// A fold's own allowance, its slots under `allowance` (mitcad#1939).
-fn map_allowance<P, Q, E>(
+pub(super) fn map_allowance<P, Q, E>(
     a: &Option<Allowance<P>>,
     f: &mut dyn FnMut(&str, &P) -> Result<Q, E>,
 ) -> Result<Option<Allowance<Q>>, E> {
@@ -574,6 +625,7 @@ impl<P> SheetFlangeDef<P> {
                 mode: self.length.mode,
                 value: f("length.value", &self.length.value)?,
                 to: self.length.to.clone(),
+                to_point: self.length.to_point,
             },
             position: self.position,
             offsets: self
@@ -600,9 +652,17 @@ impl<P> SheetFlangeDef<P> {
                             after: f("width.after", after)?,
                             root: root.as_ref().map(|r| f("width.root", r)).transpose()?,
                         },
-                        SheetFlangeWidth::Between { from, to, root } => SheetFlangeWidth::Between {
+                        SheetFlangeWidth::Between {
+                            from,
+                            to,
+                            from_point,
+                            to_point,
+                            root,
+                        } => SheetFlangeWidth::Between {
                             from: from.clone(),
                             to: to.clone(),
+                            from_point: *from_point,
+                            to_point: *to_point,
                             root: root.as_ref().map(|r| f("width.root", r)).transpose()?,
                         },
                     })
@@ -653,6 +713,7 @@ impl<P> SheetFlangeDef<P> {
             relieve_ends: self.relieve_ends,
             angle_from: self.angle_from.clone(),
             corner_shape: self.corner_shape,
+            keep_width: self.keep_width,
         })
     }
 }
@@ -696,6 +757,7 @@ impl<P> SheetFoldDef<P> {
             body: copy,
             panel: copy,
             line: clone,
+            chain: clone,
             stationary_side: copy,
             angle: param,
             position: copy,
@@ -817,6 +879,19 @@ pub(crate) fn settle(def: &mut FeatureDef, old: Option<&FeatureDef>) {
     }
 }
 
+/// A bend that ends at the line is a Fold's and a Jog's, not a flange's
+/// (mitcad#7179).
+pub(super) fn check_flange_position(position: SheetPosition) -> Result<(), String> {
+    if position == SheetPosition::BendEnd {
+        return Err(
+            "Only a Fold or a Jog can end its bend at the line. Choose another Position for the \
+             flange."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn check_corners(corners: &[SheetCorner], slots: &[CornerSlot]) -> Result<(), String> {
     if corners.is_empty() {
         return Err("no sheet corners selected".into());
@@ -855,6 +930,7 @@ impl FeatureInfo for SheetFlangeDef {
         r
     }
     fn check(&self, c: &CheckContext<'_>) -> Result<(), String> {
+        check_flange_position(self.position)?;
         if let Some(profile) = self.profile {
             c.sketch(profile)?;
         }
@@ -904,6 +980,14 @@ impl FeatureInfo for SheetFlangeDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 impl FeatureInfo for SheetBendDef {
     fn references(&self) -> References {
@@ -930,6 +1014,14 @@ impl FeatureInfo for SheetBendDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body, self.moving_body.unwrap_or(self.body)])
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 impl FeatureInfo for SheetFoldDef {
     fn references(&self) -> References {
@@ -945,6 +1037,14 @@ impl FeatureInfo for SheetFoldDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 impl FeatureInfo for SheetCornerRoundDef {
     fn references(&self) -> References {
@@ -957,6 +1057,14 @@ impl FeatureInfo for SheetCornerRoundDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 impl FeatureInfo for SheetCornerChamferDef {
     fn references(&self) -> References {
@@ -967,6 +1075,14 @@ impl FeatureInfo for SheetCornerChamferDef {
         checked(c, self.body, self.references())
     }
     fn creates_bodies(&self) -> bool {
+        true
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
         true
     }
 }
@@ -1030,9 +1146,20 @@ pub struct SizeRing {
     pub reference: [f64; 3],
 }
 
-/// Where a flange's sizes are drawn in the view while its panel is open
+/// A finished straight of a Contour Flange's section drawn in the view
+/// (mitcad#7307): from `origin` along `direction` (a unit vector) by
+/// `length` (mm, the feature's component's coordinates).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SizeSpan {
+    pub origin: [f64; 3],
+    pub direction: [f64; 3],
+    pub length: f64,
+}
+
+/// Where a flange's sizes, or a Jog's (mitcad#7240, `angle`, `offset` and
+/// `least_offset`), are drawn in the view while its panel is open
 /// (mitcad#3717; `crate::sheet::folded::flange_sizes` works them out), each
-/// named as the Flange panel's input it shows.
+/// named as the panel's input it shows.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FlangeSizes {
     /// About the bend's axis at the middle of the bend, from the panel's
@@ -1059,4 +1186,16 @@ pub struct FlangeSizes {
     /// circle lies inside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relief_depth: Option<SizeArrow>,
+    /// A Contour Flange's, where a line is measured by its tangent length:
+    /// each line's finished straight in the section's order (mitcad#7307).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<SizeSpan>,
+    /// A Jog's (mitcad#7240): from the surface its offset is measured from,
+    /// where the second bend ends, towards the moved face.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<SizeArrow>,
+    /// The least offset (mm, as the Jog measures it, rounded up to 0.001 mm)
+    /// its two bends fit in, when its own offset is less.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub least_offset: Option<f64>,
 }

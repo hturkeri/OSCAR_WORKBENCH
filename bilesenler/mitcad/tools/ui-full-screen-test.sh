@@ -12,7 +12,10 @@
 #      View › Full Screen enter and leave full screen from a normal window
 #      (back at its place and size) and from a maximized one (maximized
 #      again); the check mark follows a full screen set on the window
-#      itself; a command's panel stays usable through the change.
+#      itself; a command's panel stays usable through the change; in full
+#      screen the workspace list, Command Search, the Create drop-down, a
+#      sketch palette's drop-down and the menu button's menu open and work
+#      (mitcad#4097, GitHub mitcad/Mitcad#1394).
 #   2. tools/ui-scripts/full-screen-custom-key.mitcad-ui, F11 saved as
 #      Toolbar Panel's own key: it stays the user's, nothing clashes, and
 #      View › Full Screen works without a key.
@@ -24,7 +27,6 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/ui-test-lib.sh"
 trap 'ui_cleanup' EXIT
-export MITCAD_TEST_STEP_MS=100
 CONF=$UI_CONFIG/Mitcad/Mitcad.conf
 
 # run layout script name: one start of MitCad in the layout, running
@@ -50,6 +52,7 @@ run() {
 ui_start_display
 mkdir -p "$(dirname "$CONF")"
 for layout in floating docked; do
+  ui_layout_pass "$layout" || continue
   : > "$CONF"
   run "$layout" "" "$layout: F11 and View › Full Screen from a normal and a maximized window"
   printf '[shortcuts]\nview.toolbar_panel=F11\n' > "$CONF"

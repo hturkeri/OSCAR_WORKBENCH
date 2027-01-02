@@ -7,15 +7,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Added, Document, ModelError, invalid};
+use super::{Added, Document, ModelError, PreviewReport, invalid};
 use crate::assembly::{inverse, solved_placement};
 use crate::contact::{ContactHit, ContactPairs, sweep};
 use crate::datum::Vec3;
 use crate::features::{AsBuiltJointDef, FeatureDef, ValueInput};
 use crate::ids::{ComponentUid, FeatureUid, OccurrenceUid};
-use crate::joints::{
-    DofReport, DragTarget, Dragged, JointResult, Motion, dof_report, drag, path_component,
-};
+use crate::joints::{DragTarget, Dragged, JointResult, Motion, drag, path_component};
 use crate::kernel::Kernel;
 // The joint origins and constraint rows before they are added (mitcad#778).
 use crate::constraints::{
@@ -38,6 +36,16 @@ pub struct Driven {
     /// The contact that stopped the joint short of the values (mitcad#454)
     /// and how far it went toward them, 0 to 1.
     pub contact: Option<(ContactHit, f64)>,
+}
+
+/// What a drive makes of the joint, before it is kept or previewed.
+struct DrivePlan {
+    /// The joint's definition with its driven position.
+    def: FeatureDef<ValueInput>,
+    /// The motions driven: those linked to them follow.
+    driven: Vec<(FeatureUid, Motion)>,
+    name: String,
+    contact: Option<(ContactHit, f64)>,
 }
 
 /// One frame of [`Document::joint_poses`] (mitcad#1701).
@@ -85,20 +93,9 @@ impl<K: Kernel> Document<K> {
     /// The joints, rigid groups and constraint rows in effect at the
     /// marker, as the joint solver takes them (the URDF export walks them,
     /// mitcad#2100).
-    pub(crate) fn joints_state(&self) -> &crate::joints::JointsState {
+    #[doc(hidden)]
+    pub fn joints_state(&self) -> &crate::joints::JointsState {
         &self.result.joints
-    }
-
-    /// The remaining degrees of freedom of a component's top-level
-    /// occurrences at the marker (the rank of the joint equations; see
-    /// [`DofReport`]).
-    pub fn joint_dof(&self, component: ComponentUid) -> DofReport {
-        dof_report(
-            &self.state.assembly,
-            &self.result.joints,
-            &self.result.placements,
-            component,
-        )
     }
 
     /// Adds an as-built joint to `component` (the active one when None):
@@ -130,7 +127,8 @@ impl<K: Kernel> Document<K> {
     /// coordinates, which the group then holds. A definition that gives
     /// them keeps them; an edit (`editing`, the group's uid) of the same
     /// members in the same order keeps those the group has.
-    pub(crate) fn with_group_placements<'d>(
+    #[doc(hidden)]
+    pub fn with_group_placements<'d>(
         &self,
         def: &'d FeatureDef<ValueInput>,
         editing: Option<FeatureUid>,
@@ -178,7 +176,70 @@ impl<K: Kernel> Document<K> {
         uid: FeatureUid,
         values: &BTreeMap<Motion, Option<ValueInput>>,
     ) -> Result<Driven, ModelError> {
+        let plan = self.drive_plan(uid, values)?;
+        // Motion along a joint is not asked about as a move off assembly
+        // constraints (mitcad#5818).
+        let parameters = self.with_constraint_breaks_allowed(|doc| {
+            doc.apply(|state| {
+                let created = state.edit_feature(uid, &plan.def)?;
+                state.release_linked(&plan.driven)?;
+                Ok((format!("Drive {}", plan.name), created))
+            })
+        })?;
+        Ok(Driven {
+            parameters,
+            contact: plan.contact,
+        })
+    }
+
+    /// The preview of [`Document::drive_joint`] (mitcad#7018): where it
+    /// puts the occurrences, its refusals, and the contact that stops it.
+    /// The design stays as it is, with no undo step.
+    pub fn preview_drive_joint(
+        &mut self,
+        uid: FeatureUid,
+        values: &BTreeMap<Motion, Option<ValueInput>>,
+    ) -> Result<(PreviewReport, Option<(ContactHit, f64)>), ModelError> {
+        let plan = self.drive_plan(uid, values)?;
+        let mut state = self.state.clone();
+        state.edit_feature(uid, &plan.def)?;
+        state.release_linked(&plan.driven)?;
+        // Carriages that move together, as an edit moves them
+        // (mitcad#2274).
+        state.lead_followed_edits(&self.state, &self.result)?;
+        let mut report = self.preview_state(state, uid)?;
+        if let Some(preview) = &self.preview {
+            let mut next = preview.state.clone();
+            match next.take_followed_offsets(&preview.result, &self.result.joints) {
+                Ok(true) => report = self.preview_state(next, uid)?,
+                Ok(false) => {}
+                Err(error) => {
+                    self.clear_preview();
+                    return Err(error);
+                }
+            }
+        }
+        Ok((report, plan.contact))
+    }
+
+    /// A joint in the preview shown: its frames and values there.
+    pub fn preview_joint_result(&self, uid: FeatureUid) -> Option<&JointResult> {
+        self.preview.as_ref()?.result.joints.joints.get(&uid)
+    }
+
+    /// What driving a joint to `values` makes of its definition
+    /// ([`Document::drive_joint`]). Changes nothing.
+    fn drive_plan(
+        &mut self,
+        uid: FeatureUid,
+        values: &BTreeMap<Motion, Option<ValueInput>>,
+    ) -> Result<DrivePlan, ModelError> {
         let mut def = self.joint_input(uid)?;
+        // A kept move along the joint (mitcad#5279): not in Play, nor under
+        // a policy that keeps no moves.
+        if let Some(entry) = self.state.entry(uid) {
+            self.check_movement(entry.component, crate::policy::Movement::Joints)?;
+        }
         // A cam's follower follows the cam (mitcad#466).
         for (motion, value) in values {
             if value.is_none() {
@@ -249,13 +310,10 @@ impl<K: Kernel> Document<K> {
             .filter(|(_, v)| v.is_some())
             .map(|(m, _)| (uid, *m))
             .collect();
-        let parameters = self.apply(|state| {
-            let created = state.edit_feature(uid, &def)?;
-            state.release_linked(&driven)?;
-            Ok((format!("Drive {name}"), created))
-        })?;
-        Ok(Driven {
-            parameters,
+        Ok(DrivePlan {
+            def,
+            driven,
+            name,
             contact,
         })
     }
@@ -683,7 +741,34 @@ impl<K: Kernel> Document<K> {
         from: Option<Vec3>,
         target: DragTarget,
     ) -> Result<Dragged, ModelError> {
+        // A kept move along joints (mitcad#5279): not in Play, nor under a
+        // policy that keeps no moves, of the component that holds it.
+        if let Some(parent) = path
+            .last()
+            .and_then(|o| self.state.assembly.occurrence(*o))
+            .map(|o| o.parent)
+        {
+            self.check_movement(parent, crate::policy::Movement::Joints)?;
+        }
         let mut dragged = self.joint_drag_toward(path, grab, from, target)?;
+        // Released where it started (mitcad#7378): nothing is kept, and no
+        // undo step is made.
+        let still = |now: Option<crate::transform::Transform>, to: &crate::transform::Transform| {
+            now.is_some_and(|now| super::pose_history::same_place(&now, to))
+        };
+        if dragged
+            .placements
+            .iter()
+            .all(|(o, to)| still(self.placement(*o), to))
+            && dragged.flexed.iter().all(|((chain, part), to)| {
+                let now = crate::joints::flexed_step(&self.result.joints.flexed, chain, *part);
+                still(now.or_else(|| self.placement(*part)), to)
+            })
+        {
+            dragged.placements.clear();
+            dragged.flexed.clear();
+            return Ok(dragged);
+        }
         let occurrence = *path.last().expect("a path to drag");
         let mut edits = Vec::new();
         let changed = |v: f64, was: f64| (v - was).abs() > 1e-12 * (1.0 + v.abs());
@@ -1000,6 +1085,24 @@ impl<K: Kernel> Document<K> {
         } else {
             BTreeMap::new()
         };
+        // A placement written for a component that no joint, assembly
+        // constraint or rigid group holds is a free move (mitcad#5279):
+        // refused where only moves along joints are kept.
+        for (o, _) in &placements {
+            if positioned.iter().any(|(p, _)| p == o)
+                || read_by_links.contains(o)
+                || self.state.assembly.poses.is_joined(*o)
+            {
+                continue;
+            }
+            if let Some(parent) = self.state.assembly.occurrence(*o).map(|p| p.parent)
+                && let Some(why) = self.movement_refusal(parent, crate::policy::Movement::Free)
+            {
+                return Err(invalid(format!(
+                    "The drag would move a component that no joint holds. {why}"
+                )));
+            }
+        }
         // The occurrences inside flexible occurrences the drag moved, where
         // the preview showed them (mitcad#3473): the release check covers
         // them as it covers the top-level ones.
@@ -1101,7 +1204,10 @@ impl<K: Kernel> Document<K> {
 /// Whether two placements agree as a solve repeats them (1e-3 mm, 1e-6 in
 /// the rotation's entries): a drag the timeline does not keep is off by far
 /// more.
-fn same_placement(a: &crate::transform::Transform, b: &crate::transform::Transform) -> bool {
+pub(super) fn same_placement(
+    a: &crate::transform::Transform,
+    b: &crate::transform::Transform,
+) -> bool {
     let rotation = (0..3).all(|r| (0..3).all(|c| (a.linear[r][c] - b.linear[r][c]).abs() <= 1e-6));
     let translation = (0..3).all(|i| (a.translation[i] - b.translation[i]).abs() <= 1e-3);
     rotation && translation
@@ -1450,5 +1556,177 @@ impl<K: Kernel> Document<K> {
             a,
             b,
         })
+    }
+}
+
+// Offsets measured from faces (mitcad#5789): where a drag of an offset's
+// arrow snaps.
+
+/// A value a drag of a joint's offset snaps to ([`Document::offset_snaps`]):
+/// the plain offset at which face `a` of side A lies flush with face `b`
+/// of side B.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OffsetSnap {
+    pub value: f64,
+    pub a: GeomRef,
+    pub b: GeomRef,
+}
+
+/// The snaps of one offset of a joint being made or edited, and how its
+/// reference shifts its value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OffsetSnaps {
+    pub snaps: Vec<OffsetSnap>,
+    /// The plain offset less the field's value under the reference `from`
+    /// ([`crate::joints::plain_offset`] at 0); 0 without one.
+    pub shift: f64,
+}
+
+impl<K: Kernel> Document<K> {
+    /// The planar faces of the bodies of the component the side `origin`'s
+    /// path ends in (from `component`), each with a point on it and its
+    /// outward normal in that component's coordinates.
+    fn side_faces(
+        &self,
+        component: ComponentUid,
+        origin: &JointOrigin,
+    ) -> Result<Vec<(GeomRef, Vec3, Vec3)>, String> {
+        let at = path_component(self.assembly(), component, &origin.occurrence.0)?;
+        let mut faces = Vec::new();
+        for body in self.bodies() {
+            if self.body_component(body.uid) != Some(at) {
+                continue;
+            }
+            let Ok(listed) = self.kernel().faces(body.shape) else {
+                continue;
+            };
+            for info in listed {
+                let Some(face) = info.names.first().and_then(|n| n.parse().ok()) else {
+                    continue;
+                };
+                let geometry = GeomRef::Face {
+                    body: body.uid,
+                    face,
+                };
+                let on = JointOrigin {
+                    occurrence: origin.occurrence.clone(),
+                    geometry: geometry.clone(),
+                    direction: None,
+                    frame_override: None,
+                };
+                let Ok(geo) = resolve_geo(&mut self.resolver(), &on) else {
+                    continue;
+                };
+                if geo.kind == crate::constraints::GeoKind::Plane {
+                    let [point, _, _, normal] = crate::joints::frame_parts(&geo.frame);
+                    faces.push((geometry, point, normal));
+                }
+            }
+        }
+        Ok(faces)
+    }
+
+    /// Where a joint between two origins stands when they are an outside and
+    /// an inside threaded end (mitcad#6756), at `gap` or their default,
+    /// without a Z Offset, or a threaded end and an ordinary body whose
+    /// origin says that it stands there (mitcad#6920); None for any others.
+    pub fn thread_seat(
+        &self,
+        a: &JointOrigin,
+        b: &JointOrigin,
+        flip: bool,
+        gap: Option<f64>,
+    ) -> Option<crate::thread_seat::ThreadSeat> {
+        let ((a, local_a), (b, local_b)) = match (self.threaded_end(a), self.threaded_end(b)) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) => {
+                let b = self.body_end_kept(b, &a.0.thread)?;
+                (a, b)
+            }
+            (None, Some(b)) => (self.body_end_kept(a, &b.0.thread)?, b),
+            (None, None) => return None,
+        };
+        crate::thread_seat::seat((&a, &local_a), (&b, &local_b), flip, gap, 0.0)
+    }
+
+    /// Where a drag of a joint's offset along its axis `axis` (0 x, 1 y,
+    /// 2 z) snaps (mitcad#5789): the plain offsets at which a planar face
+    /// of the component of side `a` square to that axis lies flush with a
+    /// parallel planar face of the component of side `b`, computed in
+    /// closed form with the joint's free motions at 0 (not from where the
+    /// bodies are shown), sorted, each value once. `from` is the offset's
+    /// reference now, whose shift the answer gives; without one, along z,
+    /// the shift is that of the sides' threaded ends at the joint's `gap`
+    /// (mitcad#6756). Paths are from `component`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn offset_snaps(
+        &self,
+        component: ComponentUid,
+        a: &JointOrigin,
+        b: &JointOrigin,
+        angle: f64,
+        flip: bool,
+        axis: usize,
+        from: Option<&crate::features::OffsetReference>,
+        gap: Option<f64>,
+    ) -> Result<OffsetSnaps, String> {
+        if axis > 2 {
+            return Err("the offset's axis is x, y or z".to_owned());
+        }
+        let local_a = joint_origin_frame(&mut self.resolver(), a).map_err(|e| format!("a: {e}"))?;
+        let local_b = joint_origin_frame(&mut self.resolver(), b).map_err(|e| format!("b: {e}"))?;
+        let faces_a = self.side_faces(component, a)?;
+        let faces_b = self.side_faces(component, b)?;
+        let listed = |faces: &[(GeomRef, Vec3, Vec3)]| -> Vec<(usize, Vec3, Vec3)> {
+            faces
+                .iter()
+                .enumerate()
+                .map(|(i, (_, p, n))| (i, *p, *n))
+                .collect()
+        };
+        let snaps = crate::joints::flush_offsets(
+            axis,
+            &listed(&faces_a),
+            &local_a,
+            &listed(&faces_b),
+            &local_b,
+            angle,
+            flip,
+        )
+        .into_iter()
+        .map(|(value, ia, ib)| OffsetSnap {
+            value,
+            a: faces_a[ia].0.clone(),
+            b: faces_b[ib].0.clone(),
+        })
+        .collect();
+        let shift = match from {
+            // Threaded ends (mitcad#6756) give the depth the offset goes
+            // on from.
+            None if axis == 2 => self.thread_seat(a, b, flip, gap).map_or(0.0, |s| s.shift),
+            None => 0.0,
+            Some(r) => {
+                let geo = |origin: &JointOrigin| -> Result<crate::joints::OffsetGeo, String> {
+                    let resolved = resolve_geo(&mut self.resolver(), origin)?;
+                    crate::joints::OffsetGeo::of(
+                        &origin.geometry,
+                        &resolved,
+                        &self.assembly().path_name(&origin.occurrence.0),
+                    )
+                };
+                crate::joints::plain_offset(
+                    0.0,
+                    axis,
+                    &geo(&r.a)?,
+                    &local_a,
+                    &geo(&r.b)?,
+                    &local_b,
+                    angle,
+                    flip,
+                )
+                .map_err(|_| "the offset's reference is not square to its axis".to_owned())?
+            }
+        };
+        Ok(OffsetSnaps { snaps, shift })
     }
 }

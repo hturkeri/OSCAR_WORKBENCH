@@ -83,6 +83,16 @@ struct ChatHost {
   // that the user chooses. True when saved (`where`: the file written);
   // false with `error`, or with none when the user canceled.
   std::function<bool(const QJsonObject& snapshot, QString* where, QString* error)> saveConversation;
+  // AI assistant content (mitcad#5776): the chat's Instructions view, the
+  // project's and the design's instructions with their status
+  // (MainWindow::agentInstructionsView), and Review AI Assistant Content….
+  // `comments` above gives only what the user approved.
+  std::function<QJsonObject()> instructions;
+  std::function<void()> reviewContent;
+  // The design's items a link in a message may name (mitcad#8137), those
+  // that fit these words: `link_items`' entries; none while a job has the
+  // model.
+  std::function<QJsonArray(const QString& words)> linkItems;
 };
 
 class SignInTerminal;
@@ -216,6 +226,10 @@ public:
   // commands; false with `error` when it could not.
   bool signInAgain(const QString& heading, const QString& closing, QString* error);
   void openInstallPage();
+  // ChatHost::linkItems, for the panel's list and its links.
+  QJsonArray linkItems(const QString& words) const {
+    return m_host.linkItems ? m_host.linkItems(words) : QJsonArray();
+  }
   bool needsPrivacyNotice() const;
   void acceptPrivacyNotice();
 
@@ -246,6 +260,9 @@ public:
   // account not failed or being checked, and the privacy notice was read;
   // the panel's state "ready" (or a turn running).
   bool ready() const;
+  // As ready(), or only the privacy notice is still to be read: what asks
+  // through ChatPanel::ask, which shows it first (mitcad#8137).
+  bool readyButForNotice() const;
   // The agent was looked for (its program, version, sign-in), as the panel
   // does when it first opens.
   bool lookedFor() const { return m_lookedFor; }
@@ -338,7 +355,19 @@ public:
   void toolFinished(const QString& marker, const QString& tool, bool error) override;
   void connectionClosed(const QString& marker) override;
 
+  // AI assistant content (mitcad#5776): the Instructions view's content
+  // for the chat's design, and the review opened for it; the window says
+  // when what it shows may have changed.
+  QJsonObject instructionsView() const { return m_host.instructions ? m_host.instructions() : QJsonObject(); }
+  void reviewContent() const {
+    if (m_host.reviewContent) {
+      m_host.reviewContent();
+    }
+  }
+  void noteInstructionsChanged() { emit instructionsChanged(); }
+
 signals:
+  void instructionsChanged();
   void setupChanged();
   void activityChanged();
   // The shown conversation was replaced (another design, New Conversation).
@@ -371,6 +400,9 @@ private:
   // `retry`: the message again, after a session that could not be resumed.
   enum class Dispatch { Sent, Retain, Uncertain };
   Dispatch dispatch(const ChatAgent::Message& message, const QString& shown, bool retry = false, bool queued = false);
+  // The open comments as the user approved them now added to the context
+  // of a message that asks for them (mitcad#5776).
+  void addApprovedComments(ChatAgent::Message& message) const;
   void startTurn(const QString& text);
   // A message that did not go, with the pictures the user attached
   // (mitcad#3312): draftReturned; nothing without such pictures.
@@ -395,6 +427,13 @@ private:
   // was not sent, the agent ended with an error), a warning, or information
   // ("Stopped."); kept in the history with its level.
   void notice(const QString& text, NoticeLevel level = NoticeLevel::Information, bool keep = true);
+  // MitCad's tools did not start in the agent (an `init` or `bridge`
+  // event): the notice, which names MitCad's full listener when that was
+  // the cause (mitcad#5208).
+  void bridgeFailed(const QJsonObject& event, const QString& bridge);
+  // Another MCP server the agent started beside MitCad's bridge
+  // (mitcad#5208): collected, then said once per conversation.
+  void otherServerStarted(const QString& name);
   int toolIndex(const QString& id) const;
   // A history line of an entry, appended to the design's file (or kept
   // until an untitled design has a path).
@@ -517,6 +556,11 @@ private:
   bool m_resuming = false;  // the process was started to resume it
   Handoff m_handoff;        // made when it started to resume, until init or the retry
   bool m_sawInit = false;
+  // The MCP servers of the user's own that the agent started beside
+  // MitCad's bridge (mitcad#5208): said once per conversation.
+  QStringList m_otherServers;
+  bool m_otherServersSaid = false;
+  bool m_otherServersPending = false;
   QString m_marker; // of the running process's bridge connection
   bool m_inTool = false; // a call of the agent runs
   QList<WaitingMessage> m_queue;

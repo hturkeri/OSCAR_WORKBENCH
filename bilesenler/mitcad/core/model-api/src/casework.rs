@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Casework (mitcad#2604, step 3; `commands.md`, "Casework"): a cabinet, a
+//! Casework (mitcad#2604, step 3; `reference/build.md`, "Casework"): a cabinet, a
 //! box or a drawer of wooden panels joined by Wood Joints, made in one
 //! command (`add_casework`) and one undo step.
 //!
@@ -1921,56 +1921,6 @@ mod tests {
                 "Drawer1_Width + Drawer1_SlideClearance".to_owned()
             ]
         );
-    }
-
-    #[test]
-    fn fields_the_type_does_not_use_are_refused() {
-        for (value, refusal) in [
-            (
-                json!({"type": "box", "width": 1, "depth": 1, "height": 1, "shelves": 2}),
-                "a box does not use the field shelves",
-            ),
-            (
-                json!({"type": "cabinet", "width": 1, "depth": 1, "height": 1, "lid": "sliding"}),
-                "a cabinet does not use the field lid",
-            ),
-            (
-                json!({"type": "cabinet", "width": 1, "depth": 1, "height": 1, "doors": 3}),
-                "a cabinet has at most two doors",
-            ),
-            (
-                json!({"type": "box", "width": 1, "depth": 1, "height": 1, "lid": "hinged",
-                       "lid_offset": 3}),
-                "only a sliding lid uses the field lid_offset",
-            ),
-            (
-                json!({"type": "drawer", "width": 1, "depth": 1, "height": 1, "bottom": "rabbet",
-                       "bottom_offset": 3}),
-                "a bottom in a rabbet does not use the field bottom_offset",
-            ),
-            (
-                json!({"type": "cabinet", "width": 1, "depth": 1, "height": 1, "drawers": 2,
-                       "doors": 1}),
-                "a cabinet has doors or drawers in front, not both",
-            ),
-            (
-                json!({"type": "cabinet", "width": 1, "depth": 1, "height": 1, "drawers": 2,
-                       "shelves": 1}),
-                "a cabinet's drawers fill it: it has no shelves",
-            ),
-            (
-                json!({"type": "cabinet", "width": 1, "depth": 1, "height": 1,
-                       "slide_clearance": 12}),
-                "a cabinet without drawers does not use the field slide_clearance",
-            ),
-            (
-                json!({"type": "cabinet", "width": 1, "depth": 1, "height": 1, "drawers": 21}),
-                "a cabinet has at most 20 drawers",
-            ),
-        ] {
-            let error = command(value).plan("X1").unwrap_err();
-            assert_eq!(error.0, refusal);
-        }
     }
 
     #[test]

@@ -46,6 +46,7 @@
 #include "framework/ComputeProgress.hpp"
 #include "framework/Dialogs.hpp"
 #include "framework/Icons.hpp"
+#include "framework/JobDialogFocus.hpp"
 #include "framework/MenuSort.hpp"
 #include "framework/MessageBand.hpp"
 #include "framework/QuickAccess.hpp"
@@ -152,6 +153,7 @@ QString symbolForNode(const BrowserNode& node) {
   case BrowserNode::Type::Sketch: return QStringLiteral("pencil.and.outline");
   case BrowserNode::Type::Settings:
   case BrowserNode::Type::Units: return QStringLiteral("gearshape");
+  case BrowserNode::Type::ExportOnSave: return QStringLiteral("square.and.arrow.up");
   case BrowserNode::Type::NamedView: return QStringLiteral("viewfinder");
   case BrowserNode::Type::Joint: return QStringLiteral("link");
   default: return node.isFolder() ? QStringLiteral("folder") : QStringLiteral("square.dashed");
@@ -286,6 +288,13 @@ void MainWindow::createNativeWindow() {
       emit m_controller->browser()->doubleClicked(node);
     }
   };
+  // A plain click on a named view's row shows the view (mitcad#5677).
+  callbacks.treeClick = [this](const QString& key) {
+    const BrowserNode node = m_nativeNodes.value(key);
+    if (node.type == BrowserNode::Type::NamedView) {
+      emit m_controller->browser()->namedViewClicked(node);
+    }
+  };
   callbacks.rename = [this](const QString& key, const QString& name) {
     const BrowserNode node = m_nativeNodes.value(key);
     if (node.isValid()) {
@@ -362,6 +371,12 @@ void MainWindow::createNativeWindow() {
     });
   };
   callbacks.historyRename = renameFeature;
+  // The slow second click goes as the Qt timeline's: started through the
+  // presentation renamer (renameFeature), or refused with the reason
+  // (mitcad#5426).
+  callbacks.historySlowRename = [this](const QString& uid) {
+    if (!modelBusy()) m_controller->timelineRenameClicked(uid);
+  };
   callbacks.historyActivated = [this](const QString& uid) {
     emit m_controller->timeline()->editRequested(uid);
   };
@@ -513,6 +528,11 @@ void MainWindow::createNativeWindow() {
     }
     refreshNativeActions();
   };
+  // Its Move Button Left and Right (mitcad#6694): the shared setting, whose
+  // notifier refreshes every window's toolbar (below).
+  callbacks.quickAccessMoved = [](const QString& id, const QStringList& shown, int step) {
+    QuickAccessSettings::move(id, shown, step);
+  };
   callbacks.quickAccessReset = [this] {
     QuickAccessSettings::reset();
     qDebug().noquote() << QStringLiteral("Quick access reset to the default");
@@ -537,6 +557,8 @@ void MainWindow::createNativeWindow() {
   callbacks.messageNoticeHovered = [this](const QString& uid) {
     QTimer::singleShot(0, this, [this, uid] { previewNoticePlaces(QStringLiteral("message band"), uid); });
   };
+  // And holds the message shown in full (mitcad#6253), as over the Qt band.
+  callbacks.messageTextHovered = [this](bool over) { m_messages->setPointerOver(over); };
   m_nativeWindow = std::make_unique<NativeMacWindow>(this, std::move(callbacks));
   // Rename in the Browser and timeline menus, and a double-click on a body
   // or a component, name the row in the visible AppKit outline or ask in
@@ -544,6 +566,10 @@ void MainWindow::createNativeWindow() {
   // (mitcad#1356).
   m_controller->browser()->setPresentationRenamer(
       [this](const QString& key) { return m_nativeWindow != nullptr && m_nativeWindow->editModelRow(key); });
+  // New Component's row, for F2 (mitcad#7598).
+  m_controller->browser()->setPresentationFocuser([this](const QString& key) {
+    if (m_nativeWindow != nullptr) m_nativeWindow->focusModelRow(key);
+  });
   m_controller->timeline()->setPresentationRenamer(renameFeature);
   if (!m_nativeWindow->isEmbedded()) {
     throw std::runtime_error(m_nativeWindow->embeddingError().toStdString());
@@ -556,6 +582,8 @@ void MainWindow::createNativeWindow() {
                                    : QStringLiteral("Quick access toolbar hidden"));
     refreshNativeActions();
   });
+  connect(&QuickAccessNotifier::instance(), &QuickAccessNotifier::commandsChanged, this,
+          [this] { refreshNativeActions(); });
   connect(m_messages, &MessageCenter::changed, this, [this] {
     if (m_nativeWindow) m_nativeWindow->setMessages(&m_messages->log());
   });
@@ -660,11 +688,13 @@ void MainWindow::createNativeWindow() {
   connect(m_controller->timeline(), &TimelineWidget::searchChanged, this, [this] {
     auto* timeline = m_controller->timeline();
     QList<mac::NativeMacHistoryItem> results;
+    const auto items = m_snapshot.timelineItems(); // with the entries (mitcad#6671)
     for (const QString& uid : timeline->searchMatches()) {
-      if (const auto* feature = m_snapshot.feature(uid)) {
+      const auto feature = std::find_if(items.cbegin(), items.cend(), [&uid](const auto& item) { return item.uid == uid; });
+      if (feature != items.cend()) {
         mac::NativeMacHistoryItem item;
         item.id = uid;
-        item.title = feature->name;
+        item.title = feature->shownName();
         item.detail = m_snapshot.componentName(feature->component);
         item.icon = themeIcon(featureIcon(feature->type));
         // The failed ones in the error colour, the state in the tooltip
@@ -734,9 +764,11 @@ void MainWindow::createNativeWindow() {
   connect(m_documentSession, &DocumentSession::jobStarted, this,
           [this](const QString& label, const QString& stage) {
     // Send to Slicer's bed plan runs in the background, its panel saying
-    // Planning… (mitcad#1121): no progress dialog either.
+    // Planning… (mitcad#1121): no progress dialog either; nor the selection
+    // card's reads, which its busy mark shows (mitcad#4944).
     if (!m_documentSession->asynchronousJob() || label == QStringLiteral("preview") ||
-        label == QStringLiteral("bed plan") || (label == QStringLiteral("inspection") && m_session)) {
+        label == QStringLiteral("bed plan") || label == QStringLiteral("selection card") ||
+        (label == QStringLiteral("inspection") && m_session)) {
       return;
     }
     const quint64 generation = ++m_nativeJobGeneration;
@@ -750,8 +782,9 @@ void MainWindow::createNativeWindow() {
       if (ModelJob* job = m_documentSession->activeJob()) {
         m_nativeProgress->showProgress(stage, job->control().progress(), 400);
       }
-      showDialog(m_nativeProgress);
-      qDebug().noquote() << QStringLiteral("Progress dialog shown: %1").arg(label);
+      JobDialogFocus focus;
+      focus.show(m_nativeProgress);
+      qDebug().noquote() << QStringLiteral("Progress dialog shown: %1%2").arg(label, focus.logNote());
     });
   });
   connect(m_documentSession, &DocumentSession::jobProgress, this,
@@ -959,13 +992,14 @@ void MainWindow::refreshNativeActions() {
   // Keep the hidden sketch page available before its tab is added.
   // MAKE (mitcad#1049) as SOLID and BUILD: the native toolbar reads its groups here;
   // SURFACE, SHEET PARTS and MANAGE (mitcad#1975) likewise, ASSEMBLY
-  // (mitcad#2690) too.
+  // (mitcad#2690) and MESH (mitcad#5250) too.
   // DRAWING and CUT SHEET (mitcad#1008, mitcad#1073): the tab a drawing
   // shows alone while it is open (Ribbon::setDrawingMode).
   for (const QString& workspace :
-       {QStringLiteral("SOLID"), QStringLiteral("SURFACE"), QStringLiteral("SHEET PARTS"), QStringLiteral("ASSEMBLY"),
+       {QStringLiteral("SOLID"), QStringLiteral("SURFACE"), QStringLiteral("MESH"), QStringLiteral("SHEET PARTS"),
+        QStringLiteral("ASSEMBLY"),
         QStringLiteral("BUILD"),
-        QStringLiteral("MAKE_PRINT"), QStringLiteral("MAKE_LASER"), QStringLiteral("MAKE_CNC"), QStringLiteral("MANAGE"), QStringLiteral("SKETCH"),
+        QStringLiteral("MAKE_PRINT"), QStringLiteral("MAKE_LASER"), QStringLiteral("MAKE_SAW"), QStringLiteral("MAKE_CNC"), QStringLiteral("MANAGE"), QStringLiteral("SKETCH"),
         QStringLiteral("DRAWING"), QStringLiteral("CUT SHEET")}) {
     for (const QString& name : Ribbon::groups(workspace)) {
       auto* caption = m_ribbon->findChild<QToolButton*>(QStringLiteral("ribbonMenu_") + workspace + QLatin1Char('/') + name);
@@ -1018,7 +1052,8 @@ void MainWindow::refreshNativeActions() {
   mac::NativeMacQuickAccess quick;
   quick.chosen = QuickAccessSettings::load().chosen;
   quick.visible = QuickAccessSettings::loadVisible(); // mitcad#1189
-  quick.shown = quickAccessShown(quick.chosen, QuickAccessGroup::availableIds(*m_registry, quickMenus));
+  // In the saved order (mitcad#6694).
+  quick.shown = quickAccessItems(quick.chosen, QuickAccessGroup::availableIds(*m_registry, quickMenus), {});
   const auto reason = [this](const QString& id) {
     const CommandDef* def = m_registry->find(id);
     return def != nullptr ? unavailableReason(*def) : QString();
@@ -1094,7 +1129,7 @@ void MainWindow::refreshNativeWindow() {
       mac::NativeMacTreeItem item;
       item.id = row.key;
       item.parentId = row.parent;
-      item.title = row.node.name;
+      item.title = row.node.shownName();
       item.detail = row.tooltip;
       item.symbol = symbolForNode(row.node);
       item.icon = row.icon;
@@ -1110,6 +1145,7 @@ void MainWindow::refreshNativeWindow() {
                                    row.node.type == BrowserNode::Type::ImageReference ||
                                    row.node.type == BrowserNode::Type::Decal ||
                                    (row.node.type == BrowserNode::Type::NamedView && row.node.uid.startsWith(QStringLiteral("named:"))));
+      item.clickShows = row.node.type == BrowserNode::Type::NamedView; // mitcad#5677
       item.editTitle = row.node.editName; // mitcad#2692
       item.hasVisibility = row.node.hasEye;
       // Bodies, sketches, construction and components in every mode (mitcad#295),
@@ -1132,14 +1168,18 @@ void MainWindow::refreshNativeWindow() {
     m_nativeWindow->setModelItems(rows);
     QList<mac::NativeMacHistoryItem> history;
     const QSet<QString> filtered = m_controller->timeline()->filteredFeatures();
-    for (const auto& feature : m_snapshot.features) {
+    // The features and the entries of made and copied components between
+    // them (mitcad#6671), as the shared timeline's items.
+    const auto items = m_snapshot.timelineItems();
+    for (const auto& feature : items) {
       mac::NativeMacHistoryItem item;
       item.id = feature.uid;
-      item.title = feature.name;
-      QStringList detail = {feature.name, feature.type};
+      item.title = feature.shownName();
+      QStringList detail = {feature.shownName(), feature.type};
       if (!feature.error.isEmpty()) detail.append(feature.error);
       if (feature.suppressed) detail.append(tr("Suppressed"));
-      else if (feature.index >= m_snapshot.marker || feature.status == QStringLiteral("rolled_back")) {
+      else if (feature.isEntry() ? feature.status == QStringLiteral("rolled_back")
+                                 : feature.index >= m_snapshot.marker || feature.status == QStringLiteral("rolled_back")) {
         detail.append(tr("Rolled back"));
       } else if (feature.status == QStringLiteral("pending")) {
         detail.append(tr("Pending"));
@@ -1169,13 +1209,17 @@ void MainWindow::refreshNativeWindow() {
         item->groupCollapsed = group.collapsed;
       }
     }
-    m_nativeWindow->setHistory(history, m_snapshot.marker);
+    m_nativeWindow->setHistory(history, m_snapshot.markerPlace());
     m_nativeSnapshotKey = m_snapshot.key;
     m_nativeCanRename = canRename;
     m_nativeCanToggleVisibility = canToggleVisibility;
   }
   m_nativeWindow->setSelection(m_controller->browser()->selectedPresentationKeys());
-  m_nativeWindow->setHistorySelection(m_controller->timeline()->selectedFeatures());
+  QStringList historySelected = m_controller->timeline()->selectedFeatures();
+  if (const QString entry = m_controller->timeline()->selectedEntry(); !entry.isEmpty()) {
+    historySelected = QStringList{entry}; // mitcad#6671
+  }
+  m_nativeWindow->setHistorySelection(historySelected);
   refreshNativeInspector();
   refreshNativeProjects();
 }
@@ -1234,8 +1278,8 @@ bool MainWindow::modelCommandAsync(const QJsonObject& request, QObject* context,
   // Native jobs bypass command(), so apply the same edit-lock policy
   // before giving the worker access to the document. A refusal completes
   // asynchronously rather than looking like a busy job to its caller.
-  if (windowReadOnly() && !m_writeAnyway && !readOnlyModelCommand(name)) {
-    const QString error = readOnlyReason();
+  if (keepsNoChange() && !m_writeAnyway && !readOnlyModelCommand(name)) {
+    const QString error = keepsNoChangeReason(); // read-only, or the Mode Play (mitcad#5279)
     m_lastError = error;
     m_lastCancelled = false;
     qInfo().noquote() << QStringLiteral("Read-only: refused %1").arg(name);
@@ -1257,7 +1301,9 @@ bool MainWindow::modelCommandAsync(const QJsonObject& request, QObject* context,
       noteKeptParameters(result.answer); // own parameters kept as user parameters (mitcad#1536)
       noteShownParents(name, result.answer); // hidden parents shown with what it added (mitcad#1995)
       noteRemarks(name, result.answer);      // what the feature's panel pointed out (mitcad#2810)
-      m_locks->activity();
+      noteLinkMessages(name, result.answer); // own values a design linked with options lost (mitcad#4253)
+      noteInserted(name, result.answer);     // its rows come in folded (mitcad#5418)
+      m_activity->work();
     } else if (result.cancelled) {
       showHint(tr("Computation canceled."));
       qInfo().noquote() << QStringLiteral("Command %1 cancelled").arg(name);

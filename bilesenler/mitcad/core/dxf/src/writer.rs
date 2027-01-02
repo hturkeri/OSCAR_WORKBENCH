@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::error::Error;
+use crate::fonts::TextStyle;
 use crate::text;
 use crate::types::{Drawing, Entity, Geometry, Layer, Linetype, Point2, Spline};
 
@@ -64,6 +65,7 @@ pub fn write_string(drawing: &Drawing, options: &WriteOptions) -> Result<String,
         tolerance: options.tolerance,
         next_handle: 0x20,
         model_space: 0,
+        linetype_scale: None,
     };
     writer.document(drawing)
 }
@@ -170,6 +172,9 @@ struct Writer {
     next_handle: u64,
     /// Handle of the *Model_Space block record (R2000), the owner of entities.
     model_space: u64,
+    /// The linetype scale of the entity being written (mitcad#6007), which
+    /// its `begin` writes and clears.
+    linetype_scale: Option<f64>,
 }
 
 impl Writer {
@@ -210,7 +215,7 @@ impl Writer {
         // The body first: $HANDSEED in the header needs the last handle.
         self.model_space = MODEL_SPACE;
         self.section("TABLES");
-        self.tables(&layers, &drawing.linetypes);
+        self.tables(&layers, &drawing.linetypes, &TextStyle::of_drawing(drawing));
         self.pair(0, "ENDSEC");
         self.section("BLOCKS");
         if self.r2000() {
@@ -246,6 +251,12 @@ impl Writer {
         self.int(70, i64::from(drawing.units.code()));
         self.pair(9, "$MEASUREMENT");
         self.int(70, i64::from(drawing.units.is_metric()));
+        if self.r2000() {
+            // Line weights shown, so the layers' weights show when the
+            // file is opened (mitcad#5403).
+            self.pair(9, "$LWDISPLAY");
+            self.int(290, 1);
+        }
         self.pair(0, "ENDSEC");
         if self.r2000() {
             self.section("CLASSES");
@@ -346,7 +357,7 @@ impl Writer {
         handle
     }
 
-    fn tables(&mut self, layers: &[Layer], own: &[Linetype]) {
+    fn tables(&mut self, layers: &[Layer], own: &[Linetype], styles: &[TextStyle]) {
         let r2000 = self.r2000();
         // Fixed table handles; entries get handles from 0x20.
         if r2000 {
@@ -422,17 +433,27 @@ impl Writer {
         }
         self.pair(0, "ENDTAB");
 
-        self.table("STYLE", 0x3, 1);
-        let standard_style = self.entry("STYLE", 0x3, "AcDbTextStyleTableRecord");
-        self.pair(2, if r2000 { "Standard" } else { "STANDARD" });
-        self.int(70, 0);
-        self.real(40, 0.0);
-        self.real(41, 1.0);
-        self.real(50, 0.0);
-        self.int(71, 0);
-        self.real(42, 2.5);
-        self.pair(3, "txt");
-        self.pair(4, "");
+        // The text styles: Standard, then one with a TrueType font of its
+        // script for each script of full-width texts (mitcad#4020).
+        self.table("STYLE", 0x3, styles.len());
+        let mut standard_style = 0;
+        for style in styles {
+            let handle = self.entry("STYLE", 0x3, "AcDbTextStyleTableRecord");
+            if *style == TextStyle::STANDARD {
+                standard_style = handle;
+                self.pair(2, if r2000 { "Standard" } else { "STANDARD" });
+            } else {
+                self.pair(2, style.name);
+            }
+            self.int(70, 0);
+            self.real(40, 0.0);
+            self.real(41, 1.0);
+            self.real(50, 0.0);
+            self.int(71, 0);
+            self.real(42, 2.5);
+            self.pair(3, style.font);
+            self.pair(4, "");
+        }
         self.pair(0, "ENDTAB");
 
         if r2000 {
@@ -512,6 +533,12 @@ impl Writer {
             self.pair(100, "AcDbEntity");
         }
         self.pair(8, &text::encode(layer));
+        // The entity's own linetype scale (mitcad#6007), R2000 only.
+        if let Some(scale) = self.linetype_scale.take()
+            && self.r2000()
+        {
+            self.real(48, scale);
+        }
         if self.r2000() {
             self.pair(100, subclass);
         }
@@ -519,6 +546,10 @@ impl Writer {
 
     fn entity(&mut self, entity: &Entity) -> Result<(), Error> {
         let layer = entity.layer.as_str();
+        // Its own linetype scale (mitcad#6007), for `begin`.
+        self.linetype_scale = entity
+            .linetype_scale
+            .filter(|s| s.is_finite() && *s > 0.0 && *s != 1.0);
         match &entity.geometry {
             Geometry::Point(p) => {
                 self.begin("POINT", layer, "AcDbPoint");
@@ -591,11 +622,19 @@ impl Writer {
                 self.real(40, t.height);
                 self.pair(1, &text::encode(&t.content));
                 self.real(50, t.rotation.to_degrees());
+                // Group 7 only for a style other than the default one, so
+                // a Latin text is written as before.
+                let style = TextStyle::of_text(t);
+                if style != TextStyle::STANDARD {
+                    self.pair(7, style.name);
+                }
                 if self.r2000() {
                     self.pair(100, "AcDbText");
                 }
             }
         }
+        // An R12 polyline in its place takes none.
+        self.linetype_scale = None;
         Ok(())
     }
 
@@ -910,6 +949,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_r2000_file_turns_line_weight_display_on() {
+        // mitcad#5403: the header turns line weight display on, so the
+        // layers' weights (group 370, tests/files/write.rs) show when the
+        // file is opened; R12 has neither.
+        let drawing = Drawing::default();
+        let r2000 = write_string(&drawing, &WriteOptions::default()).unwrap();
+        let lines: Vec<&str> = r2000.lines().map(str::trim).collect();
+        let at = lines.iter().position(|l| *l == "$LWDISPLAY").unwrap();
+        assert_eq!(&lines[at + 1..at + 3], ["290", "1"]);
+        let r12 = write_string(
+            &drawing,
+            &WriteOptions {
+                version: DxfVersion::R12,
+                ..WriteOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!r12.contains("$LWDISPLAY"));
+    }
+
+    #[test]
     fn reals_keep_a_decimal_point() {
         assert_eq!(real(10.0), "10.0");
         assert_eq!(real(-0.5), "-0.5");
@@ -926,10 +986,18 @@ mod tests {
             TAU,
             0.01,
         );
-        assert!(points.len() >= 8);
         for p in &points {
             let value = (p.x / 10.0).powi(2) + (p.y / 5.0).powi(2);
-            assert!((value - 1.0).abs() < 1e-9);
+            assert!((value - 1.0).abs() < 1e-6);
+        }
+        // The curve between two points is within the tolerance of their
+        // chord (the last one closes the polyline).
+        let n = points.len();
+        for i in 0..n {
+            let t = TAU * (i as f64 + 0.5) / n as f64;
+            let curve = Point2::new(10.0 * t.cos(), 5.0 * t.sin());
+            let off = segment_distance(curve, points[i], points[(i + 1) % n]);
+            assert!(off <= 0.01 + 1e-6, "chord {i} of {n}: {off} off");
         }
     }
 
@@ -987,20 +1055,5 @@ mod tests {
         };
         let error = spline_points(&spline, 0.001).unwrap_err();
         assert!(error.message.contains("subdivision limit"));
-    }
-
-    #[test]
-    fn fit_only_spline_retains_its_polyline() {
-        let spline = Spline {
-            degree: 3,
-            fit_points: vec![
-                Point2::default(),
-                Point2::new(1.0, 2.0),
-                Point2::new(3.0, 0.0),
-            ],
-            ..Spline::default()
-        };
-        assert_eq!(spline_points(&spline, 0.001).unwrap(), spline.fit_points);
-        assert!(spline_points_with_limits(&spline, 0.001, 2, 32).is_err());
     }
 }

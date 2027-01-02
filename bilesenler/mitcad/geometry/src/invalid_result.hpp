@@ -34,6 +34,8 @@
 // more. The checker's finding, the widened tolerance and the distance go
 // to the detail; the place is painted.
 
+#include <functional>
+#include <string>
 #include <vector>
 
 #include <TopoDS_Shape.hxx>
@@ -72,5 +74,40 @@ inline constexpr int kSeamSteps = 32;
 // the fuzzy value `fuzzy` (0 for an exact one).
 InvalidCause invalid_boolean_cause(const CheckFinding& finding, const TopoDS_Shape& result,
                                    const std::vector<TopoDS_Shape>& inputs, double fuzzy = 0.0);
+
+// (mitcad#4249) The share of the smallest operand's size (the diagonal of
+// its box) above which a vertex tolerance of a boolean's result is out of
+// all proportion to the bodies.
+inline constexpr double kStretchedShare = 0.1;
+
+// The largest vertex tolerance of a boolean's result `result` of
+// `operands` made with the fuzzy value `fuzzy` (0 for an exact one) where
+// it is out of all proportion to them, else 0: above kStretchedShare of the
+// smallest operand's size and above kWidenedTolerance, ten times the
+// operands' largest vertex and edge tolerances and ten times the fuzzy
+// value. Such a vertex joins corners that lie far apart into one, and the
+// checker passes it (mitcad#4249: a box notch flush with the top of an
+// extruded spline merged its four top corners into one vertex of 150 mm
+// tolerance, the top face left with two edges; the shell of it then did
+// not close up).
+double stretched_vertex(const TopoDS_Shape& result, const std::vector<TopoDS_Shape>& operands, double fuzzy = 0.0);
+
+// For the traces: the face `finding` is about, with its surface's type, its
+// range and area and every edge's ends in the face's parameters and in space
+// (an end that does not meet the next edge's start is where its wire is
+// open), a line at a time to `tell`. Nothing where it is about no face.
+void tell_finding(const CheckFinding& finding, const std::function<void(const std::string&)>& tell);
+
+// For the traces: the edges of `shape` that one face alone uses, where it is
+// open, with their ends; the first twelve and how many more there are.
+void tell_free_edges(const TopoDS_Shape& shape, const std::function<void(const std::string&)>& tell);
+// (mitcad#4417) What is wrong with an operation's result in words, from the
+// checker's `finding` alone (as a boolean's refusal says it where it can
+// tell no cause: "an edge of the result does not lie on its faces"), and
+// the place to paint: for an operation that has no operands to look at
+// (a fillet whose result the checker rejects was refused with the bare
+// "fillet produced an invalid shape"). Empty words where the checker's
+// status has none of its own.
+InvalidCause invalid_result_cause(const CheckFinding& finding);
 
 } // namespace mitcad::geometry::detail

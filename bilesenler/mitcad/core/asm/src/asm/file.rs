@@ -168,19 +168,6 @@ impl AsmFile {
                 other => return Err(AsmError::Header(format!("expected a double, got {other}"))),
             }
         }
-        // Newer files of the older magic go on with a boolean and a string
-        // (a key); true says that names are written once and numbered. Their
-        // entities have one more integer in their header (below).
-        let numbered = older && matches!(data.get(tz.offset()), Some(0x0a | 0x0b));
-        if numbered {
-            if tz.next_token().map_err(AsmError::Token)? == Token::True {
-                tz.number_names();
-            }
-            match tz.next_token().map_err(AsmError::Token)? {
-                Token::Str(_) => {}
-                other => return Err(AsmError::Header(format!("expected a string, got {other}"))),
-            }
-        }
         let header = Header {
             int_size,
             version: ints[0],
@@ -256,6 +243,7 @@ impl AsmFile {
                 match tz.next_token() {
                     Ok(Token::End) => break,
                     Ok(tok) => {
+                        mitcad_reading::tick();
                         if tok == Token::SubStart {
                             subtypes.push(tokens.len());
                         }
@@ -266,18 +254,6 @@ impl AsmFile {
                         tokens.truncate(start);
                         break 'records;
                     }
-                }
-            }
-            // Attribute, history id, one integer more, then as ever.
-            if numbered
-                && matches!(
-                    tokens.get(start..start + 3),
-                    Some([Token::Ptr(_), Token::Int(_), Token::Int(_)])
-                )
-            {
-                tokens.remove(start + 2);
-                for s in subtypes.iter_mut().rev().take_while(|s| **s > start) {
-                    *s -= 1;
                 }
             }
             let end = tokens.len();
@@ -305,8 +281,11 @@ impl AsmFile {
     /// The record a pointer refers to, if any. Pointers past the live
     /// entities of an `.smbh` skip the history section *(verified: the
     /// bulletins of the delta states point at copies of the same entity
-    /// type)*.
+    /// type)*. Everything that walks a blob (the conversion, the names, the
+    /// comparison of states) follows its pointers here, so here a long read
+    /// moves on and can be stopped (`mitcad_reading`, mitcad#6090).
     pub fn record_of(&self, p: i64) -> Option<usize> {
+        mitcad_reading::tick();
         let mut i = usize::try_from(p).ok()?;
         if let Some(h) = &self.history_section
             && i >= h.start
@@ -324,9 +303,7 @@ impl AsmFile {
     /// also edges and faces referred to by the design), in save order.
     pub fn top_level(&self) -> std::ops::Range<usize> {
         let n = usize::try_from(self.header.entity_count).unwrap_or(0);
-        // Files of the older magic have no `asmheader` record.
-        let first = usize::from(self.records.first().is_none_or(|r| r.type_name != "body"));
-        first.min(self.records.len())..n.min(self.records.len())
+        1.min(self.records.len())..n.min(self.records.len())
     }
 
     /// Record counts per type name.
@@ -359,47 +336,6 @@ mod tests {
     use crate::asm::writer::Writer;
 
     #[test]
-    fn parses_header_records_and_subtypes() {
-        let mut w = Writer::new(2, 2);
-        w.record("asmheader")
-            .ptr(-1)
-            .int(-1)
-            .str("231.6.3.65535")
-            .end();
-        w.record("intcurve-curve")
-            .head()
-            .bool(false)
-            .sub_start()
-            .ident("exact_int_cur")
-            .int(23100);
-        w.sub_end().bool(false).bool(false).end();
-        w.record("spline-surface")
-            .head()
-            .bool(false)
-            .sub_start()
-            .ident("ref")
-            .int(0)
-            .sub_end();
-        w.end();
-        let data = w.finish();
-        let f = AsmFile::parse(&data).unwrap();
-        assert!(f.complete);
-        assert_eq!(f.header.version, 23100);
-        assert_eq!(f.header.units, 10.0);
-        assert_eq!(f.header.asm_version, "ASM 231.6.3.65535 NT");
-        assert_eq!(f.records.len(), 3);
-        assert_eq!(f.records[1].type_name, "intcurve-curve");
-        assert_eq!(f.records[1].base_type(), "curve");
-        assert_eq!(f.records[1].sub_type(), "intcurve");
-        assert_eq!(f.subtypes.len(), 1);
-        assert_eq!(
-            f.tokens[f.subtypes[0] + 1],
-            Token::Ident("exact_int_cur".into())
-        );
-        assert_eq!(f.top_level(), 1..2);
-    }
-
-    #[test]
     fn parses_the_older_magic() {
         let mut w = Writer::new(1, 2);
         w.record("asmheader").ptr(-1).int(-1).str("217.0").end();
@@ -428,63 +364,6 @@ mod tests {
         // Neither magic.
         o.data[0] = b'X';
         assert!(matches!(AsmFile::parse(&o.data), Err(AsmError::NotAsm)));
-    }
-
-    /// Newer files of the older magic: a boolean and a key after the
-    /// header, names written once and numbered, one more integer in the
-    /// entities' header.
-    #[test]
-    fn reads_numbered_names() {
-        let mut data = OLDER_MAGIC.to_vec();
-        data.extend_from_slice(&Writer::new(1, 2).data[MAGIC.len() + 1..]);
-        let mut w = Writer { data };
-        w.bool(true).str("a key");
-        // A name's identifier: the name when new, `%` and its number.
-        let ident = |w: &mut Writer, tag: u8, name: &str, number: u32| {
-            w.data.push(tag);
-            w.data
-                .push(u8::try_from(name.len() + 5).expect("a short name"));
-            w.data.extend_from_slice(name.as_bytes());
-            w.data.push(b'%');
-            w.data.extend_from_slice(&number.to_le_bytes());
-        };
-        ident(&mut w, 0x0d, "body", 1);
-        w.ptr(-1).int(-1).int(0).ptr(-1).ptr(1).end();
-        for new in [true, false] {
-            let name = |n| if new { n } else { "" };
-            ident(&mut w, 0x0e, name("name_attrib"), 2);
-            ident(&mut w, 0x0e, name("gen"), 3);
-            ident(&mut w, 0x0d, name("attrib"), 4);
-            w.ptr(-1).int(-1).int(0).ptr(-1);
-            w.str(if new { "ID%5" } else { "%5" }).str("50%").end();
-        }
-        let prefix = std::str::from_utf8(&OLDER_MAGIC[..4]).unwrap();
-        w.record(&format!("End-of-{prefix}-data"));
-        let f = AsmFile::parse(&w.data).unwrap();
-        assert!(f.complete, "{:?}", f.truncated);
-        assert_eq!(f.records.len(), 3);
-        // The body is a top-level entity: there is no header record.
-        assert_eq!(f.top_level(), 0..1);
-        assert_eq!(f.records[0].type_name, "body");
-        for i in [1, 2] {
-            assert_eq!(f.records[i].type_name, "name_attrib-gen-attrib");
-            let fields = [
-                Token::Ptr(-1),
-                Token::Int(-1),
-                Token::Ptr(-1),
-                Token::Str("ID".into()),
-                Token::Str("50%".into()),
-            ];
-            assert_eq!(f.fields(i), fields);
-        }
-        // A number that no name had.
-        let mut unknown = OLDER_MAGIC.to_vec();
-        unknown.extend_from_slice(&Writer::new(1, 2).data[MAGIC.len() + 1..]);
-        let mut w = Writer { data: unknown };
-        w.bool(true).str("a key");
-        ident(&mut w, 0x0d, "", 9);
-        w.end();
-        assert!(AsmFile::parse(&w.data).unwrap().truncated.is_some());
     }
 
     #[test]

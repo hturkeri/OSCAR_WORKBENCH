@@ -54,6 +54,7 @@
 #include <QSize>
 #include <QStyleOptionViewItem>
 #include <QStyledItemDelegate>
+#include <QTextBlock>
 #include <QTextCursor>
 #include <QTimer>
 #include <QToolButton>
@@ -63,6 +64,7 @@
 #include <QtLogging>
 
 #include "../framework/Application.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/EndFollower.hpp"
 #include "../framework/GlassCard.hpp"
@@ -72,23 +74,37 @@
 #include "../framework/TestSync.hpp"
 #include "../framework/Theme.hpp"
 #include "../mcp/ConnectAssistantDialog.hpp"
+#include "../notebook/LinkOffer.hpp"
 #include "../platform/MacDialogs.hpp"
 #include "../platform/NativeDialogs.hpp"
 #include "../report/ReportCenter.hpp"
 #include "../view/CommentImages.hpp"
 #include "AccountCheck.hpp"
 #include "ChatController.hpp"
+#include "ChatInstructionsView.hpp"
 #include "ChatLogic.hpp"
 #include "ChatReferences.hpp"
+#include "ChatRowText.hpp"
 #include "ChatSettings.hpp"
 #include "SignInCommands.hpp"
 #include "SignInTerminal.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad::agent {
 namespace {
 
 constexpr int kPollMs = 3000;
 constexpr int kRenderMs = 60;
+
+// How often a missing agent is looked for: kPollMs, or a UI test's
+// MITCAD_TEST_CHAT_POLL_MS (50 ms at least). The chat panel's UI test waits
+// for an agent found meanwhile five times and would otherwise wait up to
+// kPollMs each time (mitcad#5330).
+int pollMs() {
+  bool ok = false;
+  const int test = qEnvironmentVariableIntValue("MITCAD_TEST_CHAT_POLL_MS", &ok);
+  return ok && test >= 50 ? test : kPollMs;
+}
 
 // A wrapped text in a scroll area of its own (mitcad#1590): as high as the
 // text needs at the area's width while the panel has the room, at least
@@ -359,11 +375,12 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
   m_modelChoice->setToolTip(tr("The model the agent uses; a name can be typed"));
   m_model = new QLabel;
   m_model->setObjectName(QStringLiteral("chatModel"));
-  m_model->setEnabled(false); // dimmed
+  // Quiet, not greyed (mitcad#6415), in the layout's role (mitcad#6455).
+  setRoleStyleSheet(m_model, quietTextRole());
   m_model->setMinimumWidth(1);
   // The reasoning effort (mitcad#3311): Default and the agent's levels for
   // the model (Claude Code's take a typed one too); the level the agent
-  // reports beside it, dimmed.
+  // reports beside it, quiet as the model's.
   m_effortChoice = new QComboBox;
   m_effortChoice->setObjectName(QStringLiteral("chatEffortChoice"));
   m_effortChoice->setInsertPolicy(QComboBox::NoInsert);
@@ -372,7 +389,7 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
   m_effortChoice->setToolTip(tr("Higher effort can take more time and allowance and does not guarantee a better result"));
   m_effort = new QLabel;
   m_effort->setObjectName(QStringLiteral("chatEffort"));
-  m_effort->setEnabled(false); // dimmed
+  setRoleStyleSheet(m_effort, quietTextRole());
   m_effort->setMinimumWidth(1);
   m_new = new QToolButton;
   m_new->setObjectName(QStringLiteral("chatNew"));
@@ -419,9 +436,27 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
   header->addWidget(m_agentName);
   header->addWidget(m_agentChoice);
   header->addStretch(1);
+  // The Instructions view (mitcad#5776): the design's and the project's
+  // instructions with what the assistant may read of them.
+  m_instructionsButton = new QToolButton;
+  m_instructionsButton->setObjectName(QStringLiteral("chatInstructionsButton"));
+  m_instructionsButton->setText(tr("Instructions"));
+  m_instructionsButton->setToolTip(tr("Shows the instructions for AI assistants of this design and its project"));
+  m_instructionsButton->setAutoRaise(true);
+  m_instructionsButton->setCheckable(true);
+  header->addWidget(m_instructionsButton);
   header->addWidget(m_new);
   header->addWidget(m_more);
   column->addLayout(header);
+  m_instructions = new ChatInstructionsView(m_chat);
+  m_instructions->hide();
+  column->addWidget(m_instructions);
+  connect(m_instructionsButton, &QToolButton::toggled, this, [this](bool shown) {
+    if (shown) {
+      m_instructions->refresh();
+    }
+    m_instructions->setVisible(shown);
+  });
   auto* modelRow = new QHBoxLayout;
   modelRow->setSpacing(4);
   auto* modelLabel = new QLabel(tr("Model:"));
@@ -548,8 +583,12 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
   connect(cancel, &QPushButton::clicked, this, [this] {
     qInfo().noquote() << QStringLiteral("Chat: privacy notice cancelled");
     m_notice->hide();
-    m_input->setPlainText(m_waiting);
-    m_waiting.clear();
+    m_heldAsk = nullptr;
+    // A request from elsewhere held no message: the field keeps its draft.
+    if (!m_waiting.isEmpty()) {
+      m_input->setPlainText(m_waiting);
+      m_waiting.clear();
+    }
     updateState();
   });
   connect(proceed, &QPushButton::clicked, this, [this] {
@@ -557,7 +596,11 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
     m_notice->hide();
     const QString text = m_waiting;
     m_waiting.clear();
+    const std::function<void()> held = std::exchange(m_heldAsk, nullptr);
     send(text);
+    if (held) {
+      held(); // after the user's own message, which came first
+    }
   });
 
   // The setup's one action.
@@ -752,6 +795,7 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
   m_input->setFixedHeight(m_input->fontMetrics().lineSpacing() * 4 + 12);
   m_input->installEventFilter(this);
   inputColumn->addWidget(m_input);
+  connect(m_input, &QPlainTextEdit::cursorPositionChanged, this, [this] { offerLinks(); });
   auto* controls = new QHBoxLayout;
   controls->setSpacing(4);
   m_attachSelection = new QToolButton;
@@ -763,8 +807,8 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
   // The open comments of the design go with the message (mitcad#1119).
   m_attachComments = new QToolButton;
   m_attachComments->setObjectName(QStringLiteral("chatAttachComments"));
-  m_attachComments->setText(tr("Comments"));
-  m_attachComments->setToolTip(tr("The open comments of the design go with the message"));
+  m_attachComments->setText(tr("To-dos"));
+  m_attachComments->setToolTip(tr("The open to-dos of the design go with the message"));
   m_attachComments->setCheckable(true);
   m_attachComments->setChecked(true);
   m_attachView = new QToolButton;
@@ -780,9 +824,9 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
   m_attachImage->setToolButtonStyle(Qt::ToolButtonIconOnly);
   // WebP, SVG and PDF too (mitcad#3550); which of them this build reads.
   m_attachImage->setToolTip(tr("Attach a picture, an SVG drawing or PDF pages to the message"));
-  qInfo().noquote() << QStringLiteral("Chat references: WebP %1, PDF %2")
-                           .arg(webpReadable() ? QStringLiteral("readable") : QStringLiteral("not readable"),
-                                pdfReadable() ? QStringLiteral("readable") : QStringLiteral("not readable"));
+  // With what the build was configured with (mitcad#5480): the tests
+  // require "readable" for each configured one.
+  qInfo().noquote() << referenceFormatsLine();
   m_send = new QPushButton(tr("Send"));
   m_send->setObjectName(QStringLiteral("chatSend"));
   m_send->setDefault(true);
@@ -948,17 +992,12 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
   }
 
   m_poll = new QTimer(this);
-  m_poll->setInterval(kPollMs);
+  m_poll->setInterval(pollMs());
   connect(m_poll, &QTimer::timeout, this, [this] { m_chat.refreshSetup(false); });
   m_render = new QTimer(this);
   m_render->setSingleShot(true);
   m_render->setInterval(kRenderMs);
-  connect(m_render, &QTimer::timeout, this, [this] {
-    const QSet<int> dirty = std::exchange(m_dirty, {});
-    for (const int index : dirty) {
-      updateRow(index);
-    }
-  });
+  connect(m_render, &QTimer::timeout, this, &ChatPanel::drawPendingRows);
 
   connect(&m_chat, &ChatController::setupChanged, this, &ChatPanel::updateState);
   connect(&m_chat, &ChatController::activityChanged, this, &ChatPanel::updateState);
@@ -976,6 +1015,14 @@ ChatPanel::ChatPanel(ChatController& chat, QWidget* parent) : QWidget(parent), m
     }
   });
   rebuild();
+}
+
+void ChatPanel::drawPendingRows() {
+  m_render->stop();
+  const QSet<int> dirty = std::exchange(m_dirty, {});
+  for (const int index : dirty) {
+    updateRow(index);
+  }
 }
 
 void ChatPanel::focusInput() {
@@ -1027,6 +1074,12 @@ bool ChatPanel::eventFilter(QObject* watched, QEvent* event) {
         event->accept();
         return true;
       }
+      if (m_links != nullptr && m_links->takes(key)) {
+        event->accept();
+        return true;
+      }
+    } else if (event->type() == QEvent::FocusOut && m_links != nullptr) {
+      m_links->hide();
     } else if (event->type() == QEvent::KeyPress && inputKey(static_cast<QKeyEvent*>(event))) {
       return true;
     }
@@ -1034,7 +1087,56 @@ bool ChatPanel::eventFilter(QObject* watched, QEvent* event) {
   return QWidget::eventFilter(watched, event);
 }
 
+void ChatPanel::offerLinks() {
+  const QTextCursor cursor = m_input->textCursor();
+  const QString before = cursor.block().text().left(cursor.positionInBlock());
+  QString words;
+  if (cursor.hasSelection() || !m_input->hasFocus() || linkBeingWritten(before, words) < 0) {
+    if (m_links != nullptr) {
+      m_links->hide();
+    }
+    return;
+  }
+  if (m_links == nullptr) {
+    // Over the panel: the field is only a few lines high.
+    m_links = new LinkOffer(this);
+    m_links->setObjectName(QStringLiteral("chatLinkList"));
+    m_links->taken = [this](const QJsonObject& item) { insertLink(item); };
+  }
+  const QRect at = m_input->cursorRect();
+  m_links->offer(m_chat.linkItems(words), QRect(m_input->viewport()->mapTo(this, at.topLeft()), at.size()));
+}
+
+void ChatPanel::insertLink(const QJsonObject& item) {
+  const QString name = item.value(QStringLiteral("link")).toString();
+  m_chosenLinks.insert(name.toLower(), item);
+  QTextCursor cursor = m_input->textCursor();
+  const QString before = cursor.block().text().left(cursor.positionInBlock());
+  QString words;
+  if (const int start = linkBeingWritten(before, words); start >= 0) {
+    cursor.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor,
+                        static_cast<int>(before.size()) - start);
+  }
+  cursor.insertText(QStringLiteral("[[%1]]").arg(name));
+  m_input->setTextCursor(cursor);
+  m_input->setFocus(Qt::OtherFocusReason);
+}
+
+QString ChatPanel::linksContext(const QString& text) const {
+  const QJsonArray items = linkedItems(text, [this](const QString& name) {
+    const QJsonObject chosen = m_chosenLinks.value(name.toLower());
+    return chosen.isEmpty() ? m_chat.linkItems(name) : QJsonArray{chosen};
+  });
+  if (!items.isEmpty()) {
+    qInfo().noquote() << QStringLiteral("Chat: %1 linked item(s) with the message").arg(items.size());
+  }
+  return linkedContext(items);
+}
+
 bool ChatPanel::inputKey(const QKeyEvent* key) {
+  if (m_links != nullptr && m_links->pressed(key)) {
+    return true;
+  }
   if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
     if (key->modifiers() & Qt::ControlModifier) {
       submit(key->modifiers() & Qt::ShiftModifier ? ChatController::Delivery::Next : ChatController::Delivery::Replace);
@@ -1088,12 +1190,25 @@ void ChatPanel::submit(ChatController::Delivery delivery) {
   m_input->clear();
   if (m_chat.needsPrivacyNotice()) {
     m_waiting = text;
-    m_noticeText->setText(m_chat.agent()->privacyNotice());
-    m_notice->show();
-    updateState();
+    showPrivacyNotice();
     return;
   }
   send(text);
+}
+
+void ChatPanel::ask(std::function<void()> send) {
+  if (!m_chat.needsPrivacyNotice()) {
+    send();
+    return;
+  }
+  m_heldAsk = std::move(send);
+  showPrivacyNotice();
+}
+
+void ChatPanel::showPrivacyNotice() {
+  m_noticeText->setText(m_chat.agent()->privacyNotice());
+  m_notice->show();
+  updateState();
 }
 
 void ChatPanel::send(const QString& text) { send(text, true); }
@@ -1108,7 +1223,8 @@ void ChatPanel::send(const QString& text, bool withPictures) {
           tr("%1 takes no pictures: the %n attached picture(s) would not reach it.", nullptr, int(m_pictures.size()))
               .arg(m_chat.agent()->name()));
       m_picturesWarning->show();
-      qInfo().noquote() << QStringLiteral("Chat: pictures warning: %1").arg(m_picturesWarningText->text());
+      qInfo().noquote() << QStringLiteral("Chat: pictures warning: %1")
+                               .arg(logname::text(m_picturesWarningText->text()));
       revealInScrollingPanel(this, m_picturesWarning);
       updateState();
       return;
@@ -1121,7 +1237,8 @@ void ChatPanel::send(const QString& text, bool withPictures) {
     }
     QString refused;
     if (m_chat.send(text, m_attachSelection->isChecked(), withPictures && m_attachView->isChecked(),
-                    m_attachComments->isChecked(), QString(), pictures, &refused, m_deliveryMode)) {
+                    m_attachComments->isChecked(), linksContext(text), pictures, &refused, m_deliveryMode)) {
+      m_chosenLinks.clear();
       // Sent or waiting to go: the pictures went with it (or were left
       // out on purpose).
       m_pictures.clear();
@@ -1236,7 +1353,8 @@ void ChatPanel::addPictureFile(const QString& path) {
       return;
     }
     if (!file.open(QIODevice::ReadOnly)) {
-      qInfo().noquote() << QStringLiteral("Chat reference refused: %1: %2").arg(name, file.errorString());
+      qInfo().noquote() << QStringLiteral("Chat reference refused: %1: %2")
+                               .arg(logname::file(name), file.errorString());
       setPictureNote(tr("Could not read the file: %1").arg(file.errorString()), true);
       return;
     }
@@ -1251,12 +1369,14 @@ void ChatPanel::addPictureFile(const QString& path) {
                     {QStringLiteral("bytes"), double(file.size())},
                     {QStringLiteral("limit"), double(most)}},
         false);
-    qInfo().noquote() << QStringLiteral("Chat picture refused: %1: %2").arg(QFileInfo(path).fileName(), problem);
+    qInfo().noquote() << QStringLiteral("Chat picture refused: %1: %2")
+                             .arg(logname::file(QFileInfo(path).fileName()), logname::text(problem));
     setPictureNote(tr("Could not attach the picture. %1").arg(problem), true);
     return;
   }
   if (!file.open(QIODevice::ReadOnly)) {
-    qInfo().noquote() << QStringLiteral("Chat picture refused: %1: %2").arg(QFileInfo(path).fileName(), file.errorString());
+    qInfo().noquote() << QStringLiteral("Chat picture refused: %1: %2")
+                             .arg(logname::file(QFileInfo(path).fileName()), file.errorString());
     setPictureNote(tr("Could not read the picture's file: %1").arg(file.errorString()), true);
     return;
   }
@@ -1297,7 +1417,7 @@ void ChatPanel::addReference(const QString& name, const QByteArray& bytes) {
     return;
   }
   qInfo().noquote() << QStringLiteral("Chat reference converted: %1, %2 x %3")
-                           .arg(name)
+                           .arg(logname::file(name))
                            .arg(picture.size.width())
                            .arg(picture.size.height());
   addPicture(picture.name, picture.bytes);
@@ -1333,7 +1453,7 @@ void ChatPanel::addPdfPages(const QString& name, const QByteArray& bytes) {
                    tr("The PDF file has %n page(s). Pages to attach, such as 1, 3-5:", nullptr, count), initial,
                    &accepted);
     if (!accepted) {
-      qInfo().noquote() << QStringLiteral("Chat PDF pages not chosen: %1").arg(name);
+      qInfo().noquote() << QStringLiteral("Chat PDF pages not chosen: %1").arg(logname::file(name));
       return;
     }
     const QJsonObject answer = chatRequest({{QStringLiteral("op"), QStringLiteral("reference_pages")},
@@ -1343,7 +1463,7 @@ void ChatPanel::addPdfPages(const QString& name, const QByteArray& bytes) {
     if (!answer.value(QStringLiteral("ok")).toBool()) {
       const QString why = answer.value(QStringLiteral("problem")).toString();
       if (why == QStringLiteral("no_pages")) {
-        qInfo().noquote() << QStringLiteral("Chat PDF pages not chosen: %1").arg(name);
+        qInfo().noquote() << QStringLiteral("Chat PDF pages not chosen: %1").arg(logname::file(name));
         return;
       }
       if (why == QStringLiteral("out_of_range")) {
@@ -1362,7 +1482,8 @@ void ChatPanel::addPdfPages(const QString& name, const QByteArray& bytes) {
     for (const QJsonValue& page : chosen) {
       pages.append(page.toInt());
     }
-    qInfo().noquote() << QStringLiteral("Chat PDF pages chosen: %1, %2 of %3").arg(name).arg(pages.size()).arg(count);
+    qInfo().noquote() << QStringLiteral("Chat PDF pages chosen: %1, %2 of %3").arg(logname::file(name))
+                             .arg(pages.size()).arg(count);
   }
   QList<ReferencePicture> pictures;
   {
@@ -1377,7 +1498,7 @@ void ChatPanel::addPdfPages(const QString& name, const QByteArray& bytes) {
   // stops the rest with the reason, the pages before it stay.
   for (const ReferencePicture& picture : std::as_const(pictures)) {
     qInfo().noquote() << QStringLiteral("Chat reference converted: %1, %2 x %3")
-                             .arg(picture.name)
+                             .arg(logname::file(picture.name))
                              .arg(picture.size.width())
                              .arg(picture.size.height());
     if (!addPicture(picture.name, picture.bytes)) {
@@ -1387,7 +1508,8 @@ void ChatPanel::addPdfPages(const QString& name, const QByteArray& bytes) {
 }
 
 void ChatPanel::refuseReference(const QString& name, const QString& problem) {
-  qInfo().noquote() << QStringLiteral("Chat reference refused: %1: %2").arg(name, problem);
+  qInfo().noquote() << QStringLiteral("Chat reference refused: %1: %2")
+                           .arg(logname::file(name), logname::text(problem));
   setPictureNote(tr("Could not attach the file. %1").arg(problem), true);
 }
 
@@ -1401,7 +1523,8 @@ bool ChatPanel::addPicture(const QString& name, const QByteArray& bytes) {
   const QString problem = bytes.isEmpty() ? ChatController::pictureProblem(QJsonObject(), false)
                                           : ChatController::checkPictures(&pictures, false, &read);
   if (!problem.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Chat picture refused: %1: %2").arg(name, problem);
+    qInfo().noquote() << QStringLiteral("Chat picture refused: %1: %2")
+                             .arg(logname::file(name), logname::text(problem));
     setPictureNote(tr("Could not attach the picture. %1").arg(problem), true);
     return false;
   }
@@ -1414,7 +1537,7 @@ bool ChatPanel::addPicture(const QString& name, const QByteArray& bytes) {
   m_pictures.append(attached);
   qInfo().noquote() << QStringLiteral("Chat picture attached: %1 %2, %3, %4 x %5")
                            .arg(m_pictures.size())
-                           .arg(name, attached.picture.mediaType)
+                           .arg(logname::file(name), attached.picture.mediaType)
                            .arg(attached.width)
                            .arg(attached.height);
   updatePictures();
@@ -1508,7 +1631,7 @@ void ChatPanel::showPictureMenu(int index, const QPoint& global) {
   }
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("chatPictureMenu"));
-  QAction* comment = menu.addAction(tr("Add Comment with Picture…"));
+  QAction* comment = menu.addAction(tr("Add To-do with Picture…"));
   comment->setObjectName(QStringLiteral("chatPictureToComment"));
   QAction* reference = menu.addAction(tr("Insert as Image Reference…"));
   reference->setObjectName(QStringLiteral("chatPictureToImageReference"));
@@ -1517,17 +1640,22 @@ void ChatPanel::showPictureMenu(int index, const QPoint& global) {
   const AttachedPicture attached = m_pictures[index];
   QAction* chosen = execMenu(&menu, global);
   if (chosen == comment) {
-    qInfo().noquote() << QStringLiteral("Chat picture to comment: %1 %2").arg(index + 1).arg(attached.picture.name);
+    qInfo().noquote() << QStringLiteral("Chat picture to comment: %1 %2").arg(index + 1)
+                             .arg(logname::file(attached.picture.name));
     // A converted reference as the picture it is ("drawing.png").
     emit pictureToComment(attached.bytes, pictureFileName(attached.picture.name, attached.bytes));
   } else if (chosen == reference) {
     qInfo().noquote()
-        << QStringLiteral("Chat picture to image reference: %1 %2").arg(index + 1).arg(attached.picture.name);
+        << QStringLiteral("Chat picture to image reference: %1 %2").arg(index + 1)
+               .arg(logname::file(attached.picture.name));
     emit pictureToImageReference(attached.bytes, pictureFileName(attached.picture.name, attached.bytes));
   }
 }
 
 void ChatPanel::logPicturePlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   QStringList lines;
   if (m_pictureScroll->isVisible()) {
     // The thumbnails before the stretch at the row's end, where shown.
@@ -1692,7 +1820,7 @@ QWidget* ChatPanel::makeRow(const QJsonObject& entry) {
     label->setStyleSheet(QStringLiteral("QLabel { background: palette(alternate-base); border-radius: 8px; "
                                         "padding: 6px 8px; }"));
   } else if (kind != QStringLiteral("assistant")) {
-    label->setEnabled(false); // a notice: dimmed
+    setRoleStyleSheet(label, quietTextRole()); // a notice: quiet, as the model's name
   }
   return label;
 }
@@ -1714,6 +1842,11 @@ QString ChatPanel::cardText(const QJsonObject& entry) const {
   if (kind == QStringLiteral("insert_board")) {
     // A circuit board read from its file (mitcad#2648).
     return tr("%1 wants to insert the circuit board %2.").arg(agent, path);
+  }
+  if (kind == QStringLiteral("import_file")) {
+    // A mesh or CAD file read into the design, by path or sent inline
+    // (mitcad#4405).
+    return tr("%1 wants to import %2 into the design.").arg(agent, path);
   }
   if (kind == QStringLiteral("document_new")) {
     // A new design beside this one (mitcad#1266).
@@ -1794,12 +1927,11 @@ void ChatPanel::fillRow(QWidget* row, const QJsonObject& entry) {
   auto* label = static_cast<QLabel*>(row);
   const QString text = entry.value(QStringLiteral("text")).toString();
   // A notice at its level (mitcad#1040): an error or a warning with its
-  // icon, word and colour, not dimmed; information as before.
+  // icon, word and colour; information in the notices' quiet text.
   const NoticeLevel level = noticeLevelFromModel(entry.value(QStringLiteral("level")).toString());
   if (role(entry) == QStringLiteral("notice") && isProblem(level)) {
     label->setObjectName(QStringLiteral("chatNotice"));
     label->setTextFormat(Qt::RichText);
-    label->setEnabled(true);
     label->setText(noticeHtml(level, text, label->palette()));
     label->setProperty("noticeLevel", noticeLevelName(level));
     return;
@@ -1807,23 +1939,14 @@ void ChatPanel::fillRow(QWidget* row, const QJsonObject& entry) {
   // The pictures that went with a message of the user's (mitcad#3312): the
   // history keeps how many, not the pictures, and the row says so, also
   // when the design's history is opened again.
-  const int pictures = entry.value(QStringLiteral("pictures")).toInt();
-  QString shown = text;
+  // The delivery state on a line of its own, with real line breaks
+  // (mitcad#4958): agent/ChatRowText.hpp.
   if (role(entry) == QStringLiteral("user")) {
-    if (pictures > 0) {
-      shown += QStringLiteral("\\n\\n") +
-               tr("%n picture(s) went with this message; the history does not keep them.", nullptr, pictures);
-    }
-    const QString delivery = entry.value(QStringLiteral("delivery")).toString();
-    if (delivery == QStringLiteral("uncertain")) {
-      shown += QStringLiteral("\\n") + tr("Delivery uncertain");
-    } else if (delivery == QStringLiteral("accepted")) {
-      shown += QStringLiteral("\\n") + tr("Correction accepted");
-    } else if (delivery == QStringLiteral("sent")) {
-      shown += QStringLiteral("\\n") + tr("Sent");
-    }
+    label->setText(userRowText(text, entry.value(QStringLiteral("pictures")).toInt(),
+                               entry.value(QStringLiteral("delivery")).toString()));
+    return;
   }
-  label->setText(shown);
+  label->setText(text);
 }
 
 void ChatPanel::addRow(int index, const QJsonObject& group) {

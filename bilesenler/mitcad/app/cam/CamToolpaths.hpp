@@ -10,12 +10,15 @@
 // no model.
 
 #include <array>
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QList>
 #include <QString>
 #include <QStringList>
 
@@ -38,6 +41,10 @@ struct WorkFrame {
   Point3 toModel(const Point3& p) const;
   // A direction of the work coordinates in the design's.
   Point3 directionToModel(const Point3& d) const;
+  // A design point and direction in the work coordinates (the frame's
+  // axes are square to each other and of unit length).
+  Point3 toWork(const Point3& p) const;
+  Point3 directionToWork(const Point3& d) const;
 };
 
 // How the tool moves along a segment.
@@ -57,6 +64,12 @@ struct PathLines {
   // The cuts going down along the way (MoveStyle::Ramp), apart from the
   // plunges only when asked (pathLines' `ramps`).
   std::vector<float> ramps;
+  // The feed of each segment of the feeds, entries and ramps (as the moves
+  // have it: mm per minute, a lathe's per revolution), for Color by Feed
+  // (mitcad#8014).
+  std::vector<float> feedRates;
+  std::vector<float> entryRates;
+  std::vector<float> rampRates;
   int moves = 0;
   int rapidMoves = 0;
   int feedMoves = 0;
@@ -88,6 +101,70 @@ std::vector<Point3> arcPoints(const Point3& from, const Point3& to, const std::a
 // milling setup's toolpaths, mitcad#3017); else they are entries, as a
 // lathe's toolpaths and the points profiles always were.
 PathLines pathLines(const QJsonArray& moves, const WorkFrame& frame, std::optional<Point3>& at, bool ramps = false);
+
+// Color by Feed (mitcad#8014): the feeds that have a color of their own (mm
+// per minute), the slowest first: every feed there is, or with more than
+// kColors of them that many evenly from the slowest to the fastest.
+struct FeedScale {
+  static constexpr std::size_t kColors = 12;
+  std::vector<double> feeds;
+
+  static FeedScale of(std::vector<double> rates);
+  // The feed `rate` is shown as (the nearest).
+  std::size_t stepOf(double rate) const;
+  // Where a step is on the color scale: 0 the slowest, 1 the fastest.
+  double share(std::size_t step) const;
+};
+
+// The different feeds of these lines' cuts, added to `rates`.
+void addRates(const PathLines& lines, std::vector<double>& rates);
+
+// An operation's lines as the view keeps them (mitcad#6622): of the
+// toolpath with the fingerprint `generated`, in the work frame `frame`,
+// from where the tool was then (`start`, work coordinates; none: the
+// setup's first toolpath) to its last point (`end`), where the next
+// operation's first rapid starts.
+struct KeptToolpath {
+  QString generated;
+  WorkFrame frame;
+  std::optional<Point3> start;
+  std::optional<Point3> end;
+  PathLines lines;
+};
+
+// Per operation id, the newest first, at most three.
+using KeptToolpaths = QHash<int, QList<KeptToolpath>>;
+
+// An operation whose toolpath is up to date: its id and the fingerprint
+// Generate recorded.
+struct GeneratedOperation {
+  int id = 0;
+  QString generated;
+};
+
+// Brings `kept` up to date with a setup's up-to-date operations, in the
+// setup's order (`frame`: its work frame). `read` gives the
+// `cam_toolpaths` answer of the operations asked, and is asked only for
+// those without lines of their fingerprint in that frame, then for those
+// whose lines start where the tool no longer is: the operation before
+// ends elsewhere, or is another one since a reorder. The lines are the
+// ones reading every operation would give. Gives the operations whose
+// moves were read, in the setup's order; what `read` throws comes out
+// with `kept` as it was.
+QList<int> keepToolpaths(const QList<GeneratedOperation>& operations, const WorkFrame& frame,
+                         const std::function<QJsonObject(const QJsonArray& ids)>& read, KeptToolpaths& kept);
+
+// The kept lines of an operation with this fingerprint; null: none.
+const KeptToolpath* keptToolpath(const KeptToolpaths& kept, int operation, const QString& generated);
+
+// Whether a setup (of `cam_setups`) plays in Simulate's own window, which
+// draws the moves of `cam_toolpaths` itself: a lathe setup with an
+// operation of a live tool or on the sub-spindle that is not suppressed.
+bool playsMillTurn(const QJsonObject& setup);
+
+// Whether an operation of `cam_toolpaths` has a toolpath with moves: their
+// list, or their number (asked with `"moves": false`).
+bool hasMoves(const QJsonObject& operation);
 
 // A place of the tool tip along a setup's toolpaths, for Simulate: where
 // (design coordinates), in which operation (its index in the playback's
@@ -178,10 +255,12 @@ struct ToolpathScene {
     Ramp,         // solid, the ramps' colour: cuts going down along the way (mitcad#3017)
     CurrentEntry, // the current operation's plunges: the entries' colour, over its cuts (S4b)
     CurrentRamp,  // the current operation's ramps: the ramps' colour, over its cuts (S4b)
+    ByFeed,       // Color by Feed: solid, the colour of the group's share of the scale (mitcad#8014)
   };
   struct Group {
     Look look = Look::Feed;
     std::vector<float> segments;
+    double share = 0.0; // ByFeed: FeedScale::share
   };
   // The tool as a cylinder: its tip, its axis (up, out of the material),
   // its diameter and the length drawn. Not drawn as lines when Simulate
@@ -202,18 +281,34 @@ struct ToolpathScene {
   // turret), as segments (six numbers each, design coordinates); not
   // counted in the log line.
   std::vector<float> machine;
+  // A place Simulate points at (S6-3: the worst leftover or gouge framed),
+  // as segments; the log line names them and the middle of their box.
+  std::vector<float> marks;
 
+  // Nothing to draw: no segment, no tool, no machine's part and no mark.
   bool empty() const;
+  // All but the groups: what moves or changes while the lines stay (S4d),
+  // which the view draws as an object of its own (mitcad#6619).
+  ToolpathScene moving() const;
   // "CAM toolpath overlay: 3 groups, 412 segments (rapid 40, feed 300,
-  // entry 72); profile 8; tool at 10, 20, 5" (profile only while points
-  // profiles are drawn), "CAM toolpath overlay: none": the view's
-  // log line (UI tests).
+  // entry 72); profile 8; tool at 10, 20, 5; marks 3 at 12, 8, -2" (profile
+  // only while points profiles are drawn, marks only while a place is
+  // marked), "CAM toolpath overlay: none": the view's log line (UI tests).
   QString log() const;
 };
+
+// The cuts of these lines by their feeds: a group for each step of `scale`
+// that has some.
+std::vector<ToolpathScene::Group> groupsByFeed(const std::vector<const PathLines*>& lines, const FeedScale& scale);
 
 // "Contour 1: 120 moves (rapid 12, feed 96, entry 12), 118 segments": an
 // operation's line of the log.
 QString pathLinesLog(const QString& name, const PathLines& lines);
+
+// "Contour 1 from 0, 0, 5 to 40, 30, 15, 118 segments" ("from none": the
+// setup's first toolpath): where kept lines start and end (work
+// coordinates), for the log.
+QString toolpathLinkLog(const QString& name, const KeptToolpath& kept);
 
 // A number for the log, without trailing zeros ("12.5", "3").
 QString shortNumber(double value);

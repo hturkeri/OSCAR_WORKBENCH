@@ -2,14 +2,15 @@
 //! Which method runs a JSON command (mitcad#585). The enums of commands
 //! and queries are declared with the name of each variant
 //! (`named_enum!`), and the families of commands are one table of those
-//! names and the method that runs them (`Document::command_families`): a
-//! new family is one row there, and a command its enum does not list
-//! cannot be sent elsewhere.
+//! names and the method that runs them, a subject's in its file under
+//! `parts/` (`Document::command_families` is all of them): a new family is
+//! one row there, and a command its enum does not list cannot be sent
+//! elsewhere.
 
 use serde_json::Value;
 
-use super::prelude::*;
-use super::{ApiError, parse};
+use super::ApiError;
+use super::parts::CommandTable;
 use mitcad_model::Document;
 use mitcad_model::kernel::Kernel;
 
@@ -90,557 +91,14 @@ impl<K: Kernel> CommandFamily<K> {
 pub(super) trait DispatchOps<K: Kernel> {
     /// The families of commands besides the document's own (`Command`,
     /// which takes every other name, so that its error lists its commands
-    /// for an unknown one). A new family is one row here.
-    fn command_families() -> [CommandFamily<K>; 61];
+    /// for an unknown one). A new family is one row in its subject's file
+    /// under `parts/`.
+    fn command_families() -> Vec<CommandFamily<K>>;
 }
 
 impl<K: Kernel> DispatchOps<K> for Document<K> {
-    fn command_families() -> [CommandFamily<K>; 61] {
-        [
-            // Gears: the motion link of a mesh (mitcad#472, `gears.rs`),
-            // run as the `add_motion_link` worked out from the gears. It has
-            // no enum: `link_gears_json` reads its fields.
-            CommandFamily {
-                names: &["link_gears"],
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    let link = doc.link_gears_json(&value)?;
-                    doc.run_joint_command(parse(link, "command")?)
-                },
-            },
-            // The general sketch (S1, `sketch.rs`).
-            CommandFamily {
-                names: super::sketch::SketchCommand::NAMES,
-                prefix: Some("sketch."),
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    // What its edits make is one work step of its kind
-                    // (mitcad#1750), named in the answer.
-                    let kind = super::sketch::step_kind(&value);
-                    let changes = super::sketch::step_changes(&value);
-                    let command = super::sketch::parse_sketch_command(value)?;
-                    doc.set_sketch_step_kind(kind);
-                    doc.set_sketch_step_changes(changes);
-                    let result = doc.run_sketch_command(command);
-                    let step = doc.recorded_sketch_step();
-                    doc.set_sketch_step_kind(None);
-                    result
-                        .map(|answer| super::sketch::with_step(answer, step))
-                        .map(super::sketch::with_shown_texts)
-                },
-            },
-            // Components and occurrences (F6, `components.rs`).
-            CommandFamily {
-                names: super::components::ComponentCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_component_command(parse(value, "command")?)
-                },
-            },
-            // Joints between occurrences (mitcad#55, `joints.rs`).
-            CommandFamily {
-                names: super::joints::JointCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_joint_command(parse(value, "command")?)
-                },
-            },
-            // Configuration tables and library parts (mitcad#64,
-            // `libraries.rs`).
-            CommandFamily {
-                names: super::libraries::LibraryCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_library_command(parse(value, "command")?)
-                },
-            },
-            // Move Features into a Component (mitcad#171, `move_features.rs`).
-            CommandFamily {
-                names: super::move_features::MoveCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_move_command(parse(value, "command")?)
-                },
-            },
-            // Design policy (mitcad#220, `policy.rs`).
-            CommandFamily {
-                names: super::policy::PolicyCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_policy_command(parse(value, "command")?)
-                },
-            },
-            // The BUILD tab (mitcad#375, `build.rs`).
-            CommandFamily {
-                names: super::build::BuildCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_build_command(parse(value, "command")?)
-                },
-            },
-            // Motion studies and contact sets (mitcad#454, `motion.rs`).
-            CommandFamily {
-                names: super::motion::MotionCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_motion_command(parse(value, "command")?)
-                },
-            },
-            // Typed property sets (mitcad#496, `properties.rs`).
-            CommandFamily {
-                names: super::properties::PropertyCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_property_command(parse(value, "command")?)
-                },
-            },
-            // Reorient Design (mitcad#502, `reorient.rs`).
-            CommandFamily {
-                names: super::reorient::ReorientCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_reorient_command(parse(value, "command")?)
-                },
-            },
-            // Materials and components' default materials (mitcad#640,
-            // `materials.rs`).
-            CommandFamily {
-                names: super::materials::MaterialCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_material_command(parse(value, "command")?)
-                },
-            },
-            // Print profiles, the print libraries and slicer files
-            // (mitcad#640, `print_profiles.rs`).
-            CommandFamily {
-                names: super::print_profiles::PrintProfileCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_print_profile_command(parse(value, "command")?)
-                },
-            },
-            // Gear pairs and belt drives on two placements (mitcad#656,
-            // `drives.rs`).
-            CommandFamily {
-                names: super::drives::DriveCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_drive_command(parse(value, "command")?)
-                },
-            },
-            // Measurement objects (mitcad#649, `measurements.rs`).
-            CommandFamily {
-                names: super::measurements::MeasurementCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_measurement_command(parse(value, "command")?)
-                },
-            },
-            // The parameters as CSV (mitcad#666, `parameters_csv.rs`).
-            CommandFamily {
-                names: super::parameters_csv::ParametersCsvCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_parameters_csv_command(parse(value, "command")?)
-                },
-            },
-            // Purge volumes on filament changes (mitcad#705,
-            // `purge_volumes.rs`).
-            CommandFamily {
-                names: super::purge_volumes::PurgeCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_purge_command(parse(value, "command")?)
-                },
-            },
-            // Drawings kept in the design (mitcad#707, `drawings.rs`).
-            CommandFamily {
-                names: super::drawings::DrawingCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_drawing_command(parse(value, "command")?)
-                },
-            },
-            // Image references (mitcad#782, `image_references.rs`).
-            CommandFamily {
-                names: super::image_references::ImageReferenceCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_image_reference_command(parse(value, "command")?)
-                },
-            },
-            // Tables of data that expressions look values up in (mitcad#667,
-            // `tables.rs`).
-            CommandFamily {
-                names: super::tables::TableCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_table_command(parse(value, "command")?)
-                },
-            },
-            // A table as CSV (mitcad#804, `tables_csv.rs`).
-            CommandFamily {
-                names: super::tables_csv::TableCsvCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_table_csv_command(parse(value, "command")?)
-                },
-            },
-            // Cut sheets (mitcad#853, `cut_sheets.rs`).
-            CommandFamily {
-                names: super::cut_sheets::CutSheetCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_cut_sheet_command(parse(value, "command")?)
-                },
-            },
-            // A configuration table's rows as CSV (mitcad#1044,
-            // `configuration_rows_csv.rs`).
-            CommandFamily {
-                names: super::configuration_rows_csv::RowsCsvCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_rows_csv_command(parse(value, "command")?)
-                },
-            },
-            // The design's summary (mitcad#1088, `design_properties.rs`).
-            CommandFamily {
-                names: super::design_properties::DesignPropertiesCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_design_properties_command(parse(value, "command")?)
-                },
-            },
-            // Comments pinned to the model for an AI agent (mitcad#1119,
-            // `comments.rs`).
-            CommandFamily {
-                names: super::comments::CommentCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_comment_command(parse(value, "command")?)
-                },
-            },
-            // Print plates (mitcad#1050, `print_plates.rs`).
-            CommandFamily {
-                names: super::print_plates::PlateCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_plate_command(parse(value, "command")?)
-                },
-            },
-            // Auto Fix of references a warning found again (mitcad#1223,
-            // `auto_fix.rs`).
-            CommandFamily {
-                names: super::auto_fix::AutoFixCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::auto_fix::run_auto_fix_command(doc, parse(value, "command")?)
-                },
-            },
-            // 3D sketches (mitcad#1522, `sketch3d.rs`): their own namespace,
-            // so that an unknown `sketch3d.` command's error lists theirs.
-            CommandFamily {
-                names: super::sketch3d::Sketch3dCommand::NAMES,
-                prefix: Some("sketch3d."),
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    let command = super::sketch3d::parse_sketch3d_command(value)?;
-                    // Its notes in plain words too, as a planar sketch's
-                    // (mitcad#1612).
-                    doc.run_sketch3d_command(command)
-                        .map(super::sketch::with_shown_texts)
-                },
-            },
-            // Filament changes at print heights (mitcad#1596,
-            // `filament_changes.rs`).
-            CommandFamily {
-                names: super::filament_changes::FilamentChangeCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::filament_changes::run_filament_change_command(
-                        doc,
-                        parse(value, "command")?,
-                    )
-                },
-            },
-            // Flex items (mitcad#1713, `flex.rs`): a namespace of their own,
-            // so that the error of an unknown `flex.` command lists theirs.
-            CommandFamily {
-                names: super::flex::FlexCommand::NAMES,
-                prefix: Some("flex."),
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::flex::run_flex_command(doc, parse(value, "flex command")?)
-                },
-            },
-            // The gravity tool (mitcad#1713, Part B, `gravity.rs`): a
-            // namespace of its own, as Flex's.
-            CommandFamily {
-                names: super::gravity::GravityCommand::NAMES,
-                prefix: Some("gravity."),
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::gravity::run_gravity_command(doc, parse(value, "gravity command")?)
-                },
-            },
-            // CAM setups, operations and machines (mitcad#1013, `cam.rs`).
-            CommandFamily {
-                names: super::cam::CamCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::cam::run_cam_command(doc, parse(value, "command")?)
-                },
-            },
-            // Forms: control cages edited and their limit surfaces
-            // (mitcad#1757, `form.rs`): their own namespace, so that an
-            // unknown `form.` command's error lists theirs.
-            CommandFamily {
-                names: super::form::FormCommand::NAMES,
-                prefix: Some("form."),
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    let command = super::form::parse_form_command(value)?;
-                    super::form::run_form_command(doc, command)
-                },
-            },
-            // Convert to Features (mitcad#1815, `convert_derived.rs`).
-            CommandFamily {
-                names: super::convert_derived::ConvertCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_convert_command(parse(value, "command")?)
-                },
-            },
-            // Mesh tools for reverse engineering (mitcad#1871, `mesh_tools.rs`).
-            CommandFamily {
-                names: super::mesh_tools::MeshCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    doc.run_mesh_command(parse(value, "command")?)
-                },
-            },
-            // Sketch blocks of the design (mitcad#2110, `sketch_blocks.rs`);
-            // `sketch.insert_block` and `sketch.explode_block` are the
-            // sketch's.
-            CommandFamily {
-                names: super::sketch_blocks::BlockCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::sketch_blocks::run(doc, parse(value, "command")?)
-                        .map(super::sketch::with_shown_texts)
-                },
-            },
-            // Groups of user parameters (mitcad#2180, `parameter_groups.rs`).
-            CommandFamily {
-                names: super::parameter_groups::GroupCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::parameter_groups::run(doc, parse(value, "command")?)
-                },
-            },
-            // Selection sets of the design (mitcad#2192,
-            // `selection_sets.rs`).
-            CommandFamily {
-                names: super::selection_sets::SelectionSetCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::selection_sets::run(doc, parse(value, "command")?)
-                },
-            },
-            // Names of faces, kept as selection sets (`named_faces.rs`).
-            CommandFamily {
-                names: super::named_faces::NamedFaceCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::named_faces::run(doc, parse(value, "command")?)
-                },
-            },
-            // Scripts: the timeline as a script, a script run as one undo
-            // step (mitcad#2245, `script_export.rs`).
-            CommandFamily {
-                names: super::script_export::ScriptCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::script_export::run(doc, parse(value, "command")?)
-                },
-            },
-            // Point clouds (mitcad#2240, `point_clouds.rs`).
-            CommandFamily {
-                names: super::point_clouds::PointCloudCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::point_clouds::run(doc, parse(value, "command")?)
-                },
-            },
-            // Decals: images put on faces of bodies (mitcad#2244,
-            // `decals.rs`).
-            CommandFamily {
-                names: super::decals::DecalCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::decals::run(doc, parse(value, "command")?)
-                },
-            },
-            // Exploded views of assemblies (mitcad#2113, `explode.rs`).
-            CommandFamily {
-                names: super::explode::ExplodeCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::explode::run(doc, parse(value, "command")?)
-                },
-            },
-            // The drawing book (mitcad#2448, `drawing_book.rs`).
-            CommandFamily {
-                names: super::drawing_book::DrawingBookCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::drawing_book::run(doc, parse(value, "command")?)
-                },
-            },
-            // Construction sets (mitcad#2514, `construction_sets.rs`).
-            CommandFamily {
-                names: super::construction_sets::ConstructionSetCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::construction_sets::run(doc, parse(value, "command")?)
-                },
-            },
-            // Gear Drive: placed drives of gears with their joints and
-            // motion links (mitcad#2608, `gear_drives.rs`).
-            CommandFamily {
-                names: super::gear_drives::GearDriveCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::gear_drives::run(doc, parse(value, "command")?)
-                },
-            },
-            // Circuit boards linked from their .kicad_pcb files
-            // (mitcad#2648, `boards.rs`).
-            CommandFamily {
-                names: super::boards::BoardCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::boards::run(doc, parse(value, "command")?)
-                },
-            },
-            // A planar sketch pasted as a sketch of its own (mitcad#2904,
-            // `sketch_paste.rs`).
-            CommandFamily {
-                names: super::sketch_paste::SketchPasteCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::sketch_paste::run(doc, parse(value, "command")?)
-                },
-            },
-            // Purchased items of a design (mitcad#2913,
-            // `purchased_items.rs`).
-            CommandFamily {
-                names: super::purchased_items::PurchasedItemCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::purchased_items::run(doc, parse(value, "command")?)
-                },
-            },
-            // Casework: a cabinet, a box or a drawer of panels joined by
-            // Wood Joints (mitcad#2604, `casework.rs`).
-            CommandFamily {
-                names: super::casework::CaseworkCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::casework::run(doc, parse(value, "command")?)
-                },
-            },
-            // The design's decimals of masses, areas and volumes
-            // (mitcad#3189, `physical_decimals.rs`).
-            CommandFamily {
-                names: super::physical_decimals::PhysicalDecimalsCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::physical_decimals::run(doc, parse(value, "command")?)
-                },
-            },
-            // A Reference Faces' or Reference Edges' link to its sources
-            // (mitcad#3200, `reference_links.rs`).
-            CommandFamily {
-                names: super::reference_links::ReferenceLinkCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::reference_links::run(doc, parse(value, "command")?)
-                },
-            },
-            // Property forms (mitcad#3247, `property_forms.rs`).
-            CommandFamily {
-                names: super::property_forms::PropertyFormCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::property_forms::run(doc, parse(value, "command")?)
-                },
-            },
-            // How the design shows lengths (mitcad#3252,
-            // `length_display.rs`).
-            CommandFamily {
-                names: super::length_display::LengthDisplayCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::length_display::run(doc, parse(value, "command")?)
-                },
-            },
-            // Save as Single Body (mitcad#3421, `single_body.rs`).
-            CommandFamily {
-                names: super::single_body::SingleBodyCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::single_body::run(doc, parse(value, "command")?)
-                },
-            },
-            // An assembly's datums and patterns of components (mitcad#3657,
-            // `assembly_policy.rs`).
-            CommandFamily {
-                names: super::assembly_policy::AssemblyPolicyCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::assembly_policy::run(doc, parse(value, "command")?)
-                },
-            },
-            // Assembly Pose (mitcad#3494, `assembly_poses.rs`).
-            CommandFamily {
-                names: super::assembly_poses::AssemblyPoseCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::assembly_poses::run(doc, parse(value, "command")?)
-                },
-            },
-            // Parts nested on stock sheets, a setup per sheet and the job's
-            // PDF (mitcad#3362, `cut_sheets/nest.rs`).
-            CommandFamily {
-                names: super::cut_sheets::nest::NestCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::cut_sheets::nest::run(doc, parse(value, "command")?)
-                },
-            },
-            // Positions of an assembly (mitcad#3395,
-            // `assembly_positions.rs`).
-            CommandFamily {
-                names: super::assembly_positions::PositionCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::assembly_positions::run(doc, parse(value, "command")?)
-                },
-            },
-            // Discard History (mitcad#3720, `discard_history.rs`).
-            CommandFamily {
-                names: super::discard_history::DiscardHistoryCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::discard_history::run(doc, parse(value, "command")?)
-                },
-            },
-            // Clone Body (mitcad#3834, `body_clone.rs`).
-            CommandFamily {
-                names: super::body_clone::CloneBodyCommand::NAMES,
-                prefix: None,
-                run: |doc: &mut Self, value: Value| -> Result<Value, ApiError> {
-                    super::body_clone::run(doc, parse(value, "command")?)
-                },
-            },
-        ]
+    fn command_families() -> Vec<CommandFamily<K>> {
+        CommandTable::of().families()
     }
 }
 
@@ -681,11 +139,6 @@ mod tests {
 
     fn example(value: Value) -> Result<Example, String> {
         serde_json::from_value(value).map_err(|e| e.to_string())
-    }
-
-    #[test]
-    fn named_enum_lists_the_names_in_order() {
-        assert_eq!(Example::NAMES, ["first.one", "second", "third_one"]);
     }
 
     #[test]
@@ -742,12 +195,16 @@ mod tests {
         let unique: BTreeSet<&str> = all.iter().copied().collect();
         assert_eq!(unique.len(), all.len(), "a command name in two lists");
         // Unknown names: the sketch's own error, else the document's.
-        assert_eq!(family_of("sketch.no_such_command"), Some(1));
+        let sketch = family_of("sketch.create");
+        assert!(sketch.is_some());
+        assert_eq!(family_of("sketch.no_such_command"), sketch);
         assert_eq!(family_of("no_such_command"), None);
         // 3D sketches' own (mitcad#1522): not the planar sketch's.
-        assert_eq!(family_of("sketch3d.no_such_command"), Some(27));
-        assert_eq!(family_of("sketch3d.add_line"), Some(27));
-        assert_eq!(family_of("sketch.add_line"), Some(1));
+        let sketch3d = family_of("sketch3d.create");
+        assert!(sketch3d.is_some() && sketch3d != sketch);
+        assert_eq!(family_of("sketch3d.no_such_command"), sketch3d);
+        assert_eq!(family_of("sketch3d.add_line"), sketch3d);
+        assert_eq!(family_of("sketch.add_line"), sketch);
     }
 
     /// Every family's command, sent through `Document::command`, is read by
@@ -771,19 +228,19 @@ mod tests {
                 );
             }
         }
-        // An unknown command is refused as before, with the document's
-        // commands; an unknown sketch command with the sketch's.
+        // An unknown command is refused with all of the document's commands,
+        // in their order (the enum's own list, so that a new command needs
+        // no change here); an unknown sketch command with the sketch's.
         let error = doc.command(r#"{"cmd": "fly"}"#).unwrap_err().to_string();
-        assert!(
-            error.starts_with(
-                "invalid command: unknown variant `fly`, expected one of `begin_command`, "
-            ),
-            "{error}"
+        assert_eq!(Command::NAMES.first(), Some(&"begin_command"));
+        assert_eq!(
+            error,
+            format!(
+                "invalid command: unknown variant `fly`, expected one of `{}`",
+                Command::NAMES.join("`, `")
+            )
         );
-        assert!(
-            error.ends_with("`set_print_orientation`, `set_bend_order`"),
-            "{error}"
-        );
+        assert_eq!(Command::NAMES[0], "begin_command");
         let error = doc
             .command(r#"{"cmd": "sketch.fly"}"#)
             .unwrap_err()

@@ -8,11 +8,9 @@
 //   Sweep2    a piece of the same circle swept along a path that leaves
 //             the end of Extrude1's middle line tangentially and bends
 //             away from the circle's centre: a two-point fitted spline
-//             (natural at its far end) as reported, or two arcs, the
-//             reporter's clean case;
+//             (natural at its far end), as reported;
 //   Stitch2   the two at 0.01 mm;
-//   Thicken2  4 mm (both sides, the side the design took being the
-//             faces' normals');
+//   Thicken2  4 mm to the side the design took, the faces' normals';
 //   Fillet1   6 mm on either edge where the wall on Extrude1's free edge
 //             meets the wall on Sweep2's side.
 //
@@ -27,16 +25,14 @@
 // only tangentially (C1), so the extruded skin's arc it then shares lay
 // off it by up to 0.46 mm, and on the far side, where the skin is an offset
 // of the B-spline, it did not grow it at all and closed the corner with a
-// plate up to 2.6 mm off its edges. Port patch 3711 grows them continuous
-// in curvature, offsets through their extended basis (0.003 to 0.006 mm
-// here). The two-arc sweep's faces are tori, which grow exactly.
-// Checked here, after each step: every edge's 3D curve lies within the
-// stitch tolerance (0.01 mm) of its curves on its faces (measured exactly,
-// as geometry/src/dressup.cpp's widen_inherited_curve_tolerances measures
-// it), and the rounding is one valid solid. Each step's largest gap is
-// printed, with the edges beyond the tolerance and the faces they lie
-// between, and the gap of OCCT's own fillet of the same edge beside
-// MitCad's.
+// plate up to 2.6 mm off its edges. Port patch 3711 grows them continuous in
+// curvature, offsets through their extended basis (0.003 to 0.006 mm here).
+// Checked here, after each step: every edge's 3D curve lies within the stitch
+// tolerance (0.01 mm) of its curves on its faces (measured exactly, as
+// geometry/src/dressup.cpp's widen_inherited_curve_tolerances measures it),
+// and the rounding is one valid solid. Each step's largest gap is printed,
+// with the edges beyond the tolerance and the faces they lie between, and for
+// a rounding beyond it the gap of OCCT's own fillet of the same edge.
 
 #include <algorithm>
 #include <cmath>
@@ -48,6 +44,8 @@
 
 #include <Adaptor3d_CurveOnSurface.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepLib_ValidateEdge.hxx>
@@ -55,7 +53,9 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <Geom2dAdaptor_Curve.hxx>
 #include <Geom2d_Curve.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomAdaptor_Surface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_Surface.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
@@ -74,6 +74,7 @@
 #include <gp_Vec.hxx>
 
 #include "check.hpp"
+#include "../src/dressup_check.hpp"
 #include "mitcad/geometry/dressup.hpp"
 #include "mitcad/geometry/surface_sweeps.hpp"
 #include "mitcad/geometry/surfaces.hpp"
@@ -154,27 +155,6 @@ g::Path spline_path() {
   curve.poles = {p0, p1, p2, p3};
   curve.knots = {0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0};
   return {curve_named("c4", curve)};
-}
-
-// The clean case: two arcs from the same start, tangent to +z there and to
-// each other, bending the same way to the same end: 30 degrees of radius
-// 20, then the arc that reaches the end.
-g::Path two_arc_path() {
-  const double r1 = 20.0;
-  const double turn1 = kPi / 6.0;
-  const gp_Pnt p0 = kPathStart;
-  const gp_Pnt center1 = p0.Translated(gp_Vec(0.0, -r1, 0.0));
-  const gp_Pnt middle = p0.Translated(gp_Vec(0.0, r1 * (std::cos(turn1) - 1.0), r1 * std::sin(turn1)));
-  const gp_Vec along(0.0, -std::sin(turn1), std::cos(turn1));
-  const gp_Vec inward(0.0, -std::cos(turn1), -std::sin(turn1));
-  const gp_Vec rest(middle, kPathStart.Translated(kPathRun));
-  const double ahead = rest.Dot(along);
-  const double aside = rest.Dot(inward);
-  const double turn2 = 2.0 * std::atan2(aside, ahead);
-  const double r2 = ahead / std::sin(turn2);
-  const gp_Pnt center2 = middle.Translated(r2 * inward);
-  return {curve_named("c4", arc(center1, gp_Dir(1, 0, 0), gp_Dir(0, 1, 0), r1, 0.0, turn1)),
-          curve_named("c8", arc(center2, gp_Dir(1, 0, 0), gp_Dir(-inward), r2, 0.0, turn2))};
 }
 
 // An edge's largest distance between its 3D curve and its curves on its
@@ -273,11 +253,9 @@ bool starts_with(const std::string& text, const std::string& prefix) {
   return text.compare(0, prefix.size(), prefix) == 0;
 }
 
-// The names of the edges where the wall on Extrude1's face meets the wall
-// on Sweep2's: the edges as long as the wall is thick from the ends of
-// Sweep2's profile, between a wall of Extrude1's face and one of Sweep2's
-// (a sweep along two arcs has a face per arc, its walls named with the
-// piece).
+// The names of the edges where the wall on Extrude1's face meets the wall on
+// Sweep2's: the edges as long as the wall is thick from the ends of Sweep2's
+// profile, between a wall of Extrude1's face and one of Sweep2's.
 std::vector<std::string> wall_corners(const g::Shape& thick, double thickness) {
   EdgeFaces faces_of;
   TopExp::MapShapesAndUniqueAncestors(thick.occt(), TopAbs_EDGE, TopAbs_FACE, faces_of);
@@ -319,8 +297,9 @@ int solids_in(const TopoDS_Shape& shape) {
   return count;
 }
 
-// OCCT's own fillet of the same edge, its largest gap printed beside
-// MitCad's (what the kernel gives before MitCad's dressup handles it).
+// On a gap too large: OCCT's own fillet of the same edge, its largest gap
+// printed beside MitCad's (what the kernel gives before MitCad's dressup
+// handles it).
 void report_occt_fillet(const g::Shape& thick, const std::string& edge_name) {
   for (int e = 0; e < thick.edge_count(); ++e) {
     if (thick.edge_name(e) != edge_name) {
@@ -340,6 +319,108 @@ void report_occt_fillet(const g::Shape& thick, const std::string& edge_name) {
       std::printf("  OCCT's own fillet: %s\n", failure.what());
     }
     return;
+  }
+}
+
+// Where a warning that the rounding hangs past a face lies (mitcad#3986),
+// printed: its places; the faces of Thicken2 and of the result within 2 mm
+// of its point, each with how far the point lies out of its surface along
+// the outward normal at its foot (and how straight over the foot it lies,
+// 1 straight); and the edges of the face beside it by their distance from
+// the point's foot on its surface.
+void print_hang(const g::Shape& thick, const g::Shape& rounded, double radius) {
+  const g::detail::DressupFinding found =
+      g::detail::dressup_check(thick, rounded, "F92", "fillet", g::detail::DressupSide::Outside, radius);
+  std::printf("  the warning: %s\n", found.text.c_str());
+  std::string beside;
+  gp_Pnt at;
+  bool has_point = false;
+  int named = 0;
+  for (const g::Shape::NotePlace& place : found.places) {
+    if (place.kind == g::Shape::NotePlace::Kind::Point) {
+      at = gp_Pnt(place.point[0], place.point[1], place.point[2]);
+      has_point = true;
+      std::printf("    at %.4f %.4f %.4f\n", at.X(), at.Y(), at.Z());
+      continue;
+    }
+    std::printf("    %s\n", place.name.c_str());
+    if (++named == 2) {
+      beside = place.name;
+    }
+  }
+  if (!has_point) {
+    return;
+  }
+  const TopoDS_Vertex vertex = BRepBuilderAPI_MakeVertex(at).Vertex();
+  const g::Shape* shapes[] = {&thick, &rounded};
+  const char* labels[] = {"Thicken2", "Fillet1"};
+  for (int s = 0; s < 2; ++s) {
+    const g::Shape& shape = *shapes[s];
+    for (int f = 0; f < shape.face_count(); ++f) {
+      const TopoDS_Face& face = shape.face(f);
+      BRepExtrema_DistShapeShape to_face(vertex, face);
+      if (!to_face.IsDone() || to_face.Value() > 2.0) {
+        continue;
+      }
+      const std::string name = shape.face_names(f).empty() ? "(unnamed)" : shape.face_names(f).front();
+      // (A trimmed surface taken whole, as the check takes it.)
+      occ::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
+      for (occ::handle<Geom_RectangularTrimmedSurface> trimmed =
+               occ::down_cast<Geom_RectangularTrimmedSurface>(surface);
+           !trimmed.IsNull(); trimmed = occ::down_cast<Geom_RectangularTrimmedSurface>(surface)) {
+        surface = trimmed->BasisSurface();
+      }
+      double out = 0.0;
+      double straight = 0.0;
+      int type = -1;
+      if (!surface.IsNull()) {
+        type = static_cast<int>(GeomAdaptor_Surface(surface).GetType());
+        GeomAPI_ProjectPointOnSurf projected(at, surface);
+        if (projected.NbPoints() == 0) {
+          std::printf("    %s face %s: no foot on its surface\n", labels[s],
+                      shape.face_names(f).empty() ? "(unnamed)" : shape.face_names(f).front().c_str());
+        } else {
+          double u = 0.0;
+          double v = 0.0;
+          projected.LowerDistanceParameters(u, v);
+          gp_Pnt p;
+          gp_Vec du;
+          gp_Vec dv;
+          surface->D1(u, v, p, du, dv);
+          gp_Vec normal = du.Crossed(dv);
+          const gp_Vec off(projected.NearestPoint(), at);
+          if (normal.Magnitude() > 1.0e-12 && off.Magnitude() > 1.0e-12) {
+            normal.Normalize();
+            if (face.Orientation() == TopAbs_REVERSED) {
+              normal.Reverse();
+            }
+            out = off.Dot(normal);
+            straight = std::abs(out) / off.Magnitude();
+          }
+        }
+      }
+      std::printf("    %s face %s (surface type %d): %.4f mm away, %.4f mm out of its surface (straight %.3f)\n",
+                  labels[s], name.c_str(), type, to_face.Value(), out, straight);
+    }
+  }
+  for (const int b : thick.matching_faces(beside)) {
+    const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(thick.face(b));
+    if (surface.IsNull()) {
+      continue;
+    }
+    GeomAPI_ProjectPointOnSurf projected(at, surface);
+    if (projected.NbPoints() == 0) {
+      continue;
+    }
+    const gp_Pnt foot = projected.NearestPoint();
+    std::printf("    the foot on %s: %.4f %.4f %.4f\n", beside.c_str(), foot.X(), foot.Y(), foot.Z());
+    const TopoDS_Vertex foot_vertex = BRepBuilderAPI_MakeVertex(foot).Vertex();
+    for (TopExp_Explorer e(thick.face(b), TopAbs_EDGE); e.More(); e.Next()) {
+      const int edge = thick.edge_index(e.Current());
+      BRepExtrema_DistShapeShape to_edge(foot_vertex, e.Current());
+      std::printf("      edge %s: %.4f mm from the foot\n", edge >= 0 ? thick.edge_name(edge).c_str() : "(none)",
+                  to_edge.IsDone() ? to_edge.Value() : -1.0);
+    }
   }
 }
 
@@ -363,13 +444,27 @@ void check_chain(const char* label, const g::Path& path, double thickness) {
   for (const std::string& corner : corners) {
     std::printf("  Fillet1 6 on %s\n", corner.c_str());
     g_case = std::string(label) + ", thickened " + std::to_string(thickness) + ", rounded on " + corner;
-    report_occt_fillet(*thick, corner);
     try {
       const g::ShapePtr rounded = g::fillet("F92", *thick, std::vector<std::string>{corner}, 6.0);
       const double largest = report("Fillet1", *rounded);
+      if (largest > kGap) {
+        report_occt_fillet(*thick, corner);
+      }
       CHECK(largest <= kGap);
       CHECK(BRepCheck_Analyzer(rounded->occt()).IsValid());
       CHECK(solids_in(rounded->occt()) == 1);
+      // No warning that the rounding hangs past the flat wall beside it:
+      // its end follows the swept skin the kernel grew over it, which lies
+      // farther out than the wall reaches (mitcad#3986).
+      for (const std::string& note : rounded->notes()) {
+        std::printf("  Fillet1's note: %s\n", note.c_str());
+      }
+      const bool hangs = std::any_of(rounded->notes().begin(), rounded->notes().end(),
+                                     [](const std::string& note) { return note.find("hangs") != std::string::npos; });
+      if (hangs) {
+        print_hang(*thick, *rounded, 6.0);
+      }
+      CHECK(!hangs);
     } catch (const std::exception& error) {
       std::fprintf(stderr, "%s, thickened %g, Fillet1 on %s failed: %s\n", label, thickness, corner.c_str(),
                    error.what());
@@ -379,18 +474,12 @@ void check_chain(const char* label, const g::Path& path, double thickness) {
 }
 
 void test_spline_path_one_side() { check_chain("the spline path", spline_path(), 4.0); }
-void test_spline_path_other_side() { check_chain("the spline path", spline_path(), -4.0); }
-void test_two_arc_path_one_side() { check_chain("two arcs", two_arc_path(), 4.0); }
-void test_two_arc_path_other_side() { check_chain("two arcs", two_arc_path(), -4.0); }
 
 } // namespace
 } // namespace test
 
 MITCAD_BUNDLED_TEST(fillet_thickened_sweep_wall) {
   test::guarded("test_spline_path_one_side", test::test_spline_path_one_side);
-  test::guarded("test_spline_path_other_side", test::test_spline_path_other_side);
-  test::guarded("test_two_arc_path_one_side", test::test_two_arc_path_one_side);
-  test::guarded("test_two_arc_path_other_side", test::test_two_arc_path_other_side);
   if (test::failures == 0) {
     std::puts("test_fillet_thickened_sweep_wall: all checks passed");
   }

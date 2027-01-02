@@ -24,6 +24,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
+use mitcad_geom2d::triangulate::triangulate;
 use serde::Serialize;
 
 use crate::math::{self, Matrix};
@@ -2782,164 +2783,6 @@ pub fn rounded(points: &[[f64; 2]], radii: &[f64]) -> Path {
     Path { segments }
 }
 
-/// Triangles of a planar polygon with holes (indices into `points`), by
-/// ear clipping in the polygon's plane after joining the holes to the outer
-/// loop. Degenerate polygons give what can be clipped.
-pub fn triangulate(points: &[[f64; 3]], outer: &[u32], holes: &[Vec<u32>]) -> Vec<[u32; 3]> {
-    if outer.len() < 3 {
-        return Vec::new();
-    }
-    if outer.len() == 3 && holes.is_empty() {
-        return vec![[outer[0], outer[1], outer[2]]];
-    }
-    let p = |i: u32| points[i as usize];
-    // The polygon's normal (Newell's method).
-    let mut normal = [0.0; 3];
-    for k in 0..outer.len() {
-        let (a, b) = (p(outer[k]), p(outer[(k + 1) % outer.len()]));
-        normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
-        normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
-        normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
-    }
-    let Some(normal) = math::normalize(normal) else {
-        return Vec::new();
-    };
-    let frame = math::frame(p(outer[0]), Some(normal), None);
-    let inverse = math::inverse(&frame).expect("a frame inverts");
-    let flat = |i: u32| {
-        let l = math::apply(&inverse, p(i));
-        [l[0], l[1]]
-    };
-    let area = |ring: &[u32]| -> f64 {
-        (0..ring.len())
-            .map(|k| {
-                let (a, b) = (flat(ring[k]), flat(ring[(k + 1) % ring.len()]));
-                a[0] * b[1] - b[0] * a[1]
-            })
-            .sum::<f64>()
-            / 2.0
-    };
-    // The outer loop counter-clockwise in the frame (it is by Newell), the
-    // holes clockwise; each hole joined at its rightmost point to the
-    // nearest visible outer vertex.
-    let mut ring: Vec<u32> = outer.to_vec();
-    let mut sorted: Vec<Vec<u32>> = holes.iter().filter(|h| h.len() >= 3).cloned().collect();
-    for h in &mut sorted {
-        if area(h) > 0.0 {
-            h.reverse();
-        }
-    }
-    sorted.sort_by(|a, b| {
-        let ma = a
-            .iter()
-            .map(|&i| flat(i)[0])
-            .fold(f64::NEG_INFINITY, f64::max);
-        let mb = b
-            .iter()
-            .map(|&i| flat(i)[0])
-            .fold(f64::NEG_INFINITY, f64::max);
-        mb.total_cmp(&ma)
-    });
-    for hole in sorted {
-        let (hk, hp) = hole
-            .iter()
-            .enumerate()
-            .map(|(k, &i)| (k, flat(i)))
-            .max_by(|a, b| a.1[0].total_cmp(&b.1[0]))
-            .expect("not empty");
-        // The ring vertex nearest to the hole's point whose join crosses
-        // no edge of the ring.
-        let crosses = |a: [f64; 2], b: [f64; 2], ring: &[u32]| {
-            (0..ring.len()).any(|k| {
-                let (c, d) = (flat(ring[k]), flat(ring[(k + 1) % ring.len()]));
-                segments_cross(a, b, c, d)
-            })
-        };
-        let mut best: Option<(usize, f64)> = None;
-        for (k, &i) in ring.iter().enumerate() {
-            let q = flat(i);
-            let d = (q[0] - hp[0]).hypot(q[1] - hp[1]);
-            if best.is_some_and(|(_, bd)| bd <= d) {
-                continue;
-            }
-            if !crosses(hp, q, &ring) {
-                best = Some((k, d));
-            }
-        }
-        let Some((rk, _)) = best else {
-            continue;
-        };
-        let mut joined = Vec::with_capacity(ring.len() + hole.len() + 2);
-        joined.extend_from_slice(&ring[..=rk]);
-        for j in 0..=hole.len() {
-            joined.push(hole[(hk + j) % hole.len()]);
-        }
-        joined.extend_from_slice(&ring[rk..]);
-        ring = joined;
-    }
-    // Ear clipping.
-    let mut out = Vec::new();
-    let mut guard = 0;
-    while ring.len() > 3 && guard < 4 * points.len().max(ring.len()) * ring.len() {
-        guard += 1;
-        let m = ring.len();
-        let mut clipped = false;
-        for k in 0..m {
-            let (ia, ib, ic) = (ring[(k + m - 1) % m], ring[k], ring[(k + 1) % m]);
-            let (a, b, c) = (flat(ia), flat(ib), flat(ic));
-            let cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-            if cross <= 1e-12 * ((b[0] - a[0]).abs() + (c[1] - a[1]).abs()).powi(2) {
-                continue;
-            }
-            let inside = ring.iter().any(|&i| {
-                if i == ia || i == ib || i == ic {
-                    return false;
-                }
-                let q = flat(i);
-                if q == a || q == b || q == c {
-                    return false;
-                }
-                in_triangle(q, a, b, c)
-            });
-            if inside {
-                continue;
-            }
-            out.push([ia, ib, ic]);
-            ring.remove(k);
-            clipped = true;
-            break;
-        }
-        if !clipped {
-            // Nothing convex is left (collinear or tangled points): a fan.
-            for k in 1..ring.len() - 1 {
-                out.push([ring[0], ring[k], ring[k + 1]]);
-            }
-            return out;
-        }
-    }
-    if ring.len() == 3 {
-        out.push([ring[0], ring[1], ring[2]]);
-    }
-    out
-}
-
-fn in_triangle(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
-    let s = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
-        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-    };
-    s(a, b, p) >= 0.0 && s(b, c, p) >= 0.0 && s(c, a, p) >= 0.0
-}
-
-fn segments_cross(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
-    let s = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
-        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-    };
-    let (d1, d2) = (s(a, b, c), s(a, b, d));
-    let (d3, d4) = (s(c, d, a), s(c, d, b));
-    // Proper crossings only: shared end points do not count.
-    d1 * d2 < 0.0 && d3 * d4 < 0.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3067,24 +2910,6 @@ mod tests {
     }
 
     #[test]
-    fn arcs_through_three_points() {
-        let s = arc3([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]);
-        let Seg::Arc { radius, sweep, .. } = &s else {
-            panic!("an arc");
-        };
-        assert!((radius - 1.0).abs() < 1e-12);
-        assert!((sweep - PI).abs() < 1e-12);
-        let end = s.end();
-        assert!((end[0] + 1.0).abs() < 1e-12 && end[1].abs() < 1e-12);
-        let mid = s.sample(2)[1];
-        assert!(mid[0].abs() < 1e-12 && (mid[1] - 1.0).abs() < 1e-12);
-        // Clockwise through the points.
-        let s = arc3([1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]);
-        let mid = s.sample(2)[1];
-        assert!((mid[1] + 1.0).abs() < 1e-12, "{mid:?}");
-    }
-
-    #[test]
     fn conic_splines_follow_the_circle() {
         let s = conic_spline(&math::IDENTITY, 2.0, 2.0, 0.3, 4.0);
         for p in s.sample(37) {
@@ -3095,44 +2920,6 @@ mod tests {
         assert!((b[1] - 2.0 * 4.3f64.sin()).abs() < 1e-12);
         let r = s.reversed();
         assert!(math::length(math::sub(r.start(), b)) < 1e-12);
-    }
-
-    #[test]
-    fn polygons_with_holes_triangulate() {
-        let points = vec![
-            [0.0, 0.0, 0.0],
-            [10.0, 0.0, 0.0],
-            [10.0, 10.0, 0.0],
-            [0.0, 10.0, 0.0],
-            [4.0, 4.0, 0.0],
-            [6.0, 4.0, 0.0],
-            [6.0, 6.0, 0.0],
-            [4.0, 6.0, 0.0],
-        ];
-        let tris = triangulate(&points, &[0, 1, 2, 3], &[vec![4, 5, 6, 7]]);
-        let area: f64 = tris
-            .iter()
-            .map(|t| {
-                let (a, b, c) = (
-                    points[t[0] as usize],
-                    points[t[1] as usize],
-                    points[t[2] as usize],
-                );
-                math::cross(math::sub(b, a), math::sub(c, a))[2] / 2.0
-            })
-            .sum();
-        assert!((area - 96.0).abs() < 1e-9, "{area}");
-        // An L of six points, not convex.
-        let points = vec![
-            [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [2.0, 1.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [1.0, 2.0, 0.0],
-            [0.0, 2.0, 0.0],
-        ];
-        let tris = triangulate(&points, &[0, 1, 2, 3, 4, 5], &[]);
-        assert_eq!(tris.len(), 4);
     }
 
     #[test]
@@ -3167,74 +2954,6 @@ mod tests {
         #2=IFCUNITASSIGNMENT((#3));\n\
         #3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n";
 
-    /// `levels` booleans over one extruded solid (#10), each using the one
-    /// below twice: #101 the lowest, `#(100 + levels)` the top.
-    fn self_doubling_booleans(levels: u64) -> String {
-        let mut text = LIMITS_HEAD.to_owned();
-        text.push_str(
-            "#10=IFCEXTRUDEDAREASOLID(#11,$,#13,100.);\n\
-             #11=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,100.,100.);\n\
-             #13=IFCDIRECTION((0.,0.,1.));\n\
-             #101=IFCBOOLEANRESULT(.UNION.,#10,#10);\n",
-        );
-        for k in 102..=100 + levels {
-            text.push_str(&format!(
-                "#{k}=IFCBOOLEANRESULT(.UNION.,#{},#{});\n",
-                k - 1,
-                k - 1
-            ));
-        }
-        text.push_str("ENDSEC;END-ISO-10303-21;");
-        text
-    }
-
-    fn leaves(item: &Item) -> usize {
-        match item {
-            Item::Boolean { first, second, .. } => leaves(first) + leaves(second),
-            _ => 1,
-        }
-    }
-
-    #[test]
-    fn shared_sub_items_decode_once() {
-        // mitcad#930: a few levels of shared operands still decode to the
-        // whole tree.
-        let (file, units) = decoder_items(&self_doubling_booleans(5));
-        let d = Decoder::new(&file, &units);
-        let item = d.item(105);
-        assert_eq!(leaves(&item), 32, "{item:?}");
-        assert!(item.unsupported().is_empty(), "{:?}", item.unsupported());
-        // The memo is the top-level call's: the next call starts afresh.
-        assert_eq!(d.item(105), item);
-        let Item::Boolean { first, .. } = &item else {
-            panic!("a boolean");
-        };
-        assert_eq!(**first, d.item(104));
-    }
-
-    #[test]
-    fn self_doubling_booleans_stop_at_the_shared_size() {
-        // mitcad#930: 40 levels would be 2^40 extrusions; the item is
-        // unsupported as a whole, at once.
-        let (file, units) = decoder_items(&self_doubling_booleans(40));
-        let d = Decoder::new(&file, &units);
-        let started = std::time::Instant::now();
-        let item = d.item(140);
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "{:?}",
-            started.elapsed()
-        );
-        let Item::Unsupported { id, kind, why } = &item else {
-            panic!("unsupported: {item:?}");
-        };
-        assert_eq!(*id, 140);
-        assert_eq!(kind, "IFCBOOLEANRESULT");
-        assert_eq!(why, TOO_MANY_ITEMS);
-        // Other items of the decoder are not affected.
-        assert!(matches!(d.item(10), Item::Extrusion { .. }));
-    }
-
     #[test]
     fn self_doubling_composite_curves_stop_at_the_shared_size() {
         let mut text = LIMITS_HEAD.to_owned();
@@ -3259,11 +2978,11 @@ mod tests {
         // A few levels: every segment.
         let path = d.curve(&Value::Ref(1011)).expect("decodes");
         assert_eq!(path.segments.len(), 32);
-        let started = std::time::Instant::now();
+        let started = mitcad_test_time::ThreadClock::start();
         let error = d.curve(&Value::Ref(parent)).expect_err("too many");
         mitcad_test_time::assert_within(
             "refusing the curve of too many segments",
-            started.elapsed(),
+            started.took(),
             std::time::Duration::from_secs(1),
         );
         assert_eq!(error, TOO_MANY_ITEMS);

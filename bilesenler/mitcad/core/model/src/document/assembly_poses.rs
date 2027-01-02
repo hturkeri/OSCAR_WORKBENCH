@@ -8,7 +8,9 @@
 //! with the occurrence started where it is posed, so that what the view
 //! shows, what a pick finds and what a Joint's or a Constraint's preview
 //! solves agree; joints and constraints move it from there as always. An
-//! Undo or Redo keeps the poses as they are (`Document::step`).
+//! Undo or Redo of the design keeps the poses as they are
+//! (`Document::step`); the poses drags gave have a history of their own
+//! ([`super::pose_history`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -78,9 +80,13 @@ impl<K: Kernel> Document<K> {
             self.pose_target(*uid)?;
             self.check_posable(*uid)?;
         }
+        // The preview keeps nothing: no kept move the movement level or a
+        // policy would refuse (mitcad#5279).
+        self.movement_exempt = true;
         let report = self.preview_add_to(def, None, component);
+        self.movement_exempt = false;
         // Nothing of the preview stays: the Move is not added.
-        self.preview = None;
+        self.clear_preview();
         let report = report?;
         let mut starts = Vec::new();
         for uid in &moved.occurrences {
@@ -125,7 +131,7 @@ impl<K: Kernel> Document<K> {
 
     /// An occurrence whose Assembly Pose can be set: it exists and no
     /// pattern places it.
-    fn pose_target(&self, uid: OccurrenceUid) -> Result<(), ModelError> {
+    pub(super) fn pose_target(&self, uid: OccurrenceUid) -> Result<(), ModelError> {
         let a = &self.state.assembly;
         let Some(occurrence) = a.occurrence(uid) else {
             return Err(invalid(format!("occurrence {uid} does not exist")));
@@ -140,7 +146,7 @@ impl<K: Kernel> Document<K> {
 
     /// Refuses a pose of an occurrence that joints or constraints hold, a
     /// grounded one and one of a design that cannot be changed here.
-    fn check_posable(&self, uid: OccurrenceUid) -> Result<(), ModelError> {
+    pub(super) fn check_posable(&self, uid: OccurrenceUid) -> Result<(), ModelError> {
         let a = &self.state.assembly;
         let occurrence = a
             .occurrence(uid)
@@ -170,7 +176,11 @@ impl<K: Kernel> Document<K> {
     /// Where an occurrence at the end of `path` starts so that it shows
     /// moved by `by` (design coordinates) from where it is shown: the
     /// timeline's moves of it after its start move it on from there.
-    fn posed_start(&self, path: &[OccurrenceUid], by: &Transform) -> Result<Transform, ModelError> {
+    pub(super) fn posed_start(
+        &self,
+        path: &[OccurrenceUid],
+        by: &Transform,
+    ) -> Result<Transform, ModelError> {
         let Some(&uid) = path.last() else {
             return Err(invalid("pick a component to pose"));
         };
@@ -200,7 +210,7 @@ impl<K: Kernel> Document<K> {
     /// recompute puts the poses back. A new revision, so that what reads
     /// the design by its revision reads it again; a saved design stays
     /// saved, as no file keeps the poses.
-    fn repose(
+    pub(super) fn repose(
         &mut self,
         change: impl FnOnce(&mut crate::assembly_pose::AssemblyPoses),
     ) -> Result<(), ModelError> {
@@ -211,9 +221,14 @@ impl<K: Kernel> Document<K> {
             return Err(error);
         }
         let saved = !self.is_modified();
+        let opened = self.only_opening_changed();
         self.state_changed();
         if saved {
             self.saved_revision = Some(self.revision);
+        }
+        // One that only its opening changed stays so too (mitcad#7823).
+        if opened {
+            self.opened_renamed = Some(self.revision);
         }
         Ok(())
     }

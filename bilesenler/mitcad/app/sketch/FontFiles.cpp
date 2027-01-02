@@ -14,6 +14,8 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPen>
 #include <QPushButton>
 #include <QSettings>
 #include <QTimer>
@@ -76,6 +78,8 @@ const QStringList& installedFontFamilies() {
   }();
   return families;
 }
+
+QString singleLineFontFamily() { return QStringLiteral("Relief SingleLine CAD"); }
 
 QString fontFileFamily(const QString& path) {
   installedFontFamilies(); // before the file's family joins them
@@ -159,6 +163,27 @@ QString fontFileLabel(const QString& path) {
   return family.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(family, name);
 }
 
+namespace {
+
+// "Ag" in lines: a single-line font has no areas for Qt to fill.
+void drawSingleLineSample(QPainter& painter) {
+  QPainterPath path;
+  path.moveTo(4, 35);
+  path.lineTo(13, 11);
+  path.lineTo(22, 35);
+  path.moveTo(7.4, 26);
+  path.lineTo(18.6, 26);
+  path.addEllipse(QRectF(27, 18, 14, 17));
+  path.moveTo(41, 18);
+  path.lineTo(41, 37);
+  path.arcTo(QRectF(27, 29, 14, 15), 0, -150);
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setPen(QPen(Qt::black, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  painter.drawPath(path);
+}
+
+} // namespace
+
 QImage fontPreview(const QString& choice) {
   static QHash<QString, QImage> previews;
   const auto found = previews.constFind(choice);
@@ -177,6 +202,12 @@ QImage fontPreview(const QString& choice) {
     image.setDevicePixelRatio(2.0);
     image.fill(Qt::transparent);
     QPainter painter(&image);
+    if (choice == singleLineFontFamily()) {
+      drawSingleLineSample(painter);
+      painter.end();
+      previews.insert(choice, image);
+      return image;
+    }
     painter.setRenderHint(QPainter::TextAntialiasing);
     QFont font(family);
     font.setPixelSize(34);
@@ -221,7 +252,7 @@ FontPreferencesBox::FontPreferencesBox(QWidget* parent)
   m_add->setObjectName(QStringLiteral("fontFolderAdd"));
   m_add->setToolTip(tr("Chooses a folder to add"));
   m_remove = new QPushButton(tr("Remove"));
-  m_remove->setToolTip(tr("Removes the selected folders from the list (the files stay)"));
+  m_remove->setToolTip(tr("Removes the selected folders from the list; the files stay"));
   m_remove->setEnabled(false);
   for (QPushButton* button : {m_add, m_remove}) {
     button->setAutoDefault(false);

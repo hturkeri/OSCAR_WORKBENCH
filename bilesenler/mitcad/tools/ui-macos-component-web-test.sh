@@ -28,13 +28,15 @@ export MITCAD_WEB_PROFILE_DIR=$MITCAD_TEST_WORK/profile
 export MITCAD_BROWSER_COMPONENTS_DIR=$MITCAD_TEST_WORK/components
 # The web browser component the build made (no download).
 export MITCAD_BROWSER_COMPONENT_DIR=$4
+# The generated script selects Hybrid in the New Design dialog.
+export MITCAD_DESIGN_PRESET=ask
 UI_TIMEOUT=300
-MITCAD_TEST_INPUT=$MITCAD_TEST_WORK/web.mitcad-ui MITCAD_TEST_STEP_MS=100 \
+MITCAD_TEST_INPUT=$MITCAD_TEST_WORK/web.mitcad-ui \
   ui_run_app web --ui=qt --no-native-dialogs --no-recovery --no-mcp
 touch "$MITCAD_TEST_WORK/stop"
 wait "$server"
 ui_expect_log '^TestDriver: quit' 'the STEP, the zip and the PDF were handled'
 ui_expect_no_log 'TestDriver: FAIL' 'all Component from Web assertions passed'
 [ "$UI_FAILURES" = 0 ] || exit 1
-python3 "$here/ui-component-web-test.py" verify "$MITCAD_TEST_WORK" || exit 1
+python3 "$here/ui-component-web-test.py" verify "$MITCAD_TEST_WORK" "$UI_LOG_FILE" || exit 1
 echo 'PASS: Component from Web: a STEP as a numbered component in Move, a zip'"'"'s two checked files with one Move, a PDF refused'

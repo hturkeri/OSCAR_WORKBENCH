@@ -12,7 +12,15 @@
 # - failed (exit 1, a status that the test's own trap runs a passing
 #   command after, a TERM signal): the log kept in /tmp with its path
 #   printed, or with MITCAD_UI_LOG_DIR copied there (each instance's as
-#   <name>.<instance>.app.log) and gone from /tmp.
+#   <name>.<instance>.app.log) and gone from /tmp;
+# - a crash report in the test's data folder (mitcad#4881): a failed test's
+#   copied into MITCAD_UI_LOG_DIR as <name>.crash, or its stack printed
+#   without that folder; a passed test's not kept;
+# - slow steps (mitcad#5740): the driver's, the library's own and the
+#   application's exit after the driver's end printed once each at the
+#   test's end ("slow step …"), `wait "$UI_RUNNER"` keeping the process's
+#   status, and the steps' file gone with the test's settings folder; the
+#   test's own time after the application's end is one too (mitcad#7439).
 #
 # Usage: tools/check-ui-test-logs.sh [DIR]
 #   its scratch files in DIR, overwritten by each run (default
@@ -52,9 +60,38 @@ case $CASE in
     ;;
 esac
 case $CASE in
-  pass | pass-instances) exit 0 ;;
+  *-crash)
+    # A crash report where the app's crash handler writes it: the test's
+    # own data folder, which ui_cleanup removes.
+    mkdir -p "$XDG_DATA_HOME/MitCad/MitCad/crashes"
+    printf 'signal: SIGSEGV\nstack:\nframe one\nactions:\nend\n' \
+      > "$XDG_DATA_HOME/MitCad/MitCad/crashes/crash-1-2.crash"
+    ;;
+esac
+case $CASE in
+  *-slow)
+    # mitcad#5740: a driver's step, the library's own time from 2 s ago,
+    # and an application whose driver ended it 3 s ago, waited for.
+    printf 'TestDriver\ta.mitcad-ui:24\t70.2\tclick-pick face\n' >> "$MITCAD_TEST_SLOW_LOG"
+    ui_now_ms
+    ui_slow_note $((UI_NOW_MS - 2000)) "the test's own"
+    (exit 7) &
+    UI_RUNNER=$!
+    UI_LEFT=$UI_CONFIG/ui-left.test
+    echo $((UI_NOW_MS - 3000)) > "$UI_LEFT"
+    wait "$UI_RUNNER"
+    echo "wait status $?"
+    UI_RUNNER=""
+    # mitcad#7439: that application ended 4 s ago, and the test's checks
+    # since then are no step.
+    UI_ALONE_MS=$((UI_ALONE_MS - 4000))
+    echo "$MITCAD_TEST_SLOW_LOG" >> "$WORK/paths"
+    ;;
+esac
+case $CASE in
+  pass | pass-instances | pass-crash | pass-slow) exit 0 ;;
   pass-own-trap) trap 'false; ui_cleanup' EXIT; exit 0 ;;
-  fail | fail-instances) exit 1 ;;
+  fail | fail-instances | fail-crash) exit 1 ;;
   fail-own-trap) trap 'true; ui_cleanup' EXIT; exit 3 ;;
   fail-term) kill -TERM $$; sleep 5; exit 0 ;;
 esac
@@ -124,9 +161,41 @@ for case in fail fail-instances; do
   fi
 done
 
+# A failed test's crash reports (mitcad#4881): with a log folder copied
+# there as <name>.crash, its place printed; without one their stack printed,
+# as the data folder is removed. A passed test's are not kept.
+rm -f "$WORK/kept/logs-child.crash"
+run pass-crash "$WORK/kept"
+expect_gone "pass-crash (with a log folder)"
+[ ! -e "$WORK/kept/logs-child.crash" ] || fail "pass-crash: a passed test's crash report is kept"
+run fail-crash "$WORK/kept"
+expect_gone "fail-crash (with a log folder)"
+grep -qxF "frame one" "$WORK/kept/logs-child.crash" 2> /dev/null ||
+  fail "fail-crash: the crash report is not in the log folder"
+grep -qxF "the crash report: $WORK/kept/logs-child.crash" "$WORK/out" ||
+  fail "fail-crash: the kept crash report's place is not printed"
+run fail-crash
+expect_kept "fail-crash"
+grep -qxF "frame one" "$WORK/out" || fail "fail-crash: without a log folder the crash's stack is not printed"
+
+# The slow steps (mitcad#5740): each printed once at the test's end, the
+# library's own with the test script's line, wait's status the process's,
+# and their file gone with the settings folder.
+run pass-slow
+expect_gone pass-slow
+[ "$(grep -cxF 'slow step a.mitcad-ui:24 (70.2 s, TestDriver): click-pick face' "$WORK/out")" = 1 ] ||
+  fail "pass-slow: the driver's slow step is not printed once"
+grep -qE "^slow step logs-child-test\.sh:[0-9]+ \(2\.[0-9] s, ui-test-lib\): the test's own$" "$WORK/out" ||
+  fail "pass-slow: the library's own slow step is not printed"
+grep -qE "^slow step logs-child-test\.sh:[0-9]+ \(3\.[0-9] s, ui-test-lib\): the application's exit after the driver's end$" \
+  "$WORK/out" || fail "pass-slow: the application's exit is not printed"
+[ "$(grep -cE "^slow step [^ ]+ \([45]\.[0-9] s, ui-test-lib\): the test's own work up to its end, no application running$" "$WORK/out")" = 1 ] ||
+  fail "pass-slow: the test's own time after the application's end is not printed once"
+grep -qxF "wait status 7" "$WORK/out" || fail "pass-slow: wait's status is not the process's"
+
 if [ "$failures" != 0 ]; then
   echo "$failures check(s) failed; the last case's output:"
   cat "$WORK/out"
   exit 1
 fi
-echo "ok   the UI test library leaves no log of a passed test in /tmp and keeps a failed test's"
+echo "ok   the UI test library leaves no log of a passed test in /tmp and keeps a failed test's, and its crash reports"

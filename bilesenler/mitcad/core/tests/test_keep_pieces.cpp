@@ -184,7 +184,7 @@ void mixed(const fs::path& dir) {
                                             0.0, 20.0)
                         .Face());
   const fs::path step = dir / "cube-and-sheet.step";
-  mitcad::io::Body body{"Part", part, mitcad::io::Color{1.0, 0.0, 0.0}, {}, {}, {}};
+  mitcad::io::Body body{"Part", part, mitcad::io::Color{1.0, 0.0, 0.0}, {}, {}};
   body.face_colors.push_back({0, mitcad::io::Color{0.0, 1.0, 0.0}});
   mitcad::io::write_step(step.string(), {body});
 
@@ -273,7 +273,7 @@ void grouped(const fs::path& dir) {
   builder.Add(pair, BRepPrimAPI_MakeBox(gp_Pnt(40.0, 0.0, 0.0), 5.0, 5.0, 5.0).Shape());
   mitcad::io::StepTree tree;
   tree.definitions.resize(1);
-  tree.definitions[0].bodies = {mitcad::io::Body{"Pair", pair, mitcad::io::Color{0.0, 0.0, 1.0}, {}, {}, {}}};
+  tree.definitions[0].bodies = {mitcad::io::Body{"Pair", pair, mitcad::io::Color{0.0, 0.0, 1.0}, {}, {}}};
   const fs::path step = dir / "pair.step";
   mitcad::io::write_step_tree(step.string(), tree);
 

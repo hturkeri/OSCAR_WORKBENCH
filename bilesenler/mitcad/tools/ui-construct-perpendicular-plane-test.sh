@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/ConstructCommands.cpp app/MainWindowContextMenu.cpp app/framework/Command.cpp
+# check-all sources: app/commands/ConstructCommands.cpp app/MainWindowContextMenu.cpp app/framework/Command.cpp app/framework/KindSubmenu.cpp
 # check-all sources: app/framework/CommandSession.cpp app/framework/TestDriver.cpp core/model/src/features/construction
 # check-all sources: core/model/src/features/coordinate_system.rs tools/cli
 # check-all sources: tools/ui-scripts/construct-perpendicular-plane.mitcad-ui tools/ui-scripts/construct-perpendicular-plane.json
 # Plane Perpendicular to Face at Point (mitcad#2111) through the real UI,
 # the shared input script tools/ui-scripts/construct-perpendicular-plane.mitcad-ui
-# (also run by tools/ui-windows-construct-perpendicular-plane-test.ps1 and
-# tools/ui-macos-construct-perpendicular-plane-test.sh) on a design that
-# mitcad-cli makes (tools/ui-scripts/construct-perpendicular-plane.json): a
-# cylinder's side and a sketch point selected, the view's context menu
-# offers the plane in Construct; made level through the side's nearest
-# point, turned 90 degrees through the cylinder's axis by its Angle, and a
-# sketch on it lies in it, upright.
+# on a design that mitcad-cli makes
+# (tools/ui-scripts/construct-perpendicular-plane.json): a cylinder's side and
+# a sketch point selected, the view's context menu offers the plane in
+# Construct (a body alone has its one Construct command in the menu itself,
+# mitcad#7264); made level through the side's nearest point, turned 90
+# degrees through the cylinder's axis by its Angle, and a sketch on it lies
+# in it, upright.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-construct-perpendicular-plane-test.sh
@@ -22,7 +22,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-construct-perpendicular-plane.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-construct-perpendicular-plane.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=50 MITCAD_LOG_PICKS=1
 export MITCAD_TEST_INPUT=$here/ui-scripts/construct-perpendicular-plane.mitcad-ui

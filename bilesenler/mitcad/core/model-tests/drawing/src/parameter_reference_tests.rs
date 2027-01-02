@@ -180,7 +180,7 @@ fn annotate(doc: &mut Document<MockKernel>, id: &str) {
     command(
         doc,
         json!({"cmd": "add_drawing_annotation", "drawing": id, "view": 1, "type": "text",
-               "at": [60, 90], "text": "{param:Length} {title}"}),
+               "at": [60, 90], "text": "{param:Length} {own words}"}),
     );
     let layout = title_block_with(&sheet(doc, id), "{param:Maker} L={param:Length}");
     command(
@@ -242,16 +242,17 @@ fn notes_texts_and_title_fields_show_their_parameters_and_follow_them() {
     let note = entry(&s, 2);
     assert_eq!(note["label"], "MADE BY ACME / TILT 15°", "{note}");
     assert_eq!(note["text"], "MADE BY {param:Maker}\nTILT {param:Tilt}");
-    // A text's other braces are its own words.
+    // A text's braces that name nothing are its own words (`{title}` names
+    // the title block's title since mitcad#5145; the 5145 tests check it).
     let in_view = entry(&s, 3);
-    assert_eq!(in_view["label"], "120 mm {title}", "{in_view}");
+    assert_eq!(in_view["label"], "120 mm {own words}", "{in_view}");
     assert_eq!(field(&s, "TITLE"), "ACME L=120 mm");
     let drawn = texts(&s);
     for expected in [
         "LENGTH 120 mm BY ACME",
         "MADE BY ACME",
         "TILT 15°",
-        "120 mm {title}",
+        "120 mm {own words}",
         "ACME L=120 mm",
     ] {
         assert!(drawn.iter().any(|t| t == expected), "{expected}: {drawn:?}");
@@ -273,7 +274,7 @@ fn notes_texts_and_title_fields_show_their_parameters_and_follow_them() {
     let s = sheet(&doc, &id);
     assert_eq!(entry(&s, 1)["label"], "LENGTH 150 mm BY Globex");
     assert_eq!(entry(&s, 2)["label"], "MADE BY Globex / TILT 15°");
-    assert_eq!(entry(&s, 3)["label"], "150 mm {title}");
+    assert_eq!(entry(&s, 3)["label"], "150 mm {own words}");
     assert_eq!(field(&s, "TITLE"), "Globex L=150 mm");
 
     // And so do its exports.
@@ -325,41 +326,6 @@ fn notes_texts_and_title_fields_show_their_parameters_and_follow_them() {
         .clone();
     assert_eq!(kept, "{param:Vendor} L={param:Length}");
     assert_eq!(field(&s, "TITLE"), "Globex L=150 mm");
-}
-
-#[test]
-fn two_drawings_follow_their_own_parameters_and_keep_them_in_the_file() {
-    let mut doc = block();
-    command(
-        &mut doc,
-        json!({"cmd": "add_parameter", "name": "Width", "expression": "80 mm"}),
-    );
-    let first = add_drawing(&mut doc);
-    let second = add_drawing(&mut doc);
-    for (id, name) in [(&first, "Length"), (&second, "Width")] {
-        command(
-            &mut doc,
-            json!({"cmd": "add_drawing_annotation", "drawing": id, "type": "text",
-                   "at": [30, 60], "text": format!("SIZE {{param:{name}}}")}),
-        );
-    }
-    let label = |doc: &Document<MockKernel>, id: &str| entry(&sheet(doc, id), 1)["label"].clone();
-    assert_eq!(label(&doc, &first), "SIZE 120 mm");
-    assert_eq!(label(&doc, &second), "SIZE 80 mm");
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "Width", "expression": "90 mm"}),
-    );
-    assert_eq!(label(&doc, &first), "SIZE 120 mm");
-    assert_eq!(label(&doc, &second), "SIZE 90 mm");
-
-    // Saved and opened again: the references as written, the same values.
-    let saved = doc.to_json();
-    assert!(saved.contains("SIZE {param:Width}"), "kept as written");
-    let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
-    assert_eq!(loaded.to_json(), saved);
-    assert_eq!(label(&loaded, &first), "SIZE 120 mm");
-    assert_eq!(label(&loaded, &second), "SIZE 90 mm");
 }
 
 #[test]

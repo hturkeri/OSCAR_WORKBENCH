@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Profiles in parallel (mitcad#2201; `commands.md`, "BUILD: profile
+//! Profiles in parallel (mitcad#2201; `reference/build.md`, "BUILD: profile
 //! assemblies", *Parallel placements*): `build_place` with `at.place`
 //! `parallel` lays a profile along a target profile, their length axes
 //! parallel and a long face of the new profile against the outer plane of
@@ -140,6 +140,7 @@ pub(crate) fn contact_override(
         x_axis: Some(crate::geometry::Z),
         shift: None,
         relative: None,
+        thread_end: false,
     }
 }
 
@@ -158,7 +159,7 @@ fn quarters(rotate: f64) -> i64 {
 }
 
 /// A value negated: a number's sign, an expression in brackets.
-fn negated(value: &ValueInput) -> ValueInput {
+pub(crate) fn negated(value: &ValueInput) -> ValueInput {
     match value {
         ValueInput::Number(n) => ValueInput::Number(-n + 0.0),
         ValueInput::Name(text) => ValueInput::Name(format!("-({text})")),
@@ -345,7 +346,7 @@ pub(crate) fn plan_parallel<K: Kernel>(
     let from = at.from.unwrap_or_default();
     if from == SideFrom::Gap {
         return Err(refuse(
-            "a profile placed in parallel is measured from end A, end B or the middle, not Middle of Gap",
+            "a profile placed in parallel is measured from End A, End B or the middle, not Middle of Gap",
         ));
     }
     let offset_value = at.offset.clone().unwrap_or(ValueInput::Number(0.0));
@@ -507,7 +508,7 @@ impl<K: Kernel> ParallelCrateOps<K> for Document<K> {
         ];
         if let Some((field, _)) = refused.iter().find(|(_, given)| *given) {
             return Err(refuse(format!(
-                "a profile placed in parallel lies along its target from its end A: it takes no `{field}`"
+                "a profile placed in parallel lies along its target from its End A: it takes no `{field}`"
             )));
         }
         let handled = input.at.is_some()
@@ -630,7 +631,11 @@ impl<K: Kernel> ParallelCrateOps<K> for Document<K> {
         if write_length {
             changed.push("length".to_owned());
         }
-        let config = input.config.clone().or_else(|| info.config());
+        // The row its option values choose, as if it was named
+        // (mitcad#6281).
+        let chosen =
+            crate::parts::edited_row(self, &info, input.config.as_deref(), &input.parameters)?;
+        let config = chosen.row.clone().or_else(|| info.config());
         if input.config.is_some() {
             changed.push("config".to_owned());
         }
@@ -646,6 +651,10 @@ impl<K: Kernel> ParallelCrateOps<K> for Document<K> {
             parameters = def.parameters;
         }
         parameters.remove(&length_name);
+        // Those the row sets are the row's.
+        let given = input.parameters.keys().cloned().collect();
+        let of_row = crate::parts::row_values(self.state(), part, &given, true);
+        parameters.retain(|name, _| !of_row.contains(name));
         parameters.extend(input.parameters.clone());
         // Placed anew so, on the frame of the same side.
         let place = PlaceInput {
@@ -682,7 +691,8 @@ impl<K: Kernel> ParallelCrateOps<K> for Document<K> {
             .map(|(_, value, _)| value)
             .ok_or_else(|| refuse("the slide along the side is missing"))?;
         let new_length = plan.values.get(&length_name).cloned();
-        let new_config = input.config.clone();
+        let new_config = chosen.row.clone();
+        let gone = chosen.gone.clone();
         let edited = input.parameters.clone();
         let label = format!("Edit {}", info.name);
         let joint = now.joint;
@@ -699,6 +709,7 @@ impl<K: Kernel> ParallelCrateOps<K> for Document<K> {
                     if let Some(row) = new_config {
                         def.config = Some(row);
                     }
+                    def.parameters.retain(|name, _| !gone.contains(name));
                     for (name, value) in edited {
                         def.parameters.insert(name, value);
                     }

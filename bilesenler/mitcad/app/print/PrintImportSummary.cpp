@@ -162,6 +162,14 @@ PrintImportSummary printImportSummary(const QString& file, const QString& into, 
   listed(QObject::tr("Printer"), QObject::tr("Printers"), items.printers);
   listed(QObject::tr("Process"), QObject::tr("Processes"), items.processes);
   listed(QObject::tr("Material"), QObject::tr("Materials"), items.materials);
+  // The nozzles a project's plate gives its filaments (mitcad#6676).
+  if (!result.value(QStringLiteral("nozzle_assignments"))
+           .toObject()
+           .value(QStringLiteral("nozzles"))
+           .toArray()
+           .isEmpty()) {
+    imported << QObject::tr("The filaments' nozzle assignments");
+  }
   imported << outcome;
   // Without a heading: the title above says "Imported" already (mitcad#655).
   summary.sections.append({QString(), imported});
@@ -194,6 +202,59 @@ PrintImportSummary printImportSummary(const QString& file, const QString& into, 
   }
   summary.details = lines.join(QLatin1Char('\n'));
   return summary;
+}
+
+QString warningKeysText(const QStringList& keys, const PrintKeyTable* table) {
+  QStringList named;
+  int unnamed = 0;
+  for (const QString& key : keys) {
+    const QString name = table == nullptr ? QString() : table->plainName(key);
+    if (name.isEmpty()) {
+      ++unnamed;
+    } else if (!named.contains(name)) {
+      named << name;
+    }
+  }
+  if (named.isEmpty()) {
+    return unnamed == 0 ? QString() : QObject::tr("%n setting(s)", nullptr, unnamed);
+  }
+  if (unnamed == 0) {
+    return named.size() == 1 ? named.first()
+                             : QObject::tr("%1 and %2").arg(named.mid(0, named.size() - 1).join(QStringLiteral(", ")),
+                                                            named.last());
+  }
+  return QObject::tr("%1 and %2").arg(named.join(QStringLiteral(", ")),
+                                      QObject::tr("%n other setting(s)", nullptr, unnamed));
+}
+
+QStringList sendWarningLines(const QJsonObject& result, const PrintKeyTable* table,
+                             const std::function<QString(const QString&)>& translate) {
+  const QJsonArray shown = result.value(QStringLiteral("warning_messages")).toArray();
+  const QJsonArray warnings = shown.isEmpty() ? result.value(QStringLiteral("warnings")).toArray() : shown;
+  const QJsonArray keyLists = result.value(QStringLiteral("warning_keys")).toArray();
+  QStringList lines;
+  for (int i = 0; i < warnings.size(); ++i) {
+    QString words = warnings.at(i).toString();
+    if (translate) {
+      words = translate(words);
+    }
+    if (table != nullptr) {
+      words = table->plainText(words);
+    }
+    const QString keys = i < keyLists.size() ? warningKeysText(strings(keyLists.at(i)), table) : QString();
+    const QString line = keys.isEmpty() ? words : QStringLiteral("%1: %2").arg(keys, words);
+    if (!line.isEmpty() && !lines.contains(line)) {
+      lines << line;
+    }
+  }
+  return lines;
+}
+
+QString sendLineWithWarnings(const QString& line, int warnings) {
+  if (warnings <= 0) {
+    return line;
+  }
+  return QStringLiteral("%1 %2.").arg(line, QObject::tr("%n warning(s)", nullptr, warnings));
 }
 
 QString slicerFileFilter() {

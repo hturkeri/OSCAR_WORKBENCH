@@ -7,7 +7,7 @@
 # block and one of a plate.
 #   1. Tools › Libraries lists Insert from Library… once, as its first
 #      entry; it opens the one window, titled Insert from Library, without
-#      tabs: its Source filter offers All sources, Installed and My own
+#      tabs: its Source filter offers All, Installed and My own
 #      (Community only while MitCad Cloud is on).
 #   2. The window's Library Sources… opens the Library Sources window (the
 #      menu's): the default source (the parts library alone, no community
@@ -18,7 +18,7 @@
 #   4. The window opened again from the menu: the Favorites group empty
 #      says how to star; the block starred, then Favorites lists it.
 #      Insert from Library and Community Library open the same window
-#      (Community Library with All sources while MitCad Cloud is off).
+#      (Community Library with every source while MitCad Cloud is off).
 #   5. The Floating layout (--chrome=floating): Tools › Libraries lists
 #      Insert from Library… once and opens the window.
 #
@@ -30,7 +30,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-browse-components.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-browse-components.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 export MITCAD_LIBRARIES_DIR=$WORK/cache
 BLOCKS=$WORK/blocks
@@ -86,11 +86,10 @@ libraries_menu
 ui_mark
 ui_step "Insert from Library… (I)"        ui_key i
 ui_focus_dialog '^Insert from Library$'
-ui_expect_new "Library browser sources: All sources | Installed | My own" \
+ui_expect_new "Library browser sources: All | Installed | My own" \
   "one window, the Source filter without Community while MitCad Cloud is off"
-ui_expect_new "Library browser source: all" "All sources first"
+ui_expect_new "Library browser source: all" "All first"
 ui_expect_new "Part picker opened: 0 parts for Insert from Library" "one window, titled Insert from Library"
-grep -qF "Library browser view" "$UI_LOG" && ui_fail "the window still has views (mitcad#4070)"
 
 echo "--- 2. Library Sources… from the window"
 ui_mark
@@ -116,6 +115,7 @@ ui_step "Update (Alt+U)"                   ui_key alt+u
 ui_expect_new "Library fetched: library Test blocks (test-blocks) from $BLOCKS" "the block's library fetched" 30
 ui_expect_new "Library fetched: library Test plates (test-plates) from $PLATES" "the plate's library fetched" 30
 ui_expect_new "Library fetch of 2 source(s): 0 failed" "no failures" 30
+ui_library_updated "report: Updated: Test blocks "
 
 echo "--- 3. One view: both components, Insert"
 ui_expect_new "Library search '': 2 components, 0 hidden by the licence" "both libraries' components in one view"
@@ -128,6 +128,8 @@ ui_mark
 ui_step "Insert (Alt+I)"                   ui_key alt+i
 ui_focus_main
 ui_expect_new "Part picker chose test-plates/boss-plate" "chosen in the window"
+ui_expect_new "Command Place Component started" "Place Component opens (mitcad#6923)"
+ui_step "place it at the origin (Enter)"   ui_key Return
 ui_expect_new "Inserted component Boss plate (linked) from test-plates " "Boss plate inserted"
 
 echo "--- 4. Favorites in the group tree, and the other commands"
@@ -164,7 +166,7 @@ ui_mark
 ui_step "Community Library (command search)" ui_command "Community Library"
 ui_focus_dialog '^Insert from Library$'
 ui_expect_new "Community Library: MitCad Cloud is off, all sources shown" "Community Library while MitCad Cloud is off"
-ui_expect_new "Library browser source: all" "the same window with All sources"
+ui_expect_new "Library browser source: all" "the same window with every source"
 ui_step "close (Escape)"                   ui_key Escape
 ui_focus_main
 

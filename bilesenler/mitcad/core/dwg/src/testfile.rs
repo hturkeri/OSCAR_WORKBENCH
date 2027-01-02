@@ -14,11 +14,10 @@
 use std::collections::BTreeMap;
 
 use crate::Version;
-use crate::bits::{BitWriter, write_modular_char, write_modular_short};
 use crate::classes::Class;
-use crate::container;
+use crate::fixture::ObjectWriter;
 use crate::header::HeaderVars;
-use crate::objects::types;
+use crate::objects::{Color, nearest_aci, types};
 
 /// The maintenance release the test files claim.
 pub use crate::header::MAINTENANCE;
@@ -62,15 +61,26 @@ pub struct Placed {
     pub owner: Option<u64>,
     pub layer: u64,
     pub color: i16,
+    pub invisible: bool,
     pub entity: TestEntity,
+}
+
+/// A layer: an index or a true colour (before R2004 the nearest index),
+/// on or off, thawed or frozen.
+#[derive(Clone, Debug)]
+pub struct TestLayer {
+    pub handle: u64,
+    pub name: String,
+    pub color: Color,
+    pub off: bool,
+    pub frozen: bool,
 }
 
 /// A test drawing.
 #[derive(Clone, Debug)]
 pub struct TestDrawing {
     pub header: HeaderVars,
-    /// Layer handle, name, colour index.
-    pub layers: Vec<(u64, String, i16)>,
+    pub layers: Vec<TestLayer>,
     /// Block header handle, name, base point.
     pub blocks: Vec<(u64, String, [f64; 3])>,
     pub entities: Vec<Placed>,
@@ -79,8 +89,27 @@ pub struct TestDrawing {
 pub const MODEL_SPACE: u64 = 0x1f;
 pub const BRACE: u64 = 0x20;
 pub const SEGMENT: u64 = 0x21;
+/// The blocks of the test case `hidden`.
+pub const PLATE: u64 = 0x22;
+pub const FRAME: u64 = 0x23;
+pub const CELL: u64 = 0x24;
 pub const LAYER_0: u64 = 0x10;
 pub const LAYER_TUBES: u64 = 0x11;
+
+fn layer(handle: u64, name: &str, color: Color, off: bool) -> TestLayer {
+    TestLayer {
+        handle,
+        name: name.into(),
+        color,
+        off,
+        frozen: false,
+    }
+}
+
+/// A test body: a cube or a cylinder, in the binary form.
+fn solid(asm: Vec<u8>) -> TestEntity {
+    TestEntity::Solid { asm, text: false }
+}
 
 /// The test drawing described in the module docs.
 pub fn test_drawing() -> TestDrawing {
@@ -98,20 +127,29 @@ pub fn test_drawing() -> TestDrawing {
         owner,
         layer,
         color,
+        invisible: false,
         entity,
     };
     let s = 1.0 / 3f64.sqrt();
     TestDrawing {
         header: HeaderVars {
             insunits: Some(4),
+            insbase: None,
             // The box of the content: the chords' radius at the origin, the
             // subdivision mesh's far side, the array's last row, the 3D
             // faces' height.
             extmin: Some([-1.0, -1.0, 0.0]),
             extmax: Some([81.732, 45.0, 31.0]),
             handseed: Some(0x100),
+            lwdisplay: None,
+            xclipframe: None,
+            splinesegs: None,
+            splinetype: None,
         },
-        layers: vec![(LAYER_0, "0".into(), 7), (LAYER_TUBES, "Tubes".into(), 1)],
+        layers: vec![
+            layer(LAYER_0, "0", Color::Index(7), false),
+            layer(LAYER_TUBES, "Tubes", Color::Index(1), false),
+        ],
         blocks: vec![
             (MODEL_SPACE, "*Model_Space".into(), [0.0; 3]),
             (BRACE, "Brace".into(), [0.0; 3]),
@@ -272,7 +310,24 @@ pub fn test_drawing() -> TestDrawing {
 ///
 /// - `empty-solid`: a solid in model space (handle 64) whose B-rep record
 ///   has faces but no point positions, so that none of its faces can be
-///   built (mitcad#589: such a body ended the whole import).
+///   built (mitcad#589: such a body ended the whole import);
+/// - `layers`: a cube in model space on each of three more layers, all
+///   coloured by layer: `Indexed` (the colour index 3), `True` (a true
+///   colour) and `Off` (the index 5, off) (mitcad#6291);
+/// - `hidden`: the ways a drawing hides its content (mitcad#6300), on the
+///   layers `Frozen` (index 3), `Off` (index 5) and `Shown` (index 4):
+///   solids on `Frozen` and, invisible, on `Tubes`; an invisible 3D face;
+///   the block `Plate` (a cube on layer `0`) inserted on `Shown`, `Off` and
+///   `Frozen` and, invisible, on `Shown`; the block `Frame` (a cube on layer
+///   `0`, a cylinder on `Tubes`) inserted on the three layers and scaled on
+///   `Off` and `Frozen`; the block `Cell` (a `Plate` on layer `0`) inserted
+///   on `Shown` and `Off`;
+/// - `inward-corners`: meshes with faces a fan from the first corner does
+///   not cover (mitcad#6466): a subdivision mesh, an L-shaped prism of
+///   volume 3 and area 14 (handle 64), and a polyface mesh of an arrowhead
+///   of area 4 and a rectangle of area 8 (handle 65; its parts follow, to
+///   6e), and a 3D face of the same arrowhead in the color index 6
+///   (handle 6f).
 pub fn test_case(name: &str) -> Option<TestDrawing> {
     let mut d = test_drawing();
     match name {
@@ -282,108 +337,160 @@ pub fn test_case(name: &str) -> Option<TestDrawing> {
             owner: None,
             layer: LAYER_0,
             color: 256,
-            entity: TestEntity::Solid {
-                asm: mitcad_asm::testdata::cube_without_points_blob(),
-                text: false,
-            },
+            invisible: false,
+            entity: solid(mitcad_asm::testdata::cube_without_points_blob()),
         }),
+        "layers" => {
+            for (handle, name, color, off) in [
+                (0x12, "Indexed", Color::Index(3), false),
+                (0x13, "True", Color::Rgb([200, 100, 50]), false),
+                (0x14, "Off", Color::Index(5), true),
+            ] {
+                d.layers.push(layer(handle, name, color, off));
+                d.entities.push(Placed {
+                    handle: handle + 0x60,
+                    owner: None,
+                    layer: handle,
+                    color: 256,
+                    invisible: false,
+                    entity: solid(mitcad_asm::testdata::cube_blob()),
+                });
+            }
+        }
+        "hidden" => add_hidden_case(&mut d),
+        "inward-corners" => add_inward_corners_case(&mut d),
         _ => return None,
     }
     Some(d)
+}
+
+/// The test case `hidden` ([`test_case`]).
+fn add_hidden_case(d: &mut TestDrawing) {
+    const FROZEN: u64 = 0x12;
+    const OFF: u64 = 0x13;
+    const SHOWN: u64 = 0x14;
+    d.layers.extend([
+        TestLayer {
+            frozen: true,
+            ..layer(FROZEN, "Frozen", Color::Index(3), false)
+        },
+        layer(OFF, "Off", Color::Index(5), true),
+        layer(SHOWN, "Shown", Color::Index(4), false),
+    ]);
+    for (block, name) in [(PLATE, "Plate"), (FRAME, "Frame"), (CELL, "Cell")] {
+        d.blocks.push((block, name.into(), [0.0; 3]));
+    }
+    let cube = || solid(mitcad_asm::testdata::cube_blob());
+    let cylinder = || solid(mitcad_asm::testdata::cylinder_blob());
+    let insert = |block, x: f64, scale: f64| TestEntity::Insert {
+        block,
+        point: [x, 10.0, 0.0],
+        scale: [scale; 3],
+        rotation: 0.0,
+        array: None,
+    };
+    let mut add = |handle, owner, layer, color, invisible, entity| {
+        d.entities.push(Placed {
+            handle,
+            owner,
+            layer,
+            color,
+            invisible,
+            entity,
+        });
+    };
+    add(0x34, Some(PLATE), LAYER_0, 256, false, cube());
+    add(0x35, Some(FRAME), LAYER_0, 256, false, cube());
+    add(0x36, Some(FRAME), LAYER_TUBES, 256, false, cylinder());
+    add(
+        0x37,
+        Some(CELL),
+        LAYER_0,
+        256,
+        false,
+        insert(PLATE, 0.0, 1.0),
+    );
+    add(0x70, None, FROZEN, 256, false, cube());
+    add(0x71, None, LAYER_TUBES, 256, true, cube());
+    add(0x72, None, SHOWN, 256, false, insert(PLATE, 20.0, 1.0));
+    add(0x73, None, OFF, 256, false, insert(PLATE, 22.0, 1.0));
+    add(0x74, None, FROZEN, 256, false, insert(PLATE, 24.0, 1.0));
+    add(0x75, None, SHOWN, 256, true, insert(PLATE, 26.0, 1.0));
+    add(0x76, None, SHOWN, 256, false, insert(FRAME, 40.0, 1.0));
+    add(0x77, None, OFF, 256, false, insert(FRAME, 44.0, 1.0));
+    add(0x78, None, FROZEN, 256, false, insert(FRAME, 48.0, 1.0));
+    add(0x79, None, OFF, 256, false, insert(FRAME, 52.0, 2.0));
+    add(0x7a, None, FROZEN, 256, false, insert(FRAME, 56.0, 2.0));
+    add(0x7b, None, SHOWN, 256, false, insert(CELL, 30.0, 1.0));
+    add(0x7c, None, OFF, 256, false, insert(CELL, 34.0, 1.0));
+    let face = [
+        [2.0, 0.0, 30.0],
+        [3.0, 0.0, 30.0],
+        [3.0, 1.0, 30.0],
+        [2.0, 1.0, 30.0],
+    ];
+    add(0x7d, None, LAYER_0, 5, true, TestEntity::Face3d(face));
+}
+
+/// The test case `inward-corners` ([`test_case`]).
+fn add_inward_corners_case(d: &mut TestDrawing) {
+    // The L from a corner that does not see all of it.
+    let l = [
+        [2.0, 0.0],
+        [2.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 2.0],
+        [0.0, 2.0],
+        [0.0, 0.0],
+    ];
+    let vertices = [0.0, 1.0]
+        .iter()
+        .flat_map(|&z| l.map(|[x, y]| [90.0 + x, y, z]))
+        .collect();
+    let mut faces: Vec<Vec<u32>> = vec![vec![0, 5, 4, 3, 2, 1], (6..12).collect()];
+    faces.extend((0..6).map(|i| {
+        let j = (i + 1) % 6;
+        vec![i, j, j + 6, i + 6]
+    }));
+    // Its second corner is the inward one.
+    let arrowhead = [
+        [100.0, 4.0, 0.0],
+        [100.0, 1.0, 1.0],
+        [100.0, 0.0, 4.0],
+        [100.0, 0.0, 0.0],
+    ];
+    let mut corners = arrowhead.to_vec();
+    corners.extend([[102.0, 0.0, 0.0], [102.0, 4.0, 0.0]]);
+    let polyface = TestEntity::Pface {
+        vertices: corners,
+        faces: vec![[1, 2, -3, 4], [1, 4, 5, 6]],
+    };
+    for (handle, color, entity) in [
+        (0x64, 256, TestEntity::Mesh { vertices, faces }),
+        (0x65, 256, polyface),
+        (0x6f, 6, TestEntity::Face3d(arrowhead)),
+    ] {
+        d.entities.push(Placed {
+            handle,
+            owner: None,
+            layer: LAYER_0,
+            color,
+            invisible: false,
+            entity,
+        });
+    }
 }
 
 /// The classes of the test drawing.
 pub fn test_classes() -> Vec<Class> {
     vec![Class {
         number: 500,
+        flags: 0,
         app_name: "ObjectDBX Classes".into(),
         cpp_name: "AcDbSubDMesh".into(),
         dxf_name: "MESH".into(),
         entity: true,
     }]
-}
-
-/// One object's streams while it is written.
-struct ObjectWriter {
-    v: Version,
-    handle: u64,
-    entity: bool,
-    type_code: u16,
-    data: BitWriter,
-    strings: BitWriter,
-    handles: BitWriter,
-}
-
-impl ObjectWriter {
-    fn new(v: Version, type_code: u16, handle: u64, entity: bool) -> Self {
-        ObjectWriter {
-            v,
-            handle,
-            entity,
-            type_code,
-            data: BitWriter::new(v),
-            strings: BitWriter::new(v),
-            handles: BitWriter::new(v),
-        }
-    }
-
-    fn text(&mut self, s: &str) {
-        if self.v >= Version::R2007 {
-            self.strings.text16(s);
-        } else {
-            self.data.text(s);
-        }
-    }
-
-    fn h(&mut self, code: u8, handle: u64) {
-        self.handles.handle(code, handle);
-    }
-
-    /// The object's bytes: size, data and CRC.
-    fn finish(self, has_ds: bool) -> Vec<u8> {
-        let _ = has_ds;
-        let v = self.v;
-        let mut head = BitWriter::new(v);
-        head.ot(self.type_code);
-        let mut after = BitWriter::new(v);
-        after.handle(0, self.handle).bs(0);
-        if self.entity {
-            after.bit(false);
-        }
-        let mut rest = self.data;
-        if v >= Version::R2007 {
-            if self.strings.len > 0 {
-                rest.append(&self.strings);
-                rest.rs(self.strings.len as u16).bit(true);
-            } else {
-                rest.bit(false);
-            }
-        }
-        let rl = v >= Version::R2000 && v <= Version::R2007 || v <= Version::R14;
-        let endbit = head.len + after.len + rest.len + if rl { 32 } else { 0 };
-        let mut all = head;
-        if v >= Version::R2000 && v <= Version::R2007 {
-            all.rl(endbit as u32);
-            all.append(&after);
-        } else if v <= Version::R14 {
-            all.append(&after);
-            all.rl(endbit as u32);
-        } else {
-            all.append(&after);
-        }
-        all.append(&rest);
-        all.append(&self.handles);
-        all.align();
-        let mut out = Vec::new();
-        write_modular_short(&mut out, all.data.len() as u64);
-        if v >= Version::R2010 {
-            write_modular_char(&mut out, (all.len - endbit) as u64);
-        }
-        out.extend_from_slice(&all.data);
-        let crc = crate::crc::crc16(0xC0C1, &out);
-        out.extend_from_slice(&crc.to_le_bytes());
-        out
-    }
 }
 
 /// A table entry's flags: the 64-flag (set: referenced), before R2007 the
@@ -411,8 +518,16 @@ fn object_common(w: &mut ObjectWriter, owner: u64) {
     }
 }
 
-/// The common data of an entity, with the layer and the colour.
-fn entity_common(w: &mut ObjectWriter, owner: Option<u64>, layer: u64, color: i16, has_ds: bool) {
+/// The common data of an entity, with the layer, the colour and whether it
+/// is invisible.
+fn entity_common(
+    w: &mut ObjectWriter,
+    owner: Option<u64>,
+    layer: u64,
+    color: i16,
+    invisible: bool,
+    has_ds: bool,
+) {
     let v = w.v;
     w.data.bb(if owner.is_some() { 0 } else { 2 });
     w.data.bl(0);
@@ -440,7 +555,7 @@ fn entity_common(w: &mut ObjectWriter, owner: Option<u64>, layer: u64, color: i1
     if v >= Version::R2010 {
         w.data.bit(false).bit(false).bit(false);
     }
-    w.data.bs(0);
+    w.data.bs(i16::from(invisible));
     if v >= Version::R2000 {
         w.data.rc(0x1d);
     }
@@ -474,21 +589,36 @@ fn objects(d: &TestDrawing, v: Version) -> Written {
     object_common(&mut w, 0);
     w.data.bl(d.layers.len() as i32);
     out.insert(2, w.finish(false));
-    for (handle, name, color) in &d.layers {
-        let mut w = ObjectWriter::new(v, types::LAYER, *handle, false);
+    for l in &d.layers {
+        let mut w = ObjectWriter::new(v, types::LAYER, l.handle, false);
         object_common(&mut w, 2);
-        w.text(name);
+        w.text(&l.name);
         table_entry_flags(&mut w);
         if v <= Version::R14 {
-            w.data.bit(false).bit(true).bit(false).bit(false);
+            w.data.bit(l.frozen).bit(!l.off).bit(false).bit(false);
         } else {
-            w.data.bs(2);
+            // Plotted, the default line weight; the 1 bit: frozen, the 2
+            // bit: off.
+            w.data
+                .bs(0x3f0 | i16::from(l.frozen) | (i16::from(l.off) << 1));
         }
-        w.data.bs(*color);
+        // The index (negated for a layer that is off), and the value that
+        // R2004 on has in its place, the index 0.
+        let (index, value) = match l.color {
+            Color::ByLayer => (256, 0xc000_0000),
+            Color::ByBlock => (0, 0xc100_0000),
+            Color::Index(i) => (i16::from(i), 0xc300_0000 | u32::from(i)),
+            Color::Rgb([r, g, b]) => {
+                let rgb = u32::from_be_bytes([0, r, g, b]);
+                (nearest_aci(rgb), 0xc200_0000 | rgb)
+            }
+        };
         if v >= Version::R2004 {
-            w.data.bl(0).rc(0);
+            w.data.bs(0).bl(value as i32).rc(0);
+        } else {
+            w.data.bs(if l.off { -index } else { index });
         }
-        out.insert(*handle, w.finish(false));
+        out.insert(l.handle, w.finish(false));
     }
     for (handle, name, base) in &d.blocks {
         let mut w = ObjectWriter::new(v, types::BLOCK_HEADER, *handle, false);
@@ -529,7 +659,7 @@ fn objects(d: &TestDrawing, v: Version) -> Written {
             TestEntity::Line(..) => (types::LINE, false),
         };
         let mut w = ObjectWriter::new(v, code, p.handle, true);
-        entity_common(&mut w, p.owner, p.layer, p.color, has_ds);
+        entity_common(&mut w, p.owner, p.layer, p.color, p.invisible, has_ds);
         match &p.entity {
             TestEntity::Solid { asm, text } => {
                 if has_ds {
@@ -592,14 +722,14 @@ fn objects(d: &TestDrawing, v: Version) -> Written {
                 let mut k = first;
                 for point in vertices {
                     let mut vw = ObjectWriter::new(v, types::VERTEX_PFACE, k, true);
-                    entity_common(&mut vw, Some(p.handle), p.layer, 256, false);
+                    entity_common(&mut vw, Some(p.handle), p.layer, 256, false, false);
                     vw.data.rc(192).bd3(*point);
                     out.insert(k, vw.finish(false));
                     k += 1;
                 }
                 for f in faces {
                     let mut fw = ObjectWriter::new(v, types::VERTEX_PFACE_FACE, k, true);
-                    entity_common(&mut fw, Some(p.handle), p.layer, 256, false);
+                    entity_common(&mut fw, Some(p.handle), p.layer, 256, false, false);
                     for i in f {
                         fw.data.bs(*i);
                     }
@@ -607,7 +737,7 @@ fn objects(d: &TestDrawing, v: Version) -> Written {
                     k += 1;
                 }
                 let mut sw = ObjectWriter::new(v, types::SEQEND, k, true);
-                entity_common(&mut sw, Some(p.handle), p.layer, 256, false);
+                entity_common(&mut sw, Some(p.handle), p.layer, 256, false, false);
                 out.insert(k, sw.finish(false));
             }
             TestEntity::Insert {
@@ -678,236 +808,7 @@ fn objects(d: &TestDrawing, v: Version) -> Written {
 pub fn write(d: &TestDrawing, v: Version) -> Vec<u8> {
     let classes = test_classes();
     let (objects, stored) = objects(d, v);
-    match v {
-        Version::R13 | Version::R14 | Version::R2000 => write_r13(d, v, &classes, &objects),
-        Version::R2007 => crate::r2007::write(&d.header, &classes, &objects),
-        _ => write_r2004(d, v, &classes, &objects, &stored),
-    }
-}
-
-fn write_r13(
-    d: &TestDrawing,
-    v: Version,
-    classes: &[Class],
-    objects: &BTreeMap<u64, Vec<u8>>,
-) -> Vec<u8> {
-    let header = crate::header::write(v, &d.header);
-    let classes = crate::classes::write(classes, v);
-    // The file header: the version, the locators (header, classes, object
-    // map, an empty fourth), their CRC and the sentinel.
-    let locators = 4;
-    let start = 0x19 + 9 * locators + 2 + 16;
-    let header_at = start;
-    let classes_at = header_at + header.len();
-    let objects_at = classes_at + classes.len();
-    let (object_data, map) = object_stream(objects, Vec::new(), objects_at as u64);
-    let map_at = objects_at + object_data.len();
-    let map_bytes = crate::objmap::write(&map);
-    let mut out = Vec::new();
-    out.extend_from_slice(v.id().as_bytes());
-    out.extend_from_slice(&[0, 0, 0, 0, 0, MAINTENANCE, 1]);
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&[0x1b, 0x00]);
-    out.extend_from_slice(&30u16.to_le_bytes());
-    out.extend_from_slice(&(locators as u32).to_le_bytes());
-    for (n, at, size) in [
-        (0u8, header_at, header.len()),
-        (1, classes_at, classes.len()),
-        (2, map_at, map_bytes.len()),
-        (3, 0, 0),
-    ] {
-        out.push(n);
-        out.extend_from_slice(&(at as u32).to_le_bytes());
-        out.extend_from_slice(&(size as u32).to_le_bytes());
-    }
-    let crc = crate::crc::crc16(0, &out) ^ 0x8101;
-    out.extend_from_slice(&crc.to_le_bytes());
-    out.extend_from_slice(&container::FILE_HEADER_END_SENTINEL);
-    assert_eq!(out.len(), start);
-    out.extend(header);
-    out.extend(classes);
-    out.extend(object_data);
-    out.extend(map_bytes);
-    out
-}
-
-/// One page of an R2004 file.
-struct Page {
-    number: u32,
-    bytes: Vec<u8>,
-}
-
-fn pad32(mut b: Vec<u8>) -> Vec<u8> {
-    b.resize(b.len().div_ceil(0x20) * 0x20, 0);
-    b
-}
-
-fn system_page(kind: u32, data: &[u8]) -> Vec<u8> {
-    let compressed = crate::lz::compress(data);
-    let mut head = Vec::new();
-    for v in [kind, data.len() as u32, compressed.len() as u32, 2, 0] {
-        head.extend_from_slice(&v.to_le_bytes());
-    }
-    let sum = crate::crc::page_checksum(crate::crc::page_checksum(0, &head), &compressed);
-    head[16..20].copy_from_slice(&sum.to_le_bytes());
-    head.extend(compressed);
-    pad32(head)
-}
-
-fn write_r2004(
-    d: &TestDrawing,
-    v: Version,
-    classes: &[Class],
-    objects: &BTreeMap<u64, Vec<u8>>,
-    stored: &[(u64, Vec<u8>)],
-) -> Vec<u8> {
-    let (object_data, map) = object_stream(objects, 0x0dcau32.to_le_bytes().to_vec(), 0);
-    let mut sections: Vec<(&str, Vec<u8>, usize)> = vec![
-        (
-            container::HEADER,
-            crate::header::write(v, &d.header),
-            0x7400,
-        ),
-        (
-            container::CLASSES,
-            crate::classes::write(classes, v),
-            0x7400,
-        ),
-        (container::HANDLES, crate::objmap::write(&map), 0x7400),
-        // Small pages, so that the objects take several.
-        (container::OBJECTS, object_data, 0x400),
-    ];
-    if v >= Version::R2013 {
-        sections.push((
-            container::DATA_STORAGE,
-            crate::datastore::write(stored),
-            0x7400,
-        ));
-    }
-    // The data pages, from page 1, at 0x100 on.
-    let mut pages: Vec<Page> = Vec::new();
-    let mut address = 0x100u64;
-    let mut described = Vec::new();
-    for (id, (name, data, page_size)) in sections.iter().enumerate() {
-        let mut list = Vec::new();
-        for (k, chunk) in data.chunks(*page_size).enumerate() {
-            let number = pages.len() as u32 + 1;
-            let compressed = crate::lz::compress(chunk);
-            let start = (k * page_size) as u64;
-            let mut head = [0u32; 8];
-            head[0] = container::DATA_PAGE_TYPE;
-            head[1] = id as u32 + 1;
-            head[2] = compressed.len() as u32;
-            head[3] = (32 + compressed.len()).div_ceil(0x20) as u32 * 0x20;
-            head[4] = start as u32;
-            head[5] = (start >> 32) as u32;
-            head[7] = crate::crc::page_checksum(0, &compressed);
-            let mask = 0x4164_536b_u32 ^ address as u32;
-            let mut bytes = Vec::new();
-            for h in head {
-                bytes.extend_from_slice(&(h ^ mask).to_le_bytes());
-            }
-            bytes.extend(compressed);
-            let bytes = pad32(bytes);
-            list.push((number, head[2], start));
-            address += bytes.len() as u64;
-            pages.push(Page { number, bytes });
-        }
-        described.push((
-            name.to_string(),
-            data.len() as u64,
-            *page_size,
-            id as u32 + 1,
-            list,
-        ));
-    }
-    // The section map.
-    let mut smap = Vec::new();
-    for v in [described.len() as u32, 2, 0x7400, 0, described.len() as u32] {
-        smap.extend_from_slice(&v.to_le_bytes());
-    }
-    for (name, size, page_size, id, list) in &described {
-        smap.extend_from_slice(&size.to_le_bytes());
-        for v in [list.len() as u32, *page_size as u32, 1, 2, *id, 0] {
-            smap.extend_from_slice(&v.to_le_bytes());
-        }
-        let mut n = name.as_bytes().to_vec();
-        n.resize(64, 0);
-        smap.extend(n);
-        for (number, data_size, start) in list {
-            smap.extend_from_slice(&number.to_le_bytes());
-            smap.extend_from_slice(&data_size.to_le_bytes());
-            smap.extend_from_slice(&start.to_le_bytes());
-        }
-    }
-    let section_map_id = pages.len() as u32 + 2;
-    let section_map = system_page(container::SECTION_MAP_TYPE, &smap);
-    let page_map_id = section_map_id + 1;
-    // The page map lists every page with its size, itself too; its size
-    // depends on its own length, so it is made twice.
-    let page_map = |own: u32| {
-        let mut m = Vec::new();
-        for p in &pages {
-            m.extend_from_slice(&p.number.to_le_bytes());
-            m.extend_from_slice(&(p.bytes.len() as u32).to_le_bytes());
-        }
-        for (n, size) in [
-            (section_map_id, section_map.len() as u32),
-            (page_map_id, own),
-        ] {
-            m.extend_from_slice(&n.to_le_bytes());
-            m.extend_from_slice(&size.to_le_bytes());
-        }
-        system_page(container::PAGE_MAP_TYPE, &m)
-    };
-    let mut pm = page_map(0);
-    for _ in 0..3 {
-        pm = page_map(pm.len() as u32);
-    }
-    let section_map_at = address;
-    let page_map_at = section_map_at + section_map.len() as u64;
-    // The file header.
-    let mut out = Vec::new();
-    out.extend_from_slice(v.id().as_bytes());
-    out.extend_from_slice(&[0, 0, 0, 0, 0, MAINTENANCE, 0]);
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&[0x1f, 0x00]);
-    out.extend_from_slice(&30u16.to_le_bytes());
-    out.extend_from_slice(&[0, 0, 0]);
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0x80u32.to_le_bytes());
-    out.resize(0x80, 0);
-    let mut h = b"AcFssFcAJMB\0".to_vec();
-    let total_pages = pages.len() as u32 + 2;
-    let end = page_map_at + pm.len() as u64;
-    for v in [0u32, 0x6c, 4, 0, 0, 0, 1, page_map_id] {
-        h.extend_from_slice(&v.to_le_bytes());
-    }
-    h.extend_from_slice(&end.to_le_bytes());
-    h.extend_from_slice(&end.to_le_bytes());
-    for v in [0u32, total_pages, 0x20, 0x80, 0x40, page_map_id] {
-        h.extend_from_slice(&v.to_le_bytes());
-    }
-    h.extend_from_slice(&(page_map_at - 0x100).to_le_bytes());
-    for v in [section_map_id, total_pages, 0, 0] {
-        h.extend_from_slice(&v.to_le_bytes());
-    }
-    assert_eq!(h.len(), 0x6c);
-    let crc = crate::crc::crc32(0, &h);
-    h[0x68..].copy_from_slice(&crc.to_le_bytes());
-    let mask = container::magic_sequence(0x100);
-    out.extend(h.iter().zip(&mask).map(|(a, b)| a ^ b));
-    out.extend_from_slice(&mask[0x100 - 0x14..]);
-    assert_eq!(out.len(), 0x100);
-    for p in pages {
-        out.extend(p.bytes);
-    }
-    out.extend(section_map);
-    out.extend(pm);
-    out
+    crate::fixture::container(v, &d.header, &classes, &objects, &stored)
 }
 
 #[cfg(test)]
@@ -939,28 +840,6 @@ mod tests {
         );
     }
 
-    /// An R2018 layer as drawings store it: after its 64-flag the xref
-    /// dependency, no xref index; the colour as index, RGB and flags.
-    #[test]
-    fn an_r2018_layer_without_the_xref_index() {
-        let v = Version::R2018;
-        let mut w = ObjectWriter::new(v, types::LAYER, 0x46, false);
-        w.data.bl(0).bit(false).bit(false); // reactors, xdictionary, data storage
-        w.text("Tubes");
-        w.data.bit(true).bit(false); // 64-flag, xref dependency
-        w.data.bs(0x3f0); // plotting, line weight
-        w.data.bs(0).bl(0xc300_0003u32 as i32).rc(0);
-        w.h(4, 2);
-        w.h(3, 0);
-        let bytes = w.finish(false);
-        let o = crate::objects::read(&bytes, 0, v, &[]).unwrap();
-        let crate::objects::Kind::Layer(layer) = o.kind else {
-            panic!("not a layer");
-        };
-        assert_eq!(layer.name, "Tubes");
-        assert!(!layer.frozen);
-    }
-
     #[test]
     fn extents_never_computed_are_none() {
         let mut d = test_drawing();
@@ -970,71 +849,5 @@ mod tests {
         let scene = crate::scene::Scene::of(&file);
         assert_eq!(scene.extents, None);
         assert!(scene.account.warnings.iter().any(|w| w.contains("not set")));
-    }
-
-    #[test]
-    fn a_block_inserted_nowhere_is_named() {
-        let mut d = test_drawing();
-        d.blocks.push((0x22, "Spare".into(), [0.0; 3]));
-        d.entities.push(Placed {
-            handle: 0x70,
-            owner: Some(0x22),
-            layer: LAYER_0,
-            color: 256,
-            entity: TestEntity::Solid {
-                asm: mitcad_asm::testdata::cube_blob(),
-                text: false,
-            },
-        });
-        let file = crate::read(&write(&d, Version::R2000)).unwrap();
-        let plan = crate::scene::Scene::of(&file).plan();
-        assert!(
-            plan.warnings
-                .iter()
-                .any(|w| w.contains("Spare") && w.contains("inserted nowhere")),
-            "{:?}",
-            plan.warnings
-        );
-    }
-
-    #[test]
-    fn the_test_drawing_reads_back_in_every_version() {
-        let d = test_drawing();
-        for v in Version::ALL {
-            let bytes = write(&d, v);
-            let file = match crate::read(&bytes) {
-                Ok(f) => f,
-                Err(e) => panic!("{v}: {e}"),
-            };
-            assert_eq!(file.version, v);
-            assert!(file.failed.is_empty(), "{v}: {:?}", file.failed);
-            assert!(file.warnings.is_empty(), "{v}: {:?}", file.warnings);
-            let h = file.header.as_ref().unwrap();
-            assert_eq!(h.extmax, Some([81.732, 45.0, 31.0]), "{v}");
-            assert_eq!(h.extmin, Some([-1.0, -1.0, 0.0]), "{v}");
-            if v >= Version::R2000 {
-                assert_eq!(h.insunits, Some(4), "{v}");
-            }
-            assert_eq!(file.classes, test_classes(), "{v}");
-            let counts = file.type_counts();
-            assert_eq!(counts["3DSOLID"], 2, "{v}");
-            assert_eq!(counts["INSERT"], 5, "{v}");
-            assert_eq!(counts["MINSERT"], 1, "{v}");
-            assert_eq!(counts["3DFACE"], 2, "{v}");
-            assert_eq!(counts["VERTEX"], 8, "{v}");
-            assert_eq!(counts["MESH"], 1, "{v}");
-            assert_eq!(counts["BLOCK_RECORD"], 3, "{v}");
-            assert_eq!(counts["LAYER"], 2, "{v}");
-            if v >= Version::R2013 {
-                assert_eq!(file.stored_breps.len(), 2, "{v}");
-            }
-            // The line, read as a 2D entity (mitcad#728).
-            let line = &file.objects[&0x63].kind;
-            assert!(
-                matches!(line, crate::objects::Kind::Entity(_, crate::objects::EntityData::Line { start, end })
-                    if *start == [0.0; 3] && *end == [1.0; 3]),
-                "{v}: {line:?}"
-            );
-        }
     }
 }

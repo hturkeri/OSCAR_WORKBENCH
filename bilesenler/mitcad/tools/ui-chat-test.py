@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# check-all sources: app/agent app/mcp/ChatGate.hpp app/mcp/LiveServer.cpp app/mcp/AgentIndicator.cpp app/mcp/AssistantSetup.cpp
+# check-all sources: app/agent app/mcp/ChatGate.hpp app/mcp/LiveServer.cpp app/mcp/EndpointLimits.cpp app/mcp/AgentIndicator.cpp app/mcp/AssistantSetup.cpp
 # check-all sources: app/framework/FloatingLayout.cpp app/framework/TitleBar.cpp app/tests/chat_test_agent.cpp
 # check-all sources: core/mcp/src/chat core/mcp/src/guide.rs core/mcp/guide core/ffi/src/chat.rs tools/cli/mcp.cpp tools/cli/mcp-connect.cpp
 # check-all sources: app/MainWindow.cpp app/framework/TestDriverAssistant.cpp
@@ -26,34 +26,38 @@ discovery and chat folders:
   replaced  the same design once Claude Code no longer has the session
             (mitcad#2927): a new session gets the stored conversation as
             history before the message, the message once with its view
-            picture, and the notice says the earlier messages were given
-  save-conversation, carried, carried-again  Save Conversation to Model
-            (mitcad#3289): the question, the conversation in the design
-            file without sessions; the file opened on another computer
-            (fresh folders) shows it with nothing sent, and the next
-            message starts a new session that gets it as context; after a
-            New Conversation there the saved one differs: Restore Saved
-            Conversation… previews it, Cancel keeps the history, Yes
+            picture, and the notice says the earlier messages were given;
+            then Save Conversation to Model (mitcad#3289): the question,
+            the conversation in the design file without sessions
+  carried, carried-again  the file with its conversation opened on another
+            computer (fresh folders) shows it with nothing sent, and the
+            next message starts a new session that gets it as context;
+            after a New Conversation there the saved one differs: Restore
+            Saved Conversation… previews it, Cancel keeps the history, Yes
             restores it and sets the other aside
   docked    the Docked layout: installed and signed in, the model chosen
-            (Sonnet, given as --model), one message, one undo step
+            (Sonnet, given as --model), one message, one undo step; then a
+            PDF file dropped, pages 1-2 chosen, sent with their names
   pictures  a PNG attached with Attach File… under a written text
             (mitcad#3438): its thumbnail's menu adds it to the design,
-            Add Comment with Picture… as the image of a comment on the
+            Add To-do with Picture… as the image of a comment on the
             whole design, Insert as Image Reference… as Image1 on the XY
             plane, one undo step each (Ctrl+Z takes the image back alone);
             the draft keeps its text and the picture, and Send gives the
-            agent both
-  references  WebP, SVG and PDF references (mitcad#3550): an SVG drawing
-            chosen with Attach File…, a WebP photo and a PDF file dropped
-            (its page 2 chosen), a PDF pasted as data (pages 3, 1) and a
-            broken SVG pasted as a copied file, refused with the reason
-            while the draft and the other pictures stay; Send gives the
-            agent the pictures in their order with their names and page
-            numbers. Where the build has no WebP plugin or no Qt PDF, those
-            files are refused with the reason instead
-  references-docked  the Docked layout: a PDF file dropped, pages 1-2
-            chosen, sent with their names
+            agent both. Then WebP, SVG and PDF references (mitcad#3550) in
+            the next message: an SVG drawing chosen with Attach File…, a
+            WebP photo and a PDF file dropped (its page 2 chosen), a PDF
+            pasted as data (pages 3, 1) and a broken SVG pasted as a copied
+            file, refused with the reason while the draft and the other
+            pictures stay; Send gives the agent the pictures in their order
+            with their names and page numbers. Only where the build is
+            configured without Qt's WebP plugin or without Qt PDF (its Qt
+            lacks the module; the setup scripts install both) are those
+            files refused with the reason instead: a build configured with
+            them must read them (mitcad#5480,
+            cmake/ChatReferenceFormats.cmake), so a plugin or library lost
+            on the way fails the run, and the package checks require both
+            in every package
   new-design  a design from a design (mitcad#1266): the agent reads the
             open design, makes nipple.mitcad beside it with document_new
             (no card, no dialog), builds in it without a handle and reads
@@ -69,7 +73,9 @@ discovery and chat folders:
             "approve" (mitcad#2757: the stand-in declines a destructive
             call without it, as Codex does under approval policy never)
   codex-again  the next start: Codex and its model are still chosen; the
-            oldest supported Codex (0.80.0) starts the chat and adds a cube
+            oldest supported Codex (0.80.0) starts the chat and adds a cube;
+            a new conversation whose bridge a full MitCad refuses says how
+            many assistants are working in MitCad (mitcad#6712)
   agents    every agent found (mitcad#1289): two Claude Codes (the clients
             folder's, signed in as an account, and the test home's
             .local/bin one, signed out) and a local model, each with its
@@ -92,6 +98,13 @@ discovery and chat folders:
             to fix and marks both, the other is not offered instead, How to
             fix names the shared sign-in, Open Claude Desktop opens its link,
             and the other entry chosen shows the same error and line
+  full      MitCad's listener full (mitcad#5208): eight assistants
+            connected and at work through the real bridge; a ninth one's
+            tool call is answered "8 assistants are working", not "not
+            running", and none of the eight is let go; the chat's
+            Codex still connects its own bridge and adds two boxes; a
+            server Codex started beside it is named once; MitCad quitting
+            with the idle chat deletes no running process
   account   each agent (mitcad#1126): an account failure (a message queued
             meanwhile is not sent and says so), How to fix, Check again
             failing for the account, for the network (the account's reason
@@ -125,13 +138,21 @@ discovery and chat folders:
   acp-reopen  the saved design opened again: its conversation shown, the
             custom agent loads its session
 
-Usage: ui-chat-test.py APP STUB OUTPUT [QT_BIN]
+The runs are in two halves (mitcad#6063): panel (the panel's own, its
+references, the new design, Codex and the agent switcher) and agents (the
+MCP listener, the Docked layout, the accounts, the Anthropic API, the local
+model and the Agent Client Protocol). Linux runs them as two tests,
+tools/ui-chat-test.sh and, twice a day, tools/ui-chat-agents-test.sh;
+Windows and macOS run both in one.
+
+Usage: ui-chat-test.py [--parts=panel|agents] APP STUB OUTPUT [QT_BIN]
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -144,6 +165,7 @@ import time
 # path; ui_macos_lock lives beside it.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ui_macos_lock import gui_lock
+from ui_own_folders import own_folders
 
 INSTALL_PAGE = "Open URL (test, not opened): https://code.claude.com/docs/en/setup"
 
@@ -155,39 +177,135 @@ def install_stub(stub, clients, name="claude"):
     target.chmod(0o755)
 
 
+# The test driver's pacing of this test's own runs (mitcad#5330): a 10 ms
+# tick and a 50 ms settle after an input instead of the driver's 50 and
+# 250 ms. main() sets it; the tests that import run() (Sign in Again, the
+# groups' look) keep the driver's default, and the Korean round trip sets it
+# itself (mitcad#5990). MITCAD_TEST_STEP_MS and
+# MITCAD_TEST_SETTLE_MS given by the caller win. The focus races the settle
+# once covered (mitcad#4381) wait for the X server's time in the driver
+# (TestInputTime); the steps that wait for something outside the app wait
+# for its signal (wait-log, expect-file), not for a pause.
+# The chat panel looks for a missing agent every 250 ms instead of 3 s
+# (MITCAD_TEST_CHAT_POLL_MS): five steps wait for an agent found meanwhile
+# (floating, both account runs, ollama, acp). The driver's step times
+# (MITCAD_TEST_STEP_TIMES) go into each run's log, and every run's seconds
+# into run-times.txt beside the logs: where the test's time goes.
+PACING = {}
+FAST_PACING = {"MITCAD_TEST_STEP_MS": "10", "MITCAD_TEST_SETTLE_MS": "50", "MITCAD_TEST_CHAT_POLL_MS": "250",
+               "MITCAD_TEST_STEP_TIMES": "1"}
+# Each run's times (RunTime) and the test's parts with their start
+# (mitcad#5330): run-times.txt splits the test's time into the parts, each
+# part into its runs and the harness's own time between them, each run into
+# its steps and the application's start and exit.
+RUN_TIMES = []
+PARTS = []
+
+
+def part(name):
+    """The runs from here on belong to the test's part name."""
+    PARTS.append((name, time.monotonic()))
+
+
+class RunTime:
+    """One run's seconds from its log's step times (MITCAD_TEST_STEP_TIMES):
+    the steps from the first to "done", the rest the application's start and
+    exit, and the slowest step."""
+
+    def __init__(self, name, seconds, log_path):
+        self.part = PARTS[-1][0] if PARTS else ""
+        self.name = name
+        self.seconds = seconds
+        self.steps = 0
+        self.step_seconds = 0.0
+        self.slowest = 0.0
+        self.slowest_step = ""
+        times = []
+        step = ""
+        try:
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        for line in text.splitlines():
+            if line.startswith("TestDriver: time "):
+                try:
+                    at = float(line.split()[2])
+                except (IndexError, ValueError):
+                    continue
+                if times and at - times[-1] > self.slowest:
+                    self.slowest, self.slowest_step = at - times[-1], step
+                times.append(at)
+            elif line.startswith("TestDriver: line "):
+                step = line[len("TestDriver: "):]
+                self.steps += 1
+        if len(times) > 1:
+            self.step_seconds = times[-1] - times[0]
+
+    def __str__(self):
+        text = "%-26s %6.1f s: start and exit %5.1f s, %3d steps %5.1f s" % (
+            self.name, self.seconds, self.seconds - self.step_seconds, self.steps, self.step_seconds)
+        if self.slowest_step:
+            text += ", slowest %.1f s (%s)" % (self.slowest, self.slowest_step[:90])
+        return text
+
+
+def logged(text, start):
+    """Whether the application itself logged a line starting with start.
+    The test driver's echo of a script step ("TestDriver: line 10: wait-log
+    '...'") quotes the same words mid-line, so an on_log gate that searched
+    the whole log passed before the application showed them (mitcad#5329)."""
+    return any(line.startswith(start) for line in text.splitlines())
+
+
 def run(app, name, work, out, chrome, script, extra_args=(), on_log=None, timeout=300, extra_env=None):
     env = dict(os.environ)
     # The API agents' keys stay out of the user's keychain (phase 2).
     env.pop("ANTHROPIC_API_KEY", None)
     env["MITCAD_TEST_KEYCHAIN"] = "off"
-    env.update(extra_env or {})
+    # Codex's configuration is the run's own (mitcad#5208: the chat turns
+    # off the MCP servers of the config.toml there).
+    env["CODEX_HOME"] = str(work / "codex-home")
     for variable in ("MITCAD_SETTINGS_DIR", "MITCAD_AUTOSAVE_DIR", "MITCAD_PROJECTS_DIR", "MITCAD_THUMBNAIL_DIR",
                      "MITCAD_CRASH_DIR", "MITCAD_MCP_DISCOVERY_DIR", "MITCAD_CHAT_DIR", "MITCAD_CHAT_AGENT_DIR"):
         env[variable] = str(work / variable.lower())
+    own_folders(env, work, out)
     env.update(MITCAD_TEST_ASSISTANT_EXECUTABLES=str(work / "clients"), MITCAD_ASSISTANT_TEST_WORK=str(work),
                MITCAD_TEST_CHAT_SAVE_PATH=str(work / "designs" / "chat design.mitcad"),
                MITCAD_TEST_LOG_URLS="1", MITCAD_RESULT_STORE="off", MITCAD_START_PAGE="0", MITCAD_NEW_DESIGN_VIEW="0", MITCAD_LANGUAGE="en",
                MITCAD_NO_UPDATE_CHECK="1",
                QT_FORCE_STDERR_LOGGING="1", MITCAD_LOG_VOLUMES="1")
+    # The run's own values last (mitcad#4011: the Korean round trip's save
+    # path and language).
+    env.update(extra_env or {})
+    # The fast pacing where neither the caller nor the run set its own
+    # (mitcad#5330).
+    for variable, value in PACING.items():
+        env.setdefault(variable, value)
     source = work / (name + ".mitcad-ui")
     source.write_text("\n".join(script) + "\n", encoding="utf-8")
     env["MITCAD_TEST_INPUT"] = str(source)
     log_path = out / (name + ".log")
     with gui_lock() as gui_options, log_path.open("wb") as log:
+        started = time.monotonic()
         process = subprocess.Popen([app, "--ui=qt", "--chrome=" + chrome, "--no-recovery",
                                     "--mcp-folder", str(work / "designs"), *extra_args],
                                    env=env, stdout=log, stderr=subprocess.STDOUT, **gui_options)
         deadline = time.monotonic() + timeout
-        acted = False
-        while process.poll() is None:
-            if time.monotonic() > deadline:
-                process.kill()
-                process.wait()
-                raise RuntimeError(name + ": timed out; see " + str(log_path))
-            if on_log is not None and not acted:
-                if on_log(log_path.read_text(encoding="utf-8", errors="replace")):
-                    acted = True
-            time.sleep(0.2)
+        # The harness's callback reads the log until it has acted; then (or
+        # without one) the run's end is waited for, not polled.
+        while on_log is not None and process.poll() is None and time.monotonic() <= deadline:
+            if on_log(log_path.read_text(encoding="utf-8", errors="replace")):
+                break
+            time.sleep(0.1)
+        try:
+            process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise RuntimeError(name + ": timed out; see " + str(log_path)) from None
+        finally:
+            RUN_TIMES.append(RunTime(name, time.monotonic() - started, log_path))
+            print("run " + str(RUN_TIMES[-1]), flush=True)
     text = log_path.read_text(encoding="utf-8", errors="replace")
     if process.returncode or "TestDriver: done" not in text or \
             any(line.startswith("TestDriver: FAIL") for line in text.splitlines()):
@@ -346,11 +464,26 @@ class Service(BaseHTTPRequestHandler):
         try:
             self.event("content_block_start", {"type": "content_block_start", "index": 0,
                                                "content_block": {"type": "text", "text": "Waiting to be stopped."}})
+            # The UI script's signal that the answer is streaming: its Stop
+            # waits for this file, not for a pause (mitcad#5330).
+            Path(self.log_path).with_name("api-streaming").touch()
             for _ in range(200):
                 self.event("ping", {"type": "ping"})
-                time.sleep(0.3)
+                # The client's end is seen at once: its socket reads as
+                # closed (or reset). A write alone noticed it only one or
+                # two pings later, after the application might have quit,
+                # and the record came too late for the test (mitcad#5330).
+                readable, _, _ = select.select([self.connection], [], [], 0.3)
+                if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                    break
+            else:
+                return
         except OSError:
-            self.record({"api": "anthropic", "stopped": True})
+            pass
+        self.record({"api": "anthropic", "stopped": True})
+        # The UI script's signal that the request ended: it waits for this
+        # file before it goes on, so the record is there when it quits.
+        Path(self.log_path).with_name("api-stopped").touch()
 
     def openai(self, body):
         messages = body.get("messages", [])
@@ -397,7 +530,8 @@ def lines(path):
 
 
 # A WebP photo of one pixel (lossless), as browsers' feature checks carry
-# it (mitcad#3550).
+# it (mitcad#3550). Its 34 bytes are fewer than the 40 Qt's WebP plugin
+# reads first, which the app fills in (mitcad#5589).
 WEBP_PIXEL = "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="
 
 # An SVG drawing in millimetres (mitcad#3550): a dimension line and its text
@@ -450,154 +584,152 @@ def reference_pdf(path):
     path.write_bytes(bytes(data))
 
 
-def reference_runs(app, stub, out, probe_log):
-    """WebP, SVG and PDF references in the chat (mitcad#3550) through Attach
-    File…, a drop and pastes, in the Floating and the Docked layout, sent to
-    the agent with their names and page numbers in their order."""
-    import base64
-    readable = re.search(r"Chat references: WebP (readable|not readable), PDF (readable|not readable)", probe_log)
+def readable_references(probe_log):
+    """Whether this build reads WebP and PDF references, from a run's log."""
+    readable = re.search(r"Chat references: WebP (readable|not readable), PDF (readable|not readable); "
+                         r"configured: WebP (yes|no), PDF (yes|no)", probe_log)
     if readable is None:
-        raise RuntimeError("the panel did not say which references this build reads")
+        raise RuntimeError("the panel did not say which references this build reads and is configured with")
     webp = readable.group(1) == "readable"
     pdf = readable.group(2) == "readable"
-    print("references: WebP %s, PDF %s" % (readable.group(1), readable.group(2)))
+    print("references: WebP %s, PDF %s; configured: WebP %s, PDF %s" % readable.groups())
+    # The refusal branches of the runs are only for a build configured without
+    # Qt's WebP plugin or Qt PDF (mitcad#5480): one configured with them
+    # (as the setup scripts install them) that cannot read them lost the
+    # plugin or the library on the way, and fails here.
+    if readable.group(3) == "yes" and not webp:
+        raise RuntimeError("the build is configured with Qt's WebP plugin, but the app cannot read WebP files")
+    if readable.group(4) == "yes" and not pdf:
+        raise RuntimeError("the build is configured with Qt PDF, but the app cannot read PDF files")
+    return webp, pdf
 
-    with tempfile.TemporaryDirectory(prefix="chat-references-", dir=out) as temporary:
-        work = Path(temporary)
-        (work / "designs").mkdir()
-        install_stub(stub, work / "clients")
-        (work / "claude-signed-in").write_text("", encoding="utf-8")
-        (work / "drawing.svg").write_text(SVG_DRAWING, encoding="utf-8")
-        (work / "photo.webp").write_bytes(base64.b64decode(WEBP_PIXEL))
-        reference_pdf(work / "sheet.pdf")
-        (work / "broken.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><line', encoding="utf-8")
-        named = []
 
-        def attached(name, media="image/png", size="[0-9]+ x [0-9]+"):
-            named.append(name)
-            return "wait-log '^Chat picture attached: %d %s, %s, %s$' 60" % (
-                len(named), name.replace(".", "[.]"), media, size)
+def reference_steps(work, probe_log):
+    """WebP, SVG and PDF references in the chat (mitcad#3550) through Attach
+    File…, a drop and pastes, sent to the agent with their names and page
+    numbers in their order: the steps in a panel that is ready, its privacy
+    notice taken, and the names of the pictures they send. probe_log is the
+    log of an earlier run of this build."""
+    import base64
+    webp, pdf = readable_references(probe_log)
+    (work / "drawing.svg").write_text(SVG_DRAWING, encoding="utf-8")
+    (work / "photo.webp").write_bytes(base64.b64decode(WEBP_PIXEL))
+    reference_pdf(work / "sheet.pdf")
+    (work / "broken.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><line', encoding="utf-8")
+    named = []
 
-        def choose_pages(pages):
-            return ["focus-dialog '^Attach PDF Pages$'", "key Ctrl+a", "type '" + pages + "'", "key Return",
-                    "focus-main"]
+    def attached(name, media="image/png", size="[0-9]+ x [0-9]+"):
+        named.append(name)
+        return "wait-log '^Chat picture attached: %d %s, %s, %s$' 60" % (
+            len(named), name.replace(".", "[.]"), media, size)
 
-        script = [
-            "wait-idle",
-            "command view.chat",
-            "wait-log 'Chat panel: ready' 60",
-            "capture-undo-depth start",
-            "focus-widget chatInput",
-            "type 'model the part from these references'",
-            # An SVG drawing chosen with Attach File….
+    def choose_pages(pages):
+        return ["focus-dialog '^Attach PDF Pages$'", "key Ctrl+a", "type '" + pages + "'", "key Return",
+                "focus-main"]
+
+    script = [
+        "capture-undo-depth start",
+        "focus-widget chatInput",
+        "type 'model the part from these references'",
+        # An SVG drawing chosen with Attach File….
+        "mark",
+        "button '^Attach File' chatAttachImage",
+        "focus-dialog '^Attach File$'",
+        "focus-widget fileNameEdit",
+        "key Ctrl+a",
+        "type '" + (work / "drawing.svg").as_posix() + "'",
+        "key Return",
+        "focus-main",
+        "wait-log '^Chat reference converted: drawing[.]svg, [0-9]+ x [0-9]+$' 60",
+        attached("drawing.svg"),
+        # A WebP photo and a PDF file dropped together: the PDF asks for
+        # its pages.
+        "mark",
+        "drop-files-on-widget chatInput '" + (work / "photo.webp").as_posix() + "' '"
+        + (work / "sheet.pdf").as_posix() + "'",
+    ]
+    if webp:
+        script.append(attached("photo.webp", size="1 x 1"))
+    else:
+        script.append("wait-log '^Chat reference refused: photo[.]webp: This build of MitCad cannot read WebP "
+                      "files' 60")
+    if pdf:
+        script += choose_pages("2")
+        script += ["wait-log '^Chat PDF pages chosen: sheet[.]pdf, 1 of 3$' 60",
+                   attached("sheet.pdf page 2", media="image/(png|jpeg)")]
+    else:
+        script.append("wait-log '^Chat reference refused: sheet[.]pdf: This build of MitCad cannot read PDF "
+                      "files' 60")
+    # A PDF pasted as data: pages 3 and 1, in that order.
+    script += ["mark", "set-clipboard-file application/pdf '" + (work / "sheet.pdf").as_posix() + "'",
+               "focus-widget chatInput", "key ctrl+v"]
+    if pdf:
+        script += choose_pages("3, 1")
+        script += ["wait-log '^Chat PDF pages chosen: pasted-1[.]pdf, 2 of 3$' 60",
+                   attached("pasted-1.pdf page 3"), attached("pasted-1.pdf page 1")]
+    else:
+        script.append("wait-log '^Chat reference refused: pasted-1[.]pdf: ' 60")
+    # A broken SVG pasted as a copied file: refused with the reason, the
+    # draft and the pictures stay.
+    script += [
+        "mark",
+        "set-clipboard-file text/uri-list '" + (work / "broken.svg").as_posix() + "'",
+        "focus-widget chatInput",
+        "key ctrl+v",
+        "wait-log '^Chat reference refused: broken[.]svg: The SVG file cannot be read' 60",
+        "expect-widget-property chatPictureNote visible true",
+        "expect-widget-property chatInput plainText 'model the part from these references'",
+        "expect-never 'Chat picture removed'",
+        "expect-undo-depth ${start} 0",
+        # Send: the pictures go with the text.
+        "mark",
+        "focus-widget chatInput",
+        "key Return",
+        "wait-log 'Chat: turn ended \\(success\\)' 60",
+        "expect-undo-depth ${start} 0",
+    ]
+    return script, named
+
+
+def check_references(work, named):
+    """The references reached the agent as pictures, their names and pages
+    listed in their order."""
+    sent = [m for m in lines(work / "chat-messages.jsonl")
+            if m["text"] == "model the part from these references"]
+    if len(sent) != 1 or len(sent[0]["pictures"]) != len(named) or \
+            any(media not in ("image/png", "image/jpeg") for media in sent[0]["pictures"]):
+        raise RuntimeError("the references did not go as %d pictures: %s" % (len(named), json.dumps(sent)))
+    listed = ", ".join("%d %s" % (number, name) for number, name in enumerate(named, start=1))
+    if listed not in sent[0]["context"]:
+        raise RuntimeError("the agent was not told the references' names and pages in order (" + listed
+                           + "): " + sent[0]["context"])
+
+
+def docked_reference_steps(work, pdf):
+    """A PDF's pages dropped in the Docked layout and sent (mitcad#3550), or
+    the file refused by a build without Qt PDF."""
+    reference_pdf(work / "sheet.pdf")
+    script = [
+        "focus-widget chatInput",
+        "type 'the docked sheet'",
+        "mark",
+        "drop-files-on-widget chatInput '" + (work / "sheet.pdf").as_posix() + "'",
+    ]
+    if pdf:
+        return script + [
+            "focus-dialog '^Attach PDF Pages$'", "key Ctrl+a", "type '1-2'", "key Return", "focus-main",
+            "wait-log '^Chat PDF pages chosen: sheet[.]pdf, 2 of 3$' 60",
+            "wait-log '^Chat picture attached: 2 sheet[.]pdf page 2, image/(png|jpeg), [0-9]+ x [0-9]+$' 60",
             "mark",
-            "button '^Attach File' chatAttachImage",
-            "focus-dialog '^Attach File$'",
-            "focus-widget fileNameEdit",
-            "key Ctrl+a",
-            "type '" + (work / "drawing.svg").as_posix() + "'",
+            "focus-widget chatInput",
             "key Return",
-            "focus-main",
-            "wait-log '^Chat reference converted: drawing[.]svg, [0-9]+ x [0-9]+$' 60",
-            attached("drawing.svg"),
-            # A WebP photo and a PDF file dropped together: the PDF asks for
-            # its pages.
-            "mark",
-            "drop-files-on-widget chatInput '" + (work / "photo.webp").as_posix() + "' '"
-            + (work / "sheet.pdf").as_posix() + "'",
-        ]
-        if webp:
-            script.append(attached("photo.webp", size="1 x 1"))
-        else:
-            script.append("wait-log '^Chat reference refused: photo[.]webp: This build of MitCad cannot read WebP "
-                          "files' 60")
-        if pdf:
-            script += choose_pages("2")
-            script += ["wait-log '^Chat PDF pages chosen: sheet[.]pdf, 1 of 3$' 60",
-                       attached("sheet.pdf page 2", media="image/(png|jpeg)")]
-        else:
-            script.append("wait-log '^Chat reference refused: sheet[.]pdf: This build of MitCad cannot read PDF "
-                          "files' 60")
-        # A PDF pasted as data: pages 3 and 1, in that order.
-        script += ["mark", "set-clipboard-file application/pdf '" + (work / "sheet.pdf").as_posix() + "'",
-                   "focus-widget chatInput", "key ctrl+v"]
-        if pdf:
-            script += choose_pages("3, 1")
-            script += ["wait-log '^Chat PDF pages chosen: pasted-1[.]pdf, 2 of 3$' 60",
-                       attached("pasted-1.pdf page 3"), attached("pasted-1.pdf page 1")]
-        else:
-            script.append("wait-log '^Chat reference refused: pasted-1[.]pdf: ' 60")
-        # A broken SVG pasted as a copied file: refused with the reason, the
-        # draft and the pictures stay.
-        script += [
-            "mark",
-            "set-clipboard-file text/uri-list '" + (work / "broken.svg").as_posix() + "'",
-            "focus-widget chatInput",
-            "key ctrl+v",
-            "wait-log '^Chat reference refused: broken[.]svg: The SVG file cannot be read' 60",
-            "expect-widget-property chatPictureNote visible true",
-            "expect-widget-property chatInput plainText 'model the part from these references'",
-            "expect-never 'Chat picture removed'",
-            "expect-undo-depth ${start} 0",
-            "screenshot '" + str(out / "chat-references.png") + "'",
-            # Send: the pictures go with the text.
-            "mark",
-            "focus-widget chatInput",
-            "key Return",
-            "button '^Continue$' chatContinue",
             "wait-log 'Chat: turn ended \\(success\\)' 60",
-            "expect-undo-depth ${start} 0",
         ]
-        run(app, "references", work, out, "floating", script, extra_args=("--no-native-dialogs",))
-        sent = [m for m in lines(work / "chat-messages.jsonl")
-                if m["text"] == "model the part from these references"]
-        if len(sent) != 1 or len(sent[0]["pictures"]) != len(named) or \
-                any(media not in ("image/png", "image/jpeg") for media in sent[0]["pictures"]):
-            raise RuntimeError("the references did not go as %d pictures: %s" % (len(named), json.dumps(sent)))
-        listed = ", ".join("%d %s" % (number, name) for number, name in enumerate(named, start=1))
-        if listed not in sent[0]["context"]:
-            raise RuntimeError("the agent was not told the references' names and pages in order (" + listed
-                               + "): " + sent[0]["context"])
-
-    with tempfile.TemporaryDirectory(prefix="chat-references-docked-", dir=out) as temporary:
-        work = Path(temporary)
-        (work / "designs").mkdir()
-        install_stub(stub, work / "clients")
-        (work / "claude-signed-in").write_text("", encoding="utf-8")
-        reference_pdf(work / "sheet.pdf")
-        script = [
-            "wait-idle",
-            "command view.chat",
-            "wait-log 'Chat panel: ready' 60",
-            "focus-widget chatInput",
-            "type 'the docked sheet'",
-            "mark",
-            "drop-files-on-widget chatInput '" + (work / "sheet.pdf").as_posix() + "'",
-        ]
-        if pdf:
-            script += [
-                "focus-dialog '^Attach PDF Pages$'", "key Ctrl+a", "type '1-2'", "key Return", "focus-main",
-                "wait-log '^Chat PDF pages chosen: sheet[.]pdf, 2 of 3$' 60",
-                "wait-log '^Chat picture attached: 2 sheet[.]pdf page 2, image/(png|jpeg), [0-9]+ x [0-9]+$' 60",
-                "screenshot '" + str(out / "chat-references-docked.png") + "'",
-                "mark",
-                "focus-widget chatInput",
-                "key Return",
-                "button '^Continue$' chatContinue",
-                "wait-log 'Chat: turn ended \\(success\\)' 60",
-            ]
-        else:
-            script += [
-                "wait-log '^Chat reference refused: sheet[.]pdf: This build of MitCad cannot read PDF files' 60",
-                "expect-widget-property chatPictureNote visible true",
-                "expect-widget-property chatInput plainText 'the docked sheet'",
-            ]
-        run(app, "references-docked", work, out, "docked", script, extra_args=("--no-native-dialogs",))
-        if pdf:
-            sent = [m for m in lines(work / "chat-messages.jsonl") if m["text"] == "the docked sheet"]
-            if len(sent) != 1 or len(sent[0]["pictures"]) != 2 or \
-                    "1 sheet.pdf page 1, 2 sheet.pdf page 2" not in sent[0]["context"]:
-                raise RuntimeError("the docked PDF pages did not go in order with their names: " + json.dumps(sent))
+    return script + [
+        "wait-log '^Chat reference refused: sheet[.]pdf: This build of MitCad cannot read PDF files' 60",
+        "expect-widget-property chatPictureNote visible true",
+        "expect-widget-property chatInput plainText 'the docked sheet'",
+    ]
 
 
 def modeling_guide_index():
@@ -605,12 +737,56 @@ def modeling_guide_index():
     return source.read_text(encoding="utf-8").split("---", 2)[2].lstrip()
 
 
-def main():
-    app, stub, output = sys.argv[1:4]
-    if len(sys.argv) > 4:
-        os.environ["PATH"] = sys.argv[4] + os.pathsep + os.environ.get("PATH", "")
+def arguments():
+    """The halves of the runs to make (both without --parts) and the
+    arguments after it."""
+    given = sys.argv[1:]
+    if not given or not given[0].startswith("--parts="):
+        return ("panel", "agents"), given
+    half = given[0][len("--parts="):]
+    if half not in ("panel", "agents"):
+        raise SystemExit("--parts is panel or agents, not " + half)
+    return (half,), given[1:]
+
+
+def main(halves, given):
+    app, stub, output = given[:3]
+    PACING.update(FAST_PACING)
+    if len(given) > 3:
+        os.environ["PATH"] = given[3] + os.pathsep + os.environ.get("PATH", "")
     out = Path(output).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if "panel" in halves:
+        part("panel")
+        claude_guidance, panel_log = panel_runs(app, stub, out)
+        part("pictures and references")
+        picture_runs(app, stub, out, panel_log)
+        part("new design, Codex, agents")
+        agent_runs(app, stub, out, claude_guidance)
+    if "agents" in halves:
+        part("MCP listener")
+        connected_log = desktop_connected_runs(app, stub, out)
+        full_listener_runs(app, stub, out)
+        part("Docked")
+        docked_run(app, stub, out, connected_log)
+        part("accounts")
+        account_runs(app, stub, out)
+        part("API agents")
+        api_runs(app, out)
+        part("Agent Client Protocol")
+        acp_runs(app, stub, out)
+    part("")
+    checked = {"panel": "setup, approvals, one undo step per message, stop, history and resume, references, "
+                        "a page of the Notebook planned and run, Codex, the agent switcher and the model choice",
+               "agents": "the Docked layout, connected assistants, account failures, the Anthropic API and a "
+                         "local model (phase 2), a custom command over the Agent Client Protocol"}
+    print("PASS: chat panel: " + ", ".join(checked[half] for half in halves))
+
+
+def panel_runs(app, stub, out):
+    """The panel with Claude Code's stand-in, the saved design opened again
+    and its conversation carried in the design file; the guidance Claude Code
+    was given and the first run's log."""
     with tempfile.TemporaryDirectory(prefix="chat-", dir=out) as temporary:
         work = Path(temporary)
         (work / "designs").mkdir()
@@ -740,11 +916,10 @@ def main():
             "button '^2 calls . ui_state$' chatToolGroupHead",
             "wait-log 'Chat tool group opened: 2 calls, 2 rows shown'",
             "button '^model_query . bodies . failed$' chatToolHead",
-            "screenshot '" + str(out / "chat-floating.png") + "'",
         ]
 
         def installed_when_asked(log):
-            if INSTALL_PAGE in log:
+            if logged(log, INSTALL_PAGE):
                 install_stub(stub, work / "clients")
                 return True
             return False
@@ -801,7 +976,6 @@ def main():
             *send("hello after reopening"),
             "wait-log 'Chat: Claude Code started \\(resuming session " + session + "\\)' 30",
             "wait-log 'Chat: turn ended \\(success\\)' 60",
-            "screenshot '" + str(out / "chat-reopened.png") + "'",
         ]
         run(app, "reopen", work, out, "floating", reopen, extra_args=(str(saved),))
         resumed = lines(work / "chat-starts.jsonl")[-1]["argv"]
@@ -823,7 +997,15 @@ def main():
             "wait-log 'Chat notice.*Claude Code could not go on with the earlier conversation; "
             "a new one started with the earlier messages as context' 60",
             "wait-log 'Chat: turn ended \\(success\\)' 60",
-            "screenshot '" + str(out / "chat-replaced.png") + "'",
+            # Save Conversation to Model (mitcad#3289): the question, then
+            # the conversation in the design's file.
+            "button '.*' chatMore",
+            "popup 'Save Conversation to Model'",
+            "wait-log 'Chat save to model: asked' 30",
+            "focus-dialog '^Save Conversation to Model$|^The conversation since the last New Conversation is saved in the design file'",
+            "button '^Save$'",
+            "wait-log 'Chat: the conversation \\([1-9][0-9]* entries\\) saved in ' 60",
+            "wait-log 'Chat save to model: saved' 30",
         ]
         run(app, "replaced", work, out, "floating", replaced, extra_args=(str(saved),))
         starts = [start["argv"] for start in lines(work / "chat-starts.jsonl")]
@@ -845,8 +1027,14 @@ def main():
         if any(m.get("handoff") for m in messages if m is not sent[0]):
             raise RuntimeError("the earlier conversation went with another message than the replaced one")
 
-        conversation_runs(app, stub, out, work, saved, session)
+        conversation_runs(app, stub, out, saved, session)
+    return claude_guidance, log
 
+
+def docked_run(app, stub, out, probe_log):
+    """The Docked layout: one message, the model chosen, then a PDF's pages
+    sent. probe_log is the log of an earlier run of this build."""
+    _, pdf = readable_references(probe_log)
     with tempfile.TemporaryDirectory(prefix="chat-docked-", dir=out) as temporary:
         work = Path(temporary)
         (work / "designs").mkdir()
@@ -869,13 +1057,22 @@ def main():
             "focus-widget chatConversation",
             "key ctrl+z",
             "expect-model-bodies 0 0",
-            "screenshot '" + str(out / "chat-docked.png") + "'",
+            *docked_reference_steps(work, pdf),
         ]
-        run(app, "docked", work, out, "docked", docked)
+        run(app, "docked", work, out, "docked", docked, extra_args=("--no-native-dialogs",))
         argv = lines(work / "chat-starts.jsonl")[-1]["argv"]
         if "--model" not in argv or argv[argv.index("--model") + 1] != "sonnet":
             raise RuntimeError("the chosen model did not go to Claude Code as --model")
+        if pdf:
+            sent = [m for m in lines(work / "chat-messages.jsonl") if m["text"] == "the docked sheet"]
+            if len(sent) != 1 or len(sent[0]["pictures"]) != 2 or \
+                    "1 sheet.pdf page 1, 2 sheet.pdf page 2" not in sent[0]["context"]:
+                raise RuntimeError("the docked PDF pages did not go in order with their names: " + json.dumps(sent))
 
+
+def picture_runs(app, stub, out, probe_log):
+    """An attached picture added to the design, then a message with WebP,
+    SVG and PDF references."""
     # An attached picture added to the design from its thumbnail's menu
     # (mitcad#3438): as a comment's image and as an image reference, one
     # undo step each; the draft keeps its text and the picture, and Send
@@ -908,22 +1105,22 @@ def main():
             "wait-log '^Chat picture 1 at '",
             "wait-idle",
             "expect-undo-depth ${start} 0",
-            # As a comment's image: Add Comment opens with it; Whole Design,
+            # As a comment's image: Add To-do opens with it; Whole Design,
             # the text, OK.
             "mark",
-            "context-menu-logged '^Chat picture 1 at ' 'Add Comment with Picture…'",
+            "context-menu-logged '^Chat picture 1 at ' 'Add To-do with Picture…'",
             "wait-log '^Chat picture to comment: 1 photo[.]png$'",
-            "wait-log '^Command Add Comment started'",
+            "wait-log '^Command Add To-do started'",
             "wait-log '^Add Comment image: photo[.]png, 128 x 128$'",
-            "wait-log '^Panel Add Comment note images: 1 image.*: photo[.]png'",
+            "wait-log '^Panel Add To-do note images: 1 image.*: photo[.]png'",
             "expect-undo-depth ${start} 0",
-            "wait-log '^Panel Add Comment input whole_design at '",
-            "click-logged '^Panel Add Comment input whole_design at '",
-            "wait-log '^Panel Add Comment input target at .*[(]hidden[)]$'",
+            "wait-log '^Panel Add To-do input whole_design at '",
+            "click-logged '^Panel Add To-do input whole_design at '",
+            "wait-log '^Panel Add To-do input target at .*[(]hidden[)]$'",
             "mark",
-            "type-in '^Panel Add Comment input text at ' 'Match this picture'",
+            "type-in '^Panel Add To-do input text at ' 'Match this picture'",
             "key Return",
-            "wait-log '^Done Add Comment$'",
+            "wait-log '^Done Add To-do$'",
             "wait-log '^Comment added on the whole design with 1 image[(]s[)]$'",
             "wait-idle",
             "expect-undo-depth ${start} 1",
@@ -968,16 +1165,19 @@ def main():
             "key Return",
             "button '^Continue$' chatContinue",
             "wait-log 'Chat: turn ended \\(success\\)' 60",
-            "screenshot '" + str(out / "chat-pictures.png") + "'",
         ]
-        pictures_log = run(app, "pictures", work, out, "floating", pictures, extra_args=("--no-native-dialogs",))
+        references, named = reference_steps(work, probe_log)
+        run(app, "pictures", work, out, "floating", pictures + references, extra_args=("--no-native-dialogs",))
         sent = [m for m in lines(work / "chat-messages.jsonl") if m["text"] == "the part in this picture"]
         if len(sent) != 1 or sent[0]["pictures"] != ["image/png"]:
             raise RuntimeError("the draft did not go with its text and its one picture after both were added "
                                "to the design: " + json.dumps(sent))
+        check_references(work, named)
 
-    reference_runs(app, stub, out, pictures_log)
 
+def agent_runs(app, stub, out, claude_guidance):
+    """A design from a design, Codex (given the same guidance as Claude Code),
+    several agents and none."""
     # A design from a design (mitcad#1266): the agent reads the open design,
     # makes a new one beside it with document_new and builds in it, with no
     # hand of the user's (no card, no dialog).
@@ -1005,7 +1205,6 @@ def main():
             # The new design is the active one, with only the agent's box.
             "capture-document-window second",
             "expect-model-bodies 1 1000",
-            "screenshot '" + str(out / "chat-new-design.png") + "'",
             # The design the chat started in is as it was.
             "focus-document-window first",
             "expect-model-bodies 1 6000",
@@ -1020,6 +1219,63 @@ def main():
         if record[0]["built_in"] != record[0]["design"] or record[0]["own_bodies_after"] != 1:
             raise RuntimeError("the agent's box went to the design it came from: " + repr(record))
 
+    # A page of the Notebook (mitcad#8137): Plan writes a list into it, the
+    # user edits the list, Run makes each to-do To check with its note.
+    with tempfile.TemporaryDirectory(prefix="chat-notebook-", dir=out) as temporary:
+        work = Path(temporary)
+        (work / "designs").mkdir()
+        install_stub(stub, work / "clients")
+        (work / "claude-signed-in").write_text("", encoding="utf-8")
+        rib = {"cmd": "add_page", "name": "Rib", "text": "The rib bends at 40 N."}
+
+        def todo(number, field, text):
+            return "expect-model-text '{\"query\":\"comments\"}' 'comments.%d.%s' '^%s$'" % (number, field, text)
+
+        planned = ["Make the rib 4 mm thick", "Move the hole", "Round its edges"]
+        notebook = [
+            "wait-idle",
+            "model-command '" + json.dumps(rib) + "'",
+            "wait-idle",
+            "command view.chat",
+            "wait-log 'Chat panel: ready' 60",
+            "wait-log '^Browser Root/Notebook/Rib at '",
+            "dblclick-logged '^Browser Root/Notebook/Rib at '",
+            "wait-log '^Page opened: N1$'",
+            # The page's text waits: Plan shows it and asks first.
+            "mark",
+            "button '^Plan$' pagePlan",
+            "focus-dialog '^Share With the AI Assistant$'",
+            "button '^Approve and Plan$' notebookApprove",
+            "focus-main",
+            "wait-log '^Notebook plan started: N1$'",
+            "button '^Continue$' chatContinue",
+            "wait-log 'Chat: turn ended \\(success\\)' 60",
+            "wait-idle",
+            todo(0, "text", planned[0]), todo(1, "text", planned[1]), todo(1, "status", "open"),
+            # The user's own to-do under the assistant's. It is saved when the
+            # keyboard leaves the page; a command of the view (Fit) leaves it
+            # there and saves nothing.
+            "mark",
+            "focus-widget pageText", "key Ctrl+End", "key Return",
+            "type '" + planned[2] + "'",
+            "focus-widget chatInput",
+            "wait-log '^Page saved: N1$'",
+            "focus-main",
+            "wait-idle",
+            todo(2, "text", planned[2]),
+            "mark",
+            "button '^Run$' pageRun",
+            "focus-dialog '^Share With the AI Assistant$'",
+            "button '^Approve and Run$' notebookApprove",
+            "focus-main",
+            "wait-log '^Notebook run started: N1$'",
+            "wait-log 'Chat: turn ended \\(success\\)' 60",
+            "wait-idle",
+        ]
+        for number, text in enumerate(planned):
+            notebook += [todo(number, "status", "addressed"), todo(number, "resolution", "Done: " + text)]
+        run(app, "notebook", work, out, "floating", notebook)
+
     with tempfile.TemporaryDirectory(prefix="chat-codex-", dir=out) as temporary:
         work = Path(temporary)
         (work / "designs").mkdir()
@@ -1027,6 +1283,11 @@ def main():
         install_stub(stub, work / "clients", "codex")
         (work / "claude-signed-in").write_text("", encoding="utf-8")
         (work / "codex-signed-in").write_text("", encoding="utf-8")
+        # An MCP server of the user's own Codex configuration (mitcad#5208):
+        # turned off in the chat's thread.
+        (work / "codex-home").mkdir()
+        (work / "codex-home" / "config.toml").write_text(
+            '[mcp_servers.desktop_bridge]\ncommand = "mitcad-cli"\nargs = ["mcp", "--connect"]\n', encoding="utf-8")
         codex = [
             "wait-idle",
             "command view.chat",
@@ -1092,9 +1353,10 @@ def main():
             "expect-model-bodies 1 1000",
             "set-setting chat/approvals model",
             # Stop: turn/interrupt ends the running turn.
+            # Stop at once: a turn whose id has not come yet is interrupted
+            # once it comes (core/mcp/src/chat/codex.rs, interrupt).
             *send("wait for me"),
             "wait-log 'Chat panel: working' 30",
-            "sleep 500",
             "button '^Stop$' chatStop",
             "wait-log 'Chat: stopping Codex \\(turn/interrupt\\)' 30",
             "wait-log 'Chat notice: Stopped\\.' 30",
@@ -1111,7 +1373,6 @@ def main():
             "qt-choice chatAgentChoice Codex",
             "wait-log 'Chat: agent Codex' 30",
             "expect-no-log 'Chat: new conversation'",
-            "screenshot '" + str(out / "chat-codex.png") + "'",
         ]
         run(app, "codex", work, out, "floating", codex)
         starts = lines(work / "chat-starts.jsonl")
@@ -1125,9 +1386,13 @@ def main():
             raise RuntimeError("the chosen model did not go to Codex's thread")
         if any(start["params"]["config"].get("developer_instructions") != claude_guidance for start in threads):
             raise RuntimeError("Codex's new or resumed thread did not get the same core and guide index as Claude Code")
-        servers = threads[0]["params"]["config"]["mcp_servers"]
-        if list(servers) != ["mitcad"] or "--chat-session" not in servers["mitcad"]["args"]:
-            raise RuntimeError("Codex was not given MitCad's bridge alone")
+        for start in threads:
+            servers = start["params"]["config"]["mcp_servers"]
+            if sorted(servers) != ["desktop_bridge", "mitcad"] or "--chat-session" not in servers["mitcad"]["args"]:
+                raise RuntimeError("Codex was not given MitCad's bridge and the user's server: " + repr(servers))
+            if servers["desktop_bridge"] != {"command": "mitcad-cli", "args": ["mcp", "--connect"], "enabled": False}:
+                raise RuntimeError("the user's own MCP server was not turned off in Codex's thread: "
+                                   + repr(servers["desktop_bridge"]))
         # mitcad#2757: the new and the resumed thread pass the bridge's calls
         # to MitCad, which asks by the chat's approvals; Codex declined none.
         for start in threads:
@@ -1147,6 +1412,7 @@ def main():
         if len({m["session"] for m in messages}) != 1:
             raise RuntimeError("Codex's thread changed within the conversation")
 
+        bridge_full = work / "codex-bridge-full.png"
         again = [
             "wait-idle",
             "expect-ever 'Chat: agent Codex \\(found: claude, codex\\)'",
@@ -1161,6 +1427,21 @@ def main():
             "wait-log 'Chat: Codex started' 30",
             "wait-log 'Chat: tool model_command done' 60",
             "wait-log 'Chat: turn ended \\(completed\\)' 60",
+            # MitCad's places are all taken (mitcad#6712): the picture tells
+            # the stand-in to report its bridge as refused, and the panel's
+            # notice counts the assistants. The English plural form comes
+            # from mitcad_en.ts, translated at the merge; before it the text
+            # shows "assistant(s)".
+            "screenshot '" + str(bridge_full) + "'",
+            "expect-file '" + str(bridge_full) + "' 30",
+            "mark", "button '^New Conversation$' chatNew",
+            "focus-dialog '^New Conversation$|^Start a new conversation'",
+            "button '^Start New Conversation$'",
+            *send("hello to a full MitCad"),
+            "wait-log '^Chat notice \\(error\\): MitCad.s tools did not start in Codex: "
+            "8 assistant(?:s|[(]s[)]) are working in MitCad, the most it takes at once[.] "
+            "Start a new conversation when one of them has finished[.]$' 60",
+            "wait-log 'Chat: turn ended' 60",
         ]
         run(app, "codex-again", work, out, "floating", again,
             extra_env={"MITCAD_TEST_CODEX_VERSION": "0.80.0"})
@@ -1211,7 +1492,6 @@ def main():
                 "a terminal and type /login.'",
                 "expect-widget-property chatOtherAgent visible true",
                 "expect-widget-property chatOtherAgent text 'Use Claude Code'",
-                "screenshot '" + str(out / "chat-agents.png") + "'",
                 # The assistant menu's Outgoing connections (mitcad#1299):
                 # each agent found with the panel's state; one unchecked is
                 # gone from the panel's list (and stays so after a restart).
@@ -1275,7 +1555,10 @@ def main():
             "expect-widget-property chatSetup text 'Install Claude Code'",
         ]
         run(app, "desktop", work, out, "floating", desktop)
-    desktop_connected_runs(app, stub, out)
+
+
+def account_runs(app, stub, out):
+    """Each agent's account failure (mitcad#1126)."""
     for agent_name, shown_name, error_code, reason in (
             ("claude", "Claude Code", "org-disabled", "your organization has disabled access"),
             ("codex", "Codex", "signed-out", "sign-in is missing or has expired")):
@@ -1293,6 +1576,7 @@ def main():
             agent_gone = work / "agent-gone.png"
             agent_removed = work / "agent-removed"
             agent_back = work / "agent-back.png"
+            unblocked = work / "account-unblocked"
             state_line = "'" + shown_name + " cannot use this account: " + reason + "'"
             account = [
                 "wait-idle", "command view.chat", "wait-log 'Chat panel: ready' 60",
@@ -1315,7 +1599,6 @@ def main():
                 "expect-widget-property chatInput visible false",
                 "button '^How to fix$' chatSetup",
                 "expect-widget-property chatAccountHelp visible true",
-                "screenshot '" + str(out / ("chat-account-" + agent_name + ".png")) + "'",
                 "mark", "button '^Check again$' chatCheckAccount",
                 "wait-log 'Chat: " + shown_name + " account check failed:' 60",
                 "expect-widget-property chatPanel chatState account-error",
@@ -1347,8 +1630,9 @@ def main():
                 "expect-widget-property chatCheckAccount visible true",
                 "expect-widget-property chatState text " + state_line,
                 # Change the scripted service's state, then run the same
-                # production recheck path again in another fresh process.
-                "screenshot '" + str(recovered) + "'", "sleep 500",
+                # production recheck path again in another fresh process;
+                # the harness says when it has (mitcad#5330: no pause).
+                "screenshot '" + str(recovered) + "'", "expect-file '" + str(unblocked) + "' 30",
                 "mark", "button '^Check again$' chatCheckAccount",
                 "wait-log 'Chat: " + shown_name + " account check passed' 60",
                 "wait-log 'Chat panel: ready' 60",
@@ -1373,6 +1657,7 @@ def main():
                     install_stub(stub, work / "clients", agent_name)
                 if recovered.exists():
                     blocked.unlink(missing_ok=True)
+                    unblocked.write_text("", encoding="utf-8")
                     return True
                 return False
             text = run(app, "account-" + agent_name, work, out, "floating", account, on_log=account_harness)
@@ -1388,32 +1673,13 @@ def main():
             if len(sessions) != 5:
                 raise RuntimeError(agent_name + ": the probe and New Conversation need fresh sessions")
 
-    api_runs(app, out)
-    acp_runs(app, stub, out)
-    print("PASS: chat panel: setup, approvals, one undo step per message, stop, history and resume, both layouts, "
-          "Codex, the agent switcher and the model choice, the Anthropic API and a local model (phase 2), "
-          "a custom command over the Agent Client Protocol")
 
-
-def conversation_runs(app, stub, out, work, saved, session):
-    """Save Conversation to Model (mitcad#3289): the design's conversation
-    saved in its file, opened with it on another computer (fresh settings
+def conversation_runs(app, stub, out, saved, session):
+    """The conversation saved in the design's file with Save Conversation to
+    Model (mitcad#3289), opened with it on another computer (fresh settings
     and chat folders) and given to a new session with the next message;
     opened again after a New Conversation there, the saved one differs and
     is only restored after the question."""
-    save_conversation = [
-        "wait-idle",
-        "command view.chat",
-        "wait-log 'Chat panel: ready' 60",
-        "button '.*' chatMore",
-        "popup 'Save Conversation to Model'",
-        "wait-log 'Chat save to model: asked' 30",
-        "focus-dialog '^Save Conversation to Model$|^The conversation since the last New Conversation is saved in the design file'",
-        "button '^Save$'",
-        "wait-log 'Chat: the conversation \\([1-9][0-9]* entries\\) saved in ' 60",
-        "wait-log 'Chat save to model: saved' 30",
-    ]
-    run(app, "save-conversation", work, out, "floating", save_conversation, extra_args=(str(saved),))
     design = json.loads(saved.read_text(encoding="utf-8"))
     kept = design.get("conversation") or {}
     texts = [entry.get("text", "") for entry in kept.get("entries", [])]
@@ -1435,7 +1701,6 @@ def conversation_runs(app, stub, out, work, saved, session):
             "wait-log 'Chat: the design holds a saved conversation of [1-9][0-9]* message\\(s\\): none' 60",
             "wait-log 'Chat: a saved conversation of [1-9][0-9]* entries restored, nothing sent' 60",
             "wait-log 'Chat panel: ready' 60",
-            "screenshot '" + str(out / "chat-carried.png") + "'",
             *send("go on with the carried design"),
             "wait-log 'Chat panel: notice'",
             "button '^Continue$' chatContinue",
@@ -1464,7 +1729,11 @@ def conversation_runs(app, stub, out, work, saved, session):
             "expect-widget-property chatEarlierConversationHint visible false",
             "button '^New Conversation$' chatNew",
             "focus-dialog '^New Conversation$|^Start a new conversation'",
+            # Wait for the modal handler to persist the new conversation.
+            # Otherwise this app instance can exit while the dialog unwinds.
+            "mark",
             "button '^Start New Conversation$'",
+            "wait-log '^Chat: new conversation ' 30",
         ]
         text = run(app, "carried", other, out, "floating", opened, extra_args=(str(carried),))
         if text.index("entries restored, nothing sent") > text.index("Chat: Claude Code started"):
@@ -1529,19 +1798,24 @@ def bridge_program(app):
     raise RuntimeError("mitcad-cli was not found beside " + str(app))
 
 
-def connect_client(cli, work, label, log_path):
+def connect_client(cli, work, label, log_path, works=False):
     """An assistant connected to the window (mitcad#1297): the real bridge,
     initialized with `label` as its client's name, connected until its input
-    closes."""
+    closes. With `works` it also makes a call, so that it is not idle and
+    keeps its place when MitCad is full (mitcad#6605)."""
     env = dict(os.environ, MITCAD_MCP_DISCOVERY_DIR=str(work / "mitcad_mcp_discovery_dir"))
     log = log_path.open("wb")
     process = subprocess.Popen([str(cli), "mcp", "--connect"], env=env, stdin=subprocess.PIPE, stdout=log,
                                stderr=subprocess.STDOUT)
-    for message in ({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                     "params": {"protocolVersion": "2025-11-25", "capabilities": {},
-                                "clientInfo": {"name": label, "version": "test"}}},
-                    {"jsonrpc": "2.0", "method": "notifications/initialized"}):
-        process.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+    messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                 "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                            "clientInfo": {"name": label, "version": "test"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}]
+    if works:
+        messages.append({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                         "params": {"name": "document_list", "arguments": {}}})
+    # In one write: the call is with MitCad as soon as the client is shown.
+    process.stdin.write(b"".join(json.dumps(message).encode("utf-8") + b"\n" for message in messages))
     process.stdin.flush()
     return process, log
 
@@ -1552,7 +1826,7 @@ def desktop_connected_runs(app, stub, out):
     bridge; the chat's Claude Code and the one Claude Desktop keeps (in its
     current layout, a build folder under the version's) use one
     configuration folder, and the organization refuses that sign-in's
-    account."""
+    account. The run's log."""
     cli = bridge_program(app)
     with tempfile.TemporaryDirectory(prefix="chat-desktop-connected-", dir=out) as temporary:
         work = Path(temporary)
@@ -1601,7 +1875,6 @@ def desktop_connected_runs(app, stub, out):
             "button '^How to fix$' chatSetup",
             "expect-widget-property chatAccountHelp visible true",
             "expect-widget-property chatAccountHelpText sharedSignIn \"" + desktop_name + "\"",
-            "screenshot '" + str(out / "chat-desktop-connected.png") + "'",
             "button '^Open Claude Desktop$' chatOpenDesktop",
             "wait-log 'Open URL \\(test, not opened\\): claude:' 10",
             # The other entry: the same account error at once, and the same
@@ -1615,7 +1888,6 @@ def desktop_connected_runs(app, stub, out):
             "expect-widget-property chatDesktopRow visible true",
             "expect-widget-property chatAccountHelpText sharedSignIn 'Claude Code'",
             "expect-widget-property chatOtherAgent visible false",
-            "screenshot '" + str(out / "chat-desktop-connected-other.png") + "'",
         ]
         client = {}
 
@@ -1626,7 +1898,7 @@ def desktop_connected_runs(app, stub, out):
                 return True
             return False
         try:
-            run(app, "desktop-connected", work, out, "floating", script, on_log=connect_when_asked)
+            text = run(app, "desktop-connected", work, out, "floating", script, on_log=connect_when_asked)
         finally:
             if "process" in client:
                 try:
@@ -1643,6 +1915,139 @@ def desktop_connected_runs(app, stub, out):
         if [message["text"] for message in messages] != ["account failure"]:
             raise RuntimeError("desktop-connected: only the one message was to reach the agent: " +
                                repr([message["text"] for message in messages]))
+    return text
+
+
+def full_listener_runs(app, stub, out):
+    """A full listener (mitcad#5208): eight assistants connected through the
+    real bridge, each with a call made (idle ones would give way,
+    mitcad#6605), take every client slot of MitCad's listener. A ninth
+    bridge answers its tool call with "8 assistants are working in MitCad",
+    never "MitCad is not running", and none of the eight is let go; the
+    chat's Codex still gets its own bridge in, and its calls change the
+    design; a server of Codex's own that the thread did not turn off is named
+    once; MitCad quitting with the idle chat leaves Codex its time to end (no
+    QProcess warning)."""
+    cli = bridge_program(app)
+    with tempfile.TemporaryDirectory(prefix="chat-full-", dir=out) as temporary:
+        work = Path(temporary)
+        (work / "designs").mkdir()
+        install_stub(stub, work / "clients")
+        install_stub(stub, work / "clients", "codex")
+        (work / "claude-signed-in").write_text("", encoding="utf-8")
+        (work / "codex-signed-in").write_text("", encoding="utf-8")
+        (work / "codex-other-server").write_text("", encoding="utf-8")
+        connect_signal = work / "full-connect.png"
+        script = [
+            "wait-idle", "command view.chat",
+            "wait-log 'Chat panel: ready' 60",
+            "mark",
+            "qt-choice chatAgentChoice Codex",
+            "wait-log 'Chat: agent Codex' 30",
+            "wait-log 'Chat: Codex [0-9.]+ found, signed in' 60",
+            "wait-log 'Chat panel: ready' 60",
+            # The eight assistants connect now, one after another (the
+            # harness).
+            "screenshot '" + str(connect_signal) + "'",
+            "wait-log 'Agent indicator: 8 agents connected' 180",
+            *send("a box from codex"),
+            "wait-log 'Chat panel: notice'",
+            "button '^Continue$' chatContinue",
+            "wait-log 'Chat: Codex started \\(new thread\\)' 30",
+            "wait-log 'Chat: MitCad.s tools connected in Codex' 60",
+            "wait-log 'Chat: the message.s 2 step\\(s\\) merged into .AI: a box from codex.' 120",
+            "expect-model-bodies 2 7000",
+            "wait-log 'Chat notice \\(warning\\): Codex also started MCP servers of your own configuration: "
+            "codex_apps\\.' 30",
+            "expect-no-log 'MitCad.s tools did not start'",
+            # The chat's connection is not one of the eight.
+            "expect-no-log 'Agent indicator: 9 agents connected'",
+        ]
+        clients = []
+        ninth = {}
+
+        def ninth_bridge():
+            """A ninth assistant's bridge: its tool call while the eight hold
+            every slot."""
+            env = dict(os.environ, MITCAD_MCP_DISCOVERY_DIR=str(work / "mitcad_mcp_discovery_dir"))
+            process = subprocess.Popen([str(cli), "mcp", "--connect"], env=env, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            ninth["process"] = process
+            for message in ({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                             "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                        "clientInfo": {"name": "assistant-9", "version": "test"}}},
+                            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                             "params": {"name": "document_list", "arguments": {}}}):
+                process.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+            process.stdin.flush()
+            for line in process.stdout:
+                answer = json.loads(line)
+                if answer.get("id") == 2:
+                    ninth["answer"] = answer
+                    return
+
+        def connect_when_asked(text):
+            if not connect_signal.exists():
+                return False
+            # Only the application's own lines: the driver's echo of the
+            # script's "wait-log 'Agent indicator: 8 agents connected'"
+            # matched too and let the ninth start before the eighth
+            # (mitcad#5329).
+            shown = [int(count) for count in
+                     re.findall(r"^Agent indicator: (\d+) agents connected", text, re.M)]
+            if logged(text, "Agent indicator: connected: "):
+                shown.append(1)
+            shown = max(shown, default=0)
+            if len(clients) < 8:
+                # One at a time, each once the one before is shown.
+                if shown >= len(clients):
+                    number = len(clients) + 1
+                    clients.append(connect_client(cli, work, "assistant-%d" % number,
+                                                  out / ("full-client-%d.log" % number), works=True))
+                return False
+            if shown < 8:
+                return False
+            ninth["thread"] = threading.Thread(target=ninth_bridge, daemon=True)
+            ninth["thread"].start()
+            return True
+        try:
+            text = run(app, "full", work, out, "floating", script, on_log=connect_when_asked)
+            if "thread" in ninth:
+                ninth["thread"].join(timeout=60)
+        finally:
+            for process, log in clients:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                log.close()
+            if "process" in ninth:
+                ninth["process"].kill()
+                ninth["process"].wait()
+        answer = ninth.get("answer")
+        if answer is None:
+            raise RuntimeError("full: the ninth assistant's bridge did not answer its tool call")
+        result = answer.get("result", {})
+        words = result.get("content", [{}])[0].get("text", "")
+        if not result.get("isError") or "8 assistants are working in MitCad" not in words or \
+                "not running" in words:
+            raise RuntimeError("full: the ninth assistant was not told that MitCad is full: " + repr(answer))
+        if "was idle and gave its place" in text:
+            raise RuntimeError("full: an assistant at work was let go for another one")
+        if "Chat: Codex's conversation closed" not in text:
+            raise RuntimeError("full: the chat's Codex was not ended as MitCad quit")
+        destroyed = [line for line in text.splitlines() if "QProcess: Destroyed while process" in line]
+        if destroyed:
+            raise RuntimeError("full: a process was deleted while it ran: " + repr(destroyed))
+        messages = lines(work / "chat-messages.jsonl")
+        if [message["text"] for message in messages] != ["a box from codex"]:
+            raise RuntimeError("full: the message did not reach Codex once: " + repr(messages))
 
 
 def api_runs(app, out):
@@ -1701,14 +2106,19 @@ def api_runs(app, out):
                 # Stop ends the streamed answer; the next message goes on.
                 *send("wait for me"),
                 "wait-log 'Chat panel: working' 30",
-                "sleep 800",
+                # The service streams its answer (Service.anthropic_wait's
+                # signal): Stop then ends a running request.
+                "expect-file '" + str(work / "api-streaming") + "' 30",
                 "button '^Stop$' chatStop",
                 "wait-log 'Chat: stopping Anthropic API' 30",
                 "wait-log 'Chat notice: Stopped\\.' 30",
                 "wait-log 'Chat panel: ready' 30",
+                # The service saw the request end (Service.anthropic_wait's
+                # signal; mitcad#5330: checked only after the run, its record
+                # could come after the application had quit).
+                "expect-file '" + str(work / "api-stopped") + "' 30",
                 *send("hello again"),
                 "wait-log 'Chat: turn ended \\(success\\)' 60",
-                "screenshot '" + str(out / "chat-api.png") + "'",
             ]
             text = run(app, "api", work, out, "floating", api)
             session = re.search(r"Chat: Anthropic API started \(new session ([0-9a-f-]+)\)", text).group(1)
@@ -1733,7 +2143,10 @@ def api_runs(app, out):
                 "wait-idle",
                 "expect-ever 'Chat: history of [1-9][0-9]* entries shown, session " + session + " to resume'",
                 "command view.chat",
-                "wait-log 'Chat: Anthropic API uses ANTHROPIC_API_KEY|Chat panel: ready' 60",
+                # The key of the environment on its own (mitcad#5480): the
+                # panel's ready line alone does not show where the key came
+                # from.
+                "wait-log '^Chat: Anthropic API uses ANTHROPIC_API_KEY$' 60",
                 "wait-log 'Chat panel: ready' 60",
                 *send("hello after reopening"),
                 "wait-log 'Chat: Anthropic API started \\(resuming session " + session + "\\)' 30",
@@ -1744,6 +2157,8 @@ def api_runs(app, out):
             resumed = [entry for entry in lines(requests) if entry.get("text") == "hello after reopening"]
             if not resumed or resumed[-1]["messages"] < 3:
                 raise RuntimeError("the reopened design's conversation did not go to the service")
+            if any(entry["key"] != API_KEY for entry in resumed):
+                raise RuntimeError("the reopened design's requests did not carry ANTHROPIC_API_KEY of the environment")
         finally:
             server.shutdown()
 
@@ -1787,11 +2202,11 @@ def api_runs(app, out):
             "wait-log 'Chat: the message.s 2 step\\(s\\) merged into .AI: a box locally.' 120",
             "expect-model-bodies 2 7000",
             "expect-undo-depth ${start} 1",
-            "screenshot '" + str(out / "chat-ollama.png") + "'",
         ]
 
         def server_when_missing(log):
-            if "Chat: no answer from Ollama at" in log and "Open URL (test, not opened): https://ollama.com" in log:
+            if logged(log, "Chat: no answer from Ollama at") and \
+                    logged(log, "Open URL (test, not opened): https://ollama.com"):
                 servers.append(serve(port, requests, ""))
                 return True
             return False
@@ -1833,7 +2248,6 @@ def acp_runs(app, stub, out):
             "expect-widget-property chatState text 'not-acp did not answer the Agent Client Protocol handshake: "
             "it wrote “This program does not speak the Agent Client Protocol.” instead.'",
             "expect-widget-property chatSetup text 'Chat Preferences…'",
-            "screenshot '" + str(out / "chat-acp-handshake.png") + "'",
             # The agent's own command set meanwhile: found without a restart.
             "mark",
             "set-setting chat/acp/arguments --acp-test",
@@ -1876,15 +2290,15 @@ def acp_runs(app, stub, out):
             "wait-log 'Chat: turn ended \\(end_turn\\)' 60",
             "expect-file '" + str(saved) + "'",
             # Stop: session/cancel ends the running prompt.
+            # Stop at once: a prompt not given to the agent yet ends in
+            # MitCad, a given one is cancelled (core/mcp/src/chat/acp.rs).
             *send("wait for me"),
             "wait-log 'Chat panel: working' 30",
-            "sleep 500",
             "button '^Stop$' chatStop",
             "wait-log 'Chat: stopping the custom command \\(session/cancel\\)' 30",
             "wait-log 'Chat notice: Stopped\\.' 30",
             "wait-log 'Chat panel: ready' 30",
             "expect-no-log 'Chat: the custom command did not stop its prompt'",
-            "screenshot '" + str(out / "chat-acp.png") + "'",
         ]
         text = run(app, "acp", work, out, "floating", acp)
         session = re.search(r"Chat: Custom command started its session (sess_[0-9a-f]+), model test-acp-model",
@@ -1935,7 +2349,6 @@ def acp_runs(app, stub, out):
             *send("hello after reopening"),
             "wait-log 'Chat: Custom command started \\(resuming session " + session + "\\)' 30",
             "wait-log 'Chat: turn ended \\(end_turn\\)' 60",
-            "screenshot '" + str(out / "chat-acp-reopened.png") + "'",
         ]
         run(app, "acp-reopen", work, out, "floating", reopen, extra_args=(str(saved),))
         loads = [start for start in lines(work / "chat-starts.jsonl") if start.get("method") == "session/load"]
@@ -1946,5 +2359,37 @@ def acp_runs(app, stub, out):
             raise RuntimeError("the loaded session's replay was shown again after reopening")
 
 
+def write_run_times(output):
+    """Every run's seconds (application start to exit, split into its steps
+    and the rest), then each part of the test: its seconds, its runs' and the
+    harness's own between them (mitcad#5330); written beside the runs' logs
+    and printed."""
+    if not RUN_TIMES:
+        return
+    text = "".join(str(run_time) + "\n" for run_time in RUN_TIMES)
+    text += "\nparts:\n"
+    ends = [start for _, start in PARTS[1:]] + [time.monotonic()]
+    for (name, start), end in zip(PARTS, ends):
+        runs = [run_time for run_time in RUN_TIMES if run_time.part == name]
+        if not name or not runs and end - start < 0.05:
+            continue
+        seconds = sum(run_time.seconds for run_time in runs)
+        steps = sum(run_time.step_seconds for run_time in runs)
+        text += "%-26s %6.1f s: %2d runs %6.1f s (steps %5.1f s, start and exit %5.1f s), harness %5.1f s\n" % (
+            name, end - start, len(runs), seconds, steps, seconds - steps, end - start - seconds)
+    total = sum(run_time.seconds for run_time in RUN_TIMES)
+    steps = sum(run_time.step_seconds for run_time in RUN_TIMES)
+    whole = ends[-1] - PARTS[0][1] if PARTS else total
+    text += "%-26s %6.1f s: %2d runs %6.1f s (steps %5.1f s, start and exit %5.1f s), harness %5.1f s\n" % (
+        "together", whole, len(RUN_TIMES), total, steps, total - steps, whole - total)
+    Path(output).joinpath("run-times.txt").write_text(text, encoding="utf-8")
+    print(text, end="", flush=True)
+
+
 if __name__ == "__main__":
-    main()
+    chosen_halves, paths = arguments()
+    try:
+        main(chosen_halves, paths)
+    finally:
+        if len(paths) > 2:
+            write_run_times(paths[2])

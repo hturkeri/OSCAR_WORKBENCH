@@ -31,7 +31,7 @@ ui_expect_log "Sketches shown: F1" "the sketch's curves are shown"
 
 ui_mark
 ui_step "extrude (E)"                    ui_key e
-ui_step "type the distance"              xdotool type "20"
+ui_step "type the distance"              ui_type_in "Panel Extrude input distance" "20"
 ui_step "confirm (Enter)"                ui_key Return
 ui_expect_new "Added extrude (New Body), distance 20" "extrusion built"
 ui_expect_new "Sketches shown: none" "the used sketch is hidden"
@@ -60,8 +60,14 @@ ui_step "centre"                         ui_view_click 13 50
 ui_step "radius point"                   ui_view_click 18 50
 ui_expect_log "Added circle" "circle created"
 ui_step "cancel tool (Esc)"              ui_key Escape
+ui_mark
 ui_step "undo the circle (Ctrl+Z)"       ui_key ctrl+z
+ui_expect_new "Undo: Add Circle to Sketch2" "the circle is gone"
+ui_mark
 ui_step "undo the sketch (Ctrl+Z)"       ui_key ctrl+z
+ui_expect_new "Undo: Add Sketch2" "the second sketch is gone"
+ui_mark
 ui_step "undo the fillet (Ctrl+Z)"       ui_key ctrl+z
+ui_expect_new "Undo: Add Fillet1" "the fillet is gone"
 
 ui_finish "UI workflow test"

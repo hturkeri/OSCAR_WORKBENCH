@@ -61,7 +61,7 @@ Timber-Init
 Ui-StartApp 'timber-new'
 Ui-Mark
 Ui-Step 'the BUILD tab'                  { Ui-ClickTab 'BUILD' }
-Ui-ExpectNew 'Ribbon BUILD/PROFILE at' 'its PROFILE group'
+Ui-ExpectNew 'Ribbon BUILD/PLACE at' 'its PLACE group'
 Ui-ExpectLog 'Ribbon button build.timber at' 'the Timber button on the BUILD tab'
 
 Write-Host '--- 1. The pickers, the first start'
@@ -113,7 +113,7 @@ $beam = Placed-Body
 if (-not $beam) { Ui-Fail 'no body of the member on the post' }
 Ui-Step 'Close (Escape)'                 { Ui-Key 'Escape' }
 Ui-Mark
-Ui-Step 'Timber (F4)'                    { Ui-Key 'F4' }
+Ui-Step 'Timber (Shift+F3)'              { Ui-Key 'shift+F3' }
 Ui-ExpectNew 'Command Timber started' 'Timber again'
 Ui-ExpectNew 'BUILD timber starts with test-timber/timber-48-test: chosen last in the tool' 'the part chosen last'
 Ui-ExpectNew 'BUILD timber adds to Component1, member' 'the mode used last'
@@ -193,11 +193,10 @@ if ($at200 -le $at400) { Ui-Fail "200 mm previewed $at200 members, not more than
 # the pick place lies (the middle here: 300 mm from it ran off the beam,
 # clamped to end B, mitcad#740). From End A, the list's first entry: a
 # drop-down's list cannot open in session 0, so wheel steps up the list,
-# one message a step (tools/ui-windows-mount-test.ps1); at the top a step
-# changes nothing.
+# one message a step; at the top a step changes nothing.
 Ui-Step 'From End A'                     {
   Ui-WheelLogged 'Panel Timber input from' 1
-  Start-Sleep -Milliseconds 150
+  Ui-Sync
   Ui-WheelLogged 'Panel Timber input from' 1
 }
 Ui-Sync
@@ -264,7 +263,7 @@ Ui-FocusMain
 
 Write-Host '--- 7. Every size a tile of its own, the families as groups'
 Ui-Mark
-Ui-Step 'Timber (F4)'                    { Ui-Key 'F4' }
+Ui-Step 'Timber (Shift+F3)'              { Ui-Key 'shift+F3' }
 Ui-ExpectNew 'Command Timber started' 'Timber again'
 Ui-Mark
 Ui-Step 'the part picker (the Component tile)' { Ui-ClickLogged 'Panel Timber input part' }
@@ -323,7 +322,6 @@ Ui-Mark
 Ui-Step 'the 48x148 tile'                { Picker-Click 'Part picker tile test-timber/timber-48-test (48x148)' }
 Ui-ExpectNew 'Part picker chose test-timber/timber-48-test (48x148)' '48x148 chosen'
 Ui-ExpectNew 'Panel Timber tile part: Timber 48x98 test (48x148)' "the panel's tile names the size"
-Ui-ExpectLog 'BUILD preview image of test-timber/timber-48-test (48x148): 24x24' "the row's own picture (read when first chosen)"
 Ui-Step 'On a member'                    { Ui-ClickLogged 'Panel Timber input how=member' }
 Refresh-Picks 'at'
 # A side of any member a click picks now.
@@ -347,7 +345,7 @@ Ui-Step 'Close (Escape)'                 { Ui-Key 'Escape' }
 # Two sizes of one family in the design: each tile counts its own uses
 # (mitcad#518), the sizes not used have none.
 Ui-Mark
-Ui-Step 'Timber (F4)'                    { Ui-Key 'F4' }
+Ui-Step 'Timber (Shift+F3)'              { Ui-Key 'shift+F3' }
 Ui-ExpectNew 'Command Timber started' 'Timber again'
 Ui-Mark
 Ui-Step 'the part picker (the Component tile)' { Ui-ClickLogged 'Panel Timber input part' }

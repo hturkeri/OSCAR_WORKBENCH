@@ -10,8 +10,9 @@
 // override), and Automatic the design's own tag again. A saved design keeps
 // its override in this computer's settings ("designTabColors/<key>").
 //
-// The docks of a design carry its tag for their title rows (PanelTitleBar)
-// as dynamic properties: kDesignNameProperty (the design's name),
+// The docks of a design carry its tag for their title rows (PanelTitleBar),
+// and the Parameters window's row its own (DesignCueRow, mitcad#6769), as
+// dynamic properties: kDesignNameProperty (the design's name),
 // kDesignTagProperty (its tag's index, -1 for none) and
 // kDesignColorProperty (an override's QColor, invalid for none).
 
@@ -69,5 +70,10 @@ QString designSettingsKey(const QString& path);
 // file's path; an invalid color for none. Saving an invalid color forgets it.
 QColor savedDesignTabColor(const QSettings& settings, const QString& path);
 void saveDesignTabColor(QSettings& settings, const QString& path, const QColor& color);
+
+// A title naming its design (mitcad#4330): its own title, the separator
+// " — " and the design's name ("Projects — Bracket"); its own title alone
+// when the name is empty. A frameless floated panel's title row uses it.
+QString designCueTitle(const QString& title, const QString& design);
 
 } // namespace mitcad

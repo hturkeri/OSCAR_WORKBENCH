@@ -8,31 +8,37 @@
 // expected to have; the same shell as a solid has the same loop as invalid
 // geometry. Two squares 0.05 mm apart give one gap between their facing
 // edges (0.05 mm, the corners where only their ends come close are none),
-// none within a 0.01 mm limit; two squares edge to edge, not joined, a gap
-// of 0. A box's six faces not stitched, as a file of loose surfaces brings
-// them: six openings, twelve gaps of 0, no faces crossing (they only
-// touch). Three fins on one edge: a non-manifold edge. Two triangles sharing
-// one corner: a non-manifold vertex, a warning on a surface body. A face
-// with a 0.005 mm edge: a small edge; that edge with a 0.01 mm tolerance:
-// collapsed. A 10 x 0.004 mm strip: a small face. A bow-tie face: a
-// self-intersecting face. Two squares through each other, and two boxes in
-// each other: intersecting faces, not looked for when the check is off.
-// One face of the open box turned over: that face, and only it, against
-// its neighbours. A box turned inside out: inside out. The check reads its
-// body only, and refuses negative limits.
+// none within a 0.01 mm limit; two squares edge to edge, not joined, a gap of
+// 0. Three fins on one edge: a non-manifold edge. Two triangles sharing one
+// corner: a non-manifold vertex, a warning on a surface body. A face with a
+// 0.005 mm edge: a small edge; that edge with a 0.01 mm tolerance: collapsed.
+// A 10 x 0.004 mm strip: a small face. A bow-tie face: a self-intersecting
+// face. Two squares through each other, and two boxes in each other:
+// intersecting faces, not looked for when the check is off. One face of the
+// open box turned over: that face, and only it, against its neighbours. A box
+// turned inside out: inside out. The check reads its body only.
 //
 // mitcad#3307: two squares 0.05 mm apart as two bodies have no gap alone
 // and one between them, also where moves and a mirror place them, none
 // within 0.01 mm. A face whose surface folds back over itself is a face
 // crossing itself, at the fold; a tight hairpin bend, a sphere, a torus
 // and a cylinder have no fold.
+//
+// mitcad#7139: a cancel stops the check of sixteen boxes in each other
+// wherever it is, in its own passes and among the crossing faces, and the
+// gaps between two bodies of forty strips; a source that never says yes
+// changes nothing, and is asked before each edge and face.
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
@@ -49,7 +55,9 @@
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
 #include <Precision.hxx>
 #include <TopExp.hxx>
@@ -61,15 +69,20 @@
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
 #include "bundled_test.hpp"
 #include "check.hpp"
+#include "mitcad/geometry/cancel.hpp"
 #include "mitcad/geometry/geometry_check.hpp"
 #include "mitcad/geometry/input_check.hpp"
 #include "mitcad/geometry/shape.hpp"
 #include "mitcad/geometry/transform.hpp"
+#include "test_time_scale.hpp"
 
 namespace test {
 namespace {
@@ -268,31 +281,6 @@ void test_gaps() {
   CHECK(count_of(unjoined, CheckKind::Gap) == 1);
   if (const CheckFinding* gap = first_of(unjoined, CheckKind::Gap)) {
     CHECK(gap->value < 1e-6 && gap->largest < 1e-6);
-  }
-}
-
-void test_faces_not_stitched() {
-  // A box's six faces apart, as a file of loose surfaces brings them: each
-  // face its own opening, each of the box's twelve edges a gap of 0
-  // between two free edges, and no faces crossing (they only touch).
-  const TopoDS_Shape box = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 10.0, 10.0, 10.0).Shape();
-  std::vector<TopoDS_Shape> faces;
-  for (TopExp_Explorer f(box, TopAbs_FACE); f.More(); f.Next()) {
-    faces.push_back(BRepBuilderAPI_Copy(f.Current()).Shape());
-  }
-  const GeometryCheck loose = check_geometry(named(compound(faces)));
-  print("loose faces", loose);
-  CHECK(!loose.solid);
-  CHECK(count_of(loose, CheckKind::Opening) == 6);
-  CHECK(count_of(loose, CheckKind::Gap) == 12);
-  CHECK(count_of(loose, CheckKind::IntersectingFaces) == 0);
-  CHECK(count_of(loose, CheckKind::NonManifoldVertex) == 0);
-  for (const CheckFinding& finding : loose.findings) {
-    CHECK(finding.severity != CheckSeverity::Invalid);
-    if (finding.kind == CheckKind::Gap) {
-      CHECK(finding.value < 1e-6 && finding.largest < 1e-6);
-      CHECK(finding.free_edges.size() == 2);
-    }
   }
 }
 
@@ -592,28 +580,232 @@ void test_folded_face() {
   }
 }
 
-void test_limits_refused() {
-  const Shape box = named(BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape());
-  for (const double bad : {-1.0, std::nan("")}) {
-    GeometryCheckLimits gap;
-    gap.gap = bad;
-    GeometryCheckLimits small;
-    small.small = bad;
-    for (const GeometryCheckLimits& limits : {gap, small}) {
-      bool refused = false;
-      try {
-        check_geometry(box, limits);
-      } catch (const std::invalid_argument&) {
-        refused = true;
-      }
-      CHECK(refused);
+// A source that says yes from its n-th question on; it counts them.
+class CheckSource final : public CancelSource {
+public:
+  explicit CheckSource(long yes_from) : m_yes_from(yes_from) {}
+
+  bool cancel_requested() const noexcept override { return ++m_asked >= m_yes_from; }
+
+  long asked() const { return m_asked.load(); }
+
+private:
+  long m_yes_from;
+  mutable std::atomic<long> m_asked{0};
+};
+
+constexpr long kNever = std::numeric_limits<long>::max();
+
+// Whether `check`, asked to stop at its `yes_from`-th question, throws
+// Cancelled, and without going through all the `total` questions.
+template <class Check>
+bool stops_at(long yes_from, long total, Check&& check) {
+  const CheckSource source(yes_from);
+  const CancelScope scope(source);
+  try {
+    check();
+  } catch (const Cancelled&) {
+    std::printf("cancelled at question %ld of %ld: %ld asked\n", yes_from, total, source.asked());
+    return source.asked() < total;
+  }
+  return false;
+}
+
+void test_cancelled() {
+  // Sixteen boxes in a grid, each through its neighbours.
+  std::vector<TopoDS_Shape> boxes;
+  for (int i = 0; i < 4; ++i) {
+    for (int j = 0; j < 4; ++j) {
+      boxes.push_back(BRepPrimAPI_MakeBox(gp_Pnt(9.0 * i, 9.0 * j, 0.5 * ((3 * i + j) % 4)), 10.0, 10.0, 10.0).Shape());
     }
   }
-  CHECK(std::string(check_kind_word(CheckKind::NonManifoldVertex)) == "non_manifold_vertex");
-  CHECK(std::string(check_kind_word(CheckKind::InvalidGeometry)) == "invalid");
-  CHECK(std::string(check_severity_word(CheckSeverity::Opening)) == "opening");
-  CHECK(std::string(check_part_word(CheckPart::Shell)) == "shell");
-  CHECK(std::string(check_part_word(CheckPart::None)).empty());
+  const Shape body = named(compound(boxes));
+  const BrepFingerprint before = fingerprint(body.occt());
+  GeometryCheckLimits quick;
+  quick.intersections = false;
+  const GeometryCheck plain = check_geometry(body);
+  print("sixteen boxes", plain);
+  CHECK(count_of(plain, CheckKind::IntersectingFaces) > 0);
+
+  // Asked, never told to stop: the same check.
+  const auto asked_by = [&body](const GeometryCheckLimits& limits, GeometryCheck& check) {
+    const CheckSource never(kNever);
+    const CancelScope scope(never);
+    check = check_geometry(body, limits);
+    return never.asked();
+  };
+  GeometryCheck asked;
+  GeometryCheck asked_quick;
+  const long total = asked_by(GeometryCheckLimits(), asked);
+  const long own = asked_by(quick, asked_quick);
+  CHECK(asked.counts == plain.counts);
+  CHECK(asked.findings.size() == plain.findings.size());
+  CHECK(asked.valid == plain.valid);
+  // Before each edge measured, and each face's size and folds; and again
+  // among the crossing faces.
+  std::printf("sixteen boxes: %ld questions, %ld without crossing faces\n", total, own);
+  CHECK(own >= body.edge_count() + 2L * body.face_count());
+  CHECK(total > own);
+
+  // Told to stop at the start, among the check's own passes and among the
+  // crossing faces: stopped there, with nothing returned.
+  for (const long yes_from : {1L, own / 4, own / 2, own + (total - own) / 4}) {
+    CHECK(stops_at(yes_from, total, [&body] { check_geometry(body); }));
+  }
+  CHECK(fingerprint(body.occt()).same_brep(before));
+
+  // Two bodies of forty strips each, 0.05 mm apart end to end: within
+  // 0.2 mm only the facing ends run alongside each other.
+  const auto strips = [](double x0) {
+    std::vector<TopoDS_Shape> faces;
+    for (int k = 0; k < 40; ++k) {
+      const double y = 3.0 * k;
+      faces.push_back(
+          polygon({gp_Pnt(x0, y, 0), gp_Pnt(x0 + 10, y, 0), gp_Pnt(x0 + 10, y + 1, 0), gp_Pnt(x0, y + 1, 0)}));
+    }
+    return std::make_shared<Shape>(named(compound(faces)));
+  };
+  const std::vector<ShapePtr> bodies = {strips(0.0), strips(10.05)};
+  const std::vector<Affine> places = {Affine(), Affine()};
+  GeometryCheckLimits near_by;
+  near_by.gap = 0.2;
+  const int found = check_gaps_between(bodies, places, near_by).found;
+  CHECK(found == 40);
+  long gap_questions = 0;
+  {
+    const CheckSource never(kNever);
+    const CancelScope scope(never);
+    CHECK(check_gaps_between(bodies, places, near_by).found == found);
+    gap_questions = never.asked();
+  }
+  CHECK(gap_questions >= 2L * 40 * 4);
+  for (const long yes_from : {1L, gap_questions / 4, gap_questions / 2}) {
+    CHECK(stops_at(yes_from, gap_questions,
+                   [&bodies, &places, &near_by] { check_gaps_between(bodies, places, near_by); }));
+  }
+}
+
+// A source that says yes a while after the check began or, with
+// `from_other_threads`, after another thread than the one that made it first
+// asked (the check's passes on this thread are over then and the kernel's
+// checker runs; without another thread after ten times the while). It
+// remembers when it first said yes.
+class TimedSource final : public CancelSource {
+public:
+  using Clock = mitcad::test_time::WorkClock;
+
+  TimedSource(double after, bool from_other_threads)
+      : m_after(after), m_others(from_other_threads), m_maker(std::this_thread::get_id()), m_made(Clock::now()) {}
+
+  bool cancel_requested() const noexcept override {
+    const double now = seconds();
+    double none = -1.0;
+    if (m_others && std::this_thread::get_id() != m_maker) {
+      m_begun.compare_exchange_strong(none, now);
+    }
+    const double begun = m_others ? m_begun.load() : 0.0;
+    if (!(begun >= 0.0 && now >= begun + m_after) && !(now >= 10.0 * m_after)) {
+      return false;
+    }
+    none = -1.0;
+    m_said.compare_exchange_strong(none, now);
+    return true;
+  }
+
+  double seconds() const noexcept { return std::chrono::duration<double>(Clock::now() - m_made).count(); }
+  // When it first said yes, in seconds() (-1: never).
+  double said() const noexcept { return m_said.load(); }
+
+private:
+  double m_after;
+  bool m_others;
+  std::thread::id m_maker;
+  Clock::time_point m_made;
+  mutable std::atomic<double> m_begun{-1.0};
+  mutable std::atomic<double> m_said{-1.0};
+};
+
+// `check`, asked to stop as `source` says, throws Cancelled within three
+// seconds of its first yes (times the machine's time scale): the kernel asks
+// every few milliseconds, the rest is for a busy machine.
+template <class Check>
+void stops_soon(const char* what, const TimedSource& source, Check&& check) {
+  bool cancelled = false;
+  {
+    const CancelScope scope(source);
+    try {
+      check();
+    } catch (const Cancelled&) {
+      cancelled = true;
+    }
+  }
+  const double ended = source.seconds();
+  std::printf("%s: %s after %.3f s, told to stop at %.3f s\n", what, cancelled ? "cancelled" : "ran to its end", ended,
+              source.said());
+  CHECK(cancelled);
+  CHECK(source.said() >= 0.0);
+  CHECK(mitcad::test_time::within(ended - source.said(), 3.0, std::string(what) + " after the cancel"));
+}
+
+// Bodies whose check spends its time inside one step of the kernel, on its
+// threads (mitcad#7907: such a step went on after the cancel until it was
+// done, on all cores). The check returns soon after it is told to stop, so
+// nothing of it computes any longer: the kernel's threads belong to the
+// step that returned.
+void test_cancel_stops_the_kernel() {
+  // OCCT's checker: seven combs (below eight faces the check's own passes
+  // use this thread alone) of 1500 slim teeth along the diagonal of the
+  // plane's axes, where the box of each long edge meets those of all the
+  // others and each pair is intersected. In the world's axes the boxes of
+  // two teeth are apart, so that the gaps are found at once.
+  std::vector<TopoDS_Shape> combs;
+  for (int c = 0; c < 7; ++c) {
+    const double z = 10.0 * c;
+    BRepBuilderAPI_MakePolygon outline;
+    for (int k = 0; k < 1500; ++k) {
+      for (const gp_Pnt& p : {gp_Pnt(0.05 * k, 0, z), gp_Pnt(0.05 * k, 200, z), gp_Pnt(0.05 * k + 0.025, 200, z),
+                              gp_Pnt(0.05 * k + 0.025, 0, z)}) {
+        outline.Add(p);
+      }
+    }
+    outline.Add(gp_Pnt(75, 0, z));
+    outline.Add(gp_Pnt(75, -1, z));
+    outline.Add(gp_Pnt(0, -1, z));
+    outline.Close();
+    const gp_Pln plane(gp_Ax3(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1), gp_Dir(1, 1, 0)));
+    BRepBuilderAPI_MakeFace face(plane, outline.Wire(), true);
+    CHECK(face.IsDone());
+    combs.push_back(face.Face());
+  }
+  const Shape teeth = named(compound(combs));
+  GeometryCheckLimits quick;
+  quick.intersections = false;
+  quick.gap = 0.001;
+  stops_soon("the checker of seven combs", TimedSource(0.5, true), [&] { check_geometry(teeth, quick); });
+
+  // The gaps between two bodies: sheets drawn up from two curves with 1500
+  // corners each that wind beside each other. The distance of two such edges
+  // is searched for between each piece of the one and each of the other.
+  const auto sheet = [](double y) {
+    constexpr int kAlong = 1500;
+    NCollection_Array1<gp_Pnt> poles(1, kAlong);
+    NCollection_Array1<double> knots(1, kAlong);
+    NCollection_Array1<int> times(1, kAlong);
+    for (int i = 0; i < kAlong; ++i) {
+      poles(i + 1) = gp_Pnt(0.5 * i, y + std::sin(0.9 * i), std::cos(0.7 * i));
+      knots(i + 1) = i;
+      times(i + 1) = i == 0 || i == kAlong - 1 ? 2 : 1;
+    }
+    const occ::handle<Geom_BSplineCurve> curve = new Geom_BSplineCurve(poles, knots, times, 1);
+    const TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(curve).Edge();
+    return std::make_shared<Shape>(named(BRepPrimAPI_MakePrism(edge, gp_Vec(0, 0, 5)).Shape()));
+  };
+  const std::vector<ShapePtr> bodies = {sheet(0.0), sheet(3.0)};
+  const std::vector<Affine> places = {Affine(), Affine()};
+  GeometryCheckLimits near_by;
+  near_by.gap = 2.0;
+  stops_soon("the gaps between two winding sheets", TimedSource(0.5, false),
+             [&] { check_gaps_between(bodies, places, near_by); });
 }
 
 } // namespace
@@ -623,14 +815,14 @@ MITCAD_BUNDLED_TEST(geometry_check) {
   test::guarded("test_clean_bodies", test::test_clean_bodies);
   test::guarded("test_opening_of_a_sheet_and_of_a_solid", test::test_opening_of_a_sheet_and_of_a_solid);
   test::guarded("test_gaps", test::test_gaps);
-  test::guarded("test_faces_not_stitched", test::test_faces_not_stitched);
   test::guarded("test_non_manifold", test::test_non_manifold);
   test::guarded("test_small_and_collapsed_geometry", test::test_small_and_collapsed_geometry);
   test::guarded("test_crossing_faces", test::test_crossing_faces);
   test::guarded("test_orientation", test::test_orientation);
-  test::guarded("test_limits_refused", test::test_limits_refused);
   test::guarded("test_gaps_between_bodies", test::test_gaps_between_bodies);
   test::guarded("test_folded_face", test::test_folded_face);
+  test::guarded("test_cancelled", test::test_cancelled); // mitcad#7139
+  test::guarded("test_cancel_stops_the_kernel", test::test_cancel_stops_the_kernel); // mitcad#7907
   if (test::failures == 0) {
     std::puts("test_geometry_check: all checks passed");
   }

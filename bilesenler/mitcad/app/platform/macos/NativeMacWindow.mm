@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "platform/NativeMacWindow.hpp"
+#include "platform/NativeInlineEditor.hpp"
 #include "NativeKeys.hpp"
 #include "NativeCardWidths.hpp"
 #include "NativeChatCard.hpp"
@@ -12,6 +13,7 @@
 #include "framework/RibbonFit.hpp"
 #include "framework/Theme.hpp"
 #include "browser/TimelinePresentation.hpp"
+#include "mcp/LogNames.hpp"
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -171,6 +173,7 @@ struct NativeMacWindowState;
   mitcad::mac::NativeMacWindowState* state;
   NSPoint pressPoint;
   BOOL pressed;
+  BOOL renamePress; // perhaps the slow second click that renames (mitcad#4576)
   NSTrackingArea* hoverTracking; // the timeline's hover (mitcad#1076)
 }
 @property(nonatomic, copy) NSString* featureKey;
@@ -273,10 +276,13 @@ struct NativeMacWindowState;
 - (void)applyRowCommand:(NSArray*)command;
 // The quick-access group's ⋮ and its menu's checks and Reset to Default
 // (mitcad#1113); applied once the menu has closed: the command and whether
-// it is checked, nothing for the reset, or @"hide" for Hide Quick-Access
-// Toolbar (mitcad#1189).
+// it is checked, nothing for the reset, @"hide" for Hide Quick-Access
+// Toolbar (mitcad#1189), or @"move", the command and the step for a move
+// (mitcad#6694).
 - (void)openQuickAccessMenu:(id)sender;
 - (void)chooseQuickAccess:(id)sender;
+- (void)moveQuickAccessLeft:(id)sender;
+- (void)moveQuickAccessRight:(id)sender;
 - (void)resetQuickAccess:(id)sender;
 - (void)hideQuickAccess:(id)sender;
 - (void)applyQuickAccess:(NSArray*)choice;
@@ -392,6 +398,13 @@ SEL editingSelector(const NativeMacAction* action) {
     if (!shortcut.isEmpty() && shortcut == QKeySequence(pair.first)) return pair.second;
   }
   return nullptr;
+}
+
+// Whether Undo and Redo are those of the text being edited: not in a sketch
+// tool's value field nothing is typed into, where they are the design's
+// (mitcad#7294).
+bool textTakesHistory() {
+  return [NSApp.keyWindow.firstResponder isKindOfClass:NSTextView.class] && !nativeInlineEditorLeavesHistory();
 }
 
 QPoint screenPoint(NSEvent* event) {
@@ -544,6 +557,11 @@ struct NativeMacWindowState {
   int historyMarker = 0;
   QStringList selectedHistory;
   QString historySelectionAnchor;
+  // The slow second click that renames a timeline feature (mitcad#4576),
+  // as the Qt strip's: the feature, and the timer of the system's
+  // double-click interval.
+  QString historyRenameKey;
+  NSTimer* __strong historyRenameTimer = nil;
   bool historyMarkerDragging = false;
   int historyDragPosition = 0;
   int historyDropBoundary = -1;
@@ -752,9 +770,12 @@ struct NativeMacWindowState {
   ~NativeMacWindowState() {
     finishHistoryMarkerDrag();
     closing = true;
+    [historyRenameTimer invalidate]; // its block calls this state
+    historyRenameTimer = nil;
     messageBand->closed = nullptr;
     messageBand->featureChosen = nullptr;
     messageBand->noticeHovered = nullptr;
+    messageBand->textHovered = nullptr;
     for (MITCADBindingBadge* badge in bindingBadges.allObjects) {
       badge->state = nullptr;
       [badge->hoverTimer invalidate];
@@ -977,6 +998,7 @@ struct NativeMacWindowState {
           }
         } else if (historyFocus && !selectedHistory.isEmpty()) {
           const QString uid = selectedHistory.back();
+          cancelHistoryRename(); // F2 or Delete first: one dialog (mitcad#4576)
           if (key == Qt::Key_F2) { if (callbacks.historyRename) callbacks.historyRename(uid); }
           else if (callbacks.historyDelete) callbacks.historyDelete(selectedHistory);
         }
@@ -1165,6 +1187,8 @@ struct NativeMacWindowState {
     }
     const bool changed = valid != selectedHistory;
     selectedHistory = valid;
+    // Another selection: no slow second click renames (mitcad#4576).
+    if (!historyRenameKey.isEmpty() && selectedHistory != QStringList{historyRenameKey}) cancelHistoryRename();
     if (!selectedHistory.contains(historySelectionAnchor)) {
       historySelectionAnchor = selectedHistory.isEmpty() ? QString() : selectedHistory.front();
     }
@@ -1203,6 +1227,56 @@ struct NativeMacWindowState {
     if (index < 0 || historyCellHidden(index) || !historyItems[index].enabled || !historyCanChange()) return;
     selectHistoryFeature(key, 0);
     if (callbacks.historyActivated) callbacks.historyActivated(key);
+  }
+
+  // The slow second click (mitcad#4576), as the Qt strip's: a plain click
+  // on the feature that is already the only one selected asks for its
+  // Rename Feature dialog (historyRename, the dialog F2 opens) once the
+  // double-click interval has passed, unless a double-click, another
+  // press, a key, another selection, a menu, a sheet or the window losing
+  // the keyboard came first. Logged as the Qt strip logs it.
+  bool historyRenameTarget(const QString& key) const {
+    const int index = historyIndex(key);
+    return index >= 0 && !closing && !nativeModalBlocked() && !historyMarkerDragging && !historyCellHidden(index) &&
+           historyItems[index].enabled && selectedHistory == QStringList{key};
+  }
+  void armHistoryRename(const QString& key) {
+    cancelHistoryRename();
+    if (!historyRenameTarget(key) || !callbacks.historyRename) return;
+    historyRenameKey = key;
+    qDebug().noquote() << QStringLiteral("Timeline slow click on %1").arg(historyItems[historyIndex(key)].title);
+    NativeMacWindowState* owner = this; // the destructor invalidates the timer
+    historyRenameTimer = [NSTimer scheduledTimerWithTimeInterval:NSEvent.doubleClickInterval repeats:NO
+                                                           block:^(NSTimer* timer) {
+      (void)timer;
+      owner->fireHistoryRename();
+    }];
+  }
+  void fireHistoryRename() {
+    historyRenameTimer = nil;
+    const QString key = std::exchange(historyRenameKey, QString());
+    const int index = historyIndex(key);
+    if (key.isEmpty() || index < 0) return;
+    MITCADHistoryFeatureButton* button = historyButtons[ns(key)];
+    if (!historyRenameTarget(key) || button == nil || button.hiddenOrHasHiddenAncestor || !callbacks.historyRename) {
+      qDebug().noquote() << QStringLiteral("Timeline slow click on %1 cancelled").arg(historyItems[index].title);
+      return;
+    }
+    qDebug().noquote() << QStringLiteral("Timeline slow click renames %1").arg(historyItems[index].title);
+    if (callbacks.historySlowRename) {
+      callbacks.historySlowRename(key);
+    } else {
+      callbacks.historyRename(key);
+    }
+  }
+  void cancelHistoryRename() {
+    [historyRenameTimer invalidate];
+    historyRenameTimer = nil;
+    if (historyRenameKey.isEmpty()) return;
+    const QString key = std::exchange(historyRenameKey, QString());
+    const int index = historyIndex(key);
+    qDebug().noquote() << QStringLiteral("Timeline slow click on %1 cancelled")
+                              .arg(index >= 0 ? historyItems[index].title : key);
   }
 
   void navigateHistory(const QString& key, int direction, NSEventModifierFlags modifiers) {
@@ -1684,6 +1758,7 @@ struct NativeMacWindowState {
     tree.delegate = delegate;
     tree.target = delegate;
     tree.doubleAction = @selector(activateTree:);
+    tree.action = @selector(clickTree:); // a named view's row (mitcad#5677)
     tree.autosaveExpandedItems = NO; // The shared Browser owns expansion state.
     tree.accessibilityLabel = ns(QObject::tr("Browser"));
     tree.accessibilityIdentifier = @"native.modelTree";
@@ -1724,6 +1799,9 @@ struct NativeMacWindowState {
     };
     messageBand->noticeHovered = [this](const QString& uid) {
       if (!closing && callbacks.messageNoticeHovered) callbacks.messageNoticeHovered(uid);
+    };
+    messageBand->textHovered = [this](bool over) {
+      if (!closing && callbacks.messageTextHovered) callbacks.messageTextHovered(over);
     };
     fill(messageBand, messageCard.body);
     [canvasRoot addSubview:messageCard];
@@ -2436,6 +2514,15 @@ struct NativeMacWindowState {
     NSOutlineView* projectsOutline = nil;
     CGFloat projectsChrome = 0;
     CGFloat projectsRow = 24;
+    // The height of the first `rows` rows: a design's row with its preview
+    // is higher than the others (Show Previews, mitcad#7411). Rows past the
+    // last are as high as the first.
+    const auto projectsRows = [&projectsOutline, &projectsRow](NSInteger rows) -> CGFloat {
+      const NSInteger there = std::min<NSInteger>(rows, projectsOutline.numberOfRows);
+      const CGFloat shown =
+          there > 0 ? NSMaxY([projectsOutline rectOfRow:there - 1]) - NSMinY([projectsOutline rectOfRow:0]) : 0;
+      return shown + CGFloat(rows - there) * projectsRow;
+    };
     if (!projectsCard.hidden) {
       projectsOutline = outlineIn(projectsContent);
       const NSInteger count = projectsOutline.numberOfRows;
@@ -2448,7 +2535,7 @@ struct NativeMacWindowState {
       NativeColumnCard card;
       card.name = QStringLiteral("projects");
       card.collapsed = projectsCollapsed;
-      card.want = projectsCollapsed ? 30 : projectsChrome + CGFloat(std::max<NSInteger>(2, count)) * projectsRow;
+      card.want = projectsCollapsed ? 30 : projectsChrome + projectsRows(std::max<NSInteger>(2, count));
       card.least = projectsCollapsed ? 30 : projectsChrome + projectsRow;
       column.push_back(card);
       placed.emplace_back(projectsCard, cards.projects);
@@ -2503,8 +2590,12 @@ struct NativeMacWindowState {
     // Projects shows whole rows; what that leaves goes to the next open
     // card that wants more.
     if (!projectsCard.hidden && !projectsCollapsed && !heights.empty()) {
-      const int fit = std::max(1, int(std::floor((heights[0] - projectsChrome) / projectsRow)));
-      const CGFloat snapped = projectsChrome + fit * projectsRow;
+      NSInteger fit = 1;
+      while (fit < std::max<NSInteger>(2, projectsOutline.numberOfRows) &&
+             projectsChrome + projectsRows(fit + 1) <= heights[0]) {
+        ++fit;
+      }
+      const CGFloat snapped = projectsChrome + projectsRows(fit);
       if (snapped < heights[0]) {
         for (std::size_t i = 1; i < column.size(); ++i) {
           if (!column[i].collapsed && heights[i] < column[i].want) {
@@ -2686,7 +2777,7 @@ struct NativeMacWindowState {
       }
     }
     if (!error.isEmpty()) {
-      qCritical().noquote() << "Native Mac canvas:" << error;
+      qCritical().noquote() << "Native Mac canvas:" << logname::text(error);
       NSTextField* failure = label(ns(error));
       failure.lineBreakMode = NSLineBreakByWordWrapping;
       failure.textColor = NSColor.systemRedColor;
@@ -3849,8 +3940,29 @@ struct NativeMacWindowState {
     qDebug().noquote() << (folded ? QStringLiteral("Native quick access folded") : QStringLiteral("Native quick access unfolded"));
   }
 
+  // Move Button Left (step -1) or Move Button Right (+1, mitcad#6694) of
+  // the group's menu: a submenu of the shown commands that have a neighbour
+  // that way. The buttons have no menu of their own.
+  NSMenuItem* quickMoves(const QString& title, int step) {
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
+    for (qsizetype index = 0; index < quickAccess.shown.size(); ++index) {
+      const NativeMacAction* command = action(quickAccess.shown.at(index));
+      if (index + step < 0 || index + step >= quickAccess.shown.size() || command == nullptr) continue;
+      NSMenuItem* entry = [[NSMenuItem alloc] initWithTitle:ns(command->label)
+                                                     action:(step < 0 ? @selector(moveQuickAccessLeft:) : @selector(moveQuickAccessRight:))
+                                              keyEquivalent:@""];
+      entry.target = delegate;
+      entry.representedObject = ns(command->id);
+      [menu addItem:entry];
+    }
+    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:ns(title) action:nil keyEquivalent:@""];
+    item.submenu = menu;
+    return item;
+  }
+
   // The group's menu: while folded its commands first, then the File,
-  // Edit, View and Tools menus' commands as checks, Reset to Default.
+  // Edit, View and Tools menus' commands as checks, the moves of the
+  // buttons in sight, Reset to Default.
   NSMenu* quickChecks(const QList<NativeMacMenuItem>& entries) {
     NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
     for (const auto& entry : entries) {
@@ -3887,6 +3999,13 @@ struct NativeMacWindowState {
       top.append(entry.title);
     }
     [menu addItem:NSMenuItem.separatorItem];
+    if (!quickFolded && quickAccess.shown.size() > 1) {
+      for (NSMenuItem* move in @[quickMoves(QObject::tr("Move Button Left"), -1),
+                                 quickMoves(QObject::tr("Move Button Right"), 1)]) {
+        [menu addItem:move];
+        top.append(qt(move.title));
+      }
+    }
     NSMenuItem* reset = [[NSMenuItem alloc] initWithTitle:ns(QObject::tr("Reset to Default"))
                                                    action:@selector(resetQuickAccess:) keyEquivalent:@""];
     reset.target = delegate;
@@ -4048,6 +4167,33 @@ bool NativeMacWindow::editModelRow(const QString& key) {
   if (!m_state->beginTreeRename(row)) return false;
   qInfo().noquote() << QStringLiteral("Native Browser editor: %1").arg(key);
   return true;
+}
+
+bool NativeMacWindow::focusModelRow(const QString& key) {
+  NSOutlineView* tree = m_state->tree;
+  if (m_state->closing || m_state->nativeModalBlocked() || tree == nil || tree.hiddenOrHasHiddenAncestor) return false;
+  MITCADTreeNode* node = m_state->treeNodes[ns(key)];
+  if (node == nil) return false;
+  // The shared panel has opened the parents already; the outline follows at
+  // its next refresh, and here at once, to have a row to select.
+  QStringList parents;
+  for (const auto* item = m_state->treeItem(node.key);
+       item != nullptr && !item->parentId.isEmpty() && !parents.contains(item->parentId);
+       item = m_state->treeItem(ns(item->parentId))) {
+    parents.prepend(item->parentId);
+  }
+  const bool previous = m_state->updatingSelection;
+  m_state->updatingSelection = true;
+  for (const QString& parent : parents) {
+    if (MITCADTreeNode* above = m_state->treeNodes[ns(parent)]) [tree expandItem:above];
+  }
+  const NSInteger row = [tree rowForItem:node];
+  if (row >= 0) {
+    [tree selectRowIndexes:[NSIndexSet indexSetWithIndex:NSUInteger(row)] byExtendingSelection:NO];
+    [tree scrollRowToVisible:row];
+  }
+  m_state->updatingSelection = previous;
+  return row >= 0 && [m_state->window makeFirstResponder:tree];
 }
 
 void NativeMacWindow::setBrowserIssues(const QString& failures, const QString& failureDetails,
@@ -4632,6 +4778,16 @@ using namespace mitcad::mac;
   state->callbacks.treeContextMenu(node ? qt(node.key) : QString(), screenPoint(event));
   return nil;
 }
+// A click on a named view's row starts no rename of its name (mitcad#5677):
+// the click shows the view (clickTree:); F2 and the menu's Rename edit it
+// (beginTreeRename, which asks no mouse event).
+- (BOOL)validateProposedFirstResponder:(NSResponder*)responder forEvent:(NSEvent*)event {
+  if (state && event != nil && [responder isKindOfClass:NSTextField.class]) {
+    const auto* item = state->treeItem(((NSTextField*)responder).identifier);
+    if (item && item->clickShows) return NO;
+  }
+  return [super validateProposedFirstResponder:responder forEvent:event];
+}
 @end
 
 @implementation MITCADHistoryScroll
@@ -4766,18 +4922,28 @@ using namespace mitcad::mac;
   return state ? ns(state->historyToolTip(qt(self.featureKey))) : @"";
 }
 - (void)mouseDown:(NSEvent*)event {
+  renamePress = NO;
   if (!state || !self.enabled || state->nativeModalBlocked()) return;
+  // Another press: no slow second click waits (mitcad#4576); a quick
+  // second click is a double-click, which keeps its own action.
+  state->cancelHistoryRename();
   state->hoverHistoryCell(QString());
   [self.window makeFirstResponder:self];
   if (event.clickCount > 1) { [self activateHistoryFeature]; return; }
   pressed = YES;
   pressPoint = event.locationInWindow;
+  // A plain press on the feature that is already the only one selected:
+  // perhaps the slow second click that renames it, decided at the release.
+  const NSEventModifierFlags modifiers = NSEventModifierFlagShift | NSEventModifierFlagCommand |
+                                         NSEventModifierFlagControl | NSEventModifierFlagOption;
+  renamePress = (event.modifierFlags & modifiers) == 0 && state->historyRenameTarget(qt(self.featureKey));
   [self highlight:YES];
 }
 - (void)mouseDragged:(NSEvent*)event {
   if (!pressed || !state || !state->historyCanChange() || !state->callbacks.historyReordered) return;
   if (std::hypot(event.locationInWindow.x - pressPoint.x, event.locationInWindow.y - pressPoint.y) < 5) return;
   pressed = NO;
+  renamePress = NO; // a drag, no slow second click (mitcad#4576)
   [self highlight:NO];
   NSPasteboardItem* pasteboard = [[NSPasteboardItem alloc] init];
   [pasteboard setString:self.featureKey forType:@"com.mitcad.feature-history"];
@@ -4787,10 +4953,16 @@ using namespace mitcad::mac;
 }
 - (void)mouseUp:(NSEvent*)event {
   const BOOL select = pressed;
+  const BOOL rename = renamePress;
   pressed = NO;
+  renamePress = NO;
   [self highlight:NO];
-  if (select && state && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds))
+  if (select && state && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds)) {
     state->selectHistoryFeature(qt(self.featureKey), event.modifierFlags);
+    // The slow second click (mitcad#4576): renamed once the time for a
+    // double-click has passed, when it is still the one selected.
+    if (rename) state->armHistoryRename(qt(self.featureKey));
+  }
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession*)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
   (void)session;
@@ -4802,6 +4974,7 @@ using namespace mitcad::mac;
 }
 - (BOOL)ignoreModifierKeysForDraggingSession:(NSDraggingSession*)session { (void)session; return YES; }
 - (NSMenu*)menuForEvent:(NSEvent*)event {
+  if (state) state->cancelHistoryRename(); // a menu: no slow second click (mitcad#4576)
   if (!state || state->nativeModalBlocked() || !state->callbacks.historyContextMenu) return nil;
   const QString key = qt(self.featureKey);
   if (!state->selectedHistory.contains(key)) state->selectHistoryFeature(key, 0);
@@ -4818,6 +4991,7 @@ using namespace mitcad::mac;
 }
 - (void)keyDown:(NSEvent*)event {
   if (!state) return;
+  state->cancelHistoryRename(); // a key before it: no slow second click (mitcad#4576)
   if (event.charactersIgnoringModifiers.length) {
     const unichar key = [event.charactersIgnoringModifiers characterAtIndex:0];
     if (key == NSLeftArrowFunctionKey || key == NSRightArrowFunctionKey || key == NSHomeFunctionKey || key == NSEndFunctionKey) {
@@ -5129,6 +5303,7 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
 - (void)windowWillBeginSheet:(NSNotification*)notification {
   (void)notification;
   if (state) {
+    state->cancelHistoryRename(); // mitcad#4576
     state->finishHistoryMarkerDrag();
     state->cancelViewportPointerInteraction();
     state->updateHistoryAppearance();
@@ -5153,6 +5328,7 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
 - (void)windowDidResignKey:(NSNotification*)notification {
   (void)notification;
   if (state) {
+    state->cancelHistoryRename(); // the window lost the keyboard (mitcad#4576)
     state->finishHistoryMarkerDrag();
     state->cancelViewportPointerInteraction();
   }
@@ -5160,6 +5336,7 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
 - (void)menuTrackingChanged:(NSNotification*)notification {
   (void)notification;
   if (!state || state->closing) return;
+  state->cancelHistoryRename(); // a menu opened or closed (mitcad#4576)
   state->finishHistoryMarkerDrag();
   state->cancelViewportPointerInteraction();
 }
@@ -5231,7 +5408,7 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
   QString key = qt(item.itemIdentifier);
   if (!key.startsWith(QStringLiteral("command."))) return YES;
   key = key.mid(8);
-  if ([NSApp.keyWindow.firstResponder isKindOfClass:NSTextView.class]) {
+  if (textTakesHistory()) {
     if (key == QStringLiteral("edit.undo")) return NSApp.keyWindow.firstResponder.undoManager.canUndo;
     if (key == QStringLiteral("edit.redo")) return NSApp.keyWindow.firstResponder.undoManager.canRedo;
   }
@@ -5307,9 +5484,11 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
     }
     return;
   }
-  if ([NSApp.keyWindow.firstResponder isKindOfClass:NSTextView.class]) {
+  if (textTakesHistory()) {
     if (key == QStringLiteral("edit.undo")) { [NSApp sendAction:@selector(undo:) to:nil from:sender]; return; }
     if (key == QStringLiteral("edit.redo")) { [NSApp sendAction:@selector(redo:) to:nil from:sender]; return; }
+  }
+  if ([NSApp.keyWindow.firstResponder isKindOfClass:NSTextView.class]) {
     if (SEL selector = editingSelector(state->action(key))) {
       [NSApp sendAction:selector to:nil from:sender];
       return;
@@ -5363,8 +5542,9 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
     }
     // Plain CAD tool keys must leave the native field editor free to type.
     const bool textEditor = [NSApp.keyWindow.firstResponder isKindOfClass:NSTextView.class];
-    if (textEditor && action->id == QStringLiteral("edit.undo")) return NSApp.keyWindow.firstResponder.undoManager.canUndo;
-    if (textEditor && action->id == QStringLiteral("edit.redo")) return NSApp.keyWindow.firstResponder.undoManager.canRedo;
+    const bool textHistory = textTakesHistory();
+    if (textHistory && action->id == QStringLiteral("edit.undo")) return NSApp.keyWindow.firstResponder.undoManager.canUndo;
+    if (textHistory && action->id == QStringLiteral("edit.redo")) return NSApp.keyWindow.firstResponder.undoManager.canRedo;
     if (textEditor) if (SEL selector = editingSelector(action))
       return [NSApp targetForAction:selector to:nil from:item] != nil;
     if (state->nativeModalBlocked()) return NO;
@@ -5431,7 +5611,9 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
   if ([identifier isEqualToString:workspaceID]) {
     NSToolbarItem* item = [[NSToolbarItem alloc] initWithItemIdentifier:identifier];
     item.label = ns(QObject::tr("Workspace"));
-    NSSegmentedControl* tabs = [NSSegmentedControl segmentedControlWithLabels:@[ns(QObject::tr("Solid")), ns(QObject::tr("Build"))]
+    // The Solid tab's name from the ribbon's own entry, so both read the same and the
+    // cut list's weld bead ("Solid", an adjective) keeps its own word (mitcad#5068).
+    NSSegmentedControl* tabs = [NSSegmentedControl segmentedControlWithLabels:@[ns(QCoreApplication::translate("RibbonName", "Solid")), ns(QObject::tr("Build"))]
                             trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changeWorkspace:)];
     tabs.segmentStyle = NSSegmentStyleRounded;
     tabs.selectedSegment = state->workspaceIndex;
@@ -5665,10 +5847,11 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
   cell.textField.editable = item->editable && bool(state->callbacks.rename);
   cell.textField.selectable = cell.textField.editable;
   // The shared row's colour (mitcad#1079): a failed row red, a warned
-  // one the warning's, a suppressed, rolled-back or hidden one grey.
+  // one the warning's, a suppressed, rolled-back or hidden one grey: the
+  // Docked rows' TextHiddenDocked (mitcad#4676), as the Qt Docked rows.
   NSColor* tone = item->tone == QLatin1String("failed")    ? roleColor(mitcad::ColorRole::ErrorText)
                   : item->tone == QLatin1String("warning") ? roleColor(mitcad::ColorRole::WarningText)
-                  : item->tone == QLatin1String("dimmed")  ? roleColor(mitcad::ColorRole::TextHidden)
+                  : item->tone == QLatin1String("dimmed")  ? roleColor(mitcad::ColorRole::TextHiddenDocked)
                                                            : nil;
   cell.textField.textColor = !item->enabled ? NSColor.tertiaryLabelColor : tone != nil ? tone : NSColor.labelColor;
   NativeMacAction artwork;
@@ -5781,6 +5964,24 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
   if (!state || !state->callbacks.activate) return;
   MITCADTreeNode* node = state->contextNode();
   if (node) state->callbacks.activate(qt(node.key));
+}
+// A plain click on a named view's row shows the view (mitcad#5677), as the
+// Qt Browser's: not with Command, Shift, Option or Control held, not the
+// double-click's second click (its doubleAction shows it), and only on
+// the row the click left selected alone. Keys send no action.
+- (void)clickTree:(id)sender {
+  (void)sender;
+  if (!state || !state->callbacks.treeClick) return;
+  NSEvent* event = NSApp.currentEvent;
+  if (event == nil || event.clickCount > 1) return;
+  const NSEventModifierFlags held = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
+                                                           NSEventModifierFlagOption | NSEventModifierFlagControl);
+  if (held != 0) return;
+  const NSInteger row = state->tree.clickedRow;
+  if (row < 0 || state->tree.selectedRowIndexes.count != 1 || ![state->tree isRowSelected:row]) return;
+  MITCADTreeNode* node = [state->tree itemAtRow:row];
+  const auto* item = node ? state->treeItem(node.key) : nullptr;
+  if (item && item->clickShows) state->callbacks.treeClick(qt(node.key));
 }
 - (void)renameTree:(id)sender {
   (void)sender;
@@ -5896,6 +6097,14 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
   const bool on = item.state != NSControlStateValueOn;
   [self performSelector:@selector(applyQuickAccess:) withObject:@[item.representedObject, @(on)] afterDelay:0];
 }
+- (void)moveQuickAccessLeft:(id)sender {
+  if (!state || !state->callbacks.quickAccessMoved || ![sender isKindOfClass:NSMenuItem.class]) return;
+  [self performSelector:@selector(applyQuickAccess:) withObject:@[@"move", [sender representedObject], @(-1)] afterDelay:0];
+}
+- (void)moveQuickAccessRight:(id)sender {
+  if (!state || !state->callbacks.quickAccessMoved || ![sender isKindOfClass:NSMenuItem.class]) return;
+  [self performSelector:@selector(applyQuickAccess:) withObject:@[@"move", [sender representedObject], @1] afterDelay:0];
+}
 - (void)resetQuickAccess:(id)sender {
   (void)sender;
   if (!state || !state->callbacks.quickAccessReset) return;
@@ -5908,7 +6117,11 @@ void setSearchListDetail(NSTableCellView* cell, const QString& detail, const QCo
 }
 - (void)applyQuickAccess:(NSArray*)choice {
   if (!state || state->closing) return;
-  if (choice.count == 2 && state->callbacks.quickAccessChosen) {
+  if (choice.count == 3 && state->callbacks.quickAccessMoved) {
+    // A copy: the move makes the group's presentation again.
+    const QStringList shown = state->quickAccess.shown;
+    state->callbacks.quickAccessMoved(qt(choice[1]), shown, [choice[2] intValue]);
+  } else if (choice.count == 2 && state->callbacks.quickAccessChosen) {
     state->callbacks.quickAccessChosen(qt(choice[0]), [choice[1] boolValue]);
   } else if (choice.count == 1 && state->callbacks.quickAccessHidden) {
     state->callbacks.quickAccessHidden();

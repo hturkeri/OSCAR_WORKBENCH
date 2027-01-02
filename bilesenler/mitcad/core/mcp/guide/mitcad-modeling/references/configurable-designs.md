@@ -63,7 +63,7 @@ components", "Mount frames").
 
 ## Using a configurable design
 
-- Find it with the `installed_libraries` query (each library's `id` and
+- Find it with the `installed_libraries` query and `search` (each library's `id` and
   newest `rev`, its components, which are configurable, their rows).
 - Insert it with `insert_component`, its `library`
   (`{"id", "rev", "component"}` of a library installed in MitCad; `rev`
@@ -89,7 +89,9 @@ components", "Mount frames").
   `set_occurrence_parameters`.
 - Place it on another design's mount frame with `insert_component`'s
   `mount`; the `mount_preview` query with the same fields shows the
-  placement first.
+  placement first. When it has several ends and you do not know which goes
+  there, give `"frame_choice": "fit"` instead of `frame`: the answer says
+  which end it took and why.
 - A large printed result can be cut for the printer with
   `split_for_bed` ([3d-printing](3d-printing.md)).
 

@@ -14,6 +14,7 @@
 //! | `{"start": [x, y, z], "end": [x, y, z]}` | a fixed line ([`PathRef`]) |
 //! | `{"feature": "F5"}` | the curve of an Intersection Curve (mitcad#1405, [`PathRef`]) |
 //! | `{"spatial_sketch": "F3", "curves": ["c3", "c6"], "reversed": false}` | curves of a 3D sketch (mitcad#1523, [`SpatialPath`]) |
+//! | `{"joined": [{"sketch": "F1", "curve": "c8"}, {"feature": "F3"}]}` | connected curves of several sources, a Sweep's path only (mitcad#8169, [`JoinedPath`]) |
 //!
 //! Evaluation gives the curves in model space in order along the path,
 //! each running along it ([`PathCurve`]). The path starts at the free end
@@ -35,12 +36,14 @@ use serde_json::Value;
 use mitcad_vec3::distance;
 
 // The curves' plain geometry, below the model (mitcad#777).
+use super::composite_curve::{CompositePick, JoinedPath};
 use super::geom_ref::PathRef;
 use super::sheet_edges::OpeningEdgesRef;
 use super::spatial_path::SpatialPath;
 use super::{CheckContext, EvalContext, FeatureDef, References, SketchDef, SketchOutput, is_false};
 use crate::ids::{BodyUid, EntityUid, FeatureUid};
 use crate::kernel::{Curve3, Kernel};
+use crate::notice::FeatureError;
 use crate::profile::SketchFrame;
 use crate::sketch::geometry::Curve2;
 use crate::sweeps::PathCurve;
@@ -48,7 +51,7 @@ use crate::topo::{EdgeName, TopoName};
 pub(crate) use mitcad_model_base::curves::{
     bspline_point, conic_point, curve_ends, helix_point, is_closed, reversed, reversed_path,
 };
-use mitcad_model_base::curves::{join_tolerance, join_tolerance_of};
+use mitcad_model_base::curves::{end_tangents, join_tolerance, join_tolerance_of};
 
 const TAU: f64 = std::f64::consts::TAU;
 
@@ -77,6 +80,9 @@ pub enum CurvePath {
     Path(PathRef),
     /// Curves of a 3D sketch (mitcad#1523).
     Spatial(SpatialPath),
+    /// Connected curves of several sources: a Sweep's path only
+    /// (mitcad#8169).
+    Joined(JoinedPath),
 }
 
 impl<'de> Deserialize<'de> for CurvePath {
@@ -86,6 +92,10 @@ impl<'de> Deserialize<'de> for CurvePath {
         if value.get("spatial_sketch").is_some() {
             serde_json::from_value(value)
                 .map(Self::Spatial)
+                .map_err(D::Error::custom)
+        } else if value.get("joined").is_some() {
+            serde_json::from_value(value)
+                .map(Self::Joined)
                 .map_err(D::Error::custom)
         } else if value.get("curves").is_some() || value.get("chain").is_some() {
             serde_json::from_value(value)
@@ -181,12 +191,18 @@ fn off_the_plane(
 
 impl SketchCurves {
     pub fn add_references(&self, references: &mut References) {
-        references.features.insert(self.sketch);
+        references.feature(self.sketch);
     }
 
+    /// Curves of a sketch before the feature, or of one a replacement does
+    /// not have ([`FeatureUid::MISSING`], mitcad#7075), which the evaluation
+    /// reports.
     pub fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
         if self.curves.is_empty() {
             return Err("no curves selected".to_owned());
+        }
+        if self.sketch.is_missing() {
+            return Ok(());
         }
         not_spatial(ctx, self.sketch)?;
         let (entry, def) = ctx.sketch(self.sketch)?;
@@ -271,6 +287,24 @@ impl SketchCurves {
         self.in_plane(ctx)
     }
 
+    /// [`Self::curves`] in the feature's coordinates (mitcad#7076): the
+    /// frame and the curves moved by the link the feature's `datum_links`
+    /// keep for the sketch, as a path along them is
+    /// ([`CurvePath::resolve_linked`]); as they are without one.
+    pub(crate) fn curves_in_place<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+    ) -> Result<(SketchFrame, Vec<PathCurve>), String> {
+        let (frame, pieces) = self.curves(ctx)?;
+        Ok(match ctx.datum_placement(self.sketch)? {
+            Some(transform) => (
+                transform.apply_frame(&frame),
+                placed_pieces(pieces, &transform),
+            ),
+            None => (frame, pieces),
+        })
+    }
+
     /// The sketch's frame and the curves in its plane in model space, the
     /// listed ones first in their order, then those `chain` adds: what
     /// grows from curves in their sketch's plane takes
@@ -323,7 +357,8 @@ impl SketchCurves {
 
     /// The curves a surface extrusion along a direction of its own
     /// extrudes where they lie (mitcad#2829, [`Self::leaves_plane`]): a 3D
-    /// sketch's listed curves in the component's coordinates, its listed
+    /// sketch's listed curves in the feature's coordinates, moved by the
+    /// link its profiles are seen through (mitcad#7076), its listed
     /// reference curves too (mitcad#2856: each its source's curve), then
     /// with `chain` those joined to them at the sketch's joints.
     pub(crate) fn in_space<K: Kernel>(
@@ -332,7 +367,10 @@ impl SketchCurves {
     ) -> Result<Vec<PathCurve>, String> {
         let (_, pieces) =
             super::spatial_path::wall_set(ctx, self.sketch, &self.curves, self.chain)?;
-        Ok(pieces)
+        Ok(match ctx.datum_placement(self.sketch)? {
+            Some(transform) => placed_pieces(pieces, &transform),
+            None => pieces,
+        })
     }
 
     /// [`Self::check_in_plane`] for a surface extrusion along a direction
@@ -510,12 +548,72 @@ fn joined(
     }
 }
 
+/// What the geometry says where a sweep or pipe is not built and its profile
+/// reaches the center of a bend of the path (mitcad#6957;
+/// `geometry/src/bend_reach.cpp`, `bend_refusal`): the words between the
+/// profile's reach and the bend's radius. Taken from the whole message of
+/// [`GEOMETRY_REFUSALS`](super::sweep::GEOMETRY_REFUSALS), so that they are
+/// no message of their own in the list of the model's messages.
+pub(crate) fn bend_of_path() -> &'static str {
+    super::sweep::GEOMETRY_REFUSALS[0]
+        .split("{}\u{a0}mm")
+        .nth(1)
+        .expect("the refusal has two lengths")
+}
+
+/// Whether a geometry error says that the profile reaches the center of a
+/// bend of the path.
+pub(crate) fn reaches_a_bend(error: &str) -> bool {
+    error.contains(bend_of_path())
+}
+
+/// Such an error with the bend's curve named after it
+/// ([`CurvePath::curve_in_words`]).
+pub(crate) fn bend_named(error: &str, curve: &str) -> String {
+    FeatureError::from_text(error)
+        .suffixed(&format!(", at {curve}"))
+        .into()
+}
+
 impl CurvePath {
+    /// Warns that the solid `tool` swept along the path passes through itself
+    /// where the geometry notes it (mitcad#7054,
+    /// [`GEOMETRY_NOTES`](super::sweep::GEOMETRY_NOTES)), a bend named after
+    /// its curve as in a refusal ([`bend_named`]).
+    pub(crate) fn warn_folds<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>, tool: &K::Shape) {
+        let mut places = ctx.kernel.note_places(tool).into_iter();
+        for note in ctx.kernel.notes(tool) {
+            let mut said = note;
+            if reaches_a_bend(&said) {
+                said.push_str(", at ");
+                said.push_str(&self.curve_in_words(ctx));
+            }
+            ctx.warn_at(said, places.next().unwrap_or_default());
+        }
+    }
+
+    /// A curve of the path for a message a person reads (mitcad#1612: no
+    /// sketch ids or edge names): a curve of the sketch by the sketch's
+    /// name (`a curve of Sketch2`), an edge of the path, or a piece of the
+    /// path.
+    pub(crate) fn curve_in_words<K: Kernel>(&self, ctx: &EvalContext<'_, K>) -> String {
+        match self {
+            Self::Sketch(SketchCurves { sketch, .. })
+            | Self::Spatial(SpatialPath { sketch, .. })
+            | Self::Path(
+                PathRef::SketchCurve { sketch, .. } | PathRef::SketchCurves { sketch, .. },
+            ) => format!("a curve of {}", ctx.feature_name(*sketch)),
+            Self::Path(PathRef::Edges { .. }) => "an edge of the path".to_owned(),
+            Self::Path(_) | Self::Joined(_) => "a piece of the path".to_owned(),
+        }
+    }
+
     pub fn add_references(&self, references: &mut References) {
         match self {
             Self::Sketch(curves) => curves.add_references(references),
             Self::Path(path) => path.add_to(references),
             Self::Spatial(path) => path.add_references(references),
+            Self::Joined(path) => path.add_references(references),
         }
     }
 
@@ -539,6 +637,12 @@ impl CurvePath {
             Self::Sketch(curves) => curves.check(ctx),
             Self::Path(path) => path.check(ctx),
             Self::Spatial(path) => path.check(ctx),
+            // (A Sweep checks its own path of them.)
+            Self::Joined(_) => Err(crate::notice::said(
+                "curves of several sources are one path for a Sweep's Path only: join them with \
+                 Composite Curve, then pick that one curve",
+                "{\"joined\": [...]} is taken as a sweep's `path` only",
+            )),
         }
     }
 
@@ -548,6 +652,61 @@ impl CurvePath {
             Self::Spatial(path) | Self::Path(PathRef::Spatial(path)) => Some(path),
             _ => None,
         }
+    }
+
+    /// The planar or 3D sketch whose curves the path runs along, if any.
+    pub fn curve_sketch(&self) -> Option<FeatureUid> {
+        match self {
+            Self::Sketch(curves) => Some(curves.sketch),
+            Self::Path(
+                PathRef::SketchCurve { sketch, .. } | PathRef::SketchCurves { sketch, .. },
+            ) => Some(*sketch),
+            Self::Spatial(path) | Self::Path(PathRef::Spatial(path)) => Some(path.sketch),
+            Self::Path(_) | Self::Joined(_) => None,
+        }
+    }
+
+    /// The feature whose curves the path runs along and which a feature's
+    /// `datum_links` may link to another component (mitcad#4183,
+    /// mitcad#5438): a planar or 3D sketch, or a curve feature
+    /// (`{"feature": "F5"}`); None for edges, fixed lines and curves and a
+    /// helix.
+    pub fn linkable_feature(&self) -> Option<FeatureUid> {
+        match self {
+            Self::Path(PathRef::FeatureCurve(feature)) => Some(*feature),
+            path => path.curve_sketch(),
+        }
+    }
+
+    /// Whether `datum_links` may link `feature` for this path:
+    /// [`Self::linkable_feature`], or one of the several a path of several
+    /// sources takes curves of (mitcad#8169).
+    pub fn links_feature(&self, feature: FeatureUid) -> bool {
+        match self {
+            Self::Joined(path) => path.features().contains(&feature),
+            path => path.linkable_feature() == Some(feature),
+        }
+    }
+
+    /// [`Self::resolve`] in the feature's coordinates when the curves are
+    /// another component's (mitcad#4183, mitcad#5438): a sketch's or a 3D
+    /// sketch's curves, which `resolve` gives in the sketch's component's
+    /// coordinates, moved by the sketch's link in the evaluation's
+    /// `datum_links` ([`EvalContext::datum_placement`]); a curve feature's
+    /// moved by its link already ([`EvalContext::feature_curve`]). Without a
+    /// link, as `resolve`.
+    pub fn resolve_linked<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+    ) -> Result<Vec<PathCurve>, String> {
+        let pieces = self.resolve(ctx)?;
+        let Some(sketch) = self.curve_sketch() else {
+            return Ok(pieces);
+        };
+        Ok(match ctx.datum_placement(sketch)? {
+            Some(transform) => placed_pieces(pieces, &transform),
+            None => pieces,
+        })
     }
 
     /// The path's curves in order, each running along it.
@@ -567,6 +726,8 @@ impl CurvePath {
         let pieces = match self {
             // In order along it already, by the sketch's joints.
             Self::Spatial(path) => return path.resolve(ctx),
+            // Joined and moved by their links already.
+            Self::Joined(path) => return path.resolve(ctx, &mut |ctx, body| ctx.body(body)),
             Self::Sketch(curves) => curves.curves(ctx)?.1,
             Self::Path(PathRef::Edges {
                 body,
@@ -614,14 +775,232 @@ impl CurvePath {
                     curve: c.curve(),
                 })
                 .collect(),
-            // An Intersection Curve's (mitcad#1405): in order along it already.
+            // An Intersection Curve's (mitcad#1405): in order along it
+            // already; in several runs apart it is no path (mitcad#6788).
             Self::Path(PathRef::FeatureCurve(feature)) => {
-                return Ok(ctx.feature_curve(*feature)?.as_ref().clone());
+                let curve = ctx.feature_curve(*feature)?;
+                super::intersection_curve::check_continuous(&curve, &ctx.feature_name(*feature))?;
+                return Ok(curve.as_ref().clone());
             }
             Self::Path(PathRef::Spatial(path)) => return path.resolve(ctx),
         };
         let path = chain(pieces)?;
         Ok(if backwards { reversed_path(path) } else { path })
+    }
+}
+
+/// A planar or 3D sketch as its last evaluation left it, for a path along
+/// its curves resolved outside an evaluation (mitcad#5456): Save Component
+/// as Design freezes such a path outside the saved component from it.
+pub(crate) struct SketchResult<'a> {
+    /// The sketch's stored definition.
+    pub def: &'a FeatureDef,
+    /// Its name, for messages.
+    pub name: &'a str,
+    /// A planar sketch's output.
+    pub(crate) planar: Option<&'a SketchOutput>,
+    /// A 3D sketch's output.
+    pub(crate) spatial: Option<&'a super::SpatialSketchOutput>,
+}
+
+impl CurvePath {
+    /// [`Self::resolve`] of a path along a planar or 3D sketch's curves
+    /// from that sketch's last evaluation (`sketch`), in its component's
+    /// coordinates, the same pieces in the same order and direction
+    /// (mitcad#5456); an error for any other path, and for a sketch without
+    /// a result or curves that make no chain.
+    pub(crate) fn resolve_from(&self, sketch: &SketchResult<'_>) -> Result<Vec<PathCurve>, String> {
+        let name = sketch.name;
+        let spatial = || match (sketch.def, sketch.spatial) {
+            (FeatureDef::SpatialSketch(def), Some(output)) if output.is_solved() => {
+                Ok((def, output))
+            }
+            _ => Err(format!("{name} has no result")),
+        };
+        let (curves, backwards) = match self {
+            // In order along it already, by the sketch's joints.
+            Self::Spatial(path) | Self::Path(PathRef::Spatial(path)) => {
+                let (def, output) = spatial()?;
+                return path.resolve_of(def, output, name);
+            }
+            Self::Sketch(curves) => (curves.clone(), curves.reversed),
+            Self::Path(PathRef::SketchCurve {
+                sketch,
+                curve,
+                reversed,
+            }) => (
+                SketchCurves {
+                    sketch: *sketch,
+                    curves: vec![*curve],
+                    chain: false,
+                    reversed: false,
+                },
+                *reversed,
+            ),
+            Self::Path(PathRef::SketchCurves {
+                sketch,
+                curves,
+                reversed,
+            }) => (
+                SketchCurves {
+                    sketch: *sketch,
+                    curves: curves.clone(),
+                    chain: false,
+                    reversed: false,
+                },
+                *reversed,
+            ),
+            Self::Path(_) | Self::Joined(_) => {
+                return Err("the path runs along no sketch's curves".to_owned());
+            }
+        };
+        // As `SketchCurves::curves` takes them.
+        let pieces = match sketch.def {
+            FeatureDef::SpatialSketch(_) => {
+                let (def, output) = spatial()?;
+                super::spatial_path::curve_set_of(def, output, name, &curves.curves, curves.chain)?
+                    .1
+            }
+            FeatureDef::Sketch(def) => {
+                let output = sketch
+                    .planar
+                    .ok_or_else(|| format!("{name} has no result"))?;
+                let construction: BTreeSet<EntityUid> = if curves.chain {
+                    def.entities
+                        .iter()
+                        .filter(|e| e.construction)
+                        .map(|e| e.id)
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                };
+                curves.pieces_of(
+                    &output.solved,
+                    &output.frame,
+                    output.developed.as_deref(),
+                    &construction,
+                    name,
+                )?
+            }
+            _ => return Err(format!("{name} is not a sketch")),
+        };
+        let path = chain(pieces)?;
+        Ok(if backwards { reversed_path(path) } else { path })
+    }
+}
+
+impl FeatureDef {
+    /// The links of the curves of other components a Pipe, a Sweep (and a
+    /// Surface Sweep) or a Loft runs along (mitcad#5438): its
+    /// `datum_links`, keyed by the sketch, 3D sketch or curve feature;
+    /// None for every other feature.
+    pub fn path_links(
+        &self,
+    ) -> Option<&std::collections::BTreeMap<FeatureUid, crate::links::OccurrenceLink>> {
+        match self {
+            FeatureDef::Pipe(d) => Some(&d.datum_links),
+            FeatureDef::Sweep(d) => Some(&d.datum_links),
+            FeatureDef::Loft(d) => Some(&d.datum_links),
+            _ => None,
+        }
+    }
+
+    /// The paths of a Pipe, a Sweep or a Loft that may run along curves of
+    /// another component (mitcad#5438), to change: a Pipe's path; a
+    /// Sweep's path, guide rails and auxiliary curve; a Loft's centre
+    /// line, rails and auxiliary curve. Empty for every other feature.
+    pub(crate) fn linked_paths_mut(&mut self) -> Vec<&mut CurvePath> {
+        use super::sweep::SweepFrame;
+        match self {
+            FeatureDef::Pipe(d) => vec![&mut d.path],
+            FeatureDef::Sweep(d) => {
+                let auxiliary = match &mut d.frame {
+                    Some(SweepFrame::Auxiliary { curve, .. }) => Some(curve),
+                    _ => None,
+                };
+                std::iter::once(&mut d.path)
+                    .chain(d.guide_rail.as_mut())
+                    .chain(d.guide_rail2.as_mut())
+                    .chain(auxiliary)
+                    .collect()
+            }
+            FeatureDef::Loft(d) => {
+                let auxiliary = match &mut d.frame {
+                    Some(SweepFrame::Auxiliary { curve, .. }) => Some(curve),
+                    _ => None,
+                };
+                d.centerline
+                    .as_mut()
+                    .into_iter()
+                    .chain(d.rails.iter_mut())
+                    .chain(auxiliary)
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// [`FeatureDef::path_links`], to change: what moves occurrences,
+    /// features or components rewrites them.
+    pub(crate) fn path_links_mut(
+        &mut self,
+    ) -> Option<&mut std::collections::BTreeMap<FeatureUid, crate::links::OccurrenceLink>> {
+        match self {
+            FeatureDef::Pipe(d) => Some(&mut d.datum_links),
+            FeatureDef::Sweep(d) => Some(&mut d.datum_links),
+            FeatureDef::Loft(d) => Some(&mut d.datum_links),
+            _ => None,
+        }
+    }
+}
+
+/// The pieces of another component's curves moved by `transform` into the
+/// feature's coordinates.
+fn placed_pieces(
+    pieces: Vec<PathCurve>,
+    transform: &crate::transform::Transform,
+) -> Vec<PathCurve> {
+    pieces
+        .into_iter()
+        .map(|piece| PathCurve {
+            curve: crate::sketch::project::transform_curve(transform, &piece.curve),
+            name: piece.name,
+        })
+        .collect()
+}
+
+/// A path user's `datum_links` checked (mitcad#5438): each links the
+/// sketch, 3D sketch or curve feature one of its `paths` runs along
+/// ([`CurvePath::linkable_feature`]).
+pub(crate) fn check_path_links<'a>(
+    links: &std::collections::BTreeMap<FeatureUid, crate::links::OccurrenceLink>,
+    paths: impl IntoIterator<Item = &'a CurvePath>,
+) -> Result<(), String> {
+    let paths: Vec<&CurvePath> = paths.into_iter().collect();
+    if links
+        .keys()
+        .any(|feature| !paths.iter().any(|path| path.links_feature(*feature)))
+    {
+        return Err(
+            "the feature links a sketch or curve of another component that none of its paths \
+             runs along"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// A path user's `datum_links` (mitcad#5438) into the evaluation's, beside
+/// the sketches its profiles are linked from: [`CurvePath::resolve_linked`]
+/// then moves the curves of another component into its coordinates. Taken
+/// before the profiles and sections are read: their curves may be of a
+/// sketch a path runs along (mitcad#7076).
+pub(crate) fn take_path_links<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    links: &std::collections::BTreeMap<FeatureUid, crate::links::OccurrenceLink>,
+) {
+    for (feature, link) in links {
+        ctx.datum_links.insert(*feature, link.clone());
     }
 }
 
@@ -729,13 +1108,15 @@ pub(crate) enum HeldPath<'a> {
 /// Every path a feature holds, with the input's name: a Pipe's path; a
 /// Sweep's path, guide rails and auxiliary curve; a loft's centre line,
 /// rails and auxiliary curve; a path pattern's path; a construction
-/// plane's or point's path (mitcad#1550).
+/// plane's or point's path (mitcad#1550); a wing structure's spars' own
+/// paths (mitcad#7196); the guide curves of a wing's tip (mitcad#7785).
 pub(crate) fn for_each_path(
     feature: &mut FeatureDef,
     f: &mut dyn FnMut(&str, HeldPath<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     use super::construction::{PlaneDefinition, PointDefinition};
     use super::sweep::SweepFrame;
+    use super::wing::Wingtip;
     match feature {
         FeatureDef::Pipe(pipe) => f("path", HeldPath::Curves(&mut pipe.path))?,
         FeatureDef::Sweep(sweep) => {
@@ -771,6 +1152,18 @@ pub(crate) fn for_each_path(
         FeatureDef::ConstructionPoint(point) => {
             if let PointDefinition::AlongPath { path, .. } = &mut point.definition {
                 f("path", HeldPath::Ref(path))?;
+            }
+        }
+        FeatureDef::WingStructure(structure) => {
+            for path in structure.custom_paths_mut() {
+                f("spar's path", HeldPath::Curves(path))?;
+            }
+        }
+        FeatureDef::Wing(wing) => {
+            let guides = wing.wingtip.as_deref_mut().and_then(Wingtip::guides_mut);
+            if let Some([leading, trailing]) = guides {
+                f("leading guide curve", HeldPath::Curves(leading))?;
+                f("trailing guide curve", HeldPath::Curves(trailing))?;
             }
         }
         _ => {}
@@ -827,6 +1220,22 @@ pub fn take_fillet_arcs(
             HeldPath::Curves(CurvePath::Spatial(path))
             | HeldPath::Curves(CurvePath::Path(PathRef::Spatial(path)))
             | HeldPath::Ref(PathRef::Spatial(path)) => path,
+            HeldPath::Curves(CurvePath::Joined(path)) if !path.chain => {
+                let pick = |curve: &EntityUid| CompositePick::SketchCurve {
+                    sketch,
+                    curve: *curve,
+                };
+                for ([a, b], arc) in rounded {
+                    if path.joined.contains(&pick(a))
+                        && path.joined.contains(&pick(b))
+                        && !path.joined.contains(&pick(arc))
+                    {
+                        path.joined.push(pick(arc));
+                        changed = true;
+                    }
+                }
+                return Ok(());
+            }
             _ => return Ok(()),
         };
         if path.sketch == sketch && !path.chain {
@@ -892,7 +1301,8 @@ pub(crate) fn edge_curves_of<K: Kernel>(
     for edge in edges {
         // An edge a sketch change renamed is found again (mitcad#272); the
         // piece keeps the stored name.
-        let found = super::renamed::edge_for(ctx, shape, edge).map_err(|e| format!("path: {e}"))?;
+        let found =
+            super::renamed::edge_for(ctx, (body, shape), edge).map_err(|e| format!("path: {e}"))?;
         let curves = ctx
             .kernel
             .curves_of(shape, &TopoName::Edge(found))
@@ -1267,6 +1677,61 @@ fn against_drawing(path: &[PathCurve], first: &PathCurve, length: f64) -> bool {
     matches!((drawn, run), (Some((a, _)), Some((b, _))) if distance(a, b) > 1e-9 * length.max(1.0))
 }
 
+/// Whether a positive taper leans the walls of a surface extrusion's
+/// `chain` to its left as it runs, seen against `view` (mitcad#6980): an
+/// open chain's to the left of its first listed curve (the first of `drawn`
+/// in it) as that was drawn, whichever way the chain runs; a closed one's
+/// outwards, as a profile's.
+pub(crate) fn leans_left(chain: &[PathCurve], drawn: &[PathCurve], view: [f64; 3]) -> bool {
+    let length = path_length(chain);
+    let ends = chain
+        .first()
+        .zip(chain.last())
+        .and_then(|(a, b)| curve_ends(&a.curve).zip(curve_ends(&b.curve)));
+    match ends {
+        Some(((start, _), (_, end))) if distance(start, end) > 1e-6 * length => {
+            // (By name and place: a curve cut at a join is two pieces.)
+            let same = |p, q| distance(p, q) <= 1e-6 * length;
+            drawn
+                .iter()
+                .find_map(|first| {
+                    let (a, b) = curve_ends(&first.curve)?;
+                    chain.iter().filter(|p| p.name == first.name).find_map(|p| {
+                        let (s, e) = curve_ends(&p.curve)?;
+                        if same(s, a) && same(e, b) {
+                            Some(true)
+                        } else if same(s, b) && same(e, a) {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .unwrap_or(true)
+        }
+        // Closed: its left lies inwards where it runs counter-clockwise.
+        _ => turned_area(chain, view) < 0.0,
+    }
+}
+
+/// Twice the area the chain's sample points and the chord back to the first
+/// enclose, positive counter-clockwise about `normal`.
+fn turned_area(path: &[PathCurve], normal: [f64; 3]) -> f64 {
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    for piece in path {
+        points.extend(samples(&piece.curve));
+    }
+    let Some(origin) = points.first().copied() else {
+        return 0.0;
+    };
+    // From the first point: far from the origin the products lose the area.
+    let from = |p: [f64; 3]| std::array::from_fn::<f64, 3, _>(|k| p[k] - origin[k]);
+    points
+        .windows(2)
+        .map(|w| mitcad_vec3::dot(mitcad_vec3::cross(from(w[0]), from(w[1])), normal))
+        .sum()
+}
+
 /// The chain run counter-clockwise or bending to the left (see
 /// [`wall_chains`]); `first` is its first listed curve as drawn.
 fn counter_clockwise(
@@ -1297,7 +1762,8 @@ fn counter_clockwise(
 }
 
 /// Points along the curve from its start to its end.
-pub(crate) fn samples(curve: &Curve3) -> Vec<[f64; 3]> {
+#[doc(hidden)]
+pub fn samples(curve: &Curve3) -> Vec<[f64; 3]> {
     const N: usize = 32;
     let along = |f: &dyn Fn(f64) -> [f64; 3], t0: f64, t1: f64| -> Vec<[f64; 3]> {
         (0..=N)
@@ -1355,19 +1821,17 @@ pub(crate) fn samples(curve: &Curve3) -> Vec<[f64; 3]> {
 
 /// The plane through the first point of `curves` square to the path at
 /// its start (mitcad#548: where a surface sweep of fixed curves, which lie
-/// in no plane of their own, starts along the path).
+/// in no plane of their own, starts along the path): to its exact tangent
+/// there (mitcad#7051), as a plane square to a chord leans on a bent path
+/// and meets it past its start.
 pub(crate) fn plane_at_start(
     path: &[PathCurve],
     curves: &[PathCurve],
 ) -> Result<SketchFrame, String> {
-    let along = path.first().map(|p| samples(&p.curve)).unwrap_or_default();
-    let tangent = along
-        .windows(2)
-        .find_map(|w| {
-            let d = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
-            let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            (length > 1e-12).then(|| [d[0] / length, d[1] / length, d[2] / length])
-        })
+    let tangent = path
+        .first()
+        .and_then(|p| end_tangents(&p.curve))
+        .and_then(|(start, _)| mitcad_vec3::unit_div(start))
         .ok_or("the path has no direction at its start")?;
     let origin = curves
         .first()
@@ -1424,10 +1888,11 @@ pub(crate) fn curve_sources<K: Kernel>(
     feature: FeatureUid,
 ) -> Option<Vec<Option<EquationSource>>> {
     let output = ctx.env.result_of(feature)?.output.as_ref()?;
-    let count = output.curve.as_ref()?.len();
+    let count = output.extras.curve.as_ref()?.len();
     let def = &ctx.env.feature(feature)?.def;
     let found = match def {
         FeatureDef::CompositeCurve(_) => output
+            .extras
             .curve_equations
             .clone()
             .unwrap_or_else(|| vec![None; count]),
@@ -1507,22 +1972,28 @@ pub(crate) fn equation_sources<K: Kernel>(
             PathRef::SketchCurve { sketch, .. }
             | PathRef::SketchCurves { sketch, .. }
             | PathRef::Spatial(SpatialPath { sketch, .. }),
-        ) => {
-            let projections = match ctx.env.feature(*sketch).map(|entry| &entry.def) {
-                Some(FeatureDef::Sketch(def)) => &def.projections,
-                Some(FeatureDef::SpatialSketch(def)) => &def.planar.projections,
-                _ => return none(),
-            };
-            if !projections.iter().any(|p| p.source.curve().is_some()) {
-                return none();
-            }
-            pieces
-                .iter()
-                .map(|piece| projected_source(ctx, projections, &piece.name))
-                .collect()
-        }
+        ) => pieces
+            .iter()
+            .map(|piece| projected_equation(ctx, *sketch, &piece.name))
+            .collect(),
+        CurvePath::Joined(path) => path.equations(ctx, pieces),
         _ => none(),
     }
+}
+
+/// The 3D Equation Curve the curve `name` (`c3`) of the planar or 3D sketch
+/// `sketch` is projected from ([`projected_source`]).
+pub(crate) fn projected_equation<K: Kernel>(
+    ctx: &EvalContext<'_, K>,
+    sketch: FeatureUid,
+    name: &str,
+) -> Option<EquationSource> {
+    let projections = match ctx.env.feature(sketch).map(|entry| &entry.def)? {
+        FeatureDef::Sketch(def) => &def.projections,
+        FeatureDef::SpatialSketch(def) => &def.planar.projections,
+        _ => return None,
+    };
+    projected_source(ctx, projections, name)
 }
 
 /// A path along a 3D Equation Curve that crosses or touches itself
@@ -1548,7 +2019,8 @@ pub(crate) fn refuse_crossing<K: Kernel>(
         let source = (*source)?;
         spline_crossing(&piece.curve, source.tolerance).map(|at| (at, source, piece))
     }) else {
-        return Ok(());
+        // Any path, its pieces against each other (mitcad#5639).
+        return refuse_meeting(path, pieces, &sources, what);
     };
     let feature = source.feature;
     let message = match what {
@@ -1573,6 +2045,110 @@ pub(crate) fn refuse_crossing<K: Kernel>(
         "{message} ({} ({feature}), path piece {}, at ({:.4}, {:.4}, {:.4}))",
         ctx.feature_name(feature),
         piece.name,
+        at[0],
+        at[1],
+        at[2]
+    );
+    Err(crate::notice::said_at(
+        message,
+        detail,
+        [crate::notice::NoticePlace::point(at)],
+    ))
+}
+
+/// Whether Chain Selection added curves to the picked ones of `path`
+/// (mitcad#5639): a chained path of a sketch's or a 3D sketch's curves
+/// whose `pieces` are more than the curves listed.
+pub(crate) fn chain_added(path: &CurvePath, pieces: &[PathCurve]) -> bool {
+    match path {
+        CurvePath::Sketch(SketchCurves {
+            curves,
+            chain: true,
+            ..
+        })
+        | CurvePath::Spatial(SpatialPath {
+            curves,
+            chain: true,
+            ..
+        })
+        | CurvePath::Path(PathRef::Spatial(SpatialPath {
+            curves,
+            chain: true,
+            ..
+        })) => pieces.len() > curves.len(),
+        _ => false,
+    }
+}
+
+/// The names of the pieces `pieces` (indices into `path`) in a detail:
+/// "path piece c3" or "path pieces c12 and c3".
+pub(crate) fn piece_names(path: &[PathCurve], pieces: [usize; 2]) -> String {
+    let name = |k: usize| path.get(k).map_or("?", |p| p.name.as_str());
+    if pieces[0] == pieces[1] {
+        format!("path piece {}", name(pieces[0]))
+    } else {
+        format!("path pieces {} and {}", name(pieces[0]), name(pieces[1]))
+    }
+}
+
+/// [`refuse_crossing`] for any path (mitcad#5639): its pieces checked
+/// against each other away from their joints, and each against itself
+/// (a 3D Equation Curve's piece by the curve's own check, a helix's turns
+/// by the Pipe's), [`super::path_meets::crossing`]. Refused in words with
+/// the place painted on hover; a chained path whose Chain Selection added
+/// curves to the picked ones says so.
+fn refuse_meeting(
+    path: &CurvePath,
+    pieces: &[PathCurve],
+    sources: &[Option<EquationSource>],
+    what: CrossingUse,
+) -> Result<(), String> {
+    use super::path_meets::{Checked, crossing};
+    let Some(meeting) = crossing(pieces, &Checked::new(pieces, sources)) else {
+        return Ok(());
+    };
+    let message = match (what, chain_added(path, pieces)) {
+        (CrossingUse::SweepPath, false) => {
+            "the path crosses or touches itself, so the sweep along it would cross itself \
+             there; change the path so that it does not"
+        }
+        (CrossingUse::SweepPath, true) => {
+            "the path crosses or touches itself, so the sweep along it would cross itself \
+             there: Chain Selection also took the curves joined to the picked ones; turn it \
+             off to sweep along the picked curves alone"
+        }
+        (CrossingUse::PipePath, false) => {
+            "the path crosses or touches itself, so the pipe along it would cross itself \
+             there; change the path so that it does not"
+        }
+        (CrossingUse::PipePath, true) => {
+            "the path crosses or touches itself, so the pipe along it would cross itself \
+             there: Chain Selection also took the curves joined to the picked ones; turn it \
+             off to run the pipe along the picked curves alone"
+        }
+        (CrossingUse::LoftRail, false) => {
+            "a rail crosses or touches itself, so the loft through it would cross itself \
+             there; change the rail so that it does not"
+        }
+        (CrossingUse::LoftRail, true) => {
+            "a rail crosses or touches itself, so the loft through it would cross itself \
+             there: Chain Selection also took the curves joined to the picked ones; turn it \
+             off to follow the picked curves alone"
+        }
+        (CrossingUse::LoftCenterLine, false) => {
+            "the center line crosses or touches itself, so the loft along it would cross \
+             itself there; change the center line so that it does not"
+        }
+        (CrossingUse::LoftCenterLine, true) => {
+            "the center line crosses or touches itself, so the loft along it would cross \
+             itself there: Chain Selection also took the curves joined to the picked ones; \
+             turn it off to follow the picked curves alone"
+        }
+    };
+    let at = meeting.at;
+    let detail = format!(
+        "{message} ({}, at ({:.4}, {:.4}, {:.4}))",
+        piece_names(pieces, meeting.pieces),
         at[0],
         at[1],
         at[2]
@@ -1631,6 +2207,103 @@ pub(crate) fn dense_line(curve: &Curve3) -> Vec<[f64; 3]> {
             *end,
         ),
     }
+}
+
+/// Points along a curve from its start to its end, as near together as it
+/// takes for the straight lines between them to stay within `tolerance` of
+/// it (mitcad#7196): near where it bends, far apart where it does not.
+pub(crate) fn line_within(curve: &Curve3, tolerance: f64) -> Vec<[f64; 3]> {
+    /// An arc is looked at in pieces of at most this angle.
+    const PIECE: f64 = std::f64::consts::FRAC_PI_4;
+    let pieces = |start: f64, end: f64| -> Vec<f64> {
+        let count = ((end - start).abs() / PIECE).ceil().max(1.0) as usize;
+        (0..=count)
+            .map(|k| start + (end - start) * k as f64 / count as f64)
+            .collect()
+    };
+    match curve {
+        Curve3::Point(_) | Curve3::Line { .. } => samples(curve),
+        Curve3::BSpline {
+            degree,
+            poles,
+            weights,
+            knots,
+        } => {
+            let Some(at) = super::equation_curve::spline_spans(curve) else {
+                return samples(curve);
+            };
+            let degree = *degree as usize;
+            halved_line(
+                &|t| bspline_point(degree, poles, weights, knots, t),
+                &at,
+                tolerance,
+            )
+        }
+        Curve3::Conic {
+            center,
+            normal,
+            x_axis,
+            major,
+            minor,
+            start,
+            end,
+            ..
+        } => halved_line(
+            &|t| conic_point(*center, *normal, *x_axis, (*major, *minor), t),
+            &pieces(*start, *end),
+            tolerance,
+        ),
+        Curve3::Helix {
+            center,
+            axis,
+            x_axis,
+            radius,
+            pitch,
+            start,
+            end,
+        } => halved_line(
+            &|t| helix_point(*center, *axis, *x_axis, (*radius, *pitch), t),
+            &pieces(*start, *end),
+            tolerance,
+        ),
+    }
+}
+
+/// The points of `on` at the parameters `at` and, between each two, halfway
+/// again and again until the line between two is within `tolerance` of the
+/// curve.
+fn halved_line(on: &dyn Fn(f64) -> [f64; 3], at: &[f64], tolerance: f64) -> Vec<[f64; 3]> {
+    /// A piece is halved so often at most: 65 536 parts.
+    const DEEPEST: u32 = 16;
+    let mut line: Vec<[f64; 3]> = at.first().map(|t| on(*t)).into_iter().collect();
+    for w in at.windows(2) {
+        // The pieces still to do, the next one last.
+        let mut left = vec![(w[0], w[1], 0)];
+        while let Some((from, to, depth)) = left.pop() {
+            let (a, b) = (on(from), on(to));
+            let far = |share: f64| off_segment(on(from + (to - from) * share), a, b) > tolerance;
+            if depth < DEEPEST && [0.5, 0.25, 0.75].into_iter().any(far) {
+                let middle = 0.5 * (from + to);
+                left.push((middle, to, depth + 1));
+                left.push((from, middle, depth + 1));
+            } else {
+                line.push(b);
+            }
+        }
+    }
+    line
+}
+
+/// How far a point is from the line between two others.
+fn off_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let chord = mitcad_vec3::sub(b, a);
+    let length = mitcad_vec3::dot(chord, chord);
+    let share = if length > 0.0 {
+        (mitcad_vec3::dot(mitcad_vec3::sub(p, a), chord) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(p, mitcad_vec3::add_scaled(a, chord, share))
 }
 
 /// The length of each piece of a path along its [`dense_line`]
@@ -1957,19 +2630,6 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_far_from_the_origin_stays_a_gap() {
-        // (mitcad#3563) 215 km away the last line starts 0.05 mm past the
-        // end of the one before: apart, as it would be at the origin (the
-        // share of the coordinates joined ends 215 mm apart there).
-        for x0 in [0.0, -215_000_000.0] {
-            let mut lines = u_lines(x0);
-            lines[2] = line("c7", [x0 + 10.0, 10.05, 0.0], [x0, 10.0, 0.0]);
-            let error = chain(lines).unwrap_err();
-            assert!(error.contains("not connected"), "at {x0}: {error}");
-        }
-    }
-
-    #[test]
     fn a_closed_chain_runs_along_its_first_curve() {
         let square = [
             line("c1", [0.0; 3], [10.0, 0.0, 0.0]),
@@ -2081,6 +2741,117 @@ mod tests {
     }
 
     #[test]
+    fn the_plane_at_a_paths_start_is_square_to_its_tangent() {
+        // mitcad#7051: taken from the path's first chord it leaned on a
+        // bent path (1.4 degrees on the quarter arc below) and met the
+        // path past its start.
+        use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
+        let conic = |start: f64, end: f64, closed: bool| Curve3::Conic {
+            center: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, 1.0],
+            x_axis: [1.0, 0.0, 0.0],
+            major: 50.0,
+            minor: 50.0,
+            start,
+            end,
+            closed,
+        };
+        let spline =
+            |degree: u32, poles: &[[f64; 3]], weights: &[f64], knots: &[f64]| Curve3::BSpline {
+                degree,
+                poles: poles.to_vec(),
+                weights: weights.to_vec(),
+                knots: knots.to_vec(),
+            };
+        let bent = [
+            [0.0; 3],
+            [0.0, 3.0, 4.0],
+            [10.0, 9.0, 4.0],
+            [20.0, 9.0, -5.0],
+            [30.0, 0.0, 0.0],
+        ];
+        let clamped = [0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0];
+        let uniform = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let mut resting = bent;
+        resting[1] = resting[0];
+        let helix = Curve3::Helix {
+            center: [1.0, 2.0, 3.0],
+            axis: [0.0, 0.0, 1.0],
+            x_axis: [1.0, 0.0, 0.0],
+            radius: 4.0,
+            pitch: 3.0 * TAU,
+            start: 0.0,
+            end: 9.0,
+        };
+        let cases = [
+            ("arc", conic(0.0, FRAC_PI_2, false), [0.0, 1.0, 0.0]),
+            (
+                "arc from 45 degrees",
+                conic(TAU / 8.0, 2.0, false),
+                [-FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0],
+            ),
+            (
+                "arc run the other way",
+                reversed(conic(0.0, FRAC_PI_2, false)),
+                [1.0, 0.0, 0.0],
+            ),
+            ("circle", conic(0.0, TAU, true), [0.0, 1.0, 0.0]),
+            (
+                "circle run the other way",
+                reversed(conic(0.0, TAU, true)),
+                [0.0, -1.0, 0.0],
+            ),
+            // Towards its second pole.
+            ("spline", spline(3, &bent, &[], &clamped), [0.0, 0.6, 0.8]),
+            (
+                "rational spline",
+                spline(3, &bent, &[1.0, 5.0, 0.5, 2.0, 1.0], &clamped),
+                [0.0, 0.6, 0.8],
+            ),
+            // A uniform cubic runs from its first pole's side to its
+            // third's there.
+            (
+                "spline with single end knots",
+                spline(3, &bent, &[], &uniform),
+                mitcad_vec3::unit([10.0, 9.0, 4.0]).unwrap(),
+            ),
+            // No derivative at its start: towards the next pole.
+            (
+                "spline with its first pole twice",
+                spline(3, &resting, &[], &clamped),
+                mitcad_vec3::unit([10.0, 9.0, 4.0]).unwrap(),
+            ),
+            (
+                "spline run the other way",
+                reversed(spline(3, &bent, &[], &clamped)),
+                mitcad_vec3::unit([-10.0, 9.0, -5.0]).unwrap(),
+            ),
+            ("helix", helix, [0.0, 0.8, 0.6]),
+        ];
+        let from = [41.0, 2.0, 3.0];
+        let curves = [line("fixed1", from, [61.0, 2.0, 3.0])];
+        for (what, curve, tangent) in cases {
+            let path = [PathCurve {
+                name: "c1".to_owned(),
+                curve,
+            }];
+            let frame = plane_at_start(&path, &curves).unwrap();
+            assert_eq!(frame.origin, from, "{what}");
+            let normal = frame.normal();
+            assert!(
+                distance(normal, tangent) < 1e-12,
+                "{what}: {normal:?}, not {tangent:?}"
+            );
+        }
+        // No direction: a point.
+        let point = [PathCurve {
+            name: "c1".to_owned(),
+            curve: Curve3::Point([0.0; 3]),
+        }];
+        assert!(plane_at_start(&point, &curves).is_err());
+    }
+
+    #[test]
     fn sheet_chains_run_as_drawn_when_asked() {
         // mitcad#3448: a chain bending to the right, drawn from (0, 0).
         // Thin walls (and a surface extrusion by default) run it so that it
@@ -2103,6 +2874,36 @@ mod tests {
                 "c2:[10.0, 0.0, 0.0]->[10.0, -10.0, 0.0]"
             ]
         );
+    }
+
+    #[test]
+    fn a_taper_leans_to_the_left_of_the_first_curve_as_drawn() {
+        // mitcad#6980: whichever way the chain runs.
+        let up = [0.0, 0.0, 1.0];
+        let down = [0.0, 0.0, -1.0];
+        let c1 = line("c1", [0.0; 3], [10.0, 0.0, 0.0]);
+        let c2 = line("c2", [10.0, 0.0, 0.0], [10.0, -10.0, 0.0]);
+        let drawn = vec![c1.clone(), c2.clone()];
+        // It bends to the right, so it runs from c2 back along c1: the left
+        // of c1 as drawn is the chain's right.
+        let chains = wall_chains(drawn.clone(), &SketchFrame::XY).unwrap();
+        assert!(!leans_left(&chains[0], &drawn, up));
+        let chains = sheet_chains(drawn.clone(), &SketchFrame::XY, true).unwrap();
+        assert!(leans_left(&chains[0], &drawn, up));
+        // One line as drawn.
+        let alone = wall_chains(vec![c1.clone()], &SketchFrame::XY).unwrap();
+        assert!(leans_left(&alone[0], &drawn, up));
+        // A closed chain outwards: to its right where it runs
+        // counter-clockwise seen against the view, far from the origin too.
+        for at in [0.0, 2.0e5] {
+            let p = [at, at, 0.0];
+            let q = [at + 10.0, at, 0.0];
+            let r = [at, at + 10.0, 0.0];
+            let loop_of = vec![line("c1", p, q), line("c2", q, r), line("c3", r, p)];
+            let chains = wall_chains(loop_of.clone(), &SketchFrame::XY).unwrap();
+            assert!(!leans_left(&chains[0], &loop_of, up));
+            assert!(leans_left(&chains[0], &loop_of, down));
+        }
     }
 
     #[test]

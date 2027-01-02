@@ -19,6 +19,10 @@ replay as the stored bodies. These imports are described here:
   [mitcad-import-solidcraft](../import-solidcraft/README.md) (mitcad#785),
   re-exported as `mitcad_import::solidcraft`.
 
+An import fixes the real reconstruction of a feature. A fallback (stored
+bodies instead of the feature) is a last resort, and a correctly imported
+body is never replaced by a stored one to make a whole model "succeed".
+
 The other imports are crates of their own (mitcad#775), so that a change
 to one does not rebuild the `.f3d` replay:
 
@@ -37,7 +41,7 @@ to one does not rebuild the `.f3d` replay:
 
 The imports are generic over the [`Kernel`](../model-base/src/kernel.rs); the
 tests run them on the model's mock kernel. The JSON commands and report
-fields are in `core/model-api/src/commands.md` (*.f3d import with the
+fields are in `core/model-api/src/reference/assemblies.md` (*.f3d import with the
 timeline*).
 
 The crate sits above `mitcad-model`, not above the JSON api
@@ -105,6 +109,7 @@ format and, for the `.f3d` import, per topic:
 | [docs/f3d-components.md](docs/f3d-components.md) | Components, components of other documents, derived designs, joints, assembly relationships, items without a translation. |
 | [docs/f3d-sheet-metal.md](docs/f3d-sheet-metal.md) | Sheet metal. |
 | [docs/f3d-appearances.md](docs/f3d-appearances.md) | Appearances and materials, designs with many face appearances, light bulbs. |
+| [docs/f3d-final-bodies.md](docs/f3d-final-bodies.md) | The final bodies against the stored ones: the designs whose replayed bodies differ, where each difference starts on the timeline, its cause and ticket, and how the designs test's rows record them (mitcad#4794). |
 | [docs/f3d-learning.md](docs/f3d-learning.md) | Learning the undecoded inputs: the learning dump and the input decoding audits. |
 | [docs/f3d-undecoded.md](docs/f3d-undecoded.md) | What the file does not settle yet, the published format descriptions against the decoder and against the ASM B-rep reader (mitcad_private#198: unknown faces kept, exact helices, analytic blends and extrusions, offset surfaces; what the test files hold of them, compared before and after). |
 | [docs/rounding-specs.md](docs/rounding-specs.md) | The rounding specs of the `.f3d` corpora (every fillet and chamfer the kernel fails on, with its input body): where they are kept, the generator, running them again. |
@@ -113,7 +118,7 @@ format and, for the `.f3d` import, per topic:
 | [docs/ipt.md](docs/ipt.md) | The `.ipt` import. |
 | [docs/iam.md](docs/iam.md) | The `.iam` import. |
 | [../import-solidcraft/docs/solidcraft.md](../import-solidcraft/docs/solidcraft.md) | The `.solidcraft` import (in its crate, `mitcad-import-solidcraft`). |
-| [../3dm/README.md](../3dm/README.md) | The `.3dm` reader (in its crate, `mitcad-3dm`; the import is `core/ffi/src/import_3dm.rs`), with its SubD objects as editable Forms (mitcad#1757). |
+| [../3dm/README.md](../3dm/README.md) | The `.3dm` reader (in its crate, `mitcad-3dm`; the import is `core/ffi-imports/src/import_3dm.rs`), with its SubD objects as editable Forms (mitcad#1757). |
 
 The documents cite each other's sections by their titles in italics, with
 a link where the section is in another document. [SCHEMA.md](SCHEMA.md)
@@ -142,7 +147,12 @@ beside its modules, run with `cargo test -p mitcad-import-replay`
 (`core.import-replay`). Those of the `.f3d` import are
 in `src/tests/`: `src/tests.rs` only declares the modules, `support.rs`
 holds the test kernel and the builders several of them share, and every
-other module holds the tests of one topic. The corpus tests of the other
+other module holds the tests of one topic. A test that compares two whole
+reports compares them through `support.rs`'s `unmeasured_report`
+(`unmeasured` for a part of one): without the times the import measured
+(`seconds`, `evaluated_seconds` and any later `…_seconds`), which differ
+by a hundredth of a second between two imports now and then (mitcad#5060).
+The corpus tests of the other
 formats are described with them: [FreeCAD](../import-fcstd/docs/freecad.md#tests),
 [.ipt](docs/ipt.md#corpus-test), [.iam](docs/iam.md#iam-corpus-test).
 
@@ -192,15 +202,23 @@ mitcad-cli import-f3d part.f3d --time-limit 300 --report report.json
   a parameter change of an imported design in one import command, as the
   import lab runs them; the document report shows each feature that fails
   after it.
+- `mitcad-cli import-f3d --item-time S` (the command's `item_seconds`,
+  `Options::item_seconds`, mitcad#7056) tries one item's definitions for
+  S seconds instead of 60: for a large design whose long items run out of
+  their time. `--time-limit` is the whole import's.
 - `mitcad-cli import-f3d --own-start-time-scale F` (the command's
   `own_start_time_scale`, `Options::own_start_scale`, mitcad#847) tries
   an item from its own start, the route tried first, F times as long as
   usual (half of `item_seconds`: 30 s). An item that gives its state that
   way hangs on that time (a path pattern of 372 copies, 18 s by itself in
   a debug build, took 31 s beside the corpus step), so a debug build,
-  about three times slower, gives its slowdown: the ctest
-  `f3d.corpus_designs` passes its `SLOWER` (3 in a debug build, 1
-  otherwise; `tools/cli/f3d-designs.cmake`), which also scales the
+  about three times slower, gives its slowdown: the ctests
+  `f3d.corpus_designs.1` to `.16` (the designs in sixteen parts by their known-good check
+  times, mitcad#4782) and `f3d.slow_designs.<id>` (the longest, one each, mitcad#6060) pass their `SLOWER` (3 in a debug build, 1
+  otherwise; `tools/cli/f3d-designs.cmake`, its designs' expectations one
+  row file each in `tools/cli/f3d-designs/`, mitcad#4252,
+  [the row files](../../docs/development.md#the-f3d-designs-row-files)),
+  which also scales the
   designs' own time limits, and its designs run at once beside the other
   corpus tests. The item's other routes keep their times: an item that
   falls back by design spends each of them in full, and scaled as well
@@ -210,9 +228,8 @@ mitcad-cli import-f3d part.f3d --time-limit 300 --report report.json
   faces it sizes (2 s, mitcad#874: 0.9 s alone in a debug build). The
   times are on the import's clock, which leaves the machine's load out
   ([time limits](docs/f3d-performance.md#time-limit-stop-and-hangs)).
-- The ctest `f3d.corpus_timeline` (`core/CMakeLists.txt`) runs `--every 4
-  --max-items 30 --time-limit 60` to stay quick in debug builds. Run the
-  full corpus with the release build, e.g. `--time-limit 300 --hang-limit
+- No ctest runs it (`f3d.corpus_designs` checks the designs item by
+  item). Run the corpus with the release build, e.g. `--time-limit 300 --hang-limit
   300` per design.
 - Each file (each model with `--models`) is imported in a child process of
   its own, `--jobs N` at a time (default: the cores / 4, bounded by the

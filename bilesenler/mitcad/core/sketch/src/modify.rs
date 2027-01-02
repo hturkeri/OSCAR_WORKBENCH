@@ -20,11 +20,13 @@ use super::{
 };
 use crate::expr::ParamKind;
 use crate::ids::EntityUid;
+use crate::known_solve::{KnownSolve, solve_reading};
 use crate::values::ValueInput;
+use mitcad_model_base::tolerance::Tolerance;
 
 // Break and Split at Point (mitcad#2108).
 mod breaks;
-pub use breaks::{BreakAt, BreakMode};
+pub use breaks::{BreakAt, BreakMode, BreakOutcome};
 
 // Extend to Meet (mitcad#2178).
 mod meet;
@@ -208,6 +210,31 @@ fn rigid_motion(pairs: &[(P2, P2)], turn: &Map2, selected: bool, tolerance: f64)
     .then_some(motion)
 }
 
+/// An ellipse's axes where it is now (mitcad#3899): its centre, the unit
+/// direction of its major axis `u` and the one a quarter turn from it `n`,
+/// and the radius along each.
+#[derive(Debug, Clone, Copy)]
+struct EllipseFrame {
+    center: P2,
+    u: P2,
+    n: P2,
+    major: f64,
+    minor: f64,
+}
+
+impl EllipseFrame {
+    /// Its point at ellipse parameter `t`.
+    fn point(&self, t: f64) -> P2 {
+        add(
+            self.center,
+            add(
+                scale(self.u, self.major * t.cos()),
+                scale(self.n, self.minor * t.sin()),
+            ),
+        )
+    }
+}
+
 /// What a drag pulls on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DragTarget {
@@ -217,6 +244,12 @@ pub enum DragTarget {
     By(EntityUid, P2),
     /// A circle's radius.
     Radius(EntityUid, f64),
+    /// A curve grabbed at a point of it (`from`) toward a position (`to`,
+    /// mitcad#3899): its points by the offset, as [`DragTarget::By`]. An
+    /// ellipse or an elliptical arc dragged alone then takes what its
+    /// held points leave with its radii, so its grabbed point follows the
+    /// pointer as far as the constraints allow.
+    Grab(EntityUid, P2, P2),
 }
 
 impl SketchEdit<'_> {
@@ -236,32 +269,69 @@ impl SketchEdit<'_> {
             .collect()
     }
 
+    /// A point a projection made for itself, not as a point of its own
+    /// curves (mitcad#4128): a vertex projected, or where the sketch's plane
+    /// crosses an edge. Curves joined to it later (another pick's section
+    /// through that point) do not take it when they are deleted; deleting
+    /// it by name still does.
+    fn projected_on_its_own(&self, point: EntityUid) -> bool {
+        self.def
+            .projections
+            .iter()
+            .chain(&self.def.unlinked_projections)
+            .any(|p| {
+                p.entities.iter().any(|r| r.is_point() && r.uid() == point)
+                    && !p.entities.iter().any(|r| {
+                        !r.is_point()
+                            && self
+                                .def
+                                .entity(r.uid())
+                                .is_some_and(|e| e.kind.points().contains(&point))
+                    })
+            })
+    }
+
     // Deleting.
 
     /// Deletes entities, texts, constraints and dimensions. A deleted point
     /// takes the curves that use it; a deleted curve takes its points no
-    /// other curve uses; constraints and dimensions on deleted entities go
+    /// other curve uses, except a point a projection made for itself
+    /// (`projected_on_its_own`, mitcad#4128); constraints and dimensions on deleted entities go
     /// too. A pattern's copy deleted leaves its instance out of the
     /// pattern, the rest of that instance plain sketch geometry
     /// ([`SketchEdit::skip_deleted_copies`], mitcad#2007). A deleted
     /// projected point that a curve of the sketch's own still uses becomes
     /// an ordinary point of that curve instead (mitcad#3182,
-    /// [`SketchEdit::projected_points_kept`]).
+    /// [`SketchEdit::projected_points_kept`]). All of a derived offset's
+    /// curves picked go with its record; a part of them alone is refused
+    /// ([`SketchEdit::whole_derived`], mitcad#4525).
     pub fn remove(&mut self, items: &[Item]) -> Result<(), String> {
         let mut entities = BTreeSet::new();
         let mut texts = BTreeSet::new();
         let mut constraints = BTreeSet::new();
+        // A derived offset's result goes whole, all of its curves picked,
+        // with its record; a part of it alone is refused (mitcad#361,
+        // mitcad#4525).
+        let picked: BTreeSet<EntityUid> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Entity(r) => Some(r.uid()),
+                _ => None,
+            })
+            .collect();
+        let whole = self.whole_derived(&picked)?;
         for item in items {
             match item {
                 Item::Entity(r) => {
                     let e = self.entity(r.uid())?;
-                    // A part of a derived offset goes only with the offset
-                    // (mitcad#361).
-                    self.editable(r.uid())?;
                     if e.is_point() != r.is_point() {
-                        return Err(format!("{r} is a {}", e.kind.type_name()));
+                        return Err(r.wrong_kind());
                     }
-                    entities.insert(r.uid());
+                    // A point of the whole result goes with its curves, unless
+                    // a curve outside the result still uses it (below).
+                    if !whole.points.contains(&r.uid()) {
+                        entities.insert(r.uid());
+                    }
                 }
                 Item::Text(t) => {
                     if !self.def.texts.iter().any(|x| x.id == *t) {
@@ -276,6 +346,12 @@ impl SketchEdit<'_> {
                         entities.extend(b.members(&index));
                         continue;
                     }
+                    // An airfoil by its id too (mitcad#6184): the rest of
+                    // it goes with its curves (below).
+                    if let Some(a) = self.def.airfoils.iter().find(|a| a.id == *k) {
+                        entities.extend(a.curves());
+                        continue;
+                    }
                     let exists = self.def.constraints.iter().any(|c| c.id == *k)
                         || self.def.dimensions.iter().any(|d| d.id == *k)
                         || self.def.patterns.iter().any(|p| p.id == *k)
@@ -287,8 +363,12 @@ impl SketchEdit<'_> {
                 }
             }
         }
+        // The whole result's curves, corners and helpers (mitcad#4525).
+        entities.extend(whole.curves.iter().copied());
         // A block instance goes whole (mitcad#2110).
         self.whole_instances(&mut entities);
+        // So does an airfoil (mitcad#6184).
+        self.whole_airfoils(&mut entities)?;
         // A deleted projected point that a curve of the sketch's own uses
         // as its end or centre stays as an ordinary point of that curve
         // (mitcad#3182): only its projection goes, with the projected
@@ -320,7 +400,7 @@ impl SketchEdit<'_> {
                     .users(p)
                     .iter()
                     .any(|u| *u != c && !entities.contains(u));
-                if !still_used {
+                if !still_used && !self.projected_on_its_own(p) {
                     entities.insert(p);
                 }
             }
@@ -342,15 +422,27 @@ impl SketchEdit<'_> {
         // which does not make it again (mitcad#2007).
         self.skip_deleted_copies(&entities);
         self.drop_entities(&entities);
+        // The derived offsets deleted whole go with their records, which
+        // would otherwise make their curves again (mitcad#4525).
+        self.drop_constraints(&whole.offsets);
         self.unproject_points(&unprojected);
-        self.def.texts.retain(|t| !texts.contains(&t.id));
-        // Their text parameters' links go with them (mitcad#664).
-        self.def.text_values.retain(|v| !texts.contains(&v.text));
+        self.drop_texts(&texts);
+        // A mirrored conic whose symmetry goes has a Rho of its own again
+        // (mitcad#6468).
+        self.unlink_conics(&constraints);
         self.drop_constraints(&constraints);
+        Ok(())
+    }
+
+    /// Removes texts with the links of what they follow: their text
+    /// parameters (mitcad#664) and their numbers' (mitcad#4328).
+    pub(crate) fn drop_texts(&mut self, texts: &BTreeSet<EntityUid>) {
+        self.def.texts.retain(|t| !texts.contains(&t.id));
+        self.def.text_values.retain(|v| !texts.contains(&v.text));
+        self.def.text_numbers.retain(|n| !texts.contains(&n.text));
         for t in texts {
             self.report.removed.push(format!("t{}", t.0));
         }
-        Ok(())
     }
 
     /// Removes entities and everything that refers to them: constraints,
@@ -377,6 +469,12 @@ impl SketchEdit<'_> {
                     entities.insert(e.id);
                 }
             }
+            // A linked Convert to Curve's spline takes its record and its
+            // other splines along; a record that loses a piece is unlinked
+            // (mitcad#4153).
+            self.forget_in_curve_fits(&mut entities);
+            // An airfoil goes whole with its record (mitcad#6184).
+            self.forget_in_airfoils(&mut entities);
             if entities.len() == before {
                 break;
             }
@@ -390,6 +488,11 @@ impl SketchEdit<'_> {
         self.def.entities.retain(|e| !entities.contains(&e.id));
         // A conic's Rho parameter goes with it (mitcad#2236).
         self.def.conic_rhos.retain(|r| !entities.contains(&r.curve));
+        // A mirrored conic without its original keeps the Rho it has
+        // (mitcad#6468).
+        self.def
+            .conic_links
+            .retain(|l| !entities.contains(&l.curve) && !entities.contains(&l.of));
         // An equation curve's formulas go with it (mitcad#2237).
         self.def.equations.retain(|q| !entities.contains(&q.curve));
         // Block instances forget them (mitcad#2110).
@@ -499,6 +602,13 @@ impl SketchEdit<'_> {
             }
         }
         let ids = &ids;
+        // What a pattern or an offset made beside an open block stays the
+        // sketch's without its record (mitcad#6919).
+        let freed = self.def.patterns.iter().any(|p| ids.contains(&p.id))
+            || self.def.offsets.iter().any(|o| ids.contains(&o.id));
+        if freed {
+            self.note_beside();
+        }
         for c in &self.def.constraints {
             if ids.contains(&c.id) {
                 self.report.removed.push(c.id.to_string());
@@ -530,6 +640,9 @@ impl SketchEdit<'_> {
     pub fn set_construction(&mut self, curves: &[EntityUid], on: bool) -> Result<(), String> {
         for id in curves {
             self.curve(*id)?;
+            // Without one of its curves an airfoil bounds no profile
+            // (mitcad#6184).
+            self.airfoil_editable(*id)?;
             let e = self.def.entity_mut(*id).expect("checked");
             e.construction = on;
             if let EntityKind::Line { centerline, .. } = &mut e.kind
@@ -543,6 +656,7 @@ impl SketchEdit<'_> {
 
     pub fn set_centerline(&mut self, lines: &[EntityUid], on: bool) -> Result<(), String> {
         for id in lines {
+            self.airfoil_editable(*id)?;
             let e = self
                 .def
                 .entity_mut(*id)
@@ -552,7 +666,7 @@ impl SketchEdit<'_> {
                 other => {
                     return Err(crate::said(
                         not_a_line(other),
-                        format!("c{} is a {}", id.0, other.type_name()),
+                        format!("c{} is not a line", id.0),
                     ));
                 }
             }
@@ -564,6 +678,8 @@ impl SketchEdit<'_> {
     }
 
     pub fn set_fixed(&mut self, entities: &[Ref], on: bool) -> Result<(), String> {
+        // An airfoil's values hold it (mitcad#6184).
+        self.airfoils_editable(entities)?;
         for r in entities {
             self.entity(r.uid())?;
             self.def.entity_mut(r.uid()).expect("checked").fixed = on;
@@ -644,11 +760,25 @@ impl SketchEdit<'_> {
     /// [`crate::offset_labels`]) shows the offset's distance: its value is
     /// set as Edit Offset sets the distance, so that the offset, every one
     /// of its distance dimensions and a Symmetric pair's other side follow.
+    /// So is the value of a derived offset's label, which is no dimension
+    /// and is named by the offset (mitcad#7206).
     pub fn set_dimension(&mut self, id: ConstraintUid, value: &ValueInput) -> Result<(), String> {
         if let Some(offset) = crate::offset_labels::offset_of_label(&self.def, id) {
             return self.edit_offset_sides(offset, Some(value), None, None, false);
         }
         let i = self.dimension_index(id)?;
+        // A plain negative number for a horizontal or vertical distance
+        // puts its point on the other side (mitcad#5804): kept as its
+        // size, the direction turned around.
+        let size = if self.def.dimensions[i].kind.stored_direction().is_some() {
+            crate::directions::absolute_of_negative(value)
+        } else {
+            None
+        };
+        if size.is_some() {
+            self.def.dimensions[i].kind.turn_direction();
+        }
+        let value = size.as_ref().unwrap_or(value);
         self.tangent_across_when_driving(i)?;
         self.keep_circle_cap(i);
         let d = &self.def.dimensions[i];
@@ -837,64 +967,22 @@ impl SketchEdit<'_> {
         Ok(())
     }
 
-    /// Makes a horizontal or vertical distance signed (its value is the
-    /// offset `b - a`, which may be negative) or unsigned (its size),
-    /// keeping the point where it is (mitcad#409): where `b` lies on the
-    /// negative side of `a`, a driving value is negated, a constant as a
-    /// number and an expression as `-(…)` (or without the `-(…)` it
-    /// already has). A driven one only measures the other way.
-    pub fn set_signed(&mut self, id: ConstraintUid, signed: bool) -> Result<(), String> {
+    /// `sketch.set_signed`, kept for older scripts (mitcad#409): every
+    /// horizontal and vertical distance keeps its direction now
+    /// (mitcad#5804), so that a negative value puts its point on the other
+    /// side and none is refused for its sign; there is no signed or
+    /// unsigned to switch between. A horizontal or vertical distance is
+    /// left as it is, the point where it is; another kind is refused.
+    pub fn set_signed(&mut self, id: ConstraintUid, _signed: bool) -> Result<(), String> {
         let i = self.dimension_index(id)?;
-        let mut kind = self.def.dimensions[i].kind.clone();
-        let flag = match &mut kind {
-            DimensionKind::HorizontalDistance { signed, .. }
-            | DimensionKind::VerticalDistance { signed, .. } => signed,
-            other => {
-                return Err(format!(
-                    "dimension {id} is a {}, not a horizontal or vertical distance",
-                    other.type_name()
-                ));
+        match self.def.dimensions[i].kind {
+            DimensionKind::HorizontalDistance { .. } | DimensionKind::VerticalDistance { .. } => {
+                Ok(())
             }
-        };
-        if *flag == signed {
-            return Ok(());
+            _ => Err(format!(
+                "dimension {id} is not a horizontal or vertical distance"
+            )),
         }
-        *flag = true;
-        let solved = self.solved()?;
-        let offset = measure_in(&kind, &solved, &self.def.constraints)
-            .ok_or("the dimension cannot be measured")?;
-        // The positions as they are now, which the stored ones may not be
-        // after parameter changes: the solve after the switch starts from
-        // them, so an unsigned dimension keeps its point on this side.
-        solved.store(&mut self.def.entities);
-        if let DimensionKind::HorizontalDistance { signed: s, .. }
-        | DimensionKind::VerticalDistance { signed: s, .. } = &mut kind
-        {
-            *s = signed;
-        }
-        let value = self.def.dimensions[i].value;
-        self.def.dimensions[i].kind = kind;
-        let Some(param) = value else {
-            return Ok(());
-        };
-        let current = self.params.value(param).unwrap_or(0.0);
-        if offset >= 0.0 || current == 0.0 {
-            return Ok(());
-        }
-        let p = self
-            .params
-            .get(param)
-            .ok_or_else(|| format!("parameter {} does not exist", self.params.name(param)))?;
-        let own = self.params.owner(param) == Some(self.owner());
-        let negated = if own && p.expr().is_constant() {
-            ValueInput::Number(-current)
-        } else if own {
-            ValueInput::Name(negate_expression(p.expression()))
-        } else {
-            // Another parameter by name: an expression of its own now.
-            ValueInput::Name(format!("-{}", p.name()))
-        };
-        self.set_dimension(id, &negated)
     }
 
     pub fn set_text_position(&mut self, id: ConstraintUid, at: P2) -> Result<(), String> {
@@ -906,17 +994,49 @@ impl SketchEdit<'_> {
         Ok(())
     }
 
+    /// Gives a dimension its own tolerance (mitcad#8219), or takes it off:
+    /// the checks and words are an annotation's. It moves nothing.
+    pub fn set_tolerance(
+        &mut self,
+        id: ConstraintUid,
+        tolerance: Option<Tolerance>,
+    ) -> Result<(), String> {
+        if self.def.offsets.iter().any(|o| o.id == id) {
+            return Err(
+                "the distance label of an offset is no dimension and has no tolerance".to_owned(),
+            );
+        }
+        let i = self.dimension_index(id)?;
+        if let Some(tolerance) = &tolerance {
+            tolerance.check(!self.def.dimensions[i].kind.is_angular())?;
+        }
+        self.def.dimensions[i].tolerance = tolerance;
+        Ok(())
+    }
+
     // Drag, move and copy.
 
     /// Pulls points toward targets as far as the constraints allow (a
     /// drag), and stores the result. What a derived offset computes pulls
     /// its source chain by as much (see [`SketchEdit::moved_points`]).
     pub fn drag(&mut self, targets: &[DragTarget]) -> Result<(), String> {
+        if let [DragTarget::Grab(c, from, to)] = *targets
+            && self.computing_offset(c).is_none()
+            && matches!(
+                self.curve(c)?.kind,
+                EntityKind::Ellipse { .. } | EntityKind::EllipticalArc { .. }
+            )
+        {
+            return self.drag_ellipse_rim(c, from, to);
+        }
         let mut goals = Vec::new();
         for target in targets {
             match *target {
                 DragTarget::Point(p, to) => {
                     let at = self.at(p)?;
+                    // An inner control point of a spline that follows its
+                    // original pieces (mitcad#4153).
+                    self.fit_editable(p)?;
                     if self.computing_offset(p).is_some() {
                         let by = sub(to, at);
                         for q in self.moved_points(p)? {
@@ -928,6 +1048,13 @@ impl SketchEdit<'_> {
                 }
                 DragTarget::By(c, by) => {
                     self.curve(c)?;
+                    for p in self.moved_points(c)? {
+                        goals.push(Goal::Point(p, add(self.at(p)?, by)));
+                    }
+                }
+                DragTarget::Grab(c, from, to) => {
+                    self.curve(c)?;
+                    let by = sub(to, from);
                     for p in self.moved_points(c)? {
                         goals.push(Goal::Point(p, add(self.at(p)?, by)));
                     }
@@ -955,7 +1082,114 @@ impl SketchEdit<'_> {
     /// set moves rigidly unless fixed geometry or a constraint to geometry
     /// outside it holds it back.
     pub fn drag_together(&mut self, entities: &[Ref], by: P2) -> Result<(), String> {
-        self.move_entities(entities, &Map2::translation(by))
+        self.pull_entities(entities, &Map2::translation(by), false)
+    }
+
+    /// The rim of an ellipse or an elliptical arc dragged from `from` (a
+    /// point of it) toward `to` (mitcad#3899, GitHub mitcad/Mitcad#1348).
+    /// First its points are pulled by the offset, as any curve's: a free
+    /// curve moves with the pointer. Where its centre or major point is
+    /// held and the grabbed point stays short of the pointer, its radii
+    /// take the rest in a second solve of the same drag: the point at the
+    /// grabbed ellipse parameter goes to the pointer along each axis, the
+    /// minor radius by its goal, the major one by the major point along
+    /// its axis, with the centre held where it is. A radius a dimension
+    /// drives or the constraints hold stays; a grab near the end of an
+    /// axis leaves the other axis's radius (a pull along it cannot change
+    /// it). The radii may cross: the curve stays an ellipse with its axes
+    /// in the order its dimensions name them. An elliptical arc's ends
+    /// keep their ellipse parameters as far as the constraints allow.
+    fn drag_ellipse_rim(&mut self, c: EntityUid, from: P2, to: P2) -> Result<(), String> {
+        let Some(before) = self.ellipse_frame(c)? else {
+            return Ok(());
+        };
+        // The grabbed point's ellipse parameter.
+        let d = sub(from, before.center);
+        let t = (dot(d, before.n) / before.minor).atan2(dot(d, before.u) / before.major);
+        let by = sub(to, from);
+        let mut goals = Vec::new();
+        for p in self.moved_points(c)? {
+            goals.push(Goal::Point(p, add(self.at(p)?, by)));
+        }
+        let start = self.def.clone();
+        self.drag_goals(&goals)?;
+        let Some(mut now) = self.ellipse_frame(c)? else {
+            return Ok(());
+        };
+        // At the pointer (to the solve's accuracy): the curve went with it.
+        let near = 1e-6 * before.major.max(before.minor).max(1.0);
+        if dist(now.point(t), to) <= near {
+            return Ok(());
+        }
+        // The ellipse itself stayed (its centre and major point held): the
+        // pull only slid an elliptical arc's free ends along it. The radii
+        // take the drag from where it started, so the ends keep their
+        // places on the ellipse.
+        if dist(now.center, before.center) <= near
+            && dist(scale(now.u, now.major), scale(before.u, before.major)) <= near
+        {
+            self.def = start;
+            now = before;
+        }
+        // The pointer in the moved ellipse's axes; each radius that puts
+        // the grabbed parameter's point there along its axis, kept
+        // positive. A grab within this of an axis's end leaves the other
+        // radius as it is.
+        const ALONG: f64 = 0.2;
+        const SMALLEST: f64 = 1e-3;
+        let local = sub(to, now.center);
+        let (x, y) = (dot(local, now.u), dot(local, now.n));
+        let (cos, sin) = (t.cos(), t.sin());
+        let (EntityKind::Ellipse { center, major, .. }
+        | EntityKind::EllipticalArc { center, major, .. }) = self.curve(c)?.kind
+        else {
+            return Ok(());
+        };
+        let mut goals = vec![Goal::Point(center, now.center)];
+        let major_to = if cos.abs() >= ALONG {
+            (x / cos).max(SMALLEST)
+        } else {
+            now.major
+        };
+        goals.push(Goal::Point(major, add(now.center, scale(now.u, major_to))));
+        if sin.abs() >= ALONG {
+            goals.push(Goal::Radius(c, (y / sin).max(SMALLEST)));
+        }
+        self.drag_goals(&goals)
+    }
+
+    /// Where an ellipse or an elliptical arc is now: its centre, major and
+    /// minor radius and axis directions; None for another curve or one
+    /// without a major axis.
+    fn ellipse_frame(&self, c: EntityUid) -> Result<Option<EllipseFrame>, String> {
+        let (EntityKind::Ellipse {
+            center,
+            major,
+            minor_radius,
+        }
+        | EntityKind::EllipticalArc {
+            center,
+            major,
+            minor_radius,
+            ..
+        }) = self.curve(c)?.kind
+        else {
+            return Ok(None);
+        };
+        let center_at = self.at(center)?;
+        let axis = sub(self.at(major)?, center_at);
+        let length = norm(axis);
+        if length <= 0.0 || minor_radius <= 0.0 {
+            return Ok(None);
+        }
+        let u = unit(axis);
+        Ok(Some(EllipseFrame {
+            center: center_at,
+            u,
+            n: perp(u),
+            major: length,
+            minor: minor_radius,
+        }))
     }
 
     fn drag_goals(&mut self, goals: &[Goal]) -> Result<(), String> {
@@ -976,18 +1210,8 @@ impl SketchEdit<'_> {
         turn: Option<(&Map2, &BTreeSet<EntityUid>)>,
     ) -> Result<(), String> {
         let params = &*self.params;
-        let solved = self
-            .def
-            .solve_goals(
-                &mut |id| {
-                    params
-                        .value(id)
-                        .ok_or_else(|| format!("parameter {} does not exist", params.name(id)))
-                },
-                &|id| params.name(id),
-                goals,
-            )
-            .map_err(|e| e.message)?;
+        let (solved, reads) = solve_reading(&self.def, params, goals);
+        let solved = solved.map_err(|e| e.message)?;
         solved.store(&mut self.def.entities);
         // A dragged free end of an offset's result keeps where it now lies
         // from its source's end (mitcad#2277): the next solve starts it
@@ -1015,7 +1239,8 @@ impl SketchEdit<'_> {
         }
         self.carry_dimension_texts(placed, turn);
         // What finishing the edit would solve again (mitcad#679).
-        self.dragged = Some(Box::new((self.def.clone(), self.params.clone(), solved)));
+        let known = KnownSolve::of_drag(self.def.clone(), reads, solved);
+        *self.last_solve.get_mut() = Some(Box::new(known));
         Ok(())
     }
 
@@ -1184,6 +1409,29 @@ impl SketchEdit<'_> {
     /// offset computes moves its source chain by the map, and follows it
     /// (see [`SketchEdit::moved_points`]).
     pub fn move_entities(&mut self, entities: &[Ref], map: &Map2) -> Result<(), String> {
+        // An airfoil is moved and turned by its values (mitcad#6184).
+        self.airfoils_editable(entities)?;
+        self.pull_entities(entities, map, false)
+    }
+
+    /// [`SketchEdit::move_entities`] by a rotation whose solve starts where
+    /// it puts the points also when it turned no constraint (mitcad#6990): a
+    /// driving angle whose value was just changed has two places that fit
+    /// it, one to each side of its other line, and the solve then stays at
+    /// the one the rotation goes to.
+    pub(crate) fn turn_entities(&mut self, entities: &[Ref], map: &Map2) -> Result<(), String> {
+        self.airfoils_editable(entities)?;
+        self.pull_entities(entities, map, true)
+    }
+
+    /// [`SketchEdit::move_entities`], also of what stays where it is held;
+    /// with `start_moved` the solve starts at the moved places in any case.
+    fn pull_entities(
+        &mut self,
+        entities: &[Ref],
+        map: &Map2,
+        start_moved: bool,
+    ) -> Result<(), String> {
         let mut points = BTreeSet::new();
         for r in entities {
             self.entity(r.uid())?;
@@ -1216,7 +1464,7 @@ impl SketchEdit<'_> {
                 crate::spline_tangents::map_tangents(&mut e.kind, map.m);
             }
         }
-        if turned {
+        if turned || start_moved {
             // When the turn turned what holds the geometry to the axes, the
             // solve starts where the turn puts the points: from where they
             // were, the turned directions held them and the drag settled
@@ -1289,8 +1537,9 @@ impl SketchEdit<'_> {
     /// (mitcad#1563), for the constraints and dimensions whose geometry
     /// all moves (`moved`: the points that move). By a quarter turn (or
     /// three) a horizontal one becomes vertical and the other way round; a
-    /// half turn keeps them; a signed distance's points swap where the
-    /// turn would change its sign. By any other angle the horizontal and
+    /// half turn keeps them; a horizontal or vertical distance's stored
+    /// direction turns around where the turn would change the sign of its
+    /// offset (mitcad#5804). By any other angle the horizontal and
     /// vertical lines are held parallel or perpendicular to the first of
     /// them instead, a horizontal or vertical distance between two points
     /// level or plumb becomes their distance, and the other directional
@@ -1319,8 +1568,10 @@ impl SketchEdit<'_> {
             .collect();
         let inside = |r: &Ref| match r {
             Ref::Point(p) => moved.contains(p),
-            // A midpoint moves with its curve (mitcad#3356).
+            // A midpoint moves with its curve (mitcad#3356), a handle's tip
+            // with its spline (mitcad#6707).
             Ref::Curve(c) | Ref::Mid(c) => curves.contains(c),
+            Ref::Tip(h) => curves.contains(&h.curve),
         };
         // Horizontal and vertical lines (true: horizontal) and the other
         // directional constraints, by an angle that is no quarter turn.
@@ -1332,28 +1583,8 @@ impl SketchEdit<'_> {
             if !c.kind.refs().iter().all(&inside) {
                 continue;
             }
-            let swapped = match &c.kind {
-                K::Horizontal { line } => K::Vertical { line: *line },
-                K::Vertical { line } => K::Horizontal { line: *line },
-                K::HorizontalPoints { a, b } => K::VerticalPoints { a: *a, b: *b },
-                K::VerticalPoints { a, b } => K::HorizontalPoints { a: *a, b: *b },
-                K::EqualSpacing {
-                    anchors,
-                    mode: mode @ (SpacingMode::Horizontal | SpacingMode::Vertical),
-                    direction,
-                } => K::EqualSpacing {
-                    anchors: anchors.clone(),
-                    mode: if *mode == SpacingMode::Horizontal {
-                        SpacingMode::Vertical
-                    } else {
-                        SpacingMode::Horizontal
-                    },
-                    direction: *direction,
-                },
-                // A level or plumb handle (mitcad#3619).
-                K::HandleHorizontal { handle } => K::HandleVertical { handle: *handle },
-                K::HandleVertical { handle } => K::HandleHorizontal { handle: *handle },
-                _ => continue,
+            let Some(swapped) = quarter_turned(&c.kind) else {
+                continue;
             };
             if exact {
                 if turns % 2 == 1 {
@@ -1372,42 +1603,68 @@ impl SketchEdit<'_> {
         let mut changes: Vec<(usize, DimensionKind)> = Vec::new();
         let mut aligned: Vec<String> = Vec::new();
         for (i, d) in self.def.dimensions.iter().enumerate() {
-            let (a, b, horizontal, signed) = match d.kind {
-                DimensionKind::HorizontalDistance { a, b, signed } => (a, b, true, signed),
-                DimensionKind::VerticalDistance { a, b, signed } => (a, b, false, signed),
+            let (a, b, horizontal, signed, reversed) = match d.kind {
+                DimensionKind::HorizontalDistance {
+                    a,
+                    b,
+                    signed,
+                    reversed,
+                } => (a, b, true, signed, reversed),
+                DimensionKind::VerticalDistance {
+                    a,
+                    b,
+                    signed,
+                    reversed,
+                } => (a, b, false, signed, reversed),
                 _ => continue,
             };
-            if !(moved.contains(&a) && moved.contains(&b)) {
+            // A midpoint moves with its curve (mitcad#4587).
+            if !(inside(&a) && inside(&b)) {
                 continue;
             }
             if exact {
                 // A quarter turn counter-clockwise takes (dx, dy) to
                 // (-dy, dx), three of them to (dy, -dx): where the new
-                // offset is the old one negated, a signed distance
-                // measures from its other point.
+                // offset is the old one negated, the stored direction
+                // turns around (mitcad#5804), so that the value holds.
                 let (now_horizontal, negated) = match turns {
                     1 => (!horizontal, !horizontal),
                     2 => (horizontal, true),
                     3 => (!horizontal, horizontal),
                     _ => (horizontal, false),
                 };
-                let (a, b) = if negated && signed { (b, a) } else { (a, b) };
+                let reversed = reversed != (negated && signed);
                 let kind = if now_horizontal {
-                    DimensionKind::HorizontalDistance { a, b, signed }
+                    DimensionKind::HorizontalDistance {
+                        a,
+                        b,
+                        signed,
+                        reversed,
+                    }
                 } else {
-                    DimensionKind::VerticalDistance { a, b, signed }
+                    DimensionKind::VerticalDistance {
+                        a,
+                        b,
+                        signed,
+                        reversed,
+                    }
                 };
                 if kind != d.kind {
                     changes.push((i, kind));
                 }
             } else if d.active {
-                let (pa, pb) = (self.at(a)?, self.at(b)?);
+                let (pa, pb) = (self.position(a)?, self.position(b)?);
                 let (along, across) = if horizontal {
                     (pb[0] - pa[0], pb[1] - pa[1])
                 } else {
                     (pb[1] - pa[1], pb[0] - pa[0])
                 };
-                if !signed && across.abs() <= 1e-9 * along.abs().max(1.0) {
+                // A distance between the points holds the size: not a
+                // value below zero, which the distance would refuse.
+                let not_negative = d
+                    .value
+                    .is_none_or(|p| self.params.value(p).is_some_and(|v| v >= 0.0));
+                if not_negative && across.abs() <= 1e-9 * along.abs().max(1.0) {
                     changes.push((i, DimensionKind::Distance { a, b }));
                     aligned.push(d.id.to_string());
                 } else {
@@ -1584,6 +1841,9 @@ impl SketchEdit<'_> {
                         // Level and plumb handles (mitcad#3619).
                         | ConstraintKind::HandleHorizontal { .. }
                         | ConstraintKind::HandleVertical { .. }
+                        // And control polygon segments (mitcad#4706).
+                        | ConstraintKind::SegmentHorizontal { .. }
+                        | ConstraintKind::SegmentVertical { .. }
                 );
                 if refs.iter().all(|r| copies.contains_key(&r.uid())) && !(turned && directional) {
                     let mut kind = c.kind.clone();
@@ -1627,14 +1887,15 @@ impl SketchEdit<'_> {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(" ");
-            let what = format!("{} {named}", kind.type_name());
+            // The hold named by what it holds, its kind no value
+            // (mitcad#5071).
             let leave_out = |reason: &str| {
                 crate::said(
                     format!(
                         "not held where it was dropped: {}",
                         mitcad_model_base::notice::user_message(reason)
                     ),
-                    format!("the hold {what} was left out: {reason}"),
+                    format!("the hold on {named} was left out: {reason}"),
                 )
             };
             let before = match self.solved() {
@@ -1680,6 +1941,9 @@ impl SketchEdit<'_> {
             .copied()
             .filter(|r| r.uid() != axis)
             .collect();
+        // The mirror ties each control point to its copy; an airfoil's come
+        // and go with its shape (mitcad#6184).
+        self.airfoils_editable(&entities)?;
         if entities.is_empty() {
             return Err("the mirror line cannot be mirrored: give other entities".to_owned());
         }
@@ -1825,6 +2089,15 @@ impl SketchEdit<'_> {
                         self.add_constraint(ConstraintKind::Equal {
                             a: original,
                             b: copy,
+                        });
+                    }
+                    // Nor do they hold a conic's Rho, which is no unknown of
+                    // the solve: the copy takes the original's
+                    // (mitcad#6468).
+                    if matches!(other, EntityKind::Conic { .. }) {
+                        self.def.conic_links.push(crate::ConicLink {
+                            curve: copy,
+                            of: original,
                         });
                     }
                 }
@@ -2134,19 +2407,7 @@ impl SketchEdit<'_> {
     /// already imply it) and none more conflicts; otherwise it is taken out
     /// again. Returns whether it stays.
     fn add_tangent_if_safe(&mut self, a: EntityUid, b: EntityUid) -> bool {
-        let Ok(before) = self.solved() else {
-            return false;
-        };
-        let id = self.add_constraint(ConstraintKind::tangent(a, b));
-        let safe = self.solved().is_ok_and(|after| {
-            after.status.conflicts.len() <= before.status.conflicts.len()
-                && after.status.redundant.len() <= before.status.redundant.len()
-        });
-        if !safe {
-            self.def.constraints.retain(|c| c.id != id);
-            self.report.constraints.retain(|k| *k != id);
-        }
-        safe
+        self.add_if_nothing_repeats(ConstraintKind::tangent(a, b))
     }
 
     /// After a trim cut off the end `old` of the curve `id` and a new
@@ -2292,6 +2553,8 @@ impl SketchEdit<'_> {
                 matches!(d.kind, DimensionKind::Length { line } if line == curve && d.active)
                     || matches!(d.kind, DimensionKind::ArcLength { arc } if arc == curve)
                     || matches!(d.kind, DimensionKind::ArcAngle { arc } if arc == curve)
+                    // From its midpoint (mitcad#4587).
+                    || d.kind.holds_middle_of(curve)
             })
             .map(|d| d.id)
             .chain(
@@ -2313,6 +2576,53 @@ impl SketchEdit<'_> {
         }
     }
 
+    /// After a spline whose own two ends met was cut as a closed one, its
+    /// pieces ending at the cuts (mitcad#6888): `ends`, its old end points
+    /// (one point, or two a Coincident may hold together; None for a spline
+    /// without ends), go when nothing else names them, and that Coincident
+    /// with them. A point that another curve, constraint or dimension names
+    /// stays, fixed when the other one was and the Coincident held it there;
+    /// where both are named, both stay held together. So does a point the
+    /// model makes or moves itself ([`SketchEdit::mergeable_point`]). What
+    /// held a tangent handle or a control polygon segment the spline had
+    /// goes first: no piece has it.
+    fn drop_met_ends(&mut self, ends: Option<(EntityUid, EntityUid)>) {
+        let Some((start, end)) = ends else {
+            return;
+        };
+        self.drop_lost_handles();
+        self.drop_lost_segments();
+        let between = |kind: &ConstraintKind| {
+            matches!(*kind, ConstraintKind::Coincident { point: Ref::Point(a), entity: Ref::Point(b) }
+                if (a, b) == (start, end) || (a, b) == (end, start))
+        };
+        for (gone, kept) in [(end, start), (start, end)] {
+            let named = self
+                .def
+                .constraints
+                .iter()
+                .any(|c| !between(&c.kind) && c.kind.refs().iter().any(|r| r.uid() == gone))
+                || self.referred_beside_constraints(gone, gone);
+            // (A point already gone is not mergeable.)
+            if named || !self.mergeable_point(gone) {
+                continue;
+            }
+            let held = self
+                .def
+                .constraints
+                .iter()
+                .any(|c| c.active && between(&c.kind));
+            if held
+                && self.def.entity(gone).is_some_and(|e| e.fixed)
+                && let Some(e) = self.def.entity_mut(kept)
+            {
+                e.fixed = true;
+            }
+            // (The Coincident names it, so it goes too.)
+            self.drop_entities(&BTreeSet::from([gone]));
+        }
+    }
+
     /// Trims the piece of a curve around `at` between the cuts around it
     /// (Trim): the curves that cross it and the sketch points lying on it
     /// (mitcad#3681, see `crossings`). A curve with no cut (a closed one
@@ -2325,8 +2635,10 @@ impl SketchEdit<'_> {
     /// (mitcad#1220, see `tangent_at_join` and `drop_replaced_tangents`).
     pub fn trim(&mut self, id: EntityUid, at: P2) -> Result<(), String> {
         // An offset's curve is first freed from its source (mitcad#1755),
-        // a pattern's from its pattern (mitcad#2007).
+        // a pattern's from its pattern (mitcad#2007), a linked Convert to
+        // Curve's spline or piece from its record (mitcad#4153).
         self.free_offsets_of(&[id])?;
+        self.free_curve_fits_of(&[id], true)?;
         self.free_patterns_of(&[id]);
         self.shape_editable(id)?;
         let solved = self.solved()?;
@@ -2362,14 +2674,19 @@ impl SketchEdit<'_> {
             }
             let joined: Vec<EntityUid> = joined_start.into_iter().chain(joined_end).collect();
             self.drop_extent_constraints(id);
+            if let EntityKind::Circle { center, .. } = kind {
+                self.circle_symmetries_to_centers(id, center);
+            }
             if matches!(
                 kind,
                 EntityKind::Spline { .. } | EntityKind::FittedSpline { .. }
             ) {
                 // A closed spline (mitcad#783): the rest from the start
                 // round to the end, across its seam when it runs over it,
-                // as a spline by control points.
+                // as a spline by control points. So is one whose own two
+                // ends meet (mitcad#6888).
                 self.reshape(id, &curve, t_start, t_end, Some(start), Some(end))?;
+                self.drop_met_ends(kind.ends());
                 self.drop_idle_after_trim(&joined, &[id]);
                 self.tangent_at_join(id, &curve, &cuts[after], start, joined_start, &solved);
                 self.tangent_at_join(id, &curve, &cuts[before], end, joined_end, &solved);
@@ -2400,6 +2717,14 @@ impl SketchEdit<'_> {
         let above = cuts.iter().find(|c| c.t > t_at);
         let (old_start, old_end) = kind.ends().expect("an open curve");
         self.drop_extent_constraints(id);
+        // A symmetry of the whole line or arc, as Mirror's, keeps holding
+        // its old extent (mitcad#4239).
+        let side = if below.is_some() || above.is_some() {
+            self.whole_full_side(id, kind.clone())
+        } else {
+            None
+        };
+        let is_line = matches!(kind, EntityKind::Line { .. });
         match (below, above) {
             (None, None) => return self.remove(&[Item::Entity(Ref::Curve(id))]),
             (None, Some(cut)) => {
@@ -2407,18 +2732,30 @@ impl SketchEdit<'_> {
                 let (p, joined) = self.cut_end(id, &curve, cut, &solved);
                 self.reshape(id, &curve, cut.t, hi, Some(p), None)?;
                 self.drop_if_unused(old_start);
+                if let Some(side) = side {
+                    self.move_joint_tangents(id, side, old_start);
+                }
                 self.drop_idle_after_trim(joined.as_slice(), &[id]);
                 if self.tangent_at_join(id, &curve, cut, p, joined, &solved) {
                     self.drop_replaced_tangents(id, old_start);
+                }
+                if side.is_some() && is_line {
+                    self.hold_on_line(old_start, id);
                 }
             }
             (Some(cut), None) => {
                 let (p, joined) = self.cut_end(id, &curve, cut, &solved);
                 self.reshape(id, &curve, lo, cut.t, None, Some(p))?;
                 self.drop_if_unused(old_end);
+                if let Some(side) = side {
+                    self.move_joint_tangents(id, side, old_end);
+                }
                 self.drop_idle_after_trim(joined.as_slice(), &[id]);
                 if self.tangent_at_join(id, &curve, cut, p, joined, &solved) {
                     self.drop_replaced_tangents(id, old_end);
+                }
+                if side.is_some() && is_line {
+                    self.hold_on_line(old_end, id);
                 }
             }
             (Some(cut0), Some(cut1)) => {
@@ -2429,15 +2766,23 @@ impl SketchEdit<'_> {
                 let mut second = self.curve(id)?.clone();
                 second.id = copy;
                 self.push(second);
+                self.note_piece(id, copy);
                 self.reshape(copy, &curve, cut1.t, hi, Some(p1), None)?;
                 self.reshape(id, &curve, lo, cut0.t, None, Some(p0))?;
+                if side.is_some() {
+                    // The second piece keeps the old end and its joint.
+                    self.move_joint_tangents(id, copy, old_end);
+                }
                 match kind {
                     EntityKind::Line { .. } => {
                         self.add_constraint(ConstraintKind::Collinear { a: id, b: copy });
                     }
                     // The pieces share the centre (and an ellipse's major
                     // point); Equal keeps them on one curve, their radius or
-                    // minor radius as one (mitcad#1314).
+                    // minor radius as one (mitcad#1314). An arc's full side
+                    // (mitcad#4239) has an end of each piece on its circle
+                    // already.
+                    EntityKind::Arc { .. } if side.is_some() => {}
                     EntityKind::Arc { .. } | EntityKind::EllipticalArc { .. } => {
                         self.add_constraint(ConstraintKind::Equal { a: id, b: copy });
                     }
@@ -2455,7 +2800,9 @@ impl SketchEdit<'_> {
     }
 
     /// Gives an open curve the piece `[t0, t1]` of its solved geometry,
-    /// with new start or end points where given.
+    /// with new start or end points where given. A spline's piece is a
+    /// spline by control points, so what held a tangent handle of a fit
+    /// point spline goes (mitcad#6891).
     fn reshape(
         &mut self,
         id: EntityUid,
@@ -2542,6 +2889,9 @@ impl SketchEdit<'_> {
                     knots: piece.knots.clone(),
                 };
                 self.def.entity_mut(id).expect("a curve").kind = kind;
+                // Before any solve of the edit, which refuses a handle its
+                // curve does not have.
+                self.drop_handles_of_cut(id);
                 for p in old_inner {
                     self.drop_if_unused(p);
                 }
@@ -2575,13 +2925,45 @@ impl SketchEdit<'_> {
                 };
                 // Its Rho is the piece's own now, no longer a parameter's.
                 self.def.conic_rhos.retain(|r| r.curve != id);
+                // Nor its mirror image's (mitcad#6468).
+                self.def.conic_links.retain(|l| l.curve != id && l.of != id);
                 self.drop_if_unused(apex);
                 return Ok(());
             }
-            other => return Err(format!("a {} cannot be trimmed", other.type_name())),
+            _ => return Err(format!("c{} cannot be trimmed", id.0)),
         };
         self.def.entity_mut(id).expect("a curve").kind = new_kind;
         Ok(())
+    }
+
+    /// The constraints and dimensions on the tangent handles of the fit
+    /// point spline `id` go once a cut made it a spline by control points
+    /// (mitcad#6891), told in the notes.
+    fn drop_handles_of_cut(&mut self, id: EntityUid) {
+        let lost = self.drop_lost_handles();
+        if lost.is_empty() {
+            return;
+        }
+        let said = if lost.len() == 1 {
+            "a constraint or dimension on a tangent handle of the cut spline was removed: its \
+             pieces are splines by control points, which have no tangent handles"
+                .to_owned()
+        } else {
+            format!(
+                "{} constraints or dimensions on tangent handles of the cut spline were removed: \
+                 its pieces are splines by control points, which have no tangent handles",
+                lost.len()
+            )
+        };
+        let names: Vec<String> = lost.iter().map(ToString::to_string).collect();
+        self.report.notes.push(crate::said(
+            said,
+            format!(
+                "{} removed: c{} has no tangent handles any more",
+                names.join(", "),
+                id.0
+            ),
+        ));
     }
 
     /// Extends the end of a line or arc nearest `at` to the nearest curve
@@ -2593,8 +2975,11 @@ impl SketchEdit<'_> {
     /// point on the curve reached.
     pub fn extend(&mut self, id: EntityUid, at: P2) -> Result<Option<EntityUid>, String> {
         // An offset's curve is first freed from its source (mitcad#1755),
-        // a pattern's from its pattern (mitcad#2007).
+        // a pattern's from its pattern (mitcad#2007), a linked Convert to
+        // Curve's spline from its record (mitcad#4153; an extended piece
+        // refits it).
         self.free_offsets_of(&[id])?;
+        self.free_curve_fits_of(&[id], false)?;
         self.free_patterns_of(&[id]);
         self.shape_editable(id)?;
         let solved = self.solved()?;
@@ -2728,6 +3113,7 @@ impl SketchEdit<'_> {
             _ => None,
         };
         self.drop_extent_constraints(id);
+        let is_line = matches!(kind, EntityKind::Line { .. });
         // A full turn closes the arc.
         if let (EntityKind::Arc { center, .. }, true) = (
             &kind,
@@ -2735,11 +3121,19 @@ impl SketchEdit<'_> {
         ) {
             let radius = dist(self.at(*center)?, point);
             let center = *center;
+            // A symmetry of the whole arc keeps holding the arc as it was
+            // (mitcad#4239), the circle on its circle.
+            let side = self.whole_full_side(id, kind.clone());
             self.def.entity_mut(id).expect("a curve").kind = EntityKind::Circle {
                 center,
                 radius,
                 start: 0.0,
             };
+            if let Some(side) = side {
+                self.add_constraint(ConstraintKind::Equal { a: id, b: side });
+                self.move_joint_tangents(id, side, old_start);
+                self.move_joint_tangents(id, side, old_end);
+            }
             self.drop_if_unused(old_start);
             self.drop_if_unused(old_end);
             return Ok(None);
@@ -2753,6 +3147,23 @@ impl SketchEdit<'_> {
             && self.mergeable_point(moved)
             && self.def.entity(moved).is_some_and(|e| !e.fixed);
         if keeps {
+            // A symmetry of the whole line or arc keeps holding it as it was
+            // (mitcad#4239): its full side ends at a new point where the
+            // moved end was.
+            let full_side = if self.whole_symmetries(id).is_empty() {
+                None
+            } else {
+                let mut side = kind.clone();
+                let q = self.add_point(if at_end { end } else { start });
+                side.replace_point(moved, q);
+                match self.whole_full_side(id, side) {
+                    Some(_) => Some(q),
+                    None => {
+                        self.drop_if_unused(q);
+                        None
+                    }
+                }
+            };
             if let Some(e) = self.def.entity_mut(moved) {
                 e.kind = EntityKind::Point { at: point };
             }
@@ -2777,6 +3188,9 @@ impl SketchEdit<'_> {
                 *(if at_end { b } else { a }) = point;
             }
             self.remeasure_dimensions_on(moved, &after);
+            if let Some(q) = full_side.filter(|_| is_line) {
+                self.hold_on_line(q, id);
+            }
             return Ok(reached.map(|(q, _)| q));
         }
         let p = match reached {
@@ -2799,8 +3213,17 @@ impl SketchEdit<'_> {
             (Some(p), None)
         };
         let (lo, hi) = conic_range.unwrap_or_else(|| curve.domain());
+        // A symmetry of the whole line or arc keeps holding it as it was
+        // (mitcad#4239).
+        let side = self.whole_full_side(id, kind.clone());
         self.reshape(id, &curve, lo, hi, s, e)?;
         self.drop_if_unused(moved);
+        if let Some(side) = side {
+            self.move_joint_tangents(id, side, moved);
+        }
+        if side.is_some() && is_line {
+            self.hold_on_line(moved, id);
+        }
         Ok(reached.map(|(q, _)| q))
     }
 
@@ -2815,7 +3238,7 @@ impl SketchEdit<'_> {
                 EntityKind::Line { start, end, .. } => Ok((start, end)),
                 ref other => Err(crate::said(
                     not_a_line(other),
-                    format!("c{} is a {}, not a line", l.0, other.type_name()),
+                    format!("c{} is not a line", l.0),
                 )),
             }
         };
@@ -2854,7 +3277,10 @@ impl SketchEdit<'_> {
     /// lines (a virtual sharp): the lines' shared end point when they
     /// had one, else a new point. Constraints on it stay, and a length
     /// dimension of either line becomes the distance from its far end to
-    /// the corner, so the dimensions mean what they did.
+    /// the corner, so the dimensions mean what they did. Constraints that
+    /// hold a line's middle or its length move to the line between its
+    /// far end and the corner ([`SketchEdit::keep_full_side`],
+    /// mitcad#4086).
     fn keep_corner(&mut self, corner: &Corner, a: EntityUid, b: EntityUid) -> EntityUid {
         let shared = corner.end_a == corner.end_b && self.def.entity(corner.end_a).is_some();
         let p = if shared {
@@ -2864,10 +3290,14 @@ impl SketchEdit<'_> {
             }
             p
         } else {
-            for old in [corner.end_a, corner.end_b] {
+            let p = self.add_point(corner.point);
+            for (line, old) in [(a, corner.end_a), (b, corner.end_b)] {
+                // A full side kept at an earlier corner of the line ends
+                // at this corner now (mitcad#4086).
+                self.move_full_sides(line, old, p);
                 self.drop_if_unused(old);
             }
-            self.add_point(corner.point)
+            p
         };
         for line in [a, b] {
             self.add_constraint(ConstraintKind::Coincident {
@@ -2888,17 +3318,293 @@ impl SketchEdit<'_> {
             };
             for d in &mut self.def.dimensions {
                 if d.kind == (DimensionKind::Length { line }) {
-                    d.kind = DimensionKind::Distance { a: far, b: p };
+                    d.kind = DimensionKind::Distance {
+                        a: Ref::Point(far),
+                        b: Ref::Point(p),
+                    };
+                }
+            }
+            self.keep_full_side(line, far, p);
+        }
+        p
+    }
+
+    /// Keeps what constraints hold of a line's whole extent when a fillet
+    /// or chamfer trims it at a corner (mitcad#4086): a Midpoint on it, its
+    /// midpoint named by another constraint (`c4:mid`), an Equal length,
+    /// a Symmetric of the line as a curve and an Equal Spacing anchor at
+    /// its middle. They move to a new construction line from the line's
+    /// `far` end to the kept `corner` (the full side), so that they hold
+    /// what they held before the trim: the line's points and the points
+    /// they hold stay where they were, and the sketch keeps its degrees of
+    /// freedom (the full side's ends are points the sketch has). The full
+    /// side is made only when a constraint needs it. A later fillet or
+    /// chamfer at the line's other corner keeps that corner on the far end
+    /// (the shared point stays, [`SketchEdit::move_full_sides`] otherwise),
+    /// so the full side runs between the two kept corners.
+    fn keep_full_side(&mut self, line: EntityUid, far: EntityUid, corner: EntityUid) {
+        let held: Vec<usize> = (0..self.def.constraints.len())
+            .filter(|&i| carry_extent(&mut self.def.constraints[i].kind.clone(), line, line))
+            .collect();
+        // A dimension from its midpoint (mitcad#4587) is carried the same
+        // way.
+        let measured: Vec<usize> = (0..self.def.dimensions.len())
+            .filter(|&i| self.def.dimensions[i].kind.holds_middle_of(line))
+            .collect();
+        if held.is_empty() && measured.is_empty() {
+            return;
+        }
+        let forward = matches!(
+            self.def.entity(line).map(|e| &e.kind),
+            Some(EntityKind::Line { start, .. }) if *start == far
+        );
+        let (start, end) = if forward {
+            (far, corner)
+        } else {
+            (corner, far)
+        };
+        let side = self.id();
+        let mut entity = Entity::new(
+            side,
+            EntityKind::Line {
+                start,
+                end,
+                centerline: false,
+            },
+        );
+        entity.construction = true;
+        self.push(entity);
+        self.note_piece(line, side);
+        for i in held {
+            carry_extent(&mut self.def.constraints[i].kind, line, side);
+        }
+        for i in measured {
+            for r in self.def.dimensions[i].kind.positions_mut() {
+                if *r == Ref::Mid(line) {
+                    *r = Ref::Mid(side);
                 }
             }
         }
-        p
+    }
+
+    /// Moves the full sides of `line` ([`SketchEdit::keep_full_side`])
+    /// that end at its old end `old` to the new corner point `new`: a
+    /// fillet or chamfer at a corner whose lines share no end replaces the
+    /// ends there with one new point (mitcad#4086). A full side is a
+    /// construction line from `old` to a point on `line` (its other end or
+    /// a point held on it). A distance dimension from `old` to such a point
+    /// (a length dimension an earlier corner of the line made a distance)
+    /// moves with them, so it is not lost with the old end.
+    fn move_full_sides(&mut self, line: EntityUid, old: EntityUid, new: EntityUid) {
+        let line_ends = match self.def.entity(line).map(|e| &e.kind) {
+            Some(EntityKind::Line { start, end, .. }) => [*start, *end],
+            _ => return,
+        };
+        let on_line = |q: EntityUid| {
+            line_ends.contains(&q)
+                || self.def.constraints.iter().any(|c| {
+                    c.kind
+                        == ConstraintKind::Coincident {
+                            point: Ref::Point(q),
+                            entity: Ref::Curve(line),
+                        }
+                })
+        };
+        let sides: Vec<EntityUid> = self
+            .def
+            .entities
+            .iter()
+            .filter(|e| e.construction && e.id != line)
+            .filter_map(|e| match e.kind {
+                EntityKind::Line { start, end, .. } if start == old => Some((e.id, end)),
+                EntityKind::Line { start, end, .. } if end == old => Some((e.id, start)),
+                _ => None,
+            })
+            .filter(|&(_, other)| on_line(other))
+            .map(|(id, _)| id)
+            .collect();
+        let distances: Vec<usize> = (0..self.def.dimensions.len())
+            .filter(|&i| match self.def.dimensions[i].kind {
+                DimensionKind::Distance {
+                    a: Ref::Point(a),
+                    b: Ref::Point(b),
+                } if a == old => on_line(b),
+                DimensionKind::Distance {
+                    a: Ref::Point(a),
+                    b: Ref::Point(b),
+                } if b == old => on_line(a),
+                _ => false,
+            })
+            .collect();
+        for side in sides {
+            self.move_end(side, old, new);
+        }
+        for i in distances {
+            if let DimensionKind::Distance { a, b } = &mut self.def.dimensions[i].kind {
+                for end in [a, b] {
+                    if *end == Ref::Point(old) {
+                        *end = Ref::Point(new);
+                    }
+                }
+            }
+        }
     }
 
     /// Replaces a line's end at a corner with a new point.
     fn move_end(&mut self, line: EntityUid, old: EntityUid, new: EntityUid) {
         let e = self.def.entity_mut(line).expect("a line");
         e.kind.replace_point(old, new);
+    }
+
+    /// The symmetries that hold the curve `id` whole: a Symmetric with the
+    /// curve itself on one side, as Mirror holds a copied line, circle or
+    /// arc (mitcad#3491). Their places in the constraints.
+    fn whole_symmetries(&self, id: EntityUid) -> Vec<usize> {
+        (0..self.def.constraints.len())
+            .filter(|&i| {
+                matches!(self.def.constraints[i].kind,
+                    ConstraintKind::Symmetric { a, b, .. }
+                        if a == Ref::Curve(id) || b == Ref::Curve(id))
+            })
+            .collect()
+    }
+
+    /// Keeps what a symmetry of the whole line or arc `id` holds when Trim
+    /// or Extend changes its extent (mitcad#4239, GitHub
+    /// mitcad/Mitcad#1469): the symmetry moves to a new construction curve
+    /// `kind`, the line or arc as it was (its full side, as Sketch Fillet's
+    /// of a line, mitcad#4086). So the mirrored copy stays where it was and
+    /// stays held, and only the clicked curve changes. Made only when such
+    /// a symmetry holds the curve; returns it.
+    fn whole_full_side(&mut self, id: EntityUid, mut kind: EntityKind) -> Option<EntityUid> {
+        match &mut kind {
+            EntityKind::Line { centerline, .. } => *centerline = false,
+            EntityKind::Arc { .. } => {}
+            _ => return None,
+        }
+        let held = self.whole_symmetries(id);
+        if held.is_empty() {
+            return None;
+        }
+        let side = self.id();
+        let mut entity = Entity::new(side, kind);
+        entity.construction = true;
+        self.push(entity);
+        self.note_piece(id, side);
+        for i in held {
+            if let ConstraintKind::Symmetric { a, b, .. } = &mut self.def.constraints[i].kind {
+                for r in [a, b] {
+                    if *r == Ref::Curve(id) {
+                        *r = Ref::Curve(side);
+                    }
+                }
+            }
+        }
+        Some(side)
+    }
+
+    /// A circle that Trim makes an arc keeps what a symmetry of the whole
+    /// circle held (mitcad#4239): its center's symmetry with the other
+    /// curve's center, and an Equal of their radii where the symmetry held
+    /// the radii. A symmetry of an arc and a circle holds nothing in the
+    /// solve, which refuses it.
+    fn circle_symmetries_to_centers(&mut self, id: EntityUid, center: EntityUid) {
+        for i in self.whole_symmetries(id) {
+            let ConstraintKind::Symmetric {
+                a, b, axis, radii, ..
+            } = self.def.constraints[i].kind
+            else {
+                continue;
+            };
+            let other = if a == Ref::Curve(id) {
+                b.uid()
+            } else {
+                a.uid()
+            };
+            let other_center = match self.def.entity(other).map(|e| &e.kind) {
+                Some(EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. }) => *center,
+                _ => continue,
+            };
+            let (a, b) = if a == Ref::Curve(id) {
+                (center, other_center)
+            } else {
+                (other_center, center)
+            };
+            self.def.constraints[i].kind = ConstraintKind::Symmetric {
+                a: Ref::Point(a),
+                b: Ref::Point(b),
+                axis,
+                radii: true,
+                centres: true,
+            };
+            if radii {
+                self.add_constraint(ConstraintKind::Equal { a: id, b: other });
+            }
+        }
+    }
+
+    /// Moves a tangent or smooth between `id` and a curve that ends at
+    /// `point`, an old end that `id` no longer has, to `to`, the curve that
+    /// keeps that end (a full side or the second piece of a split,
+    /// mitcad#4239): it held the joint there, which `to` still has. Left on
+    /// `id`, it would hold the other curve tangent to a circle or line that
+    /// passes through its end anyway, an equation the solve finds
+    /// redundant.
+    fn move_joint_tangents(&mut self, id: EntityUid, to: EntityUid, point: EntityUid) {
+        let ends_at = |this: &Self, c: EntityUid| {
+            this.def
+                .entity(c)
+                .is_some_and(|e| e.kind.points().contains(&point))
+        };
+        if ends_at(self, id) || !ends_at(self, to) {
+            return;
+        }
+        let moved: Vec<usize> = (0..self.def.constraints.len())
+            .filter(|&i| match self.def.constraints[i].kind {
+                ConstraintKind::Tangent { a, b, .. } | ConstraintKind::Smooth { a, b, .. } => {
+                    (a == id && ends_at(self, b)) || (b == id && ends_at(self, a))
+                }
+                _ => false,
+            })
+            .collect();
+        for i in moved {
+            if let ConstraintKind::Tangent { a, b, .. } | ConstraintKind::Smooth { a, b, .. } =
+                &mut self.def.constraints[i].kind
+            {
+                for c in [a, b] {
+                    if *c == id {
+                        *c = to;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Holds the old end `point` of a line whose full side Trim or Extend
+    /// made ([`SketchEdit::whole_full_side`]) on the line, so that the
+    /// line runs along its full side as before (the end at the other side
+    /// is shared), unless the sketch holds it there already (a collinear
+    /// curve ending at it).
+    fn hold_on_line(&mut self, point: EntityUid, line: EntityUid) {
+        self.add_if_nothing_repeats(ConstraintKind::coincident(point, Ref::Curve(line)));
+    }
+
+    /// Adds a constraint unless the sketch then has more conflicts or
+    /// redundant items than before; whether it was added.
+    fn add_if_nothing_repeats(&mut self, kind: ConstraintKind) -> bool {
+        let Ok(before) = self.solved() else {
+            return false;
+        };
+        let id = self.add_constraint(kind);
+        let safe = self.solved().is_ok_and(|after| {
+            after.status.conflicts.len() <= before.status.conflicts.len()
+                && after.status.redundant.len() <= before.status.redundant.len()
+        });
+        if !safe {
+            self.def.constraints.retain(|c| c.id != id);
+            self.report.constraints.retain(|k| *k != id);
+        }
+        safe
     }
 
     /// The value (mm or rad) a command value has now.
@@ -2931,8 +3637,10 @@ impl SketchEdit<'_> {
         radius: &ValueInput,
     ) -> Result<EntityUid, String> {
         // Offsets' curves are first freed from their sources (mitcad#1755),
-        // patterns' from their patterns (mitcad#2007).
+        // patterns' from their patterns (mitcad#2007), linked Convert to
+        // Curve records unlinked (mitcad#4153).
         self.free_offsets_of(&[a, b])?;
+        self.free_curve_fits_of(&[a, b], true)?;
         self.free_patterns_of(&[a, b]);
         self.shape_editable(a)?;
         self.shape_editable(b)?;
@@ -2975,8 +3683,10 @@ impl SketchEdit<'_> {
     /// corners). Circular arcs and conics count as lines do. Each
     /// corner gets an arc of `radius` as in [`SketchEdit::fillet`]; the
     /// first arc has the radius dimension and the others are Equal to it,
-    /// so the one dimension drives them all. Two lines without a shared
-    /// end are one corner where they meet. The arcs are returned in the
+    /// so the one dimension drives them all. Two ends held
+    /// together, as Trim leaves them, are a corner too, and both stay
+    /// (mitcad#8174). Two lines alone whose ends are neither shared nor
+    /// held are one corner where they meet. The arcs are returned in the
     /// order of the corners.
     pub fn fillet_corners(
         &mut self,
@@ -2989,6 +3699,8 @@ impl SketchEdit<'_> {
         // Offsets' curves are first freed from their sources (mitcad#1755).
         let rounded: Vec<EntityUid> = corners.iter().flat_map(|&(a, b, _)| [a, b]).collect();
         self.free_offsets_of(&rounded)?;
+        // Linked Convert to Curve records unlinked (mitcad#4153).
+        self.free_curve_fits_of(&rounded, true)?;
         // Patterns' curves from their patterns (mitcad#2007).
         self.free_patterns_of(&rounded);
         for &(a, b, _) in &corners {
@@ -3049,10 +3761,9 @@ impl SketchEdit<'_> {
     fn line_ends(&self, id: EntityUid) -> Result<(EntityUid, EntityUid), String> {
         match self.curve(id)?.kind {
             EntityKind::Line { start, end, .. } => Ok((start, end)),
-            ref other => Err(format!(
-                "c{} is a {}: Sketch Fillet rounds corners of lines",
-                id.0,
-                other.type_name()
+            _ => Err(format!(
+                "c{} is not a line: Sketch Fillet rounds corners of lines",
+                id.0
             )),
         }
     }
@@ -3077,7 +3788,7 @@ impl SketchEdit<'_> {
     fn fillet_ends(&self, id: EntityUid) -> Result<(EntityUid, EntityUid), String> {
         match &self.curve(id)?.kind {
             kind if can_fillet(kind) => Ok(kind.ends().expect("open curve")),
-            other => Err(not_filleted(id, other)),
+            _ => Err(not_filleted(id)),
         }
     }
 
@@ -3165,6 +3876,61 @@ impl SketchEdit<'_> {
                 .find(|&q| self.held_ends(p, q, x, e.id))
                 .map(|q| (e.id, q))
         })
+    }
+
+    /// The other line of a corner of two lines at the end `p` of the line
+    /// `x` that no other curve shares, with its end held to `p`
+    /// ([`SketchEdit::held_ends`]), as Trim leaves it (mitcad#8174). With
+    /// `among` only those curves count. None where a third curve ends too:
+    /// that place is no corner of two.
+    fn held_line(
+        &self,
+        p: EntityUid,
+        x: EntityUid,
+        among: Option<&[EntityUid]>,
+    ) -> Option<(EntityUid, EntityUid)> {
+        match self.ends_together(p, x, among)[..] {
+            [_, (y, q)] if q != p && self.is_line(y) => Some((y, q)),
+            _ => None,
+        }
+    }
+
+    /// The curves, drawn or construction as `x` is, that end at one place
+    /// with the end `p` of `x`, each with its end there and `x` first: those
+    /// that share a point, and those whose ends are held to one of these
+    /// ([`SketchEdit::held_ends`]). With `among` only those curves count.
+    fn ends_together(
+        &self,
+        p: EntityUid,
+        x: EntityUid,
+        among: Option<&[EntityUid]>,
+    ) -> Vec<(EntityUid, EntityUid)> {
+        let mut found = vec![(x, p)];
+        let Some(entity) = self.def.entity(x) else {
+            return found;
+        };
+        let mut next = 0;
+        while let Some(&(curve, at)) = found.get(next) {
+            next += 1;
+            for e in &self.def.entities {
+                if e.construction != entity.construction
+                    || among.is_some_and(|curves| !curves.contains(&e.id))
+                    || found.iter().any(|&(f, _)| f == e.id)
+                {
+                    continue;
+                }
+                let Some((s, t)) = e.kind.ends() else {
+                    continue;
+                };
+                if let Some(q) = [s, t]
+                    .into_iter()
+                    .find(|&q| q == at || self.held_ends(at, q, curve, e.id))
+                {
+                    found.push((e.id, q));
+                }
+            }
+        }
+        found
     }
 
     /// The end of `curve` at the corner `at` of `curve` and `other`: `at`
@@ -3301,7 +4067,7 @@ impl SketchEdit<'_> {
                     from_start: at == start,
                 })
             }
-            ref other => Err(not_filleted(curve, other)),
+            _ => Err(not_filleted(curve)),
         }
     }
 
@@ -3317,14 +4083,15 @@ impl SketchEdit<'_> {
 
     /// The corners (pairs of lines or circular arcs, with the point where
     /// they end together) that `curves` and `points` name for
-    /// [`SketchEdit::fillet_corners`], each once. With `lines` (Sketch
-    /// Chamfer, mitcad#3942), two lines whose ends are held together are a
-    /// corner too, and a point's refusal names the corner of two lines.
+    /// [`SketchEdit::fillet_corners`], each once. Two ends held together
+    /// are a corner too ([`SketchEdit::held_partner`],
+    /// [`SketchEdit::held_line`]). For a `chamfer` (mitcad#3942) a point's
+    /// refusal names the corner of two lines.
     fn corners_of(
         &self,
         curves: &[EntityUid],
         points: &[EntityUid],
-        lines_held: bool,
+        chamfer: bool,
     ) -> Result<Vec<FilletCorner>, String> {
         let mut lines: Vec<EntityUid> = Vec::new();
         for &c in curves {
@@ -3375,7 +4142,7 @@ impl SketchEdit<'_> {
         for &x in &lines {
             let (s, e) = self.fillet_ends(x)?;
             for p in [s, e] {
-                let Some((y, q)) = self.held_partner(p, x, lines_held) else {
+                let Some((y, q)) = self.held_partner(p, x, chamfer) else {
                     continue;
                 };
                 let alone = |p: EntityUid, c: EntityUid| ending[&(p, construction(c))].len() == 1;
@@ -3390,6 +4157,21 @@ impl SketchEdit<'_> {
                 if self.is_fillet_corner(x, y, p)? {
                     at.extend([p, q]);
                     corners.push((x, y, Some(p)));
+                }
+            }
+        }
+        // Two of the lines held together the same way (mitcad#8174).
+        if !chamfer {
+            for &x in lines.iter().filter(|&&l| self.is_line(l)) {
+                let (s, e) = self.fillet_ends(x)?;
+                for p in [s, e] {
+                    let Some((y, q)) = self.held_line(p, x, Some(&lines)) else {
+                        continue;
+                    };
+                    if !at.contains(&p) && !at.contains(&q) && self.is_fillet_corner(x, y, p)? {
+                        at.extend([p, q]);
+                        corners.push((x, y, Some(p)));
+                    }
                 }
             }
         }
@@ -3420,15 +4202,16 @@ impl SketchEdit<'_> {
                 drawn
             };
             let rounds = |e: &Entity| can_fillet(&e.kind);
+            let no_corner = |e: String| {
+                crate::said(
+                    format!("the point is no corner: {}", notice_message(&e)),
+                    format!("p{} is no corner: {e}", p.0),
+                )
+            };
             match ends_here[..] {
                 [a, b] if rounds(a) && rounds(b) => {
                     if self.is_line(a.id) && self.is_line(b.id) {
-                        self.corner(a.id, b.id).map_err(|e| {
-                            crate::said(
-                                format!("the point is no corner: {}", notice_message(&e)),
-                                format!("p{} is no corner: {e}", p.0),
-                            )
-                        })?;
+                        self.corner(a.id, b.id).map_err(no_corner)?;
                     } else if !self.is_fillet_corner(a.id, b.id, p)? {
                         return Err(format!(
                             "p{} is no corner: c{} and c{} are tangent there",
@@ -3440,8 +4223,8 @@ impl SketchEdit<'_> {
                 }
                 // One curve ends there, held to the end of another
                 // (mitcad#1192).
-                [x] if rounds(x) && self.held_partner(p, x.id, lines_held).is_some() => {
-                    let (y, q) = self.held_partner(p, x.id, lines_held).expect("a partner");
+                [x] if rounds(x) && self.held_partner(p, x.id, chamfer).is_some() => {
+                    let (y, q) = self.held_partner(p, x.id, chamfer).expect("a partner");
                     if at.contains(&q) {
                         continue;
                     }
@@ -3454,8 +4237,22 @@ impl SketchEdit<'_> {
                     at.extend([p, q]);
                     corners.push((x.id, y, Some(p)));
                 }
+                // One line ends there, held to the end of another
+                // (mitcad#8174).
+                [x] if !chamfer
+                    && self.is_line(x.id)
+                    && self.held_line(p, x.id, None).is_some() =>
+                {
+                    let (y, q) = self.held_line(p, x.id, None).expect("a line");
+                    if at.contains(&q) {
+                        continue;
+                    }
+                    self.corner(x.id, y).map_err(no_corner)?;
+                    at.extend([p, q]);
+                    corners.push((x.id, y, Some(p)));
+                }
                 // One whole message per count: no "(s)" (mitcad#1759).
-                _ if lines_held => {
+                _ if chamfer => {
                     return Err(match ends_here.len() {
                         0 => format!(
                             "p{} is not the corner of two lines (no curve ends there)",
@@ -3472,7 +4269,12 @@ impl SketchEdit<'_> {
                     });
                 }
                 _ => {
-                    return Err(match ends_here.len() {
+                    // The curves held to a single end there count with it.
+                    let count = match ends_here[..] {
+                        [x] => self.ends_together(p, x.id, None).len(),
+                        _ => ends_here.len(),
+                    };
+                    return Err(match count {
                         0 => format!(
                             "p{} is not the corner of two lines, arcs or conics (no curve ends there)",
                             p.0
@@ -3509,7 +4311,7 @@ impl SketchEdit<'_> {
                     a.0, b.0, at.0
                 ));
             }
-            if lines_held {
+            if chamfer {
                 return Err("the selection has no corner where two lines end together".to_owned());
             }
             return Err(
@@ -3678,6 +4480,7 @@ impl SketchEdit<'_> {
         let tb = add(corner.point, scale(corner.dir_b, back));
         let bisector = unit(add(corner.dir_a, corner.dir_b));
         let center = add(corner.point, scale(bisector, r / half.sin()));
+        let held = self.held_ends(corner.end_a, corner.end_b, a, b);
         let arc = self.id();
         let pa = self.add_point(ta);
         let pb = self.add_point(tb);
@@ -3699,7 +4502,14 @@ impl SketchEdit<'_> {
         ));
         self.add_constraint(ConstraintKind::tangent(a, arc));
         self.add_constraint(ConstraintKind::tangent(b, arc));
-        self.keep_corner(&corner, a, b);
+        // Two ends held together stay, each on its own line (mitcad#8174).
+        if held {
+            self.keep_shared_corner(&[(a, corner.end_a, pa), (b, corner.end_b, pb)]);
+            self.note_corner(a, b, &[arc, corner.end_a, corner.end_b]);
+        } else {
+            let kept = self.keep_corner(&corner, a, b);
+            self.note_corner(a, b, &[arc, kept]);
+        }
         Ok(arc)
     }
 
@@ -3741,6 +4551,18 @@ impl SketchEdit<'_> {
         let pa = self.add_point(fillet.touch[0]);
         let pb = self.add_point(fillet.touch[1]);
         let c = self.add_point(fillet.center);
+        // A symmetry of the whole arc, as Mirror's, keeps holding the arc
+        // as it was (mitcad#5730, as Trim's, mitcad#4239): it moves to a
+        // construction arc along the old extent, so that the mirrored copy
+        // stays joined where it was and only this corner is rounded. Its
+        // strength (ends only, centres, radii) stays as it was.
+        for curve in [a, b] {
+            if let Some(kind @ EntityKind::Arc { .. }) =
+                self.def.entity(curve).map(|e| e.kind.clone())
+            {
+                self.whole_full_side(curve, kind);
+            }
+        }
         let sides = [(a, end_a, pa, leg_a), (b, end_b, pb, leg_b)];
         let mut sharp = Vec::new();
         for (index, (curve, old, join, leg)) in sides.into_iter().enumerate() {
@@ -3824,22 +4646,29 @@ impl SketchEdit<'_> {
             },
         ));
         self.keep_shared_corner(&sharp);
+        self.note_corner(a, b, &[arc, at, end_a, end_b]);
         Ok(arc)
     }
 
     /// Keeps the shared end of two curves whose corner a fillet rounds as a
     /// point on both (mitcad#1192), as [`SketchEdit::keep_corner`] does for
     /// two lines: constraints on it stay, and a length dimension of a line
-    /// becomes the distance from its other end to the corner. `curves` are
+    /// becomes the distance from its other end to the corner; constraints
+    /// that hold a line's middle or its length move to its full side
+    /// ([`SketchEdit::keep_full_side`], mitcad#4086). `curves` are
     /// the two curves with their old ends at the corner and their new ends
     /// at the fillet. Two old ends held together (two points,
     /// [`SketchEdit::held_ends`]) stay so, each on its own curve.
     fn keep_shared_corner(&mut self, curves: &[(EntityUid, EntityUid, EntityUid)]) {
         for &(curve, p, new_end) in curves {
-            self.add_constraint(ConstraintKind::Coincident {
-                point: Ref::Point(p),
-                entity: Ref::Curve(curve),
-            });
+            // An arc's full side that still shares the arc's other end
+            // holds the corner on its circle already (mitcad#5730).
+            if !self.on_concentric_arc(curve, p) {
+                self.add_constraint(ConstraintKind::Coincident {
+                    point: Ref::Point(p),
+                    entity: Ref::Curve(curve),
+                });
+            }
             let far = match self.def.entity(curve).map(|e| &e.kind) {
                 Some(EntityKind::Line { start, end, .. }) => {
                     if *start == new_end {
@@ -3852,10 +4681,33 @@ impl SketchEdit<'_> {
             };
             for d in &mut self.def.dimensions {
                 if d.kind == (DimensionKind::Length { line: curve }) {
-                    d.kind = DimensionKind::Distance { a: far, b: p };
+                    d.kind = DimensionKind::Distance {
+                        a: Ref::Point(far),
+                        b: Ref::Point(p),
+                    };
                 }
             }
+            self.keep_full_side(curve, far, p);
         }
+    }
+
+    /// Whether the point `p` lies on the circle of the arc `curve` through
+    /// another arc about the same centre that ends at `p` and at an end of
+    /// `curve` (the arc's full side after a fillet at one of its corners,
+    /// mitcad#5730): both arcs keep their ends at one radius from the
+    /// centre, so a point-on-curve of `p` would repeat what they hold.
+    fn on_concentric_arc(&self, curve: EntityUid, p: EntityUid) -> bool {
+        let Some(&EntityKind::Arc { center, start, end }) = self.def.entity(curve).map(|e| &e.kind)
+        else {
+            return false;
+        };
+        self.def.entities.iter().any(|e| {
+            e.id != curve
+                && matches!(e.kind, EntityKind::Arc { center: c, start: s, end: f }
+                    if c == center
+                        && (s == p || f == p)
+                        && [s, f].into_iter().any(|q| q != p && (q == start || q == end)))
+        })
     }
 
     /// Sketch Chamfer at one corner: bevels where lines `a` and `b` meet:
@@ -3872,8 +4724,10 @@ impl SketchEdit<'_> {
         angle: Option<&ValueInput>,
     ) -> Result<EntityUid, String> {
         // Offsets' curves are first freed from their sources (mitcad#1755),
-        // patterns' from their patterns (mitcad#2007).
+        // patterns' from their patterns (mitcad#2007), linked Convert to
+        // Curve records unlinked (mitcad#4153).
         self.free_offsets_of(&[a, b])?;
+        self.free_curve_fits_of(&[a, b], true)?;
         self.free_patterns_of(&[a, b]);
         self.shape_editable(a)?;
         self.shape_editable(b)?;
@@ -3909,7 +4763,9 @@ impl SketchEdit<'_> {
     /// copy meet, each copied line is parallel to its original at the
     /// distance, each arc shares its original's centre with a construction
     /// line of that length across the gap. A chain with an ellipse or a
-    /// spline is derived: computed from its source after every solve.
+    /// spline is derived: computed from its source after every solve. So is
+    /// a chain with a curve such an offset computes (mitcad#6368), also a
+    /// line or an arc of it: it follows that offset.
     pub fn offset(
         &mut self,
         curves: &[EntityUid],
@@ -4174,15 +5030,8 @@ impl SketchEdit<'_> {
         d: f64,
         round: bool,
     ) -> Result<(ConstraintUid, Vec<EntityUid>), String> {
-        for c in curves {
-            self.editable(*c)?;
-        }
         let solved = self.offset_solve()?;
         let chain = self.chain(curves, &solved)?;
-        // A curve taken in place of the same one picked (mitcad#741).
-        for (c, _) in &chain.curves {
-            self.editable(*c)?;
-        }
         self.report.warnings.extend(chain.warnings.iter().cloned());
         let exact = match chain.curves.as_slice() {
             [(id, _)] if matches!(self.curve(*id)?.kind, EntityKind::Circle { .. }) => true,
@@ -4192,7 +5041,14 @@ impl SketchEdit<'_> {
                 })
             }),
         };
-        if !exact {
+        // The solver knows no curve a derived offset computes, so nothing can
+        // hold an exact offset to one: the offset of such a curve is computed
+        // too, after the first (mitcad#6368).
+        let computed = chain
+            .curves
+            .iter()
+            .any(|(id, _)| self.computing_offset(*id).is_some());
+        if computed || !exact {
             return self.derived_offset(&chain.curves, chain.closed, distance, d, false);
         }
         let mut sources: Vec<(Curve2, bool)> = Vec::new();
@@ -4211,7 +5067,12 @@ impl SketchEdit<'_> {
         // corner to where the offsets cross (mitcad#1786).
         let vanishing = if sources.len() > 1 {
             let name = |i: usize| format!("c{}", chain.curves[i].0.0);
-            super::offset::exact_vanishing(&sources, d, chain.closed, !round, &name)?
+            super::offset::exact_vanishing(&sources, d, chain.closed, !round, &name).map_err(
+                |refused| {
+                    let text = super::offset::refused_text(&refused);
+                    self.outlined(&text, sources.iter().map(|(c, _)| c))
+                },
+            )?
         } else {
             super::offset::Vanishing::none(1, false)
         };
@@ -4558,13 +5419,41 @@ impl SketchEdit<'_> {
         Ok(self.chain(curves, solved)?.curves)
     }
 
+    /// Whether `at` is to the right of the chain the curves make, where an
+    /// offset by a distance above zero goes (mitcad#6979): seen from the
+    /// nearest place on the chain, at a corner from both curves together.
+    pub(crate) fn offset_side_is_right(
+        &self,
+        curves: &[EntityUid],
+        at: P2,
+    ) -> Result<bool, String> {
+        let solved = self.offset_solve()?;
+        let chain = self.chain(curves, &solved)?;
+        let mut near: Vec<(f64, f64)> = Vec::new(); // the gap, how far left
+        for (id, forward) in &chain.curves {
+            let curve = solved.curves.get(id).ok_or("a curve without geometry")?;
+            let (t, gap) = curve.closest(at);
+            let [on, along, _] = curve.eval(t);
+            let along = if *forward { along } else { scale(along, -1.0) };
+            near.push((gap, cross(unit(along), sub(at, on))));
+        }
+        let nearest = near.iter().map(|(gap, _)| *gap).fold(f64::MAX, f64::min);
+        let tied = 1e-9 * sketch_size(&solved.curves).max(1.0);
+        let left: f64 = near
+            .iter()
+            .filter(|(gap, _)| *gap <= nearest + tied)
+            .map(|(_, left)| left)
+            .sum();
+        Ok(left <= 0.0)
+    }
+
     /// The centre point of a circle or an arc.
     fn center_of(&self, id: EntityUid) -> Result<EntityUid, String> {
         match self.curve(id)?.kind {
             EntityKind::Arc { center, .. } | EntityKind::Circle { center, .. } => Ok(center),
             ref other => Err(crate::said(
                 not_round(other),
-                format!("c{} is a {}", id.0, other.type_name()),
+                format!("c{} is not a circle or an arc", id.0),
             )),
         }
     }
@@ -5091,6 +5980,58 @@ type FilletCorner = (EntityUid, EntityUid, Option<EntityUid>);
 /// For a conic these are parameter spans, otherwise millimetres.
 type FilletTake = (EntityUid, f64, f64);
 
+/// Moves what a constraint holds of `line`'s whole extent onto `side`,
+/// the line's full side ([`SketchEdit::keep_full_side`], mitcad#4086): a
+/// Midpoint on it, its midpoint named anywhere (`c4:mid`), an Equal
+/// length, a Symmetric of it as a curve (its ends mirrored) and an Equal
+/// Spacing anchor at its middle. What holds the infinite line (a point on
+/// it, an axis, a direction, Parallel, Horizontal) stays. Whether the
+/// constraint held any (with `side` the same as `line`, a test that
+/// changes nothing).
+fn carry_extent(kind: &mut ConstraintKind, line: EntityUid, side: EntityUid) -> bool {
+    fn swap(r: &mut Ref, from: Ref, to: Ref) -> bool {
+        let hit = *r == from;
+        if hit {
+            *r = to;
+        }
+        hit
+    }
+    let mid = |r: &mut Ref| swap(r, Ref::Mid(line), Ref::Mid(side));
+    // A curve that stands for the whole line: its ends, or its middle as
+    // an anchor of an equal spacing.
+    let whole = |r: &mut Ref| swap(r, Ref::Curve(line), Ref::Curve(side)) | mid(r);
+    match kind {
+        ConstraintKind::Midpoint { curve, .. } => {
+            let hit = *curve == line;
+            if hit {
+                *curve = side;
+            }
+            hit
+        }
+        ConstraintKind::Equal { a, b } => {
+            let mut hit = false;
+            for c in [a, b] {
+                if *c == line {
+                    *c = side;
+                    hit = true;
+                }
+            }
+            hit
+        }
+        ConstraintKind::Symmetric { a, b, axis, .. } => whole(a) | whole(b) | mid(axis),
+        ConstraintKind::EqualSpacing { anchors, .. } => {
+            anchors.iter_mut().fold(false, |hit, r| whole(r) | hit)
+        }
+        ConstraintKind::Coincident { point, entity } => mid(point) | mid(entity),
+        // On a control polygon segment (mitcad#6573).
+        ConstraintKind::SegmentCoincident { point, .. } => mid(point),
+        ConstraintKind::HorizontalPoints { a, b } | ConstraintKind::VerticalPoints { a, b } => {
+            mid(a) | mid(b)
+        }
+        _ => false,
+    }
+}
+
 fn can_fillet(kind: &EntityKind) -> bool {
     matches!(
         kind,
@@ -5108,12 +6049,12 @@ fn conic_fillet_does_not_fit(radius: f64) -> String {
     )
 }
 
-/// Why Sketch Fillet does not round a corner of a curve.
-fn not_filleted(id: EntityUid, kind: &EntityKind) -> String {
+/// Why Sketch Fillet does not round a corner of a curve: what it takes,
+/// without the curve's kind as a value (mitcad#4840).
+fn not_filleted(id: EntityUid) -> String {
     format!(
-        "c{} is a {}: Sketch Fillet rounds corners of lines, circular arcs, elliptical arcs and conics",
-        id.0,
-        kind.type_name()
+        "c{} is not a line, a circular arc, an elliptical arc or a conic, whose corners Sketch Fillet rounds",
+        id.0
     )
 }
 
@@ -5315,14 +6256,9 @@ pub(super) fn remap(kind: &mut ConstraintKind, copies: &BTreeMap<EntityUid, Enti
             *u = *c;
         }
     };
-    // A midpoint is its curve's copy's (mitcad#3356).
-    let mr = |r: &mut Ref| match r {
-        Ref::Point(u) | Ref::Curve(u) | Ref::Mid(u) => {
-            if let Some(c) = copies.get(u) {
-                *u = *c;
-            }
-        }
-    };
+    // A midpoint is its curve's copy's (mitcad#3356), a handle's tip its
+    // spline's and fit point's copies' (mitcad#6707).
+    let mr = |r: &mut Ref| *r = r.remapped(|u| copies.get(&u).copied().unwrap_or(u));
     use ConstraintKind as K;
     match kind {
         K::Coincident { point, entity } => {
@@ -5370,13 +6306,37 @@ pub(super) fn remap(kind: &mut ConstraintKind, copies: &BTreeMap<EntityUid, Enti
         K::HandleHorizontal { handle } | K::HandleVertical { handle } => {
             *handle = remapped_handle(*handle, copies);
         }
-        K::HandleParallel { handle, to } | K::HandlePerpendicular { handle, to } => {
+        K::HandleParallel { handle, to }
+        | K::HandlePerpendicular { handle, to }
+        | K::HandleCollinear { handle, to }
+        | K::HandleEqual { a: handle, b: to } => {
             *handle = remapped_handle(*handle, copies);
             *to = to.remapped(|u| copies.get(&u).copied().unwrap_or(u));
         }
-        K::HandleEqual { a, b } => {
-            *a = remapped_handle(*a, copies);
-            *b = remapped_handle(*b, copies);
+        K::HandleTangent { handle, curve } => {
+            *handle = remapped_handle(*handle, copies);
+            m(curve);
+        }
+        // Control polygon segments: their copies' spline and points
+        // (mitcad#4706).
+        K::SegmentHorizontal { segment } | K::SegmentVertical { segment } => {
+            *segment = segment.remapped(|u| copies.get(&u).copied().unwrap_or(u));
+        }
+        K::SegmentParallel { segment, to }
+        | K::SegmentPerpendicular { segment, to }
+        | K::SegmentEqual { segment, to }
+        | K::SegmentCollinear { segment, to } => {
+            *segment = segment.remapped(|u| copies.get(&u).copied().unwrap_or(u));
+            *to = to.remapped(|u| copies.get(&u).copied().unwrap_or(u));
+        }
+        // And the point held on one (mitcad#6573).
+        K::SegmentCoincident { point, segment } => {
+            mr(point);
+            *segment = segment.remapped(|u| copies.get(&u).copied().unwrap_or(u));
+        }
+        K::SegmentMidpoint { point, segment } => {
+            m(point);
+            *segment = segment.remapped(|u| copies.get(&u).copied().unwrap_or(u));
         }
     }
 }
@@ -5404,29 +6364,41 @@ pub fn point_input(value: &serde_json::Value) -> Result<PointInput, String> {
     }
 }
 
-/// `-(expression)`, or the expression inside when it is that already, so
-/// that switching a dimension back and forth does not nest negations.
-fn negate_expression(expression: &str) -> String {
-    let text = expression.trim();
-    if let Some(inner) = text.strip_prefix("-(").and_then(|t| t.strip_suffix(')')) {
-        // The parentheses must enclose all of it: `-(a) * (b)` is not one.
-        let mut depth = 0i32;
-        let enclosed = inner.chars().all(|c| {
-            match c {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ => {}
-            }
-            depth >= 0
-        });
-        if enclosed && depth == 0 {
-            return inner.trim().to_owned();
-        }
-    }
-    format!("-({text})")
-}
-
 /// The message a person reads of an error's text (its tail left out).
 fn notice_message(text: &str) -> String {
     mitcad_model_base::notice::user_message(text)
+}
+
+/// A level or plumb constraint after a quarter turn: a horizontal one is
+/// vertical then and the other way round; None for one that means the same
+/// in any direction. Also a 3D sketch's planar relations (mitcad#6144,
+/// `crate::spatial_move`).
+pub(crate) fn quarter_turned(kind: &ConstraintKind) -> Option<ConstraintKind> {
+    use ConstraintKind as K;
+    Some(match kind {
+        K::Horizontal { line } => K::Vertical { line: *line },
+        K::Vertical { line } => K::Horizontal { line: *line },
+        K::HorizontalPoints { a, b } => K::VerticalPoints { a: *a, b: *b },
+        K::VerticalPoints { a, b } => K::HorizontalPoints { a: *a, b: *b },
+        K::EqualSpacing {
+            anchors,
+            mode: mode @ (SpacingMode::Horizontal | SpacingMode::Vertical),
+            direction,
+        } => K::EqualSpacing {
+            anchors: anchors.clone(),
+            mode: if *mode == SpacingMode::Horizontal {
+                SpacingMode::Vertical
+            } else {
+                SpacingMode::Horizontal
+            },
+            direction: *direction,
+        },
+        // A level or plumb handle (mitcad#3619).
+        K::HandleHorizontal { handle } => K::HandleVertical { handle: *handle },
+        K::HandleVertical { handle } => K::HandleHorizontal { handle: *handle },
+        // A level or plumb control polygon segment (mitcad#4706).
+        K::SegmentHorizontal { segment } => K::SegmentVertical { segment: *segment },
+        K::SegmentVertical { segment } => K::SegmentHorizontal { segment: *segment },
+        _ => return None,
+    })
 }

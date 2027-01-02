@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/PatternCommands.cpp app/commands/CommandSupport.cpp app/framework/CommandSessionHover.cpp
+# check-all sources: app/commands/PatternPlaces.cpp app/framework/CommandSession.cpp app/framework/ManipulatorOverlay.cpp
 # check-all sources: core/model/src/features/pattern.rs core/model/src/features/path.rs tools/cli
+# check-all sources: core/model/src/features/intersection_curve.rs
 # check-all sources: tools/ui-scripts/path-pattern-edges.mitcad-ui tools/ui-scripts/path-pattern-edges.json
 # check-all sources: tools/ui-scripts/path-pattern-edges-check.json
 # Pattern on Path along a body's edges with Tangent Chain (mitcad#2105,
-# GitHub mitcad/Mitcad#322) through the real UI, the shared input script
-# (also run by tools/ui-windows-path-pattern-edges-test.ps1 and
-# tools/ui-macos-path-pattern-edges-test.sh):
+# GitHub mitcad/Mitcad#322) through the real UI, the shared input script:
 #   tools/ui-scripts/path-pattern-edges.mitcad-ui on the block that
 #   mitcad-cli makes (tools/ui-scripts/path-pattern-edges.json): one top
 #   edge picked as the path, its hover showing the tangent chain of five
-#   edges, Tangent Chain on; the pattern made, edited, saved. mitcad-cli
-#   then checks that the copies follow the rounded outline
+#   edges, Tangent Chain on; the preview's run markers (mitcad#3477,
+#   GitHub mitcad/Mitcad#1156), Start Point, End of run and First bend,
+#   each in its place with Start Point 0, 0.5 and Flip; the pattern made,
+#   edited, saved. mitcad-cli then checks that the copies follow the
+#   rounded outline
 #   (tools/ui-scripts/path-pattern-edges-check.json).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
@@ -23,9 +26,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-path-pattern-edges.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-path-pattern-edges.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 design=$work/path-pattern-edges.mitcad
 "$cli" run "$here/ui-scripts/path-pattern-edges.json" --save "$design" || exit 1
 ui_start_display

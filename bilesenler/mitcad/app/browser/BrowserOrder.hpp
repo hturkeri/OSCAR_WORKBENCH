@@ -3,6 +3,7 @@
 
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -14,7 +15,8 @@ namespace mitcad {
 // Folders of the Browser's component rows (mitcad#2103): organization
 // only, a name kept on each occurrence in one (`set_occurrence_folder`).
 // A component's occurrences are listed with its folders first, in the
-// order of their first occurrences, each with its occurrences in the
+// order of their first occurrences or the one given to them (mitcad#8211),
+// each with its occurrences in the
 // model's order, then the occurrences in no folder in theirs. Plain Qt
 // Core: what the Browser's rows, menus and drops share.
 namespace browser_order {
@@ -37,8 +39,29 @@ QString parentPath(const QString& path);
 QVector<Sibling> siblingsIn(const DocumentSnapshot& snapshot, const QString& parent);
 
 // The folders of these occurrences, in the order of their first
-// occurrences: the Browser's order of the folders' rows.
+// occurrences: the Browser's order of the folders' rows until they are
+// reordered (orderedFolders).
 QStringList folderOrder(const QVector<Sibling>& siblings);
+
+// The folders of one of a component's lists as the Browser shows them
+// (mitcad#8211): `found`, in the order of their first rows, but those of
+// `kept`, the order given to them (DocumentSnapshot::folderOrderOf), first
+// and in that order.
+QStringList orderedFolders(const QStringList& found, const QStringList& kept);
+
+// The folders among the occurrences placed in the occurrence `parent` (empty:
+// the root), as the Browser shows them.
+QStringList foldersIn(const DocumentSnapshot& snapshot, const QString& parent);
+
+// The `reorder_folder` command that puts the folders `moved` of a list just
+// before the folder `anchor`, or just after it with `after`; empty when
+// nothing changes. `shown` are the list's folder rows in their order, `kind`
+// the model's name of the list, `kept` the order given before: a folder that
+// has no row now (what is in it is in a construction set, or after the
+// marker) keeps its place in it. The command names every folder, so that the
+// model's order is the one the rows show.
+QJsonObject folderReorderCommand(const QString& component, const QString& kind, const QStringList& shown,
+                                 const QStringList& kept, const QStringList& moved, const QString& anchor, bool after);
 
 // The paths of the occurrences in `folder` (empty: those in no folder), in
 // the model's order: their order in the Browser.
@@ -58,6 +81,11 @@ QJsonArray occurrenceFolderCommands(const QVector<Sibling>& siblings, const QStr
 // each body's folder now (empty: none), by uid.
 QJsonArray bodyFolderCommands(const QHash<QString, QString>& folders, const QStringList& bodies,
                               const QString& folder);
+
+// The same for a component's sketches (`sketches`) or construction features
+// (mitcad#7754), by uid: set_sketch_folder or set_construction_folder.
+QJsonArray featureFolderCommands(bool sketches, const QHash<QString, QString>& folders, const QStringList& features,
+                                 const QString& folder);
 
 // The order of the occurrences among their siblings (mitcad#2104): the
 // row before (`step` -1) or after (+1) `path` in its group (its folder, or
@@ -80,7 +108,7 @@ QJsonArray moveCommands(const QVector<Sibling>& siblings, const QStringList& mov
 // A parent change by a drag (mitcad#3194): component rows dropped onto
 // another parent's row or the root's go there by the model's
 // `reparent_occurrence`, as Move to Component moves them, with the model's
-// own checks (core/model-api/src/commands-2.md "Moving an occurrence to
+// own checks (core/model-api/src/reference/assemblies.md "Moving an occurrence to
 // another parent").
 
 // What the model says of one parent for the occurrences dragged: whether

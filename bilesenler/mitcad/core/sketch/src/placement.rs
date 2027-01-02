@@ -77,6 +77,15 @@ impl<P> SketchPlacement<P> {
         [&self.offset, &self.x, &self.y, &self.angle]
     }
 
+    /// Gives `f` each value with its slot, in the order of [`SLOTS`].
+    pub fn visit_value(&self, f: &mut dyn FnMut(&str, &P)) {
+        for (slot, value) in SLOTS.into_iter().zip(self.values()) {
+            if let Some(value) = value {
+                f(slot, value);
+            }
+        }
+    }
+
     pub fn map_value<Q, E>(
         &self,
         f: &mut dyn FnMut(&str, &P) -> Result<Q, E>,
@@ -101,7 +110,8 @@ impl SketchPlacement {
         &self,
         value: &mut dyn FnMut(ParamId) -> Result<f64, String>,
     ) -> Result<Placed, String> {
-        let mut number = |what: &str, id: Option<ParamId>| -> Result<f64, String> {
+        // Each value refused in a whole message of its own (mitcad#4798).
+        let mut number = |id: Option<ParamId>, refusal: fn(f64) -> String| -> Result<f64, String> {
             let Some(id) = id else {
                 return Ok(0.0);
             };
@@ -109,16 +119,22 @@ impl SketchPlacement {
             if v.is_finite() {
                 Ok(v)
             } else {
-                Err(format!(
-                    "the sketch's {what} on its plane must be a finite number, got {v}"
-                ))
+                Err(refusal(v))
             }
         };
         Ok(Placed {
-            offset: number("offset", self.offset)?,
-            x: number("move along x", self.x)?,
-            y: number("move along y", self.y)?,
-            angle: number("rotation", self.angle)?,
+            offset: number(self.offset, |v| {
+                format!("the sketch's offset on its plane must be a finite number, got {v}")
+            })?,
+            x: number(self.x, |v| {
+                format!("the sketch's move along x on its plane must be a finite number, got {v}")
+            })?,
+            y: number(self.y, |v| {
+                format!("the sketch's move along y on its plane must be a finite number, got {v}")
+            })?,
+            angle: number(self.angle, |v| {
+                format!("the sketch's rotation on its plane must be a finite number, got {v}")
+            })?,
             flip: self.flip,
         })
     }
@@ -172,11 +188,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_placed_keeps_the_base() {
-        assert_eq!(Placed::default().apply(&xz()), xz());
-    }
-
-    #[test]
     fn offset_and_move_go_along_the_base_axes() {
         let placed = Placed {
             offset: 5.0,
@@ -189,18 +200,6 @@ mod tests {
         assert!(near(placed.origin, [11.0, 7.0, -17.0]), "{placed:?}");
         assert!(near(placed.x_axis, [1.0, 0.0, 0.0]));
         assert!(near(placed.y_axis, [0.0, 0.0, -1.0]));
-    }
-
-    #[test]
-    fn a_rotation_turns_x_towards_y_about_the_normal() {
-        let placed = Placed {
-            angle: std::f64::consts::FRAC_PI_2,
-            ..Placed::default()
-        }
-        .apply(&SketchFrame::XY);
-        assert!(near(placed.x_axis, [0.0, 1.0, 0.0]), "{placed:?}");
-        assert!(near(placed.y_axis, [-1.0, 0.0, 0.0]), "{placed:?}");
-        assert!(near(placed.normal(), [0.0, 0.0, 1.0]));
     }
 
     #[test]

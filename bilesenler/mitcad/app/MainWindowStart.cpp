@@ -24,6 +24,7 @@
 #include <QJsonObject>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLayout>
 #include <QMessageBox>
 #include <QPointer>
 #include <QSaveFile>
@@ -49,6 +50,7 @@
 #include "framework/Dialogs.hpp"
 #include "framework/Diagnostics.hpp"
 #include "framework/FloatingLayout.hpp"
+#include "framework/InputTurn.hpp"
 #include "framework/MessageBand.hpp"
 #include "framework/ModelMessages.hpp"
 #include "framework/PaintWatch.hpp"
@@ -58,17 +60,23 @@
 #include "files/Autosave.hpp"
 #include "files/BackgroundSync.hpp"
 #include "files/FileFormats.hpp"
+#include "files/NewDesignMaterial.hpp"
 #include "files/ProjectDialogs.hpp"
 #include "files/ProjectIndicator.hpp"
+#include "files/ProjectSettings.hpp"
 #include "files/Projects.hpp"
 #include "files/RecentDesigns.hpp"
 #include "files/RemoteController.hpp"
 #include "files/StartAction.hpp"
 #include "files/StartPage.hpp"
 #include "projects/ProjectRowText.hpp"
+#include "projects/ProjectsPanel.hpp"
 #include "projects/ProjectsTree.hpp"
 #include "report/ReportCenter.hpp"
 #include "tutorials/TutorialChoice.hpp"
+
+#include "platform/PresentDiagnostics.hpp"
+#include "mcp/LogNames.hpp"
 
 #ifdef MITCAD_MACOS_NATIVE_UI
 #include "platform/NativeMacWindow.hpp"
@@ -155,14 +163,34 @@ void MainWindow::createStartPage() {
     const QList<QKeySequence> keys = m_registry->effectiveShortcuts(id);
     return keys.isEmpty() ? QString() : keys.constFirst().toString(QKeySequence::NativeText);
   };
+  // Resources' rows named and drawn by their commands' definitions
+  // (mitcad#5576).
+  host.commandLook = [this](const QString& id) {
+    const CommandDef* def = m_registry->find(id);
+    return def != nullptr ? StartCommandLook{def->name, def->icon} : StartCommandLook{};
+  };
   host.open = [this](const QString& path) {
     // A card's design in a report's recent actions, without its name
     // (mitcad#3565; New Design is its command's line).
     if (m_reports != nullptr) {
       m_reports->noteAction(QStringLiteral("start page open design"));
     }
+    if (!QFileInfo::exists(path)) {
+      // Gone since the page read it: the open below says so, and the
+      // projects are read again (mitcad#8188).
+      qInfo().noquote() << QStringLiteral("Start page: the file of a card is gone, reading again");
+      m_startPage->reloadProjects();
+    }
     openPath(path);
   };
+  // A context menu of the page in a report's recent actions, by its kind
+  // (mitcad#7207).
+  const auto menuShown = [this](const QString& kind) {
+    if (m_reports != nullptr) {
+      m_reports->noteAction(QStringLiteral("start page context menu %1").arg(kind));
+    }
+  };
+  host.menuShown = menuShown;
   host.canOpen = [](const QString& path) { return fileKind(path) != FileKind::None; };
   host.drop = [this](const QStringList& paths) { openDropped(paths); };
   host.defaultUnits = [] { return GeneralSettings::load().newDesignUnits; };
@@ -275,6 +303,26 @@ void MainWindow::createStartPage() {
     refreshProjectsPanel();
   };
   host.removeWorkingCopy = [this](const QString& root, const QString& name) { removeCloudWorkingCopy(root, name); };
+  // A local project's Rename… (mitcad#6695): Project Settings' Display
+  // name, shown in every window's Projects panel.
+  host.renameProject = [this](const QString& root, const QString& name, QString* problem) {
+    const QJsonObject answer = setProjectDisplayName(root, name);
+    if (!errorClassOf(answer).isEmpty()) {
+      *problem = errorMessageOf(answer);
+      return false;
+    }
+    qInfo().noquote() << QStringLiteral("Start page: display name of %1: %2")
+                             .arg(root, name.isEmpty() ? QStringLiteral("(default)") : name);
+    refreshProjectsPanel();
+    if (m_windowManager != nullptr) {
+      for (MainWindow* window : m_windowManager->windows()) {
+        if (window != nullptr && window != this) {
+          window->refreshProjectsPanel();
+        }
+      }
+    }
+    return true;
+  };
   // A git project's Sync Now (its marks clicked, or its menu): as the
   // Projects panel's, the project opened first.
   host.syncProject = [this](const QString& root) { panelProjectAction(root, QStringLiteral("file.sync")); };
@@ -289,7 +337,7 @@ void MainWindow::createStartPage() {
     m_cloud->openInCloud(next, [page](bool opened, const QString& error) {
       if (!opened) {
         qInfo().noquote() << QStringLiteral("Cloud web link: not made (%1); the page opened as it is")
-                                 .arg(error.isEmpty() ? QStringLiteral("no answer") : error);
+                                 .arg(error.isEmpty() ? QStringLiteral("no answer") : logname::text(error));
         openExternalUrl(QUrl(page));
       }
     });
@@ -303,7 +351,7 @@ void MainWindow::createStartPage() {
   host.aiDone = [this] { endChatAsk(); };
   // The tutorials to start (mitcad#2346): each installed when needed and
   // started in an empty design of its own (openListedTutorial).
-  host.tutorials = [this](std::function<void()> back) -> QWidget* {
+  host.tutorials = [this, menuShown](std::function<void()> back) -> QWidget* {
     TutorialChoice::Host choice;
     choice.back = std::move(back);
     choice.start = [this](const QString& url, const QJsonObject& tutorial) { openListedTutorial(url, tutorial); };
@@ -311,8 +359,53 @@ void MainWindow::createStartPage() {
     // its installed folder; Update brings the courses up to date too.
     choice.startLesson = [this](const QString& folder, const QString& page, const QJsonObject& tutorial,
                                 const QString& course) { openCloudLesson(folder, page, tutorial, course); };
+    choice.menuShown = menuShown;
     choice.cloudUpdate = [this](const std::function<void(const QString& note)>& done) { updateCloudTutorials(done); };
     return new TutorialChoice(std::move(choice));
+  };
+  // A project design card's Rename… and Delete (mitcad#5673): the Projects
+  // panel's rename (a move in the same folder; open windows follow it) and
+  // delete (its question, a new version, the open design closed).
+  host.renameDesign = [this](const QString& root, const QString& from, const QString& to, QString* nameRefused) {
+    return moveInProject(root, from, to, false, nameRefused);
+  };
+  host.deleteDesign = [this](const QString& root, const QString& path) { return deleteInProject(root, path, false); };
+  // Its Move to Project… (mitcad#6695), and a folder's Rename… and Delete:
+  // the panel's too. The page's project is seldom an open one, which the
+  // panel lists, so Delete's question counts what the page read.
+  host.moveDesign = [this](const QString& root, const QString& path, std::function<void(const QString&)> moved) {
+    moveDesignToProject(root, path, QString(), QString(), moved);
+  };
+  // Its Version History… (mitcad#8207): the design is not opened.
+  host.versionHistory = [this](const QString& path) {
+    if (!QFileInfo::exists(path)) {
+      m_startPage->reloadProjects(); // gone since the page read it: said below
+    }
+    onceReadable(*this, this, [this, path] { showVersionHistory(path); })();
+  };
+  host.hasVersions = [this](const QString& path) { return versionedProject(path).has_value(); };
+  host.renameFolder = [this](const QString& root, const QString& from, const QString& to, QString* nameRefused) {
+    return moveInProject(root, from, to, true, nameRefused);
+  };
+  host.deleteFolder = [this](const ProjectRow& project, const QString& path) {
+    return deleteInProject(project.root, path, true, &project);
+  };
+  // A project's other files (mitcad#7844): the panel's Open, Delete and Add
+  // Files….
+  host.openFile = [this](const QString& path) {
+    if (!QFileInfo::exists(path)) {
+      m_startPage->reloadProjects(); // gone since the page read it: said below
+    }
+    openProjectFile(path);
+  };
+  host.deleteFile = [this](const ProjectRow& project, const QString& path) {
+    return deleteInProject(project.root, path, false, &project);
+  };
+  host.addFiles = [this](const QString& root, const QString& folder) { return addFilesToProject(root, folder, {}); };
+  // The project view's New Folder… (mitcad#5961): the Projects panel's
+  // create_folder (a version of its own, sent as the panel's).
+  host.newFolder = [this](const QString& root, const QString& path, QString* nameRefused) {
+    return createFolderInProject(root, path, nameRefused);
   };
   host.version = QCoreApplication::applicationVersion();
   host.issuesUrl = issueList();
@@ -409,6 +502,11 @@ void MainWindow::updateStartPage(const QString& tab) {
     // What left it (mitcad#2031): a session log tells a page that was left
     // from one that only stopped showing.
     qInfo().noquote() << QStringLiteral("Start page left for %1").arg(tab);
+    // The window's untitled design shown from the page while it showed a
+    // project (the one at launch, or after the last design closed): new
+    // work begun there, whose first save offers that project
+    // (mitcad#5750). Read while the page still shows.
+    noteNewWorkPlace(QStringLiteral("the page left"));
     m_startPage->hidePage();
     // The sketching hint it took away, back for the same empty design
     // (mitcad#3542).
@@ -420,8 +518,15 @@ void MainWindow::updateStartPage(const QString& tab) {
     // New or Open installed, or the untitled one that waited under the page.
     if (m_noDesign) {
       m_noDesign = false;
+      if (m_newDesignFileDue && emptyUntitledDesign()) {
+        nameNewDesign(); // made now, for the user (mitcad#8218)
+      }
+      beginWorkTime(); // the design that waited under the page (mitcad#6378)
       updateWindowTitle();
-      qInfo().noquote() << QStringLiteral("Design shown again after the last design closed");
+      qInfo().noquote() << QStringLiteral("Design shown from the Start page");
+      // Its Parameters window, if it was open last (mitcad#6701).
+      m_parameterTableDue = true;
+      queueParameterTableReopen();
       // Its project open again in the Projects panel (mitcad#2469).
       updateOpenProjects(this);
       if (DocumentFrame* frame = DocumentFrame::containing(this)) {
@@ -451,6 +556,8 @@ void MainWindow::updateStartPage(const QString& tab) {
     if (m_paintWatch != nullptr) {
       m_paintWatch->arm(QStringLiteral("after the Start page was left"));
     }
+    // And what the screen shows then (Windows, mitcad#2874).
+    mitcad::present::checkScreen(this, QStringLiteral("after the Start page was left"));
   }
 #ifdef MITCAD_MACOS_NATIVE_UI
   if (m_nativeWindow) {
@@ -605,9 +712,90 @@ void MainWindow::restoreStartDockSizes() {
   }
 }
 
+void MainWindow::ribbonTabShown(const QString& tab) {
+  qDebug().noquote() << QStringLiteral("Ribbon tab shown: %1").arg(tab);
+  // The Render workspace (mitcad#2013) with the Render tab, and the Start
+  // page over the view with the Start tab (mitcad#1258): the one that
+  // closes gives the view and the panels back before the other opens.
+  if (tab == QLatin1String("RENDER")) {
+    updateStartPage(tab);
+    updateRenderWorkspace(tab);
+  } else {
+    updateRenderWorkspace(tab);
+    updateStartPage(tab);
+  }
+  updateSelectionCreate(); // none on the Make tab (mitcad#1178)
+  updateMakeCard();
+  updateMakeMarkers();
+  followSimulationGlyphs(); // only in the Simulate workspace (mitcad#3881, mitcad#5712)
+  followSimulationResultsTab(); // the tab's study's results while they are on (mitcad#5924)
+  // The Simulate buttons follow the tab's study (mitcad#5947): each type's
+  // tab has a study of its own, or none. So they do when Simulate is left,
+  // for the current study then, whose tab may be another (mitcad#7828: the
+  // key of Fixed).
+  const bool simulate = Ribbon::workspaceOfTab(tab) == QLatin1String("SIMULATE");
+  if (simulate || m_simulateTabShown) {
+    updateActions();
+  }
+  m_simulateTabShown = simulate;
+  updateWorkspaceActions(); // none over the Start page
+}
+
+void MainWindow::keepStartPageInStep() {
+  if (m_ribbon == nullptr) {
+    return;
+  }
+  const QString tab = m_ribbon->currentTab();
+  if (tab.isEmpty() || (tab == kStartTab) == startPageShown()) {
+    return;
+  }
+  // The tab bar showed the tab asked for already, so no change of it
+  // reached updateStartPage (mitcad#5067: New Design and Ctrl+N on the page
+  // did nothing that could be seen): what the window shows for that tab,
+  // as its change would have brought it.
+  qInfo().noquote() << QStringLiteral("Start page out of step with the tab bar (%1 shown): brought in step").arg(tab);
+  ribbonTabShown(tab);
+}
+
+bool MainWindow::leaveDrawingForStart() {
+  // A drawing's or a cut sheet's tab is alone in the bar, START out of it
+  // with the model's tabs (Ribbon::setDrawingMode): the drawing closes
+  // first, as for another workspace (requestWorkspace), so that the page is
+  // over the 3D view and the design's tab leads back to it (mitcad#6381).
+  if (!drawingOpen()) {
+    return true;
+  }
+  if (!leaveDrawing()) {
+    qDebug().noquote() << QStringLiteral("Start page: not shown, the drawing stays open");
+    return false;
+  }
+  qDebug().noquote() << QStringLiteral("Start page: the drawing closed");
+  // The Docked layout's docks shown again get their places now, not at
+  // the next turn of the event loop: the page keeps their sizes for the
+  // way back (m_startDockSizes).
+  if (m_floating == nullptr && !m_nativeUi && layout() != nullptr) {
+    layout()->activate();
+  }
+  return true;
+}
+
+bool MainWindow::showStartTab() {
+  if (m_ribbon == nullptr || !leaveDrawingForStart()) {
+    return false;
+  }
+  m_ribbon->showTab(kStartTab);
+  keepStartPageInStep();
+  return true;
+}
+
 void MainWindow::leaveStartPage() {
   if (startPageShown() && m_ribbon != nullptr) {
     m_ribbon->showTab(QStringLiteral("SOLID"));
+    if (startPageShown() && m_ribbon->currentTab() == kStartTab) {
+      // No SOLID in the bar (hidden in the tabs' menu): the first model tab.
+      m_ribbon->showWorkspaceTab();
+    }
+    keepStartPageInStep();
   }
 }
 
@@ -618,6 +806,7 @@ void MainWindow::leaveStartPageForDesign(const QString& by) {
   qDebug().noquote() << QStringLiteral("Start page left by %1").arg(by);
   if (m_ribbon->hasWorkspaceSelector()) {
     m_ribbon->showWorkspaceTab();
+    keepStartPageInStep();
   } else {
     leaveStartPage();
   }
@@ -649,9 +838,10 @@ bool MainWindow::closeToStartPage() {
     return false;
   }
   if (m_ribbon != nullptr && !startPageShown()) {
-    m_ribbon->showTab(kStartTab);
+    showStartTab();
   }
   m_noDesign = true;
+  endWorkTime(); // no design is open (mitcad#6378)
   updateWindowTitle();
   updateStartToolbar();
   // No design here: its project leaves the Projects panel unless another
@@ -682,7 +872,7 @@ void MainWindow::removeCloudWorkingCopy(const QString& root, const QString& name
     text += QLatin1Char(' ') + tr("%n saves were not uploaded yet: they are lost.", nullptr, waiting);
   }
   qInfo().noquote() << QStringLiteral("Start page remove from this computer: asked for %1 (%2 waiting)")
-                           .arg(name)
+                           .arg(logname::project(name))
                            .arg(waiting);
   if (sheetQuestion(this, tr("Remove from This Computer"), text, QMessageBox::Yes | QMessageBox::Cancel,
                     QMessageBox::Cancel) != QMessageBox::Yes) {
@@ -698,46 +888,92 @@ void MainWindow::removeCloudWorkingCopy(const QString& root, const QString& name
                   .arg(QDir::toNativeSeparators(root)));
   }
   ProjectsSettings::forget(root);
-  qInfo().noquote() << QStringLiteral("Start page removed the working copy of %1").arg(name);
+  qInfo().noquote() << QStringLiteral("Start page removed the working copy of %1").arg(logname::project(name));
   refreshProjectsPanel();
 }
 
-bool MainWindow::showStartAddCard(const QString& groupKey) {
+MainWindow::StartRequest MainWindow::showStartAddCard(const QString& groupKey) {
   // The AppKit frontend's ribbon has the tab too; a window without a ribbon
   // keeps the dialogs.
   if (m_ribbon == nullptr) {
-    return false;
+    return StartRequest::Unavailable;
   }
   createStartPage();
+  if (!m_startPage->addCardAvailable(groupKey)) {
+    return StartRequest::Unavailable;
+  }
+  if (!leaveDrawingForStart()) {
+    return StartRequest::DrawingKept;
+  }
   if (!m_startPage->showAddCard(groupKey)) {
-    return false;
+    return StartRequest::Unavailable;
   }
   if (!startPageShown()) {
-    m_ribbon->showTab(kStartTab);
+    showStartTab();
   }
-  return true;
+  return StartRequest::Shown;
 }
 
-bool MainWindow::showStartCommunity(const QString& from) {
+MainWindow::StartRequest MainWindow::showStartCommunity(const QString& from) {
   // Open Project…'s Browse Community… (mitcad#2978).
   if (m_ribbon == nullptr) {
-    return false;
+    return StartRequest::Unavailable;
   }
   createStartPage();
+  if (!m_startPage->communityAvailable()) {
+    return StartRequest::Unavailable;
+  }
+  if (!leaveDrawingForStart()) {
+    return StartRequest::DrawingKept;
+  }
   if (!m_startPage->browseCommunity(from)) {
-    return false;
+    return StartRequest::Unavailable;
   }
   if (!startPageShown()) {
-    m_ribbon->showTab(kStartTab);
+    showStartTab();
   }
-  return true;
+  return StartRequest::Shown;
 }
 
-bool MainWindow::showStartPublishCard(const QString& design, bool untitled, const QString& from) {
+MainWindow::StartRequest MainWindow::showStartProject(const QString& root, const QString& folder) {
+  // Open Project… (mitcad#5750): the project's designs on the page, read
+  // first when the page has not read it yet; nothing opened.
   if (m_ribbon == nullptr) {
-    return false;
+    return StartRequest::Unavailable;
   }
   createStartPage();
+  if (!leaveDrawingForStart()) {
+    return StartRequest::DrawingKept;
+  }
+  // The row first: a page that shows now reads the projects with it.
+  m_startPage->showProject(root, folder);
+  if (!startPageShown()) {
+    // The Start tab is with Design's, as Home has it (Render's tab is
+    // alone).
+    setRenderWorkspace(false);
+    showStartTab();
+  }
+  return startPageShown() ? StartRequest::Shown : StartRequest::Unavailable;
+}
+
+std::pair<QString, QString> MainWindow::startPageProjectPlace() const {
+  if (m_startPage == nullptr || !startPageShown()) {
+    return {};
+  }
+  return m_startPage->shownProjectPlace();
+}
+
+MainWindow::StartRequest MainWindow::showStartPublishCard(const QString& design, bool untitled, const QString& from) {
+  if (m_ribbon == nullptr) {
+    return StartRequest::Unavailable;
+  }
+  createStartPage();
+  if (!m_startPage->cardFormAvailable()) {
+    return StartRequest::Unavailable;
+  }
+  if (!leaveDrawingForStart()) {
+    return StartRequest::DrawingKept;
+  }
   StartAddCard::Publish publish;
   publish.design = design;
   publish.untitled = untitled;
@@ -791,19 +1027,25 @@ bool MainWindow::showStartPublishCard(const QString& design, bool untitled, cons
     backToDesign();
   };
   if (!m_startPage->showPublishCard(QStringLiteral("public"), publish)) {
-    return false;
+    return StartRequest::Unavailable;
   }
   if (!startPageShown()) {
-    m_ribbon->showTab(kStartTab);
+    showStartTab();
   }
-  return true;
+  return StartRequest::Shown;
 }
 
-bool MainWindow::showStartMoveCard(const QString& root) {
+MainWindow::StartRequest MainWindow::showStartMoveCard(const QString& root) {
   if (m_ribbon == nullptr || m_cloud == nullptr) {
-    return false;
+    return StartRequest::Unavailable;
   }
   createStartPage();
+  if (!m_startPage->cardFormAvailable()) {
+    return StartRequest::Unavailable;
+  }
+  if (!leaveDrawingForStart()) {
+    return StartRequest::DrawingKept;
+  }
   // The project moved (mitcad#2467): its shown name, its git remote for
   // the card's note, and whether it keeps versions (All saved history).
   const ProjectState state = projectOfInspection(inspectFolder(root));
@@ -833,12 +1075,12 @@ bool MainWindow::showStartMoveCard(const QString& root) {
   };
   move.canceled = backToDesign;
   if (!m_startPage->showMoveCard(QStringLiteral("public"), move)) {
-    return false;
+    return StartRequest::Unavailable;
   }
   if (!startPageShown()) {
-    m_ribbon->showTab(kStartTab);
+    showStartTab();
   }
-  return true;
+  return StartRequest::Shown;
 }
 
 void MainWindow::showStartPageAtLaunch(const QString& skip) {
@@ -852,7 +1094,15 @@ void MainWindow::showStartPageAtLaunch(const QString& skip) {
   // Shown at every launch (owner 23.11.2026): the page's Show start page at
   // launch is gone; a kept "off" (start/showAtLaunch) is not read.
   qInfo().noquote() << QStringLiteral("Start page at launch: shown");
-  m_ribbon->showTab(kStartTab);
+  // The initial empty document waits under the page, as after closing the
+  // last design. The frame and Window menu have no design to show yet.
+  m_noDesign = true;
+  endWorkTime(); // no design is open (mitcad#6378)
+  showStartTab();
+  updateWindowTitle();
+  if (DocumentFrame* frame = DocumentFrame::containing(this)) {
+    frame->documentShownChanged(this);
+  }
   // Preferences' Start action runs over it once the window shows
   // (runStartActionAtLaunch, mitcad#3546); whatever it cannot do leaves the
   // page.
@@ -899,7 +1149,12 @@ void MainWindow::runStartActionAtLaunch(const QString& before) {
   // that fails says so as it always does; the page stays under it.
   switch (step.run) {
   case StartAction::NewDesign:
+    m_startActionNewDesign = true;
     trigger(QStringLiteral("file.new_design"));
+    m_startActionNewDesign = false;
+    // MitCad's own design at launch, not one the user asked for just now:
+    // the first design opened takes its window (mitcad#6295).
+    m_madeWithNewDesign = false;
     break;
   case StartAction::OpenLastDesign:
     openPath(step.path);
@@ -914,28 +1169,55 @@ void MainWindow::runStartActionAtLaunch(const QString& before) {
 
 void MainWindow::newDesignUnitsChanged() {
   // An untitled design nothing is made in yet (the one at start, or one
-  // New made: WindowManager::reusable) is a new design still: it starts
+  // New made: emptyUntitledDesign) is a new design still: it starts
   // again in the new default units, as New would make it (mitcad#1452: the
   // units set to in after the start, the untitled design drawn in stayed
   // in mm and took the typed inches as millimetres). A design with
   // anything in it, or read from a file, keeps its units (mitcad#1036).
-  const QString units = GeneralSettings::load().newDesignUnits;
+  // So it does when Ground first component changes (mitcad#6033): its
+  // Component1:1 then starts grounded, or free, as New would make it.
+  // And when Default material does (mitcad#6570).
+  const QString material = newDesignMaterialKey();
+  const GeneralSettings general = GeneralSettings::load();
+  const QString units = general.newDesignUnits;
   WindowManager* manager = windowManager();
   const QList<MainWindow*> windows = manager != nullptr ? manager->windows() : QList<MainWindow*>{this};
   for (MainWindow* window : windows) {
-    if (window == nullptr || manager == nullptr || !manager->reusable(window) || window->lengthUnit() == units) {
+    if (window == nullptr || manager == nullptr || !window->emptyUntitledDesign()) {
       continue;
     }
-    // Where it was: under the Start page while that shows.
+    const QVector<DocumentSnapshot::Occurrence>& placed = window->m_snapshot.occurrences;
+    const bool groundingDiffers = !placed.isEmpty() && placed.first().grounded != general.groundFirstComponent;
+    const bool materialDiffers = rootMaterialKey(window->queryArray(QStringLiteral("materials"))) != material;
+    if (window->lengthUnit() == units && !groundingDiffers && !materialDiffers) {
+      continue;
+    }
+    // Where it was: under the Start page while that shows. One made with
+    // New Design stays the user's (mitcad#6295).
+    const bool madeWithNewDesign = window->m_madeWithNewDesign;
+    const DocumentSession::State::ProposedName proposed = window->m_proposed;
     window->m_keepStartPage = true;
     const bool restarted = window->installEmptyDocument(window->m_documentName);
     window->m_keepStartPage = false;
     if (restarted) {
+      window->m_madeWithNewDesign = madeWithNewDesign;
+      window->m_proposed = proposed; // the same design to the user
+      window->updateWindowTitle();
       qInfo().noquote() << QStringLiteral("The untitled design starts again in %1").arg(units);
     }
   }
   if (startPageShown()) {
     m_startPage->refresh(); // its New Design card names the units
+  }
+  showNewDesignMaterialNotice();
+}
+
+void MainWindow::showNewDesignMaterialNotice() {
+  if (!isVisible()) {
+    return; // the window that shows next says it
+  }
+  if (const QString notice = takeNewDesignMaterialNotice(); !notice.isEmpty()) {
+    showWarning(notice);
   }
 }
 
@@ -945,7 +1227,7 @@ QImage MainWindow::designPreviewImage() const {
   }
   // The view as it is now, as a version's preview (saveVersionThumbnail);
   // the Start page over it is not in the view's frame.
-  const QImage frame = m_viewer->grabFramebuffer();
+  const QImage frame = m_viewer->grabPicture();
   if (frame.isNull()) {
     return {};
   }
@@ -964,23 +1246,32 @@ QByteArray MainWindow::designPreviewPng(const QImage& image) {
   return png;
 }
 
-void MainWindow::saveDesignPreview(const QString& path, const QImage& image) {
+void MainWindow::saveDesignPreview(const QString& path, const QImage& image, const QByteArray& png) {
   const QString preview = recent::designPreviewPath(path);
   if (preview.isEmpty() || image.isNull()) {
     return;
   }
   QDir().mkpath(QFileInfo(preview).absolutePath());
+  const QByteArray data = png.isEmpty() ? designPreviewPng(image) : png;
   QSaveFile out(preview);
-  if (!out.open(QIODevice::WriteOnly) || !image.save(&out, "PNG") || !out.commit()) {
+  if (data.isEmpty() || !out.open(QIODevice::WriteOnly) || out.write(data) != data.size() || !out.commit()) {
     qWarning().noquote() << QStringLiteral("Design preview not saved: %1").arg(out.errorString());
     return;
   }
   qInfo().noquote() << QStringLiteral("Design preview saved: %1 (%2 x %3)")
-                           .arg(QFileInfo(path).fileName())
+                           .arg(logname::file(QFileInfo(path).fileName()))
                            .arg(image.width())
                            .arg(image.height());
   if (startPageShown()) {
     m_startPage->refresh();
+  }
+  // The design's row in every window's Projects panel (mitcad#7411).
+  WindowManager* manager = windowManager();
+  const QList<MainWindow*> windows = manager != nullptr ? manager->windows() : QList<MainWindow*>{this};
+  for (MainWindow* window : windows) {
+    if (window != nullptr && window->m_projectsPanel != nullptr) {
+      window->m_projectsPanel->previewSaved(path);
+    }
   }
 }
 

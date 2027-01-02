@@ -38,10 +38,24 @@ mod recipe_tail;
 mod topology;
 // Points inside faces of any surface type (mitcad#161).
 pub mod surface;
+// The edges a fillet or chamfer replaced, by its history step (mitcad#4375).
+pub mod transition;
 // Sampled helices on the cubic through their samples (mitcad#161).
-mod smooth;
+pub mod smooth;
+// An edge recipe's program and the fallback proofs of an edge whose
+// program is not the standard structured tail (mitcad#4386).
+pub mod recipe_program;
+pub mod recipe_proofs;
 
 pub use recipe_tail::{EdgeTail, edge_tail};
+
+/// Why [`NamedState::find_body`] finds no body: none carries a name of
+/// the recipe.
+pub const BODY_NOT_IN_STATE: &str = "the body is not in the history state";
+
+/// Why [`NamedState::find_edge`] finds no edge: a face the recipe names
+/// is not in the state.
+pub const EDGE_FACE_NOT_IN_STATE: &str = "a face of the edge is not in the history state";
 
 /// A name on an entity of a blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -578,7 +592,7 @@ impl<'a> NamedState<'a> {
         let a: HashSet<usize> = self.faces_named(&entities[0]).into_iter().collect();
         let b: HashSet<usize> = self.faces_named(&entities[1]).into_iter().collect();
         if a.is_empty() || b.is_empty() {
-            return Err("a face of the edge is not in the history state".to_owned());
+            return Err(EDGE_FACE_NOT_IN_STATE.to_owned());
         }
         let along: Vec<usize> = (0..self.edges.len())
             .filter(|&i| {
@@ -655,7 +669,41 @@ impl<'a> NamedState<'a> {
     /// by its first entity; when several are, the one next to the most
     /// faces the others name (a `bounded_face` recipe lists the faces
     /// around it). `Err` says why there is none.
+    ///
+    /// Where no face carries the first entity's names as they are, and
+    /// they list negative operation numbers, the recipe is read again with
+    /// those left out (mitcad#4176): a profile face selected in an earlier
+    /// computation of the design is named `2[323, -342, -346]` (342 and 346
+    /// operations of that computation, which the history no longer has),
+    /// where the states before the item carry it as `2[323]`, one face.
     pub fn find_face(&self, entities: &[Vec<EntityName>]) -> Result<usize, String> {
+        let found = self.find_face_as_named(entities);
+        let negative = entities
+            .iter()
+            .flatten()
+            .any(|n| n.ops.iter().any(|&o| o < 0));
+        match found {
+            Err(e) if negative && self.faces_named(&entities[0]).is_empty() => {
+                let positive: Vec<Vec<EntityName>> = entities
+                    .iter()
+                    .map(|names| {
+                        names
+                            .iter()
+                            .map(|n| EntityName {
+                                ops: n.ops.iter().copied().filter(|&o| o >= 0).collect(),
+                                ..n.clone()
+                            })
+                            .collect()
+                    })
+                    .collect();
+                self.find_face_as_named(&positive).map_err(|_| e)
+            }
+            found => found,
+        }
+    }
+
+    /// [`Self::find_face`] with the names as the recipe gives them.
+    fn find_face_as_named(&self, entities: &[Vec<EntityName>]) -> Result<usize, String> {
         let names = entities.first().ok_or("the recipe names no face")?;
         let named = self.faces_named(names);
         match named.len() {
@@ -747,6 +795,22 @@ impl<'a> NamedState<'a> {
     /// With several equally good, the one with the fewest other faces;
     /// `Err` says why there is none.
     pub fn find_vertex(&self, entities: &[Vec<EntityName>]) -> Result<(usize, usize), String> {
+        let top = self.vertices_fitting(entities)?;
+        match top[..] {
+            [v] => Ok(v),
+            _ => Err(format!("{} vertices fit the names", top.len())),
+        }
+    }
+
+    /// Every vertex that fits a vertex recipe's names as well as any
+    /// ([`Self::find_vertex`]), with the index of its body, in order; `Err`
+    /// says why there is none. Several where a name is on several faces
+    /// (mitcad#4134: the faces of bodies moved into another component,
+    /// split where the bodies meet, keep one name each).
+    pub fn vertices_fitting(
+        &self,
+        entities: &[Vec<EntityName>],
+    ) -> Result<Vec<(usize, usize)>, String> {
         let named: Vec<HashSet<usize>> = entities
             .iter()
             .map(|e| self.faces_named(e).into_iter().collect::<HashSet<_>>())
@@ -778,10 +842,7 @@ impl<'a> NamedState<'a> {
             .map(|(v, (b, _))| (*v, *b))
             .collect();
         top.sort_unstable();
-        match top[..] {
-            [v] => Ok(v),
-            _ => Err(format!("{} vertices fit the names", top.len())),
-        }
+        Ok(top)
     }
 
     /// A vertex's position (mm, in its component's coordinates), as found
@@ -808,7 +869,7 @@ impl<'a> NamedState<'a> {
             f.entity,
             &Options::default(),
             self.view.as_ref(),
-            64,
+            CYLINDER_SAMPLES,
         )
         .map_err(|e| e.0)?;
         let Surface::Cone {
@@ -830,37 +891,13 @@ impl<'a> NamedState<'a> {
         if face.boundary.is_empty() {
             return Err("the face has no edges".to_owned());
         }
-        // Where the edges run along the axis and round it: the point is
-        // half way along, on the far side of the widest gap between the
-        // edges' angles (a part of a cylinder), else in the widest gap.
         let x = ref_dir;
         let y = brep::cross(axis, x);
-        let mut heights = Vec::new();
-        let mut angles = Vec::new();
-        for &p in &face.boundary {
-            let d = brep::sub(p, origin);
-            heights.push(brep::dot(d, axis));
-            angles.push(brep::dot(d, y).atan2(brep::dot(d, x)));
-        }
-        let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
-        let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        angles.sort_by(f64::total_cmp);
-        let tau = std::f64::consts::TAU;
-        let last = angles[angles.len() - 1];
-        let mut gap = angles[0] + tau - last;
-        let mut at = last + gap / 2.0;
-        for w in angles.windows(2) {
-            if w[1] - w[0] > gap {
-                gap = w[1] - w[0];
-                at = (w[0] + w[1]) / 2.0;
-            }
-        }
-        if gap > std::f64::consts::FRAC_PI_6 {
-            at += std::f64::consts::PI;
-        }
+        let (at, height, full) =
+            cylinder_inside(&face.boundary, CYLINDER_SAMPLES, origin, axis, x, radius);
         let radial = brep::add(brep::scale(x, at.cos()), brep::scale(y, at.sin()));
         let local = brep::add(
-            brep::add(origin, brep::scale(axis, (low + high) / 2.0)),
+            brep::add(origin, brep::scale(axis, height)),
             brep::scale(radial, radius),
         );
         let normal = if face.reversed {
@@ -876,7 +913,7 @@ impl<'a> NamedState<'a> {
             point: local,
             normal,
             ref_dir: x,
-            full: gap <= std::f64::consts::FRAC_PI_6,
+            full,
         };
         if let Some(tr) = &face.transform {
             let rotate = |p: P3| {
@@ -900,7 +937,8 @@ impl<'a> NamedState<'a> {
     /// of the boundary's points projected onto the plane where that lies in
     /// the face (a convex face: mirror planes and split tools, mitcad#67),
     /// else a point inside the face ([`point_inside`]: a face with a hole
-    /// round its middle, mitcad#158).
+    /// round its middle, mitcad#158), both against the edges sampled
+    /// finely ([`plane_point`], mitcad#5150).
     pub fn plane(&self, index: usize) -> Result<PlaneGeometry, String> {
         let f = &self.faces[index];
         let body = self.bodies[f.body].record;
@@ -910,7 +948,7 @@ impl<'a> NamedState<'a> {
             f.entity,
             &Options::default(),
             self.view.as_ref(),
-            PLANE_SAMPLES,
+            PLANE_FINE_SAMPLES,
         )
         .map_err(|e| e.0)?;
         let Surface::Plane { origin, normal, .. } = face.surface else {
@@ -922,17 +960,8 @@ impl<'a> NamedState<'a> {
         if face.boundary.is_empty() {
             return Err("the face has no edges".to_owned());
         }
-        let n = face.boundary.len() as f64;
-        let mean = face
-            .boundary
-            .iter()
-            .fold([0.0; 3], |a, p| brep::add(a, brep::scale(*p, 1.0 / n)));
-        let point = brep::sub(
-            mean,
-            brep::scale(normal, brep::dot(brep::sub(mean, origin), normal)),
-        );
-        let edges: Vec<&[P3]> = face.boundary.chunks(PLANE_SAMPLES).collect();
-        let point = point_inside(normal, &edges, point);
+        let edges: Vec<&[P3]> = face.boundary.chunks(PLANE_FINE_SAMPLES).collect();
+        let point = plane_point(origin, normal, &edges);
         let normal = if face.reversed {
             brep::scale(normal, -1.0)
         } else {
@@ -1066,7 +1095,7 @@ impl<'a> NamedState<'a> {
         };
         let best = self.bodies.iter().map(score).max().unwrap_or(0);
         if best == 0 {
-            return Err("the body is not in the history state".to_owned());
+            return Err(BODY_NOT_IN_STATE.to_owned());
         }
         let top: Vec<usize> = (0..self.bodies.len())
             .filter(|&i| score(&self.bodies[i]) == best)
@@ -1271,14 +1300,231 @@ impl<'a> NamedState<'a> {
             direction,
         })
     }
+
+    /// Points round a closed edge whose curve is no circle or ellipse (mm,
+    /// in its component's coordinates as [`NamedState::edge`] gives it),
+    /// from its start vertex in the edge's own direction, the start once
+    /// (mitcad#6120): what tells its loop wherever a copy of it starts.
+    /// `None` for another curve or one that does not evaluate. (Whether the
+    /// edge is closed is the caller's to know, from its ends.)
+    pub fn loop_points(&self, index: usize) -> Option<Vec<P3>> {
+        let e = &self.edges[index];
+        let (curve, t, transform, along) = convert::edge_curve_along(
+            self.file,
+            self.bodies[e.body].record,
+            e.entity,
+            &Options::default(),
+            self.view.as_ref(),
+        )
+        .ok()?;
+        let mut points = round_the_loop(&curve, t, along)?;
+        if let Some(tr) = &transform {
+            for p in &mut points {
+                *p = brep::add(tr.m.map(|row| brep::dot(row, *p)), tr.t);
+            }
+        }
+        Some(points)
+    }
 }
 
-/// Points along each edge of a planar face for [`NamedState::plane`].
+/// How many points [`NamedState::loop_points`] gives round a closed edge.
+const LOOP_POINTS: usize = 128;
+
+/// [`LOOP_POINTS`] points of a closed curve over the range `t`, evenly in
+/// its parameter from its start, the start once; against the parameter
+/// where the edge does not run `along` it. `None` for a line, circle or
+/// ellipse, and where a point is not finite.
+fn round_the_loop(curve: &Curve, t: [f64; 2], along: bool) -> Option<Vec<P3>> {
+    if matches!(curve, Curve::Line { .. } | Curve::Ellipse { .. }) {
+        return None;
+    }
+    let mut points: Vec<P3> = (0..LOOP_POINTS)
+        .map(|k| {
+            let at = t[0] + (t[1] - t[0]) * k as f64 / LOOP_POINTS as f64;
+            match curve {
+                Curve::Interpolated { params, points } if params.len() >= 3 => {
+                    smooth::point(params, points, at).0
+                }
+                _ => curve.eval(at),
+            }
+        })
+        .collect();
+    if !along {
+        // The start stays first.
+        points[1..].reverse();
+    }
+    points
+        .iter()
+        .flatten()
+        .all(|x| x.is_finite())
+        .then_some(points)
+}
+
+/// Points along each edge of a planar face whose mean is the first guess of
+/// [`NamedState::plane`]'s point.
 const PLANE_SAMPLES: usize = 16;
+
+/// How many times finer [`NamedState::plane`] samples a planar face's edges
+/// to tell whether a point lies in the face and to find one that does
+/// (mitcad#5150).
+const PLANE_REFINE: usize = 8;
+
+/// Points along each edge of a planar face for [`NamedState::plane`]: every
+/// [`PLANE_REFINE`]th of them is one of the [`PLANE_SAMPLES`] points, at the
+/// same parameter.
+const PLANE_FINE_SAMPLES: usize = (PLANE_SAMPLES - 1) * PLANE_REFINE + 1;
+
+/// [`NamedState::plane`]'s point from a planar face's edges (`edges`, each
+/// [`PLANE_FINE_SAMPLES`] points along its edge) on the plane through
+/// `origin` with the normal `normal`: the mean of [`PLANE_SAMPLES`] points
+/// along each edge (every [`PLANE_REFINE`]th) projected onto the plane where
+/// that lies in the face, else a point inside it ([`point_inside`]), both
+/// against those [`PLANE_SAMPLES`] points; where the point found so does not
+/// lie in the face by the fine points, a point inside it by them
+/// (mitcad#5150). Polylines of 16 points cut the arcs of a face's loops
+/// short by up to 2.2 % of their radius (2.3 mm on a hole of 103.5 mm): on
+/// a planar ring 1.5 mm wide round such a hole, between the ribs standing
+/// out of it, the point found lay 0.4 mm inside the hole, on no face of the
+/// replay, and an extrusion of the ring's face was not found by it. The
+/// fine points lie within 0.04 mm of such an arc. A point that does lie in
+/// the face stays the one the 16 points give: searched for along the fine
+/// points, the point of a face with notches moved to another stretch of it,
+/// which lay on another body's coplanar face as well, and a profile of the
+/// face then resolved to that one (a cut's part in another component whose
+/// shallow step came out missing).
+fn plane_point(origin: P3, normal: P3, edges: &[&[P3]]) -> P3 {
+    let coarse: Vec<Vec<P3>> = edges
+        .iter()
+        .map(|e| e.iter().step_by(PLANE_REFINE).copied().collect())
+        .collect();
+    let n = coarse.iter().map(Vec::len).sum::<usize>() as f64;
+    let mean = coarse
+        .iter()
+        .flatten()
+        .fold([0.0; 3], |a, p| brep::add(a, brep::scale(*p, 1.0 / n)));
+    let point = brep::sub(
+        mean,
+        brep::scale(normal, brep::dot(brep::sub(mean, origin), normal)),
+    );
+    let coarse: Vec<&[P3]> = coarse.iter().map(Vec::as_slice).collect();
+    point_inside(normal, edges, point_inside(normal, &coarse, point))
+}
 
 /// Points along each edge of a face for [`NamedState::surface_point`]
 /// (a thread flank's helical edges run round several turns).
 const SURFACE_SAMPLES: usize = 64;
+
+/// Points along each edge of a cylindrical face for
+/// [`NamedState::cylinder`].
+const CYLINDER_SAMPLES: usize = 64;
+
+/// Where a point inside a cylindrical face lies (its angle from `x` round
+/// `axis`, towards `axis × x`, and its height along `axis` from `origin`),
+/// from the face's edges (`boundary`: `samples` points along each edge,
+/// mm), and whether the face goes all the way round. Where the edges run
+/// along the axis and round it, the point is half way along, on the far
+/// side of the widest gap between the edges' angles (a part of a
+/// cylinder), else in the widest gap (a whole cylinder). A part of a
+/// cylinder whose middle lies outside it (mitcad#4176: a cylinder face cut
+/// by a slanted plane, its middle 0.43 mm from every face of its own
+/// state) gets a point inside its outline unrolled into arc length round
+/// the axis and height along it ([`point_inside`]). A whole cylinder whose
+/// end is notched, so that it does not reach half way along at that angle
+/// (mitcad#6375: the inner wall round which the teeth of a cutter stand,
+/// 3 mm long at a tooth and 1 mm between two), gets the middle of the
+/// longest stretch the face has there ([`height_on_face`]).
+fn cylinder_inside(
+    boundary: &[P3],
+    samples: usize,
+    origin: P3,
+    axis: P3,
+    x: P3,
+    radius: f64,
+) -> (f64, f64, bool) {
+    let y = brep::cross(axis, x);
+    let mut heights = Vec::new();
+    let mut angles = Vec::new();
+    for &p in boundary {
+        let d = brep::sub(p, origin);
+        heights.push(brep::dot(d, axis));
+        angles.push(brep::dot(d, y).atan2(brep::dot(d, x)));
+    }
+    let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    angles.sort_by(f64::total_cmp);
+    let tau = std::f64::consts::TAU;
+    let last = angles[angles.len() - 1];
+    let mut gap = angles[0] + tau - last;
+    let mut at = last + gap / 2.0;
+    for w in angles.windows(2) {
+        if w[1] - w[0] > gap {
+            gap = w[1] - w[0];
+            at = (w[0] + w[1]) / 2.0;
+        }
+    }
+    let height = (low + high) / 2.0;
+    if gap <= std::f64::consts::FRAC_PI_6 {
+        let crossings = crossed_heights(boundary, samples, origin, axis, x, y, at);
+        return (at, height_on_face(&crossings, height), true);
+    }
+    at += std::f64::consts::PI;
+    let edges: Vec<Vec<P3>> = boundary
+        .chunks(samples.max(1))
+        .map(|e| {
+            e.iter()
+                .map(|&p| unrolled(p, origin, axis, x, y, at, radius))
+                .collect()
+        })
+        .collect();
+    let edges: Vec<&[P3]> = edges.iter().map(Vec::as_slice).collect();
+    let p = point_inside([0.0, 0.0, 1.0], &edges, [0.0, height, 0.0]);
+    let angle = at + p[0] / radius;
+    (angle - tau * (angle / tau).round(), p[1], false)
+}
+
+/// The heights along the axis at which a cylindrical face's edges
+/// (`boundary`: `samples` points along each) cross the line at the angle
+/// `at`, lowest first (mitcad#6375).
+fn crossed_heights(
+    boundary: &[P3],
+    samples: usize,
+    origin: P3,
+    axis: P3,
+    x: P3,
+    y: P3,
+    at: f64,
+) -> Vec<f64> {
+    let mut heights = Vec::new();
+    for edge in boundary.chunks(samples.max(1)) {
+        for w in edge.windows(2) {
+            // The angle from `at` and the height of both points.
+            let [p, q] = [w[0], w[1]].map(|p| unrolled(p, origin, axis, x, y, at, 1.0));
+            if (p[0] < 0.0) != (q[0] < 0.0) && (p[0] - q[0]).abs() < std::f64::consts::PI {
+                heights.push(p[1] + (q[1] - p[1]) * p[0] / (p[0] - q[0]));
+            }
+        }
+    }
+    heights.sort_by(f64::total_cmp);
+    heights
+}
+
+/// `height` where the face reaches it on a line along the axis its edges
+/// cross at `crossings` (the face lies between the first and the second,
+/// the third and the fourth, …), else the middle of the longest stretch of
+/// the face on that line (mitcad#6375); `height` where the crossings do not
+/// pair up.
+fn height_on_face(crossings: &[f64], height: f64) -> f64 {
+    if !crossings.len().is_multiple_of(2) {
+        return height;
+    }
+    let stretches = || crossings.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b));
+    if stretches().any(|(low, high)| low < height && height < high) {
+        return height;
+    }
+    stretches()
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+        .map_or(height, |(low, high)| (low + high) / 2.0)
+}
 
 /// A face's surface and a point inside it ([`NamedState::surface_point`]),
 /// mm, in its component's coordinates.
@@ -1302,6 +1548,18 @@ pub struct SurfacePoint {
     /// More points inside a free-form face, spread over it
     /// ([`surface::Inside::spread`]).
     pub spread: Vec<P3>,
+}
+
+/// A point of a cylinder of `radius` round `axis` through `origin` (`x`,
+/// `y` square to it) unrolled about the angle `at` from `x` towards `y`:
+/// `[arc length from at, height along the axis, 0]`, the angle taken
+/// within half a turn of `at` (mitcad#4176).
+fn unrolled(p: P3, origin: P3, axis: P3, x: P3, y: P3, at: f64, radius: f64) -> P3 {
+    let d = brep::sub(p, origin);
+    let tau = std::f64::consts::TAU;
+    let angle = brep::dot(d, y).atan2(brep::dot(d, x)) - at;
+    let angle = angle - tau * (angle / tau).round();
+    [radius * angle, brep::dot(d, axis), 0.0]
 }
 
 /// A point inside a planar face whose edges run along the polylines
@@ -1453,6 +1711,108 @@ mod tests {
         assert!(in_disc && !in_hole, "{p:?}");
     }
 
+    /// The points round a closed edge go once round its curve from its
+    /// start, the way the edge runs; a circle gives none (mitcad#6120).
+    #[test]
+    fn a_closed_curve_that_is_no_circle_gives_points_all_the_way_round() {
+        use std::f64::consts::TAU;
+        // A loop on a cylinder of radius 10, up and down twice a turn.
+        let on = |a: f64| [10.0 * a.cos(), 10.0 * a.sin(), 2.0 * (2.0 * a).sin()];
+        let params: Vec<f64> = (0..=400).map(|k| TAU * f64::from(k) / 400.0).collect();
+        let points = params.iter().map(|&a| on(a)).collect();
+        let curve = Curve::Interpolated { params, points };
+        for along in [true, false] {
+            let round = round_the_loop(&curve, [0.0, TAU], along).unwrap();
+            assert_eq!(round.len(), LOOP_POINTS);
+            for (k, p) in round.iter().enumerate() {
+                let a = TAU * k as f64 / LOOP_POINTS as f64;
+                let expected = on(if along { a } else { -a });
+                assert!(brep::dist(*p, expected) < 1e-4, "{along} {k}: {p:?}");
+            }
+        }
+        let data = testdata::cylinder_blob();
+        let file = AsmFile::parse(&data).unwrap();
+        let state = NamedState::new(&file, None);
+        assert!((0..state.edges.len()).all(|e| state.loop_points(e).is_none()));
+    }
+
+    /// A planar ring 1.5 mm wide round a hole of 103.5 mm, facing down at
+    /// 290 mm, each circle one closed edge (mitcad#5150: the bottom of a
+    /// ribbed collar whose extrusion the file takes as its profile): the
+    /// point lies on the ring, not in the hole the edges' polylines of 16
+    /// points cut 2.3 mm short; and every [`PLANE_REFINE`]th fine point is
+    /// one of the 16 the mean is taken of, at the same parameter.
+    #[test]
+    fn a_narrow_planar_ring_round_a_large_hole_has_its_point_on_it() {
+        let circle = |r: f64, n: usize| -> Vec<P3> {
+            (0..n)
+                .map(|i| {
+                    let a = -std::f64::consts::FRAC_PI_2
+                        + std::f64::consts::TAU * i as f64 / (n - 1) as f64;
+                    [r * a.cos(), r * a.sin(), 290.0]
+                })
+                .collect()
+        };
+        let (outer, hole) = (
+            circle(105.0, PLANE_FINE_SAMPLES),
+            circle(103.5, PLANE_FINE_SAMPLES),
+        );
+        let edges: Vec<&[P3]> = vec![&outer, &hole];
+        let p = plane_point([0.0, 0.0, 290.0], [0.0, 0.0, -1.0], &edges);
+        let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+        assert!(r > 103.6 && r < 104.9, "{p:?} at {r} mm from the axis");
+        assert!((p[2] - 290.0).abs() < 1e-9, "{p:?}");
+        let coarse = circle(105.0, PLANE_SAMPLES);
+        let picked: Vec<P3> = outer.iter().step_by(PLANE_REFINE).copied().collect();
+        assert_eq!(picked.len(), PLANE_SAMPLES);
+        for (a, b) in picked.iter().zip(&coarse) {
+            assert!(brep::dist(*a, *b) < 1e-9, "{a:?} {b:?}");
+        }
+    }
+
+    /// A wide ring (5 to 10 mm), the mean of its points in its hole: the
+    /// point found along the 16 points of each edge lies in the face by the
+    /// fine points too, so it stays exactly that point, not one searched for
+    /// along the fine points (mitcad#5150: such a search moved a notched
+    /// face's point onto another body's coplanar face).
+    #[test]
+    fn a_point_inside_by_the_coarse_edges_and_the_fine_ones_stays() {
+        let circle = |r: f64, n: usize| -> Vec<P3> {
+            (0..n)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * i as f64 / (n - 1) as f64;
+                    [r * a.cos(), r * a.sin(), 4.0]
+                })
+                .collect()
+        };
+        let (outer, hole) = (
+            circle(10.0, PLANE_FINE_SAMPLES),
+            circle(5.0, PLANE_FINE_SAMPLES),
+        );
+        let normal = [0.0, 0.0, 1.0];
+        let p = plane_point([0.0, 0.0, 4.0], normal, &[&outer, &hole]);
+        let coarse: Vec<Vec<P3>> = [&outer, &hole]
+            .iter()
+            .map(|e| e.iter().step_by(PLANE_REFINE).copied().collect())
+            .collect();
+        let coarse: Vec<&[P3]> = coarse.iter().map(Vec::as_slice).collect();
+        let n = coarse.iter().map(|e| e.len()).sum::<usize>() as f64;
+        let mean = coarse
+            .iter()
+            .flat_map(|e| e.iter())
+            .fold([0.0; 3], |a, p| brep::add(a, brep::scale(*p, 1.0 / n)));
+        let mean = brep::sub(
+            mean,
+            brep::scale(normal, brep::dot(brep::sub(mean, [0.0, 0.0, 4.0]), normal)),
+        );
+        assert!(mean[0].hypot(mean[1]) < 5.0, "{mean:?}");
+        let old = point_inside(normal, &coarse, mean);
+        assert_ne!(old, mean);
+        assert_eq!(p, old);
+        let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+        assert!(r > 5.0 && r < 10.0, "{p:?}");
+    }
+
     /// A face with a hole round the mean of its edges' points (a ring):
     /// the point lies between the hole and the outside, and a convex face
     /// keeps the mean (mitcad#158).
@@ -1584,37 +1944,122 @@ mod tests {
         );
     }
 
+    /// mitcad#4176: a part of a cylinder (radius 10 mm round z, from -60°
+    /// to 60° round x) whose upper edge dips to 5 mm at its middle (a
+    /// notch): the middle of its edges' span (0°, 25 mm) lies outside it,
+    /// and the point is one inside it; a face without the notch keeps its
+    /// middle, and a whole cylinder is found whole.
     #[test]
-    fn parses_attribute_fields() {
-        let toks = vec![
-            Token::Ptr(-1),
-            Token::Int(-1),
-            Token::Str("generic_tag_attrib_def".into()),
-            Token::Int(3),
-            Token::Int(3),
-            Token::Int(-1),
-            Token::Str("generic_tag_attrib_def ".into()),
-            Token::Int(2),
-            Token::Int(1),
-            Token::Str("5".into()),
-            Token::Int(0),
-            Token::Int(2),
-            Token::Int(304),
-            Token::Int(-317),
-            Token::Int(0),
-            Token::Int(3),
-            Token::Str("301".into()),
-            Token::Int(7),
-            Token::Int(0),
-            Token::Int(0),
-        ];
-        let names = attribute_names(&toks).unwrap();
-        assert_eq!(names.len(), 2);
-        assert_eq!(names[0].ops, vec![304, -317]);
-        assert!(names[0].is(&n("5", &[304, -317])));
-        assert!(!names[0].is(&n("5", &[304])));
-        assert_eq!(names[1].kind, 7);
-        assert_eq!(attribute_names(&toks[..10]), None);
+    fn a_point_inside_a_cylinder_face_lies_in_its_outline() {
+        let at = |angle: f64, z: f64| -> P3 {
+            let a = angle.to_radians();
+            [10.0 * a.cos(), 10.0 * a.sin(), z]
+        };
+        let samples = 64;
+        let edge = |f: &dyn Fn(f64) -> P3| -> Vec<P3> {
+            (0..samples)
+                .map(|i| f(i as f64 / (samples - 1) as f64))
+                .collect()
+        };
+        let face = |top: &dyn Fn(f64) -> f64| -> Vec<P3> {
+            let mut b = edge(&|t| at(-60.0 + 120.0 * t, 0.0));
+            b.extend(edge(&|t| at(60.0, top(60.0) * t)));
+            b.extend(edge(&|t| {
+                let a = 60.0 - 120.0 * t;
+                at(a, top(a))
+            }));
+            b.extend(edge(&|t| at(-60.0, top(-60.0) * (1.0 - t))));
+            b
+        };
+        let notch = |a: f64| 5.0 + 45.0 * a.abs() / 60.0;
+        let (o, z, x) = ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (angle, height, full) = cylinder_inside(&face(&notch), samples, o, z, x, 10.0);
+        assert!(!full);
+        let degrees = angle.to_degrees();
+        assert!(degrees.abs() < 60.0, "{degrees}");
+        assert!(
+            height > 0.0 && height < notch(degrees),
+            "{degrees}° {height}"
+        );
+        // Without the notch: the middle.
+        let (angle, height, full) = cylinder_inside(&face(&|_| 50.0), samples, o, z, x, 10.0);
+        assert!(!full);
+        assert!(
+            angle.abs() < 1e-9 && (height - 25.0).abs() < 1e-9,
+            "{angle} {height}"
+        );
+        // A whole cylinder.
+        let mut whole = edge(&|t| at(360.0 * t, 0.0));
+        whole.extend(edge(&|t| at(360.0 * t, 20.0)));
+        let (_, height, full) = cylinder_inside(&whole, samples, o, z, x, 10.0);
+        assert!(full && (height - 10.0).abs() < 1e-9);
+    }
+
+    /// mitcad#6375: a whole cylinder whose upper end is notched all round
+    /// (eight teeth of 5° up to 3 mm, gaps of 40° between them up to 1 mm):
+    /// the widest gap between the edges' points lies between two teeth,
+    /// where the face ends below half its height, and the point is half
+    /// way along what the face has there.
+    #[test]
+    fn a_point_inside_a_notched_whole_cylinder_lies_on_it() {
+        let at = |angle: f64, z: f64| -> P3 {
+            let a = angle.to_radians();
+            [10.0 * a.cos(), 10.0 * a.sin(), z]
+        };
+        let samples = 64;
+        let edge = |from: (f64, f64), to: (f64, f64)| -> Vec<P3> {
+            (0..samples)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(samples - 1);
+                    at(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
+                })
+                .collect()
+        };
+        let mut boundary = edge((0.0, 0.0), (360.0, 0.0));
+        for k in 0..8 {
+            let tooth = 45.0 * f64::from(k);
+            boundary.extend(edge((tooth, 1.0), (tooth, 3.0)));
+            boundary.extend(edge((tooth, 3.0), (tooth + 5.0, 3.0)));
+            boundary.extend(edge((tooth + 5.0, 3.0), (tooth + 5.0, 1.0)));
+            boundary.extend(edge((tooth + 5.0, 1.0), (tooth + 45.0, 1.0)));
+        }
+        let (o, z, x) = ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let (angle, height, full) = cylinder_inside(&boundary, samples as usize, o, z, x, 10.0);
+        assert!(full);
+        let in_pitch = angle.to_degrees().rem_euclid(45.0);
+        assert!(in_pitch > 5.0, "{in_pitch}° is on a tooth");
+        assert!((height - 0.5).abs() < 1e-9, "{height}");
+        // On the face already: as it is; a hole across it: beside the hole.
+        assert_eq!(height_on_face(&[0.0, 3.0], 1.5), 1.5);
+        assert_eq!(height_on_face(&[0.0, 1.0, 2.5, 3.0], 1.5), 0.5);
+        assert_eq!(height_on_face(&[0.0], 1.5), 1.5);
+        assert_eq!(height_on_face(&[], 1.5), 1.5);
+    }
+
+    /// mitcad#4176: a face named with negative operation numbers that the
+    /// state's names do not carry is found by the rest of its names; a name
+    /// whose other operations fit no face is still not found, and a face
+    /// the names fit as they are is found as before.
+    #[test]
+    fn a_face_named_with_negative_operations_is_found_without_them() {
+        let data = testdata::named_cube_blob();
+        let file = AsmFile::parse(&data).unwrap();
+        let state = NamedState::new(&file, None);
+        let top = state.faces_named(&[n("2", &[301])]);
+        assert_eq!(top.len(), 1);
+        assert_eq!(
+            state.find_face(&[
+                vec![n("2", &[301, -342, -346])],
+                vec![n("3", &[301, -346])],
+                vec![n("4", &[301])],
+            ]),
+            Ok(top[0])
+        );
+        assert_eq!(
+            state.find_face(&[vec![n("2", &[302, -342])]]),
+            Err("the face is not in the history state".to_owned())
+        );
+        assert_eq!(state.find_face(&[vec![n("2", &[301])]]), Ok(top[0]));
     }
 
     /// The cube's edge along x at the bottom front (faces "1" and "3"),

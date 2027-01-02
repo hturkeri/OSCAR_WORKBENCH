@@ -3,6 +3,12 @@
 // the T0 models (rev_*).
 
 #include "check.hpp"
+#include "mitcad/geometry/boolean.hpp"
+#include "mitcad/geometry/datum.hpp"
+#include "mitcad/geometry/query.hpp"
+#include "mitcad/geometry/reference.hpp"
+#include "mitcad/geometry/revolve.hpp"
+#include "mitcad/geometry/transform.hpp"
 
 #include <array>
 #include <cmath>
@@ -89,9 +95,17 @@ void test_axes() {
   across.regions = {rectangle(1, -5, 0, 10, 30)};
   CHECK(near(volume(*revolve(across)), kPi * 25 * 30 / 2, 1e-5));
   across.angle1 = kPi;
-  CHECK(throws_with([&] { revolve(across); }, "crosses the revolve axis"));
+  CHECK(throws_with([&] { revolve(across); }, "a profile reaches 5\xC2\xA0mm past the revolve axis"));
   across.axis = gp_Ax1(gp_Pnt(0, 10, 0), gp_Dir(0, 0, 1));
   CHECK(throws_with([&] { revolve(across); }, "passes through profile"));
+  // Square to the sketch plane beside the profile (mitcad#5352): the turn
+  // stays in the plane and sweeps nothing, refused before the kernel's
+  // revolution.
+  RevolveSpec flat = tube(kPi / 2);
+  flat.axis = gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+  CHECK(throws_with([&] { revolve(flat); }, "square to the plane of profile"));
+  flat.angle1 = 2 * kPi;
+  CHECK(throws_with([&] { revolve(flat); }, "square to the plane of profile"));
   // An axis out of the sketch plane, parallel to it: a point at x lies
   // sqrt(x^2 + 25) from it, so the tube's area stays the same.
   RevolveSpec lifted = tube(2 * kPi);
@@ -137,53 +151,105 @@ void test_to_object() {
         near(box.min.Z(), -20, 1e-5));
 }
 
-// A triangle c<first>..c<first+2> through the points (sketch coordinates).
-Region triangle(const std::string& name, int first, const std::array<gp_Pnt2d, 3>& points) {
+// A polygon c<first>.. through the points (sketch coordinates), one line
+// from each point to the next.
+Region polygon(const std::string& name, int first, const std::vector<gp_Pnt2d>& points) {
   Region region;
   region.name = name;
   Loop loop;
-  for (std::size_t i = 0; i < 3; ++i) {
+  for (std::size_t i = 0; i < points.size(); ++i) {
     Segment segment;
     segment.name = "c" + std::to_string(first + static_cast<int>(i));
     segment.start = points[i];
-    segment.end = points[(i + 1) % 3];
+    segment.end = points[(i + 1) % points.size()];
     loop.segments.push_back(segment);
   }
   region.loops.push_back(loop);
   return region;
 }
 
-// Two regions that share an edge, with a straight outer side the shared edge
-// cuts in two (a wedge between a wall of a cylinder and a cone and the line
-// across both), revolved a full turn: one solid of three faces, the volume
-// Pappus gives for the two triangles. Revolved apart and fused, the two
-// parts of the cone face were merged into one face built wrong (2.6 % too
-// much volume).
-void test_touching_regions() {
-  // The line from (27, 10) to (26, 50) crosses y = 20 at x = 26.75.
-  const std::array<gp_Pnt2d, 3> lower{gp_Pnt2d(27, 10), gp_Pnt2d(27, 20), gp_Pnt2d(26.75, 20)};
-  const std::array<gp_Pnt2d, 3> upper{gp_Pnt2d(26.75, 20), gp_Pnt2d(27, 20), gp_Pnt2d(26, 50)};
-  RevolveSpec spec;
-  spec.feature = "F3";
-  spec.regions = {triangle("r{c1[c3,c2],c2[c1,c3],c3[c2,c1]}", 1, lower),
-                  triangle("r{c4[c6,c5],c5[c4,c6],c6[c5,c4]}", 4, upper)};
-  spec.axis = gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0));
-  spec.angle1 = 2.0 * kPi;
-  const auto pappus = [](const std::array<gp_Pnt2d, 3>& t) {
-    const double area = std::abs((t[1].X() - t[0].X()) * (t[2].Y() - t[0].Y()) -
-                                 (t[2].X() - t[0].X()) * (t[1].Y() - t[0].Y())) /
-                        2.0;
-    return 2.0 * kPi * (t[0].X() + t[1].X() + t[2].X()) / 3.0 * area;
-  };
+// The tube's profile with its side at y = 0 along two sketch lines, one
+// ending where the other goes on along the same line (mitcad#4831: a
+// profile's side along a line that runs on past another's end, the region
+// taking a piece of each): revolved, the side is one face of one plane
+// holding both lines' names, as an extrusion's side is and as the bodies
+// stored in files keep it, not two pieces of the plane.
+void test_side_along_two_lines() {
+  RevolveSpec spec = tube(kPi / 2);
+  spec.regions = {polygon("r{c1,c2,c3,c4,c5}", 1,
+                          {gp_Pnt2d(10, 0), gp_Pnt2d(15, 0), gp_Pnt2d(20, 0), gp_Pnt2d(20, 30), gp_Pnt2d(10, 30)})};
+  const std::string first = face_name("F3", "side", "c1");
+  const std::string second = face_name("F3", "side", "c2");
+  const ShapePtr quarter = revolve(spec);
+  CHECK(near(volume(*quarter), kTube / 4));
+  CHECK(quarter->face_count() == 6);
+  CHECK(faces_named(*quarter, first) == 1 && faces_named(*quarter, second) == 1);
+  CHECK(quarter->find_faces(first) == quarter->find_faces(second));
+  CHECK(edge_names_unique(*quarter));
+  spec.angle1 = 2 * kPi;
+  const ShapePtr full = revolve(spec);
+  CHECK(near(volume(*full), kTube));
+  CHECK(full->face_count() == 4);
+  CHECK(full->find_faces(first) == full->find_faces(second));
+
+  // Two triangles that touch, their outer sides on one line, turned as one
+  // profile: revolved apart and joined they came out 2.6 % too big.
+  spec.regions = {polygon("r{c1[c3,c2],c2[c1,c3],c3[c2,c1]}", 1,
+                          {gp_Pnt2d(27, 10), gp_Pnt2d(27, 20), gp_Pnt2d(26.75, 20)}),
+                  polygon("r{c4[c6,c5],c5[c4,c6],c6[c5,c4]}", 4,
+                          {gp_Pnt2d(26.75, 20), gp_Pnt2d(27, 20), gp_Pnt2d(26, 50)})};
   const ShapePtr wedge = revolve(spec);
-  CHECK(near(volume(*wedge), pappus(lower) + pappus(upper), 1e-9));
+  CHECK(near(volume(*wedge), 800.0 * kPi / 3.0, 1e-9));
   CHECK(wedge->face_count() == 3);
-  // The cone across both regions carries both their segments' names.
-  const std::string lower_line = face_name("F3", "side", "c3");
-  const std::string upper_line = face_name("F3", "side", "c6");
-  CHECK(faces_named(*wedge, lower_line) == 1 && faces_named(*wedge, upper_line) == 1);
-  CHECK(wedge->find_faces(lower_line) == wedge->find_faces(upper_line));
-  CHECK(edge_names_unique(*wedge));
+}
+
+// A profile across the axis up to an object (mitcad#5888): the rectangle
+// (-5, 0)-(5, 30) about the Y axis (turning from +x towards -z) up to the
+// YZ plane, which goes through the axis: each half is parted at the axis
+// and reaches the plane after a quarter turn, on its own side, so the
+// result is the quarter turn of both halves, half the cylinder of radius
+// 5. Up to a plate whose side lies on the ray at 200 degrees from +x: the
+// half at x < 0 reaches it after 20 degrees, the half at x > 0 only after
+// 200, where the halves would overlap: refused, naming the overhang. A
+// full turn and a half turn are refused as before.
+void test_across_the_axis_to_object() {
+  RevolveSpec across = tube(0);
+  across.regions = {rectangle(1, -5, 0, 10, 30)};
+  Target plane;
+  plane.plane = gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0));
+  across.target = plane;
+  const ShapePtr half = revolve(across);
+  CHECK(near(volume(*half), kPi * 25 * 30 / 2, 1e-5));
+  CHECK(!half->find_faces(start_cap("F3", 1)).empty() && !half->find_faces(end_cap("F3", 1)).empty());
+  const BoundingBox box = bounding_box(*half);
+  CHECK(near(box.min.X(), -5, 1e-5) && near(box.max.X(), 5, 1e-5) && near(box.min.Z(), -5, 1e-5) &&
+        near(box.max.Z(), 5, 1e-5));
+
+  // The plate x in [0, 20], z in [-1, 0] turned 200 degrees about +Y.
+  const double a = 200.0 * kPi / 180.0;
+  Affine turn;
+  turn.linear = {{{std::cos(a), 0.0, std::sin(a)}, {0.0, 1.0, 0.0}, {-std::sin(a), 0.0, std::cos(a)}}};
+  const ShapePtr plate = move_shape(*extrude("F9", {rectangle(1, 0, -5, 20, 40)}, -1, 0), turn);
+  Target body;
+  body.kind = Target::Kind::Body;
+  body.body = plate;
+  across.target = body;
+  CHECK(throws_with([&] { revolve(across); },
+                    "a profile reaches 5\xC2\xA0mm past the revolve axis, and the turn up to the object is half a turn"));
+
+  across.target.reset();
+  across.angle1 = 2 * kPi;
+  CHECK(throws_with([&] { revolve(across); }, "a profile reaches 5\xC2\xA0mm past the revolve axis"));
+  across.angle1 = 1.5 * kPi;
+  CHECK(throws_with([&] { revolve(across); }, "it can only turn less than half a turn"));
+
+  // An overhang below 0.005 mm: two digits, as decimals (mitcad#6110).
+  across.angle1 = kPi;
+  across.regions = {rectangle(1, -0.00001, 0, 10, 30)};
+  CHECK(throws_with([&] { revolve(across); },
+                    "a profile reaches 0.00001\xC2\xA0mm past the revolve axis; it can only turn less than half a turn"));
+  across.regions = {rectangle(1, -0.00324, 0, 10, 30)};
+  CHECK(throws_with([&] { revolve(across); }, "a profile reaches 0.0032\xC2\xA0mm past the revolve axis"));
 }
 
 } // namespace
@@ -192,7 +258,8 @@ void revolve_tests() {
   guarded("test_angles", test_angles);
   guarded("test_axes", test_axes);
   guarded("test_to_object", test_to_object);
-  guarded("test_touching_regions", test_touching_regions);
+  guarded("test_side_along_two_lines", test_side_along_two_lines);
+  guarded("test_across_the_axis_to_object", test_across_the_axis_to_object);
 }
 
 } // namespace test

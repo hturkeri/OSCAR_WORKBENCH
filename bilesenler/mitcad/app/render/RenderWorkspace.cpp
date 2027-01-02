@@ -11,7 +11,9 @@
 #include <QAbstractScrollArea>
 #include <QAbstractSpinBox>
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QFileInfo>
@@ -32,6 +34,9 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QStackedWidget>
+#include <QStyle>
+#include <QStyleOption>
+#include <QStyleOptionViewItem>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
@@ -40,9 +45,11 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../mcp/LogNames.hpp"
 #include "OcctViewer.hpp"
 #include "browser/DocumentHost.hpp"
 #include "framework/Dialogs.hpp"
+#include "framework/FlowLayout.hpp"
 #include "framework/GlassCard.hpp"
 #include "framework/Icons.hpp"
 #include "framework/ModelMessages.hpp"
@@ -57,6 +64,8 @@
 #include "render/RenderImagePanel.hpp"
 #include "render/RenderMode.hpp"
 #include "render/RenderReadyCheck.hpp"
+#include "../framework/Diagnostics.hpp"
+#include "../framework/InputTurn.hpp"
 
 namespace mitcad {
 
@@ -112,6 +121,23 @@ bool matchesFilter(const Appearance& a, const QString& filter) {
 const char* const kFavoritesKey = "render/favoriteAppearances";
 const char* const kRecentKey = "render/recentAppearances";
 constexpr int kRecentCount = 12;
+
+// Output's list (mitcad#5432): what a row is for Render All Shots ("shot",
+// "view" for a standard view; none for The View, which it never renders).
+constexpr int kOutputKindRole = Qt::UserRole + 1;
+
+// The rows of Output's list checked for Render All Shots, in its order.
+QList<RenderImagePanel::BatchRow> checkedRowsOf(const QListWidget* list) {
+  QList<RenderImagePanel::BatchRow> rows;
+  for (int i = 0; i < list->count(); ++i) {
+    const QListWidgetItem* item = list->item(i);
+    const QString kind = item->data(kOutputKindRole).toString();
+    if (!kind.isEmpty() && item->checkState() == Qt::Checked) {
+      rows.append({kind == QLatin1String("view"), item->data(Qt::UserRole).toString()});
+    }
+  }
+  return rows;
+}
 
 QStringList savedList(const char* key) { return QSettings().value(QLatin1String(key)).toStringList(); }
 void saveList(const char* key, const QStringList& list) { QSettings().setValue(QLatin1String(key), list); }
@@ -181,7 +207,7 @@ protected:
     QListWidget::paintEvent(event);
     if (count() == 0 && !m_emptyText.isEmpty()) {
       QPainter painter(viewport());
-      painter.setPen(palette().color(QPalette::PlaceholderText));
+      painter.setPen(themeColor(quietTextRole(), palette()));
       painter.drawText(viewport()->rect().adjusted(4, 4, -4, -4), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
                        m_emptyText);
     }
@@ -194,7 +220,7 @@ private:
 QLabel* hint(const QString& text) {
   auto* label = new QLabel(text);
   label->setWordWrap(true);
-  setRoleStyleSheet(label, ColorRole::TextSecondary);
+  setRoleStyleSheet(label, quietTextRole());
   return label;
 }
 
@@ -234,69 +260,6 @@ QWidget* page(const QString& objectName, QWidget* content) {
   });
   return scroll;
 }
-
-// The library's filter chips in rows that wrap at the panel's width, so
-// that they never make it wider than its card.
-class FlowLayout : public QLayout {
-public:
-  explicit FlowLayout(QWidget* parent, int spacing) : QLayout(parent), m_spacing(spacing) {
-    setContentsMargins(0, 0, 0, 0);
-  }
-  ~FlowLayout() override {
-    while (QLayoutItem* item = takeAt(0)) {
-      delete item;
-    }
-  }
-  void addItem(QLayoutItem* item) override { m_items.append(item); }
-  int count() const override { return static_cast<int>(m_items.size()); }
-  QLayoutItem* itemAt(int index) const override { return index >= 0 && index < m_items.size() ? m_items.at(index) : nullptr; }
-  QLayoutItem* takeAt(int index) override {
-    return index >= 0 && index < m_items.size() ? m_items.takeAt(index) : nullptr;
-  }
-  Qt::Orientations expandingDirections() const override { return {}; }
-  bool hasHeightForWidth() const override { return true; }
-  int heightForWidth(int width) const override { return arrange(QRect(0, 0, width, 0), false); }
-  void setGeometry(const QRect& rect) override {
-    QLayout::setGeometry(rect);
-    arrange(rect, true);
-  }
-  QSize sizeHint() const override { return minimumSize(); }
-  QSize minimumSize() const override {
-    QSize size(0, 0);
-    for (const QLayoutItem* item : m_items) {
-      size = size.expandedTo(item->minimumSize());
-    }
-    const QMargins margins = contentsMargins();
-    return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
-  }
-
-private:
-  // Each item at its size, left to right, a new row where one does not
-  // fit; the height they take.
-  int arrange(const QRect& rect, bool apply) const {
-    const QRect area = rect.marginsRemoved(contentsMargins());
-    int x = area.x();
-    int y = area.y();
-    int line = 0;
-    for (QLayoutItem* item : m_items) {
-      const QSize hint = item->sizeHint();
-      if (x + hint.width() > area.right() + 1 && line > 0) {
-        x = area.x();
-        y += line + m_spacing;
-        line = 0;
-      }
-      if (apply) {
-        item->setGeometry(QRect(QPoint(x, y), hint));
-      }
-      x += hint.width() + m_spacing;
-      line = std::max(line, hint.height());
-    }
-    return y + line - rect.y() + contentsMargins().bottom();
-  }
-
-  QList<QLayoutItem*> m_items;
-  int m_spacing;
-};
 
 // The fields of a panel in sight that do not show their whole value or
 // label (mitcad#2013: three spin boxes beside a label in a card cut their
@@ -507,6 +470,9 @@ void RenderWorkspace::buildActions() {
   const auto action = [this](const QString& icon, const QString& text, const QString& tip) {
     auto* made = new QAction(themeIcon(icon), text, this);
     made->setToolTip(tip);
+    // Its row's name in the logs of its group's menu (Ribbon's
+    // "Ribbon menu row renderOutput render-check at", mitcad#5582).
+    made->setObjectName(icon);
     return made;
   };
   const auto button = [](QAction* command, const QString& name, const QString& shortLabel = QString(),
@@ -596,7 +562,11 @@ void RenderWorkspace::buildActions() {
                     tr("The next pick in the view gives its appearance to paint others with"));
   m_pickUp->setCheckable(true);
   m_paintButton = button(m_paint, QStringLiteral("renderPaint"));
-  m_pickUpButton = button(m_pickUp, QStringLiteral("renderPickUp"));
+  // The buttons whose names are longer than the room under an icon in
+  // some languages take a short label of the toolbar's (mitcad#4842); the
+  // group's menu keeps the name.
+  m_pickUpButton =
+      button(m_pickUp, QStringLiteral("renderPickUp"), QCoreApplication::translate("RibbonLabel", "Pick Up"));
   auto* lookMenu = new QMenu(m_actions);
   lookMenu->addAction(m_paint);
   lookMenu->addAction(m_pickUp);
@@ -612,7 +582,8 @@ void RenderWorkspace::buildActions() {
     kinds->addAction(renderLightTypeName(type), this, [this, type] { m_environment->addLight(type); });
   }
   addLight->setMenu(kinds);
-  m_addLight = button(addLight, QStringLiteral("renderAddLight"), QString(), true);
+  m_addLight =
+      button(addLight, QStringLiteral("renderAddLight"), QCoreApplication::translate("RibbonLabel", "Add Light"), true);
   QAction* reset = action(QStringLiteral("render-reset-environment"), tr("Reset Environment"),
                           tr("The default environment: the studio, shadows on the ground"));
   m_resetEnvironment = button(reset, QStringLiteral("renderResetEnvironment"), tr("Reset"));
@@ -633,9 +604,10 @@ void RenderWorkspace::buildActions() {
       action(QStringLiteral("render-look-through"), tr("Look Through"), tr("The view takes the chosen shot's camera"));
   update->setEnabled(false);
   through->setEnabled(false);
-  m_saveShot = button(save, QStringLiteral("renderSaveShot"));
+  m_saveShot = button(save, QStringLiteral("renderSaveShot"), QCoreApplication::translate("RibbonLabel", "Save Shot"));
   m_updateShot = button(update, QStringLiteral("renderUpdateShot"), tr("Update"));
-  m_lookThrough = button(through, QStringLiteral("renderLookThrough"));
+  m_lookThrough =
+      button(through, QStringLiteral("renderLookThrough"), QCoreApplication::translate("RibbonLabel", "Look Through"));
   auto* frameMenu = new QMenu(m_actions);
   frameMenu->addAction(save);
   frameMenu->addAction(update);
@@ -650,7 +622,8 @@ void RenderWorkspace::buildActions() {
   QAction* check = action(QStringLiteral("render-check"), tr("Check Now"),
                           tr("Finds hidden bodies, bodies without an appearance, a missing image or folder"));
   QAction* renderAll = action(QStringLiteral("render-all-shots"), tr("Render All Shots"),
-                              tr("Renders each shot one after the other and saves its image in the folder"));
+                              tr("Renders each checked shot or view one after the other and saves its image in the "
+                                 "folder"));
   m_checkNow = button(check, QStringLiteral("renderCheckNow"), tr("Check"));
   m_renderAll = button(renderAll, QStringLiteral("renderAllShots"), tr("Render All"));
   auto* outputMenu = new QMenu(m_actions);
@@ -659,7 +632,10 @@ void RenderWorkspace::buildActions() {
   m_outputActions = holder({Ribbon::createContentGroup(QStringLiteral("renderOutput"), tr("Output"),
                                                        {m_checkNow, m_renderAll}, outputMenu)});
   connect(check, &QAction::triggered, this, [this] { checkReady(false); });
-  connect(renderAll, &QAction::triggered, this, [this] { m_output->renderAllShots(); });
+  // The rows checked in Output's list, in its order (mitcad#5432).
+  connect(renderAll, &QAction::triggered, this, [this] {
+    m_output->renderRows(checkedRowsOf(m_outputShots), m_outputSheet->isChecked() && m_outputSheet->isEnabled());
+  });
 
   row->addWidget(Ribbon::createContentSeparator());
   for (QWidget* stage : {m_lookActions, m_lightActions, m_frameActions, m_outputActions}) {
@@ -742,12 +718,18 @@ void RenderWorkspace::setOpen(bool open) {
   if (open) {
     connectRenderMode();
     qInfo().noquote() << "Render workspace opened";
+    m_output->setWorkspaceShown(true);
     refresh();
     showStage(m_stage);
+    // A Render All Shots that went on meanwhile: the live view rests.
+    updateRest();
   } else {
-    if (m_output->isRendering()) {
+    // A single render stops with the workspace; Render All Shots goes on
+    // in the background (mitcad#5432), its count in the status line.
+    if (m_output->isRendering() && !m_output->isBatchRunning()) {
       m_output->cancelRender();
     }
+    m_output->setWorkspaceShown(false);
     m_output->clearViewImage();
     m_paint->setChecked(false);
     m_pickUp->setChecked(false);
@@ -755,6 +737,7 @@ void RenderWorkspace::setOpen(bool open) {
       m_renderMode->setPaused(false);
     }
     m_userPaused = false;
+    updateRest();
     qInfo().noquote() << "Render workspace closed";
     if (m_hooks.pickFilterChanged) {
       m_hooks.pickFilterChanged();
@@ -773,12 +756,28 @@ void RenderWorkspace::refresh() {
   if (!m_open) {
     return;
   }
+  if (m_host.modelHeld()) {
+    // Once, when no job holds the model (mitcad#6319).
+    if (!m_refreshWaits) {
+      m_refreshWaits = true;
+      m_host.whenIdle(this, [this] {
+        m_refreshWaits = false;
+        refresh();
+      });
+    }
+    return;
+  }
   try {
     m_settings = m_host.model().queryObject({{QStringLiteral("query"), QStringLiteral("render_settings")}});
     m_bodies = m_host.model().queryArray(QStringLiteral("bodies"));
     m_appearances = appearancesOf(m_host.model().queryArray(QStringLiteral("appearances")));
+    // The design's Display States, for the shots' (mitcad#5547).
+    m_displayStates.clear();
+    for (const QJsonValue& value : m_host.model().queryArray(QStringLiteral("display_states"))) {
+      m_displayStates << value.toObject().value(QStringLiteral("name")).toString();
+    }
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Render workspace: the model was not read: %1").arg(e.what());
+    qWarning().noquote() << QStringLiteral("Render workspace: the model was not read: %1").arg(logname::text(e.what()));
     return;
   }
   // A shot that is gone (undo) is no longer the current one.
@@ -840,7 +839,8 @@ void RenderWorkspace::buildLook() {
   m_scope->addItems({tr("In Design"), tr("Library"), tr("Recent"), tr("Favorites")});
   m_scope->setCurrentIndex(1);
   column->addWidget(m_scope);
-  // The classes as chips in rows that wrap at the card's width.
+  // The classes as chips in rows that wrap at the card's width, so that
+  // they never make it wider than its card (FlowLayout).
   auto* filters = new QWidget;
   auto* filterRow = new FlowLayout(filters, 2);
   m_filters = new QButtonGroup(this);
@@ -891,14 +891,14 @@ void RenderWorkspace::buildLook() {
   // After the click's own handling: the model command fills the list anew.
   connect(m_swatches, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
     const QString id = item->data(Qt::UserRole).toString();
-    TestSync::singleShot(0, this, [this, id] { chooseAppearance(id, true); });
+    TestSync::singleShot(0, this, onceReadable(m_host, this, [this, id] { chooseAppearance(id, true); }));
   });
   connect(m_swatches, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
     const QString id = item->data(Qt::UserRole).toString();
-    TestSync::singleShot(0, this, [this, id] {
+    TestSync::singleShot(0, this, onceReadable(m_host, this, [this, id] {
       chooseAppearance(id, false);
       m_paint->setChecked(true);
-    });
+    }));
   });
   connect(m_swatches, &QListWidget::customContextMenuRequested, this, [this](const QPoint& at) {
     QListWidgetItem* item = m_swatches->itemAt(at);
@@ -928,7 +928,7 @@ void RenderWorkspace::buildLook() {
   m_pickedName = new QLabel;
   m_pickedName->setObjectName(QStringLiteral("renderLookPicked"));
   m_pickedName->setWordWrap(true);
-  setRoleStyleSheet(m_pickedName, ColorRole::TextSecondary);
+  setRoleStyleSheet(m_pickedName, quietTextRole());
   chosenColumn->addWidget(m_pickedName);
   auto* chosenRow = new QHBoxLayout;
   m_chosenSwatch = new QLabel;
@@ -1195,7 +1195,7 @@ QString RenderWorkspace::appearanceOfPick(const SelectionItem& item) const {
           }
         }
       }
-      return body.value(QStringLiteral("appearance")).toString();
+      return shownBodyAppearance(body);
     }
     return QString();
   };
@@ -1203,7 +1203,7 @@ QString RenderWorkspace::appearanceOfPick(const SelectionItem& item) const {
     for (const QJsonValue& value : m_bodies) {
       const QJsonObject body = value.toObject();
       if (body.value(QStringLiteral("component")).toString() == item.owner) {
-        return body.value(QStringLiteral("appearance")).toString();
+        return shownBodyAppearance(body);
       }
     }
     return QString();
@@ -1286,7 +1286,7 @@ void RenderWorkspace::refreshLightList() {
   auto* env = new QTreeWidgetItem(m_lightList, {tr("Environment"), summary});
   env->setData(0, Qt::UserRole, QStringLiteral("environment"));
   env->setIcon(0, themeIcon(QStringLiteral("environment")));
-  env->setForeground(1, themeColor(ColorRole::TextSecondary));
+  env->setForeground(1, themeColor(quietTextRole()));
   env->setToolTip(0, tr("The light all around the design, its background and its ground"));
   QTreeWidgetItem* current = env;
   for (const QJsonValue& value : m_settings.value(QStringLiteral("lights")).toArray()) {
@@ -1299,9 +1299,9 @@ void RenderWorkspace::refreshLightList() {
     item->setIcon(1, themeIcon(on ? QStringLiteral("eye") : QStringLiteral("eye-off")));
     const QString type = renderLightTypeName(light.value(QStringLiteral("type")).toString());
     item->setToolTip(0, tr("A %1: its place, power and color").arg(type));
-    item->setToolTip(1, on ? tr("On: click to turn the light off (it is kept)") : tr("Off: click to turn the light on"));
+    item->setToolTip(1, on ? tr("On: click to turn the light off and keep it") : tr("Off: click to turn the light on"));
     if (!on) {
-      item->setForeground(0, themeColor(ColorRole::TextSecondary));
+      item->setForeground(0, themeColor(quietTextRole()));
     }
     if (id == m_lightRow) {
       current = item;
@@ -1385,10 +1385,10 @@ void RenderWorkspace::buildLight() {
       return;
     }
     const bool on = !item->data(1, Qt::UserRole).toBool();
-    TestSync::singleShot(0, this, [this, id, on] {
+    TestSync::singleShot(0, this, onceReadable(m_host, this, [this, id, on] {
       m_environment->setLightEnabled(id, on);
       refresh();
-    });
+    }));
   });
 
   // Light's settings: Render Environment's, docked (mitcad#2013): the
@@ -1462,12 +1462,15 @@ void RenderWorkspace::buildFrame() {
   });
   connect(m_views, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
     const QString name = item->text();
-    for (const QJsonValue& value : m_host.model().queryArray(QStringLiteral("named_views"))) {
-      if (value.toObject().value(QStringLiteral("name")).toString() == name) {
-        m_viewer.setCamera(cameraOf(value.toObject()));
-        qInfo().noquote() << QStringLiteral("Render frame view %1").arg(name);
+    // A click comes in a job's wait too (mitcad#6319).
+    onceReadable(m_host, this, [this, name] {
+      for (const QJsonValue& value : m_host.model().queryArray(QStringLiteral("named_views"))) {
+        if (value.toObject().value(QStringLiteral("name")).toString() == name) {
+          m_viewer.setCamera(cameraOf(value.toObject()));
+          qInfo().noquote() << QStringLiteral("Render frame view %1").arg(name);
+        }
       }
-    }
+    })();
   });
 
   // Frame's card: the chosen shot's camera.
@@ -1479,6 +1482,17 @@ void RenderWorkspace::buildFrame() {
   m_shotTitle = new QLabel;
   m_shotTitle->setWordWrap(true);
   shotColumn->addWidget(m_shotTitle);
+  // Its Display State (mitcad#5547): the bodies a render through the shot
+  // shows, without applying the state; None, the bodies the design shows.
+  auto* stateRow = new QFormLayout;
+  stateRow->setContentsMargins(0, 0, 0, 0);
+  m_shotState = new QComboBox;
+  m_shotState->setObjectName(QStringLiteral("renderShotDisplayState"));
+  m_shotState->setToolTip(tr("The bodies a render through the shot shows, without applying the state"));
+  stateRow->addRow(tr("Display State"), m_shotState);
+  shotColumn->addLayout(stateRow);
+  connect(m_shotState, &QComboBox::activated, this,
+          [this](int index) { setShotDisplayState(m_shotState->itemData(index).toString()); });
   frameColumn->addWidget(shotBox);
   frameColumn->addStretch(1);
   m_frameSettings = page(QStringLiteral("renderFramePage"), frameBox);
@@ -1500,11 +1514,50 @@ void RenderWorkspace::buildOutput() {
   m_outputShots->setTextElideMode(Qt::ElideRight);
   m_outputShots->setMinimumHeight(120);
   listColumn->addWidget(m_outputShots, 1);
+  // Render All Shots' 2×2 image of four checked rows (mitcad#5432).
+  m_outputSheet = new QCheckBox(tr("Also a 2 × 2 image"));
+  m_outputSheet->setObjectName(QStringLiteral("renderOutputSheet"));
+  m_outputSheet->setToolTip(tr("With four rows checked, Render All Shots also saves them two by two in one image"));
+  m_outputSheet->setEnabled(false);
+  listColumn->addWidget(m_outputSheet);
+  connect(m_outputSheet, &QCheckBox::toggled, this, [](bool on) {
+    qInfo().noquote() << QStringLiteral("Render output 2 x 2 image %1").arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+  });
   m_outputPanel = page(QStringLiteral("renderOutputShotsPage"), list);
   m_left->addWidget(m_outputPanel);
   connect(m_outputShots, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+    // A standard view's row is only checked or not: what Render renders is
+    // the view or a shot.
+    if (item->data(kOutputKindRole).toString() == QLatin1String("view")) {
+      return;
+    }
     const QString id = item->data(Qt::UserRole).toString();
     TestSync::singleShot(0, this, [this, id] { chooseOutputShot(id); });
+  });
+  // The checks Render All Shots renders by (mitcad#5432): every shot
+  // checked unless unchecked, the standard views unchecked unless checked,
+  // kept while the list is made anew.
+  connect(m_outputShots, &QListWidget::itemChanged, this, [this](QListWidgetItem* item) {
+    const QString kind = item->data(kOutputKindRole).toString();
+    if (kind.isEmpty()) {
+      return;
+    }
+    const QString id = item->data(Qt::UserRole).toString();
+    const bool on = item->checkState() == Qt::Checked;
+    if (kind == QLatin1String("view")) {
+      if (on) {
+        m_checkedViews.insert(id);
+      } else {
+        m_checkedViews.remove(id);
+      }
+    } else if (on) {
+      m_uncheckedShots.remove(id);
+    } else {
+      m_uncheckedShots.insert(id);
+    }
+    qInfo().noquote() << QStringLiteral("Render output %1 %2").arg(item->text(), on ? QStringLiteral("checked")
+                                                                                      : QStringLiteral("unchecked"));
+    updateRenderAll();
   });
 
   auto* box = new QWidget;
@@ -1520,6 +1573,7 @@ void RenderWorkspace::buildOutput() {
   // Render Image's settings, docked; the image refines in the view.
   m_output = new RenderImagePanel(m_host, m_viewer);
   m_output->setInView(true);
+  m_output->setWorkspaceShown(m_open);
   column->addWidget(m_output, 1);
   m_outputSettings = page(QStringLiteral("renderOutputPage"), box);
   m_right->addWidget(m_outputSettings);
@@ -1529,14 +1583,20 @@ void RenderWorkspace::buildOutput() {
     return checkReady(true);
   };
   connect(m_output, &RenderImagePanel::renderingChanged, this, [this](bool rendering) {
-    m_render->setEnabled(!rendering);
-    m_cancel->setEnabled(rendering);
+    // Render All Shots between two rows: still running, still cancellable.
+    m_render->setEnabled(!rendering && !m_output->isBatchRunning());
+    m_cancel->setEnabled(rendering || m_output->isBatchRunning());
     updateRenderAll();
-    // The live view rests while the final image renders (both trace).
-    if (m_renderMode) {
-      m_renderMode->setPaused(rendering || m_userPaused);
-    }
+    // The live view rests while the final image renders (both trace); a
+    // Render All Shots going on after the workspace is left leaves it be.
+    updateRest();
     updateLive();
+  });
+  connect(m_output, &RenderImagePanel::batchChanged, this, [this](bool running) {
+    m_render->setEnabled(!running && !m_output->isRendering());
+    m_cancel->setEnabled(running || m_output->isRendering());
+    updateRenderAll();
+    updateRest();
   });
 }
 
@@ -1547,6 +1607,7 @@ bool RenderWorkspace::checkReady(bool allShots) {
   input.documentFolder = m_documentFolder;
   input.folder = m_output->outputFolder();
   input.allShots = allShots;
+  input.rows = allShots ? static_cast<int>(checkedRowsOf(m_outputShots).size()) : -1;
   const QList<render::ReadyFinding> findings = render::readyFindings(input);
   QStringList lines;
   for (const render::ReadyFinding& finding : findings) {
@@ -1564,6 +1625,10 @@ bool RenderWorkspace::checkReady(bool allShots) {
 }
 
 void RenderWorkspace::render() {
+  if (m_host.modelHeld()) {
+    m_host.whenIdle(this, [this] { render(); });
+    return;
+  }
   refresh();
   showStage(Stage::Output);
   // A problem the check finds (nothing shown, the environment's image
@@ -1652,7 +1717,7 @@ void RenderWorkspace::flattenSections(QWidget* root) {
     }
     font.setWeight(QFont::DemiBold);
     heading->setFont(font);
-    setRoleStyleSheet(heading, ColorRole::TextSecondary,
+    setRoleStyleSheet(heading, quietTextRole(),
                       QStringLiteral("QToolButton { color: %1; border: none; background: transparent; padding: 2px 0px; }"));
     QLayoutItem* replaced = holder->replaceWidget(box, section);
     if (replaced == nullptr) {
@@ -1697,15 +1762,23 @@ void RenderWorkspace::connectRenderMode() {
   m_renderMode = mode;
   if (mode != nullptr) {
     connect(mode, &RenderMode::frameShown, this, &RenderWorkspace::showLive);
+    connect(mode, &RenderMode::deviceInUseChanged, this, &RenderWorkspace::updateLive);
   }
 }
 
 void RenderWorkspace::setPaused(bool paused) {
   m_userPaused = paused;
+  // Pause on its own: an output render's rest is apart (updateRest).
   if (m_renderMode) {
-    m_renderMode->setPaused(paused || m_output->isRendering());
+    m_renderMode->setPaused(paused);
   }
   updateLive();
+}
+
+void RenderWorkspace::updateRest() {
+  if (m_renderMode) {
+    m_renderMode->rest(m_output, m_open && (m_output->isRendering() || m_output->isBatchRunning()));
+  }
 }
 
 void RenderWorkspace::showLive(int width, int height, int samples, int total) {
@@ -1734,6 +1807,14 @@ void RenderWorkspace::updateLive() {
   m_methodCpu->setChecked(cpu);
   m_methodAuto->setChecked(!cpu);
   m_methodAction->setText(cpu ? tr("CPU") : tr("GPU"));
+  // The automatic choice names the device it renders on (mitcad#5527): the
+  // worker's, once it is ready, and the CPU's after a fallback.
+  const QString inUse = live && !cpu ? m_renderMode->deviceInUse() : QString();
+  const QString automatic = inUse.isEmpty() ? tr("GPU where available") : tr("GPU where available (%1)").arg(inUse);
+  if (m_methodAuto->text() != automatic) {
+    m_methodAuto->setText(automatic);
+    qInfo().noquote() << QStringLiteral("Render method item: %1").arg(automatic);
+  }
   // The Live group's caption is the live view's status, its tooltip says
   // it in words; as wide as the widest status, so that nothing moves.
   QString caption;
@@ -1755,9 +1836,12 @@ void RenderWorkspace::updateLive() {
 }
 
 void RenderWorkspace::updateRenderAll() {
-  // Render All Shots: while nothing renders and there are shots.
-  m_renderAll->defaultAction()->setEnabled(!m_output->isRendering() &&
-                                           !m_settings.value(QStringLiteral("shots")).toArray().isEmpty());
+  // Render All Shots: while nothing renders and a shot or a view is checked
+  // (mitcad#5432; every shot is checked unless unchecked).
+  const int checked = static_cast<int>(checkedRowsOf(m_outputShots).size());
+  m_renderAll->defaultAction()->setEnabled(!m_output->isRendering() && !m_output->isBatchRunning() && checked > 0);
+  // The 2×2 image with exactly four rows.
+  m_outputSheet->setEnabled(checked == 4);
 }
 
 QJsonObject RenderWorkspace::shotObject(const QString& id) const {
@@ -1790,6 +1874,11 @@ void RenderWorkspace::refreshShots() {
     button->setChecked(id == m_shot);
     button->setProperty("shot", id);
     button->setToolTip(tr("Look through this shot; Render renders it"));
+    // Its Display State deleted (mitcad#5547): marked, said in its tooltip.
+    if (shotStateGone(shot)) {
+      button->setIcon(themeIcon(QStringLiteral("warning")));
+      button->setToolTip(tr("Its Display State was deleted: Render shows what the design shows"));
+    }
     m_shotGroup->addButton(button);
     m_shotRow->addWidget(button);
     new PlaceWatcher(button, [this] { logLayout(); });
@@ -1819,13 +1908,44 @@ void RenderWorkspace::refreshShots() {
         auto* item = new QListWidgetItem(themeIcon(QStringLiteral("named-view")), name);
         item->setData(Qt::UserRole, id);
         item->setToolTip(list == m_shotList ? tr("Look through this shot; Render renders it")
-                                            : tr("Render renders this shot"));
+                                            : tr("Render renders this shot; Render All Shots renders it when checked"));
+        if (list == m_outputShots) {
+          // Checked for Render All Shots unless unchecked (mitcad#5432).
+          item->setData(kOutputKindRole, QStringLiteral("shot"));
+          item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+          item->setCheckState(m_uncheckedShots.contains(id) ? Qt::Unchecked : Qt::Checked);
+        }
+        // Its Display State deleted (mitcad#5547): the warning's triangle,
+        // said in its tooltip (never by colour alone).
+        if (shotStateGone(shot)) {
+          item->setIcon(themeIcon(QStringLiteral("warning")));
+          item->setToolTip(tr("Its Display State was deleted: Render shows what the design shows"));
+        }
         list->addItem(item);
         if (id == m_shot) {
           list->setCurrentItem(item);
         }
       }
     }
+    // The standard views (mitcad#5432): fitted to the shown bodies when
+    // Render All Shots renders them; checked only, never chosen for Render.
+    for (const auto& [key, name] : RenderImagePanel::standardViews()) {
+      auto* item = new QListWidgetItem(themeIcon(QStringLiteral("orientation-cube")), name);
+      item->setData(Qt::UserRole, key);
+      item->setData(kOutputKindRole, QStringLiteral("view"));
+      item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+      item->setCheckState(m_checkedViews.contains(key) ? Qt::Checked : Qt::Unchecked);
+      item->setToolTip(key == QLatin1String("home")
+                           ? tr("Render All Shots renders the design's Home view when checked")
+                           : tr("Render All Shots renders this view, fitted to the shown bodies, when checked"));
+      m_outputShots->addItem(item);
+    }
+    // Unchecked shots that are gone are forgotten.
+    QSet<QString> shots;
+    for (const QJsonValue& value : m_settings.value(QStringLiteral("shots")).toArray()) {
+      shots.insert(value.toObject().value(QStringLiteral("id")).toString());
+    }
+    m_uncheckedShots.intersect(shots);
   }
   m_shotList->verticalScrollBar()->setValue(shotsScrolled);
   m_outputShots->verticalScrollBar()->setValue(outputScrolled);
@@ -1838,6 +1958,25 @@ void RenderWorkspace::refreshShots() {
   m_shotTitle->setText(shot.isEmpty() ? tr("No shot chosen: choose one in the list, or save the view as one. Render "
                                            "renders the view as it is.")
                                       : tr("%1: Render renders this shot.").arg(shot.value(QStringLiteral("name")).toString()));
+  showShotDisplayState();
+  // The shots' Display States as the lists mark them (mitcad#5547), logged
+  // when they change: "Render shots' display states: Front: Base Only |
+  // Side: none | Top: Review (deleted)".
+  QStringList marks;
+  for (const QJsonValue& value : m_settings.value(QStringLiteral("shots")).toArray()) {
+    const QJsonObject entry = value.toObject();
+    const QString state = entry.value(QStringLiteral("display_state")).toString();
+    marks << QStringLiteral("%1: %2%3")
+                 .arg(entry.value(QStringLiteral("name")).toString(),
+                      state.isEmpty() ? QStringLiteral("none") : state,
+                      shotStateGone(entry) ? QStringLiteral(" (deleted)") : QString());
+  }
+  const QString markLine = marks.join(QStringLiteral(" | "));
+  if (markLine != m_loggedShotStates) {
+    m_loggedShotStates = markLine;
+    qInfo().noquote() << QStringLiteral("Render shots' display states: %1")
+                             .arg(markLine.isEmpty() ? QStringLiteral("no shots") : markLine);
+  }
   // The saved views of Frame.
   m_views->clear();
   try {
@@ -1939,8 +2078,53 @@ void RenderWorkspace::lookThrough(const QString& id) {
   m_updateShot->defaultAction()->setEnabled(true);
   m_lookThrough->defaultAction()->setEnabled(true);
   m_shotTitle->setText(tr("%1: Render renders this shot.").arg(shot.value(QStringLiteral("name")).toString()));
+  showShotDisplayState();
   updateTitles();
   qInfo().noquote() << QStringLiteral("Render shot %1 looked through").arg(id);
+}
+
+bool RenderWorkspace::shotStateGone(const QJsonObject& shot) const {
+  const QString state = shot.value(QStringLiteral("display_state")).toString();
+  return !state.isEmpty() && !m_displayStates.contains(state);
+}
+
+void RenderWorkspace::showShotDisplayState() {
+  const QJsonObject shot = shotObject(m_shot);
+  const QString state = shot.value(QStringLiteral("display_state")).toString();
+  const QSignalBlocker block(m_shotState);
+  m_shotState->clear();
+  m_shotState->addItem(tr("None"), QString());
+  for (const QString& name : std::as_const(m_displayStates)) {
+    m_shotState->addItem(name, name);
+  }
+  if (shotStateGone(shot)) {
+    // Deleted: kept by its name, marked, until another is chosen.
+    m_shotState->addItem(themeIcon(QStringLiteral("warning")), tr("%1 (deleted)").arg(state), state);
+  }
+  m_shotState->setCurrentIndex(std::max(0, m_shotState->findData(state)));
+  m_shotState->setEnabled(!shot.isEmpty());
+  m_shotState->setToolTip(shotStateGone(shot)
+                              ? tr("Its Display State was deleted: Render shows what the design shows; choose "
+                                   "another or None")
+                              : tr("The bodies a render through the shot shows, without applying the state"));
+}
+
+void RenderWorkspace::setShotDisplayState(const QString& name) {
+  const QJsonObject shot = shotObject(m_shot);
+  if (shot.isEmpty() || shot.value(QStringLiteral("display_state")).toString() == name) {
+    return;
+  }
+  // The shot's alone, in one undo step: the design's display is not
+  // touched (mitcad#5538's edit_render_shot, null for none).
+  if (runCommands({QJsonObject{{QStringLiteral("cmd"), QStringLiteral("edit_render_shot")},
+                               {QStringLiteral("id"), m_shot},
+                               {QStringLiteral("display_state"), name.isEmpty() ? QJsonValue() : QJsonValue(name)}}},
+                  QString())) {
+    qInfo().noquote() << QStringLiteral("Render shot %1 display state %2")
+                             .arg(m_shot, name.isEmpty() ? QStringLiteral("none") : name);
+  } else {
+    showShotDisplayState();
+  }
 }
 
 void RenderWorkspace::chooseOutputShot(const QString& id) {
@@ -1960,6 +2144,9 @@ void RenderWorkspace::chooseOutputShot(const QString& id) {
 // Places
 
 void RenderWorkspace::logLayout() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!m_open || !m_stages->isVisible()) {
     return;
   }
@@ -1979,12 +2166,18 @@ void RenderWorkspace::logLayout() {
   // caption (the live view's status) as it reads.
   if (m_actions->isVisible()) {
     QStringList groups;
+    QStringList captions;
     for (QWidget* group : m_actions->findChildren<QWidget*>()) {
       const QString name = group->objectName();
       if (name.startsWith(QLatin1String("ribbonContentGroup_render")) && group->isVisible()) {
         groups << name.mid(25);
+        // Its caption, whose click opens the group's menu (mitcad#5582).
+        if (QWidget* caption = group->findChild<QWidget*>(QStringLiteral("ribbonContentCaption"))) {
+          captions << QStringLiteral("Render group %1 caption at %2").arg(name.mid(25), center(caption));
+        }
       }
     }
+    lines << captions;
     lines << QStringLiteral("Render groups: %1").arg(groups.join(QStringLiteral(" | ")))
           << QStringLiteral("Render live pause at %1").arg(center(m_pause))
           << QStringLiteral("Render live method at %1").arg(center(m_method));
@@ -2046,6 +2239,44 @@ void RenderWorkspace::logLayout() {
   }
   if (m_left->isVisible() && m_left->currentWidget() == m_outputPanel) {
     rows(m_outputShots, QStringLiteral("Render output shot"));
+    // The rows' check boxes for Render All Shots (mitcad#5432).
+    for (int i = 0; i < m_outputShots->count(); ++i) {
+      QListWidgetItem* item = m_outputShots->item(i);
+      const QRect rect = m_outputShots->visualItemRect(item);
+      if (item->data(kOutputKindRole).toString().isEmpty() || rect.isEmpty() ||
+          !m_outputShots->viewport()->rect().contains(rect.center())) {
+        continue;
+      }
+      QStyleOptionViewItem option;
+      option.initFrom(m_outputShots);
+      option.rect = rect;
+      option.text = item->text();
+      option.icon = item->icon();
+      option.decorationSize = m_outputShots->iconSize().isValid()
+                                  ? m_outputShots->iconSize()
+                                  : QSize(m_outputShots->style()->pixelMetric(QStyle::PM_SmallIconSize),
+                                          m_outputShots->style()->pixelMetric(QStyle::PM_SmallIconSize));
+      option.features = QStyleOptionViewItem::HasCheckIndicator | QStyleOptionViewItem::HasDisplay |
+                        QStyleOptionViewItem::HasDecoration;
+      option.checkState = item->checkState();
+      option.displayAlignment = Qt::AlignLeft | Qt::AlignVCenter;
+      option.decorationPosition = QStyleOptionViewItem::Left;
+      QRect box = m_outputShots->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &option, m_outputShots);
+      if (!box.isValid() || !rect.contains(box.center())) {
+        box = QRect(rect.left() + 2, rect.top(), rect.height(), rect.height());
+      }
+      lines << QStringLiteral("Render output check %1 at %2").arg(item->text(), at(m_outputShots->viewport(), box.center()));
+    }
+    // The box's indicator: a check box takes a click on its indicator and
+    // its text only, and the widget is as wide as the list's column.
+    QStyleOptionButton sheetOption;
+    sheetOption.initFrom(m_outputSheet);
+    sheetOption.text = m_outputSheet->text();
+    QRect indicator = m_outputSheet->style()->subElementRect(QStyle::SE_CheckBoxIndicator, &sheetOption, m_outputSheet);
+    if (!indicator.isValid() || !m_outputSheet->rect().contains(indicator.center())) {
+      indicator = QRect(0, 0, m_outputSheet->height(), m_outputSheet->height());
+    }
+    lines << QStringLiteral("Render output 2 x 2 image at %1").arg(at(m_outputSheet, indicator.center()));
   }
   if (m_left->isVisible() && m_left->currentWidget() == m_library) {
     lines << QStringLiteral("Render appearance search at %1").arg(center(m_search));

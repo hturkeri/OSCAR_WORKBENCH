@@ -6,7 +6,7 @@
 // region and the shops chosen in Preferences, and the product links of the
 // suppliers' articles. MitCad's list of shops and the links are the
 // model's (the library commands `supplier_shops` and `supplier_links`,
-// core/model-api/src/commands.md, "Suppliers' shops and product links");
+// core/model-api/src/reference/linked-designs.md, "Suppliers' shops and product links");
 // here they are only asked for and shown.
 //
 // - The region (settings "suppliers/region"): an ISO 3166-1 alpha-2 code,
@@ -64,8 +64,9 @@ QList<RegionShop> regionShops(const QJsonObject& shops, const QString& region);
 QString chosenRegion();
 
 // Articles (as `supplier_parts` has them) with their `product_url` and
-// `shop` in the chosen region (`supplier_links`); as they are without a
-// region. `context` names them in the log line, empty for none.
+// `shop` in the chosen region (`supplier_links`); without a region only
+// the numbers of the user's own list with a product page (mitcad#6168).
+// `context` names them in the log line, empty for none.
 QJsonArray withProductLinks(const QJsonArray& parts, const QString& context = QString());
 // Parts list rows (as `parts_list` gives them) with their articles'
 // links and each row's `product_urls`.

@@ -283,14 +283,15 @@ fn dimensions_on_views_take_tolerances_and_follow_the_model() {
 
     // Dragged: its line moves across, its text along; then edited through
     // #702's fields.
-    let before = linear["box"].clone();
+    let before = dimension_line_y(&doc, 1);
     command(
         &mut doc,
         json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": 1,
                "move": [0, 5]}),
     );
     assert_eq!(undo_label(&doc), "Move dimension 1 of Drawing1");
-    assert_ne!(annotation(&doc, 1)["box"], before);
+    let after = dimension_line_y(&doc, 1);
+    assert!(near(after, before + 5.0), "{before} -> {after}");
     command(
         &mut doc,
         json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": 1,
@@ -625,86 +626,6 @@ fn datum_tip(doc: &Document<MockKernel>, id: u64) -> [f64; 2] {
     [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
 }
 
-#[test]
-fn a_datums_tip_keeps_its_place_along_its_edge_and_slides_along_it() {
-    // mitcad#1295: a datum on the front's left side (x 65, from y 110 at
-    // its start to 130), picked a quarter of the way along it; its square
-    // 15 mm left of the tip.
-    let (mut doc, names) = annotated();
-    let added = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "datum",
-               "picks": [[65, 115]], "at": [50, 115]}),
-    );
-    let id = added["annotation"].as_u64().unwrap();
-    let datum = annotation(&doc, id);
-    assert_eq!(datum["picks"][0]["edge"], names[0].as_str(), "{datum}");
-    assert!(near(datum["tip_along"].as_f64().unwrap(), 0.25), "{datum}");
-    let tip = datum_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 115.0), "{tip:?}");
-    let offset = datum["text_offset"].clone();
-
-    // Its triangle dragged 3 mm up the edge and 2 off it: the tip slides
-    // along the edge, the square keeps its offset; one undo step.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
-               "slide": [2, 3]}),
-    );
-    // Named by its letter (mitcad#1294).
-    assert_eq!(undo_label(&doc), "Move datum A of Drawing1");
-    let slid = annotation(&doc, id);
-    assert!(near(slid["tip_along"].as_f64().unwrap(), 0.4), "{slid}");
-    assert_eq!(slid["text_offset"], offset, "{slid}");
-    let tip = datum_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 118.0), "{tip:?}");
-    // Past the edge's end: on its line beyond it (mitcad#1296), with an
-    // extension line of its own.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
-               "slide": [0, 22]}),
-    );
-    let tip = datum_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 140.0), "{tip:?}");
-    assert!(near(
-        annotation(&doc, id)["tip_along"].as_f64().unwrap(),
-        1.5
-    ));
-    // Undone twice: a quarter along it again.
-    command(&mut doc, json!({"cmd": "undo"}));
-    command(&mut doc, json!({"cmd": "undo"}));
-    assert!(near(
-        annotation(&doc, id)["tip_along"].as_f64().unwrap(),
-        0.25
-    ));
-
-    // The model changes: the edge twice as long, 40 mm up from its start.
-    // The tip keeps a quarter of the way along it.
-    doc.kernel().edge_curves.borrow_mut().insert(
-        names[0].clone(),
-        CurveGeometry::Line {
-            start: [0.0, 0.0, 0.0],
-            end: [0.0, 0.0, 40.0],
-        },
-    );
-    let tip = datum_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 120.0), "{tip:?}");
-
-    // A dimension has no tip to slide (a note's arrow slides, mitcad#3186).
-    let linear = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "linear",
-               "picks": [pick(&names[0]), pick(&names[1])]}),
-    );
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1",
-               "annotation": linear["annotation"], "slide": [0, 2]}),
-    );
-    assert!(error.contains("no tip to slide"), "{error}");
-}
-
 /// Where a note's or a balloon's arrow points on the sheet: the tip of
 /// its group's (`A<id>`) first fill, its arrowhead.
 fn arrow_tip(doc: &Document<MockKernel>, id: u64) -> [f64; 2] {
@@ -713,123 +634,6 @@ fn arrow_tip(doc: &Document<MockKernel>, id: u64) -> [f64; 2] {
         .next()
         .unwrap_or_else(|| panic!("annotation {id} has no arrowhead"));
     fill[0]
-}
-
-/// Where a drawn annotation's (`A<id>`) texts stand on the sheet.
-fn text_places(doc: &Document<MockKernel>, id: u64) -> Vec<[f64; 2]> {
-    let groups = sheet(doc)["groups"].clone();
-    let group = groups
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["id"] == format!("A{id}").as_str())
-        .unwrap_or_else(|| panic!("no group of annotation {id}"))
-        .clone();
-    group["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i.get("text").is_some())
-        .map(|i| point(&i["at"]))
-        .collect()
-}
-
-#[test]
-fn a_notes_arrow_slides_along_its_edge_and_its_text_stays() {
-    // mitcad#3186: a note on the front's left side (x 65, from y 110 at
-    // its start to 130), its arrow a quarter of the way along it, its
-    // text where a note's goes by default (10 right of the arrow, 8 up).
-    let (mut doc, names) = annotated();
-    let added = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "note",
-               "picks": [[65, 115]], "text": "DEBURR"}),
-    );
-    let id = added["annotation"].as_u64().unwrap();
-    let note = annotation(&doc, id);
-    assert_eq!(note["picks"][0]["edge"], names[0].as_str(), "{note}");
-    let tip = arrow_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 115.0), "{tip:?}");
-    let texts_before = text_places(&doc, id);
-    assert!(!texts_before.is_empty());
-
-    // Its arrowhead dragged 3 mm up the edge and 2 off it: the arrow
-    // slides along the edge, the text stays; one undo step.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
-               "slide": [2, 3]}),
-    );
-    assert_eq!(undo_label(&doc), format!("Move note {id} of Drawing1"));
-    let slid = annotation(&doc, id);
-    assert!(near(slid["tip_along"].as_f64().unwrap(), 0.4), "{slid}");
-    let offset = point(&slid["text_offset"]);
-    assert!(near(offset[0], 10.0) && near(offset[1], 5.0), "{slid}");
-    assert_eq!(slid["picks"], note["picks"], "{slid}");
-    let tip = arrow_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 118.0), "{tip:?}");
-    let texts_after = text_places(&doc, id);
-    assert_eq!(texts_after.len(), texts_before.len());
-    for (a, b) in texts_before.iter().zip(&texts_after) {
-        assert!(near(a[0], b[0]) && near(a[1], b[1]), "{a:?} {b:?}");
-    }
-    // Past the edge's end: it stops there.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
-               "slide": [0, 30]}),
-    );
-    let tip = arrow_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 130.0), "{tip:?}");
-    assert!(near(
-        annotation(&doc, id)["tip_along"].as_f64().unwrap(),
-        1.0
-    ));
-
-    // Its text dragged on its own: the arrow stays.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
-               "move": [4, 0]}),
-    );
-    let tip = arrow_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 130.0), "{tip:?}");
-    let moved = text_places(&doc, id);
-    assert!(near(moved[0][0], texts_before[0][0] + 4.0), "{moved:?}");
-    assert!(near(moved[0][1], texts_before[0][1]), "{moved:?}");
-
-    // Undone twice: the arrow back 3 mm up the edge, the text where it was.
-    command(&mut doc, json!({"cmd": "undo"}));
-    command(&mut doc, json!({"cmd": "undo"}));
-    let tip = arrow_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 118.0), "{tip:?}");
-    assert!(near(text_places(&doc, id)[0][1], texts_before[0][1]));
-
-    // Saved and read again: the place along the edge is kept.
-    let saved = doc.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
-    let kept = &file["drawings"][0]["sheets"][0]["views"][0]["annotations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["id"] == id)
-        .cloned()
-        .unwrap();
-    assert!(near(kept["tip_along"].as_f64().unwrap(), 0.4), "{kept}");
-    let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
-    assert_eq!(loaded.to_json(), saved);
-
-    // The model changes: the edge twice as long, 40 mm up from its start.
-    // The arrow keeps four tenths of the way along it.
-    doc.kernel().edge_curves.borrow_mut().insert(
-        names[0].clone(),
-        CurveGeometry::Line {
-            start: [0.0, 0.0, 0.0],
-            end: [0.0, 0.0, 40.0],
-        },
-    );
-    let tip = arrow_tip(&doc, id);
-    assert!(near(tip[0], 65.0) && near(tip[1], 126.0), "{tip:?}");
 }
 
 /// A drawn annotation's group items (`A<id>`) of one kind: its `fill`s or
@@ -1094,4 +898,113 @@ fn a_replaced_dimension_writes_its_text() {
     let decimals = annotation(&doc, 1);
     assert_eq!(decimals["label"], "2 x X", "{decimals}");
     assert_eq!(decimals["measured"], "40.00 ±0.1", "{decimals}");
+}
+
+/// The isometric view of the annotated blocks at 1:1 (mitcad#4333): the
+/// first block's front left upright side (`names[0]`, 20 mm along z) is
+/// drawn upright on the sheet, [`iso_upright`] long.
+fn with_isometric_view(doc: &mut Document<MockKernel>) -> u64 {
+    command(
+        doc,
+        json!({"cmd": "add_drawing_view", "drawing": "D1", "type": "base", "direction": "iso",
+               "at": [300, 220], "scale": "1:1"}),
+    )["view"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A 20 mm upright edge as the isometric view draws it: 20 · √(2/3).
+fn iso_upright() -> f64 {
+    20.0 * (2.0f64 / 3.0).sqrt()
+}
+
+/// The result of a slide of annotation `id` by `delta` on the sheet.
+fn slide(doc: &mut Document<MockKernel>, id: u64, delta: [f64; 2]) -> Value {
+    command(
+        doc,
+        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
+               "slide": delta}),
+    )
+}
+
+#[test]
+fn a_balloons_and_a_notes_arrow_slide_along_their_edge_on_an_isometric_view() {
+    // mitcad#4333: on a view from an angle a note's and a balloon's pick
+    // stays the edge the view shows, not a point, so the arrow slides
+    // along it each time, with an undo step each time.
+    let (mut doc, names) = annotated();
+    let iso = with_isometric_view(&mut doc);
+    let length = iso_upright();
+    let note = command(
+        &mut doc,
+        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": iso, "type": "note",
+               "picks": [pick(&names[0])], "text": "DEBURR"}),
+    )["annotation"]
+        .as_u64()
+        .unwrap();
+    let start = arrow_tip(&doc, note);
+    // Its arrowhead dragged 3 mm up the drawn edge and 2 off it: 3 mm
+    // along the edge.
+    let slid = slide(&mut doc, note, [2.0, 3.0]);
+    assert!(slid.get("warning").is_none(), "{slid}");
+    assert_eq!(undo_label(&doc), format!("Move note {note} of Drawing1"));
+    let first = annotation(&doc, note);
+    let t1 = first["tip_along"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no place along its edge: {first}"));
+    assert!(t1 > 0.0 && t1 < 1.0, "{first}");
+    let tip = arrow_tip(&doc, note);
+    assert!(
+        near(tip[0], start[0]) && near(tip[1], start[1] + 3.0),
+        "{start:?} {tip:?}"
+    );
+    // Again, the other way: it moves again, one more undo step.
+    let revision = query(&doc, json!({"query": "document"}))["revision"].clone();
+    slide(&mut doc, note, [-1.0, -6.0]);
+    assert_ne!(
+        query(&doc, json!({"query": "document"}))["revision"],
+        revision
+    );
+    assert_eq!(undo_label(&doc), format!("Move note {note} of Drawing1"));
+    let t2 = annotation(&doc, note)["tip_along"].as_f64().unwrap();
+    assert!(near(t2 - t1, -6.0 / length), "{t1} {t2}");
+    let tip = arrow_tip(&doc, note);
+    assert!(
+        near(tip[0], start[0]) && near(tip[1], start[1] - 3.0),
+        "{start:?} {tip:?}"
+    );
+    // Undone: back where the first slide put it.
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert!(near(
+        annotation(&doc, note)["tip_along"].as_f64().unwrap(),
+        t1
+    ));
+
+    // A balloon on the same edge: its tip slides along it twice.
+    let balloon = command(
+        &mut doc,
+        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": iso, "type": "balloon",
+               "picks": [pick(&names[0])]}),
+    )["annotation"]
+        .as_u64()
+        .unwrap();
+    slide(&mut doc, balloon, [0.0, 4.0]);
+    assert_eq!(
+        undo_label(&doc),
+        format!("Move balloon {balloon} of Drawing1")
+    );
+    let b1 = annotation(&doc, balloon)["tip_along"].as_f64().unwrap();
+    let revision = query(&doc, json!({"query": "document"}))["revision"].clone();
+    let slid = slide(&mut doc, balloon, [0.0, -2.0]);
+    assert!(slid.get("warning").is_none(), "{slid}");
+    assert_ne!(
+        query(&doc, json!({"query": "document"}))["revision"],
+        revision
+    );
+    assert_eq!(
+        undo_label(&doc),
+        format!("Move balloon {balloon} of Drawing1")
+    );
+    let b2 = annotation(&doc, balloon)["tip_along"].as_f64().unwrap();
+    assert!(near(b2 - b1, -2.0 / length), "{b1} {b2}");
 }

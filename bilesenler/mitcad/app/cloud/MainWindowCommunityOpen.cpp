@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Open from the Start page's Community (mitcad#2978, StartCommunity.hpp):
 // a publication looked at without copying it into the account's projects.
-// Its files are fetched into this computer's cache of Community parts as
-// Insert from Community fetches a part (CloudCommunity::openPart: the core's
-// `publication_part`, whose fork into the account's projects is reused and
-// whose files are downloaded once, so that the first open needs an account;
-// opened again, from the cache, with or without one), and its design opens
+// Its files are fetched once into this computer's cache of Community parts
+// (CloudCommunity::openPart: the core's `publication_open`, mitcad#2983),
+// with or without an account and without a fork: nothing is added to the
+// account's projects; opened again, from the cache. Its design opens
 // read-only in a tab of its own (an empty untitled window is used as it
 // is): the window's read-only mode (windowReadOnly, files/MainWindowLocks.cpp,
 // as for a MitCad Cloud design with the Reader right only), which refuses
@@ -34,6 +33,7 @@
 #include "CloudController.hpp"
 #include "CommunityData.hpp"
 #include "CommunityPart.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -48,13 +48,13 @@ void MainWindow::openCommunityPublication(const community::Publication& publicat
   showHint(tr("Getting %1 from the Community…").arg(title));
   QPointer<MainWindow> self(this);
   m_cloud->community()->openPart(
-      publication, licence,
+      publication,
       [self, title, ref, licence, design, done = std::move(done)](const community::Part& part, const QString& error) {
         if (self == nullptr) {
           return;
         }
         if (!error.isEmpty()) {
-          qInfo().noquote() << QStringLiteral("Community publication: not opened: %1").arg(error);
+          qInfo().noquote() << QStringLiteral("Community publication: not opened: %1").arg(logname::text(error));
           done(error);
           return;
         }
@@ -71,7 +71,7 @@ void MainWindow::openCommunityPublication(const community::Publication& publicat
         QString failure;
         if (!self->openCommunityDesign(QFileInfo(file).absoluteFilePath(), shown, ref, licence, failure)) {
           const QString text = failure.isEmpty() ? tr("It was not opened.") : failure;
-          qInfo().noquote() << QStringLiteral("Community publication: not opened: %1").arg(text);
+          qInfo().noquote() << QStringLiteral("Community publication: not opened: %1").arg(logname::text(text));
           done(text);
           return;
         }
@@ -88,7 +88,7 @@ bool MainWindow::openCommunityDesign(const QString& path, const QString& title, 
       m_windowManager->present(existing);
       existing->leaveStartPageForDesign();
       qInfo().noquote() << QStringLiteral("Community publication: its tab brought forward");
-      qInfo().noquote() << QStringLiteral("Community publication opened read-only: %1").arg(title);
+      qInfo().noquote() << QStringLiteral("Community publication opened read-only: %1").arg(logname::design(title));
       return true;
     }
   }
@@ -125,8 +125,9 @@ bool MainWindow::openCommunityDesign(const QString& path, const QString& title, 
   }
   // Read-only from now on: the actions' state and the log's "Read-only: on".
   target->readOnlyChanged();
-  qInfo().noquote() << QStringLiteral("Community publication opened read-only: %1").arg(title);
-  qInfo().noquote() << QStringLiteral("Community publication tab: %1").arg(target->communityTabTitle());
+  qInfo().noquote() << QStringLiteral("Community publication opened read-only: %1").arg(logname::design(title));
+  qInfo().noquote() << QStringLiteral("Community publication tab: %1")
+                           .arg(logname::design(target->communityTabTitle()));
   target->showStatus(tr("%1 is open read-only. Copy to My Projects makes a copy you can change.").arg(title),
                      NoticeLevel::Information);
   return true;

@@ -10,6 +10,9 @@ use crate::scalar::{V2, wrap_angle};
 use crate::spline::{SplineBasis, clamped_uniform_knots, interpolate_with};
 use crate::types::*;
 
+/// How far a line, circle or arc and a spline that touch may be apart, as a
+/// share of the sketch's size (mitcad#8057): above what a solve leaves.
+const TOUCHES: f64 = 1e-6;
 /// Kind of a scalar unknown; decides its weight and how it is kept in range.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ParamKind {
@@ -177,6 +180,9 @@ pub(crate) struct ConstraintRec {
     pub swap: bool,
     /// Internal unknowns (curve parameters) owned by the constraint.
     pub params: Vec<usize>,
+    /// A line, circle or arc tangent to a spline: whether the two touched
+    /// already at the contact of its own where it was added (mitcad#8057).
+    pub touches: bool,
     /// Value at which the dimension was last satisfied (for continuation).
     pub last_value: f64,
 }
@@ -622,6 +628,18 @@ impl System {
         (*chord > 0.0).then(|| [self.params[x] / chord, self.params[y] / chord])
     }
 
+    /// Where a handle's tip is now (mitcad#6707): the place for the point a
+    /// [`Constraint::HandleTip`] holds there. None for a handle the spline
+    /// does not have or whose tangent is not free.
+    pub fn handle_tip(&self, h: Handle) -> Option<[f64; 2]> {
+        let EntityData::Fitted { fit, .. } = self.ent(h.spline).ok()? else {
+            return None;
+        };
+        let from = self.xy(*fit.get(h.fit)?);
+        let v = self.handle_vector(h).ok()?;
+        Some([from.x + v.x, from.y + v.y])
+    }
+
     /// A tangent handle's vector from its fit point to its tip
     /// (mitcad#3619): `C'(t)` times a third of the stretch's parameter
     /// span on its side, reversed before the point. None for a handle the
@@ -752,6 +770,7 @@ impl System {
             flip: 1.0,
             swap: false,
             params: Vec::new(),
+            touches: false,
             last_value: 0.0,
         };
         self.setup_constraint(&mut rec)?;
@@ -1267,7 +1286,11 @@ pub(crate) fn constraint_entities(c: &Constraint) -> Vec<EntityId> {
         HandleHorizontal(h) | HandleVertical(h) | HandleLength { handle: h, .. } => {
             vec![h.spline]
         }
-        HandleParallel(h, to) | HandlePerpendicular(h, to) | HandleAngle { handle: h, to, .. } => {
+        HandleTip(h, _) => vec![h.spline],
+        HandleParallel(h, to)
+        | HandlePerpendicular(h, to)
+        | HandleEqual(h, to)
+        | HandleAngle { handle: h, to, .. } => {
             vec![
                 h.spline,
                 match to {
@@ -1276,7 +1299,6 @@ pub(crate) fn constraint_entities(c: &Constraint) -> Vec<EntityId> {
                 },
             ]
         }
-        HandleEqual(a, b) => vec![a.spline, b.spline],
         _ => Vec::new(),
     }
 }
@@ -1329,6 +1351,8 @@ pub(crate) fn constraint_points(c: &Constraint) -> Vec<PointId> {
         SymmetricAbout { center, .. } => vec![center],
         // Guided copies of sketch patterns (mitcad#3525).
         Slid { a, b, .. } => vec![a, b],
+        // The stand-in for a handle's tip (mitcad#6707).
+        HandleTip(_, p) => vec![p],
         _ => Vec::new(),
     }
 }
@@ -1433,14 +1457,13 @@ impl System {
         }
         match rec.def.clone() {
             // Tangent handles of fitted splines (mitcad#3619).
-            HandleHorizontal(h) | HandleVertical(h) | HandleLength { handle: h, .. } => {
+            HandleHorizontal(h)
+            | HandleVertical(h)
+            | HandleTip(h, _)
+            | HandleLength { handle: h, .. } => {
                 self.check_handle(h)?;
             }
-            HandleEqual(a, b) => {
-                self.check_handle(a)?;
-                self.check_handle(b)?;
-            }
-            HandleParallel(h, to) | HandlePerpendicular(h, to) => {
+            HandleParallel(h, to) | HandlePerpendicular(h, to) | HandleEqual(h, to) => {
                 self.check_handle(h)?;
                 self.direction_of(to)?;
             }
@@ -1516,7 +1539,7 @@ impl System {
                 let mean = sum.mulf(1.0 / middle.len() as f64);
                 if mean.sub(self.xy(center.index())).norm() <= 1e-9 {
                     return Err(Error::InvalidValue(
-                        "the middle of the points is at the centre: no direction outward",
+                        "the middle of the points is at the center: no direction outward",
                     ));
                 }
             }
@@ -1652,7 +1675,7 @@ impl System {
                     (EntityData::Arc { .. }, EntityData::Arc { .. }) => {}
                     _ => {
                         return Err(Error::Unsupported(
-                            "a symmetry without its centres needs two arcs",
+                            "a symmetry without its centers needs two arcs",
                         ));
                     }
                 }
@@ -1982,9 +2005,10 @@ impl System {
                     len += self.xy(w[1]).sub(self.xy(w[0])).norm();
                 }
                 let w = (0.1 * len / (hi - lo)).powi(2).max(1e-6);
-                // Inside the spline's own range.
-                let (a, b) = range.unwrap_or((lo, hi));
-                (w, Some((a.max(lo), b.min(hi).max(a.max(lo)))))
+                // Inside the spline's own range without one; a range given
+                // past an end reaches along the straight run on there (a
+                // sharp offset's corner, mitcad#5533).
+                (w, Some(range.unwrap_or((lo, hi))))
             }
         };
         Ok(match range {
@@ -2051,6 +2075,15 @@ impl System {
         if round(&da) && oval(&db) {
             return self.setup_ellipse_round(rec, &db, a);
         }
+        // A line and a full ellipse (mitcad#4623), in either order.
+        let full = |d: &EntityData| matches!(d, EntityData::Ellipse { .. });
+        let line = |d: &EntityData| matches!(d, EntityData::Line { .. });
+        if full(&da) && line(&db) {
+            return self.setup_ellipse_line(rec, &da, &db);
+        }
+        if line(&da) && full(&db) {
+            return self.setup_ellipse_line(rec, &db, &da);
+        }
         // An elliptical arc and a spline joined at their ends (mitcad#2107),
         // or a line or circular arc at an end of the elliptical arc
         // (mitcad#3233, Sketch Fillet).
@@ -2075,7 +2108,7 @@ impl System {
         let (ka, kb) = (kind(&da), kind(&db));
         if ka == 3 || kb == 3 {
             return Err(Error::Unsupported(
-                "an ellipse is tangent only to a circle or an arc",
+                "an ellipse is tangent only to a line, a circle or an arc",
             ));
         }
         if ka == 0 && kb == 0 {
@@ -2129,32 +2162,57 @@ impl System {
                     }
                     return Ok(());
                 }
-                let t = match dlo {
-                    EntityData::Line { p1, p2 } => {
-                        let (a, b) = (self.xy(p1), self.xy(p2));
-                        let u = b.sub(a).unit();
-                        let len = b.sub(a).norm();
-                        self.spline_param(&basis, &ctrl, |pt, d1| {
-                            let dist = u.cross(pt.sub(a));
-                            let s = u.cross(d1.unit()) * len;
-                            dist * dist + s * s
-                        })
-                    }
-                    _ => {
-                        let (c, r) = self.round(lo)?;
-                        let cv = self.xy(c);
-                        self.spline_param(&basis, &ctrl, |pt, d1| {
-                            let dist = pt.sub(cv).norm() - r;
-                            let s = pt.sub(cv).unit().dot(d1.unit()) * r;
-                            dist * dist + s * s
-                        })
-                    }
-                };
+                // Where the curves are nearest to touching; whether they
+                // touch there already is kept (mitcad#8057).
+                let t = self.spline_param(&basis, &ctrl, |pt, d1| {
+                    let (off, turn) = self.touch_gap(lo.index(), pt, d1);
+                    off * off + turn * turn
+                });
+                rec.touches = self.touches_spline(lo.index(), hi.index(), t);
                 rec.params.push(self.spline_t_param(&basis, &ctrl, t));
             }
             _ => unreachable!("ordered kinds"),
         }
         Ok(())
+    }
+
+    // A line, circle or arc touching a spline (mitcad#8057).
+    /// How far the line, circle or arc `e` is from touching a curve at its
+    /// point `p` with the derivative `d1`: the distance between them, and
+    /// the turn between their directions as a length at the size of `e`.
+    pub(crate) fn touch_gap(&self, e: usize, p: V2<f64>, d1: V2<f64>) -> (f64, f64) {
+        let round = |c: usize, r: f64| {
+            let out = p.sub(self.xy(c));
+            (out.norm() - r, out.unit().dot(d1.unit()) * r)
+        };
+        match self.entities[e].as_ref().expect("live").data {
+            EntityData::Line { p1, p2 } => {
+                let a = self.xy(p1);
+                let along = self.xy(p2).sub(a);
+                let u = along.unit();
+                (u.cross(p.sub(a)), u.cross(d1.unit()) * along.norm())
+            }
+            EntityData::Circle { c, r } => round(c, self.params[r]),
+            EntityData::Arc { c, s, .. } => round(c, self.xy(s).sub(self.xy(c)).norm()),
+            _ => (f64::INFINITY, f64::INFINITY),
+        }
+    }
+
+    /// The point and the derivative of the spline `e` at `t`.
+    pub(crate) fn spline_frame(&self, e: usize, t: f64) -> (V2<f64>, V2<f64>) {
+        let data = &self.entities[e].as_ref().expect("live").data;
+        let (basis, ctrl) = data.spline().expect("spline");
+        let ctrl: Vec<V2<f64>> = ctrl.iter().map(|&p| self.xy(p)).collect();
+        let at = basis.eval(&ctrl, t, 1);
+        (at.p, at.d1)
+    }
+
+    /// Whether the line, circle or arc `e` touches the spline `spline` at
+    /// `t`, as the geometry is now.
+    pub(crate) fn touches_spline(&self, e: usize, spline: usize, t: f64) -> bool {
+        let (p, d1) = self.spline_frame(spline, t);
+        let (off, turn) = self.touch_gap(e, p, d1);
+        off.hypot(turn) <= TOUCHES * self.scale()
     }
 
     /// A tangent between an elliptical arc and a spline (mitcad#2107): only
@@ -2376,6 +2434,57 @@ impl System {
         }
         let t = golden_min(&f, best, (best.1 - step, best.1 + step), 1e-12);
         wrap_angle(t)
+    }
+
+    // A line touching a full ellipse (mitcad#4623).
+    /// A tangent between a line and a full ellipse: the contact parameter
+    /// on the ellipse, started at the nearer of the two points where the
+    /// ellipse runs along the line (`ellipse_line_contact`), so
+    /// that the line keeps the side it is on and the solve then holds that
+    /// contact as the sketch changes. Where a point on both curves gives the
+    /// contact (an end of the line held on the ellipse by a coincident), the
+    /// tangent holds there instead and leaves the parameter unused
+    /// (prepare.rs).
+    fn setup_ellipse_line(
+        &mut self,
+        rec: &mut ConstraintRec,
+        oval: &EntityData,
+        line: &EntityData,
+    ) -> Result<(), Error> {
+        let (EntityData::Ellipse { c, a, b }, EntityData::Line { p1, p2 }) = (oval, line) else {
+            unreachable!("a full ellipse and a line");
+        };
+        let (c, a, b) = (*c, *a, *b);
+        let t = self.ellipse_line_contact(c, a, b, self.xy(*p1), self.xy(*p2));
+        let w = self.ellipse_param_weight(c, a);
+        rec.params.push(self.new_param(t, ParamKind::Angle, w));
+        Ok(())
+    }
+
+    /// The parameter where the ellipse (centre `c`, major axis end `a`,
+    /// minor radius `b`) runs along the line `p q` and is nearer to it:
+    /// `E'(t) = -A sin t + B cos t` is along `u = q - p` where
+    /// `tan t = (B x u) / (A x u)`, at `t` and `t + pi`, the two sides of
+    /// the ellipse; of those the one nearer to the segment `p q`.
+    fn ellipse_line_contact(&self, c: usize, a: usize, b: usize, p: V2<f64>, q: V2<f64>) -> f64 {
+        let cv = self.xy(c);
+        let av = self.xy(a).sub(cv);
+        let bv = av.perp().mulf(self.params[b] / av.norm());
+        let u = q.sub(p);
+        let t0 = bv.cross(u).atan2(av.cross(u));
+        let at = |t: f64| cv.add(av.mulf(t.cos())).add(bv.mulf(t.sin()));
+        let len2 = u.dot(u);
+        let gap = |t: f64| {
+            let e = at(t);
+            let s = if len2 > 0.0 {
+                (e.sub(p).dot(u) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            e.sub(p.add(u.mulf(s))).norm()
+        };
+        let t1 = wrap_angle(t0 + PI);
+        if gap(t1) < gap(t0) { t1 } else { t0 }
     }
 
     pub(crate) fn measure_rec(&self, rec: &ConstraintRec) -> Option<f64> {

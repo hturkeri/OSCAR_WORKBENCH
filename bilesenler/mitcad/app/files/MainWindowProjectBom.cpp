@@ -27,9 +27,12 @@
 #include <QtLogging>
 
 #include "../build/ProjectBom.hpp"
+#include "../cloud/CloudController.hpp"
 #include "../framework/Json.hpp"
+#include "../framework/SavedState.hpp"
 #include "../framework/ModelMessages.hpp"
 #include "../framework/ModelWorker.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../projects/ProjectsTree.hpp"
 #include "Autosave.hpp"
 #include "DrawingPack.hpp"
@@ -52,6 +55,8 @@ QJsonObject projectAnswer(const QString& root, const QJsonObject& command) {
 struct ReadDesigns {
   std::map<QString, rust::Box<Document>> documents;
   QSet<QString> lockedElsewhere;
+  // MitCad Cloud: why a design cannot be set, by its file (mitcad#6900).
+  QHash<QString, QString> cloudReadOnly;
   bool locksRead = false;
 };
 
@@ -135,11 +140,23 @@ std::shared_ptr<build::ProjectBomHost> MainWindow::projectBom() {
           }
         }
       }
+      // A MitCad Cloud project's, and the user's right to change each one.
+      QStringList files;
+      for (const QJsonValue& value : inspectFolder(root).value(QStringLiteral("designs")).toArray()) {
+        const QString listed =
+            QDir::cleanPath(QDir(root).filePath(value.toObject().value(QStringLiteral("path")).toString()));
+        if (self->windowOfDesign(listed) == nullptr) {
+          files << listed;
+        }
+      }
+      read->cloudReadOnly = self->m_cloud->readOnlyDesigns(root, files);
     }
     if (read->lockedElsewhere.contains(path)) {
       design.readOnly = QObject::tr("Someone else is editing this design: its rows can be set when they finish.");
     } else if (!QFileInfo(file).isWritable()) {
       design.readOnly = QObject::tr("The design's file is read-only.");
+    } else {
+      design.readOnly = read->cloudReadOnly.value(file);
     }
     try {
       std::optional<rust::Box<Document>> made;
@@ -220,7 +237,19 @@ std::shared_ptr<build::ProjectBomHost> MainWindow::projectBom() {
       if (self && self->m_locks != nullptr) {
         self->m_locks->releaseHeld(file);
       }
+      if (self) {
+        self->m_cloud->releaseHeld(file, CloudController::LockUse::BillOfMaterials);
+      }
     };
+    // In a MitCad Cloud project the service's edit lock, held until the
+    // change is saved (mitcad#6900).
+    const CloudController::WriteLock lock =
+        self->m_cloud->holdLock(file, CloudController::LockUse::BillOfMaterials);
+    if (!lock.allowed) {
+      release();
+      error = lock.refusal.isEmpty() ? QObject::tr("%1 was not changed.").arg(name) : lock.refusal;
+      return false;
+    }
     const std::optional<SourceSaveBase> base = self->sourceSaveBase(file);
     if (!base) {
       release();
@@ -235,7 +264,7 @@ std::shared_ptr<build::ProjectBomHost> MainWindow::projectBom() {
       const bool done =
           self->runJob(QStringLiteral("bill of materials"), QObject::tr("Changing %1").arg(name), [&](ModelJob& job) {
             rust::Box<Document> made = pack::readDesign(root, path, QString(), &job.control());
-            made->command(rustStr(compactJson({{QStringLiteral("cmd"), QStringLiteral("mark_saved")}})));
+            markSavedState(*made, name); // never throws (mitcad#4281)
             for (const QJsonValue& command : commands) {
               made->command(rustStr(compactJson(command.toObject())));
             }
@@ -268,7 +297,7 @@ std::shared_ptr<build::ProjectBomHost> MainWindow::projectBom() {
     try {
       return projectAnswer(root, {{QStringLiteral("cmd"), QStringLiteral("part_numbers")}});
     } catch (const std::exception& e) {
-      qWarning().noquote() << QStringLiteral("Part numbers not read: %1").arg(errorText(e));
+      qWarning().noquote() << QStringLiteral("Part numbers not read: %1").arg(logname::text(errorText(e)));
       return QJsonObject();
     }
   };
@@ -341,17 +370,21 @@ void MainWindow::assignNewPartNumbers() {
   }
   QVector<QJsonObject> rows;
   try {
-    for (const QJsonValue& value :
-         model().queryObject({{QStringLiteral("query"), QStringLiteral("parts_list")}}).value(QStringLiteral("rows")).toArray()) {
+    const QJsonObject query{{QStringLiteral("query"), QStringLiteral("parts_list")},
+                            {QStringLiteral("equal_parts"), true}};
+    for (const QJsonValue& value : model().queryObject(query).value(QStringLiteral("rows")).toArray()) {
       rows.append(value.toObject());
     }
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Part numbers not assigned: %1").arg(errorText(e));
+    qWarning().noquote() << QStringLiteral("Part numbers not assigned: %1").arg(logname::text(errorText(e)));
     return;
   }
   QVector<build::MissingNumber> missing;
+  // Of equal library parts one new is enough: the row gets its number, a new
+  // part the number its equals have (mitcad#7323).
   for (const build::MissingNumber& item : build::missingNumbers(rows, host->currentPath)) {
-    if (!saved.contains(item.owner)) {
+    if (std::any_of(item.owners.cbegin(), item.owners.cend(),
+                    [&saved](const build::UnnumberedOwner& one) { return !saved.contains(one.owner); })) {
       missing.append(item);
     }
   }
@@ -365,15 +398,25 @@ void MainWindow::assignNewPartNumbers() {
       used << use.number;
     }
   }
-  QString error;
-  const QStringList numbers = host->reserve(static_cast<int>(missing.size()), used, error);
-  if (numbers.size() != missing.size()) {
-    showHint(tr("No part numbers were assigned: %1").arg(error));
-    return;
+  QStringList numbers;
+  if (const int count = build::newNumberCount(missing); count > 0) {
+    QString error;
+    numbers = host->reserve(count, used, error);
+    if (numbers.size() != count) {
+      showHint(tr("No part numbers were assigned: %1").arg(error));
+      return;
+    }
   }
   for (const auto& entry : build::assignCommands(missing, numbers)) {
     if (runNamedModelCommands(entry.second, tr("Assign Part Numbers"))) {
-      qInfo().noquote() << QStringLiteral("Part numbers assigned on save: %1").arg(numbers.join(QStringLiteral(", ")));
+      QStringList given;
+      for (const QJsonValue& command : entry.second) {
+        const QString number = command.toObject().value(QStringLiteral("value")).toString();
+        if (!given.contains(number)) {
+          given << number;
+        }
+      }
+      qInfo().noquote() << QStringLiteral("Part numbers assigned on save: %1").arg(given.join(QStringLiteral(", ")));
     }
   }
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/print app/browser/BrowserController.cpp app/MainWindow.cpp app/files/MainWindowPrint.cpp
-# check-all sources: core/model/src/print_library.rs core/model/src/document/library_items.rs tools/cli
+# check-all sources: core/model-leaves/src/print_library.rs core/model/src/document/library_items.rs tools/cli
 # check-all sources: core/model-api/src/print_profiles.rs
-# check-all sources: core/model/src/print_profile.rs core/model/src/print_files/installed.rs core/model/src/document/slicer_presets.rs
+# check-all sources: core/model-leaves/src/print_profile.rs core/model-leaves/src/print_files/installed.rs core/model-commands/src/document/slicer_presets.rs
 # My library without a design (mitcad#704, mitcad#1135) through the real
 # UI: the Materials, Printers and Processes managers opened with no design
 # open (the empty Untitled window) show My library and Built-in and work on
@@ -14,7 +14,7 @@
 #      library and Built-in, no This design; the search finds the built-in
 #      PLA Plastic; Duplicate makes PLA Plastic (copy) in My library at
 #      once (the only place to ask for), its file, its name typed (Bench
-#      PLA) and its density changed (1.3), each written to the file;
+#      PLA), written to the file (a density edit: ui-libraries-menu);
 #      Delete asks ("Delete Bench PLA from My library?") and removes the
 #      file.
 #   2. Printers…: Bench X under My library; Duplicate makes Bench X (copy)
@@ -37,8 +37,10 @@
 #      into a fresh My library; the app again, Edit Materials: the manager
 #      opens, logs its opening's time ("Materials timing: ...") and fills
 #      its list when the items were read off the UI thread ("Materials
-#      loaded: ..."), the slicer's presets looked for as well ("Materials
-#      slicers: ..."). The times are printed, none asserted.
+#      loaded: ...", after the opening's own line: a read on the UI
+#      thread would turn the two round) with the imported filaments, the
+#      slicer's presets looked for as well ("Materials slicers: ..."). The
+#      times are printed, none asserted.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-my-library-test.sh
@@ -180,7 +182,7 @@ ui_start_display
 # No design open: the empty Untitled window.
 ui_start_app --no-native-dialogs
 
-echo "--- 1. Materials without a design: My library and Built-in; a built-in material duplicated, renamed, its density changed, deleted"
+echo "--- 1. Materials without a design: My library and Built-in; a built-in material duplicated, renamed, deleted"
 ui_mark
 ui_command "Edit Materials"
 ui_expect_new "Materials opened without a design" "the Materials manager opened on the libraries"
@@ -213,13 +215,6 @@ xdotool type --delay 40 "Bench PLA"
 ui_key Return
 ui_expect_new "Material PLA Plastic (copy) (user) name = Bench PLA" "Enter renamed it"
 expect_item "$MATERIAL" '.material.name' '"Bench PLA"' "the file has the new name"
-ui_expect_new "Materials density at" "Density has its place"
-ui_step "Density"                          ui_click_logged "Materials density"
-ui_key ctrl+a
-xdotool type --delay 40 "1.3"
-ui_key Return
-ui_expect_new "Material Bench PLA (user) density = 1.3" "Enter saved the density"
-expect_item "$MATERIAL" '.material.density' '1.3' "the file has the new density"
 ui_mark
 ui_step "Delete"                           ui_click_logged "Materials delete"
 ui_expect_new "Materials delete: Delete Bench PLA from My library?" \
@@ -379,6 +374,44 @@ ui_focus_dialog '^Processes$'
 ui_step "close (Esc)"                      ui_key Escape
 ui_expect_new "Processes closed" "closed"
 
+echo "--- Update only a matching filament's print settings in My library (mitcad#4519)"
+mkdir -p "$PRESETS/filament"
+REFRESH="$PRESETS/filament/Refresh PLA.json"
+printf '%s\n' '{"name":"Refresh PLA","from":"User","filament_type":["PLA"],"nozzle_temperature":["210"],"filament_colour":["#FF8000"]}' > "$REFRESH"
+jq -n --arg folder "${PRESETS%/user/default}" --arg path "$REFRESH" \
+  '[{cmd:"import_slicer_presets",dialect:"bambu_studio",folder:$folder,into:"user",presets:[{path:$path}]}]' \
+  > "$WORK/refresh.json"
+"$CLI" run "$WORK/refresh.json" --save "$WORK/refresh.mitcad" > "$WORK/cli-refresh.log" 2>&1 ||
+  { cat "$WORK/cli-refresh.log"; ui_fail "seed the filament for refresh"; }
+REFRESH_ITEM=$(find "$LIB/materials" -name '*.json' -exec jq -er 'select(.material.name == "Refresh PLA") | input_filename' {} +)
+[ -f "$REFRESH_ITEM" ] || ui_fail "the filament to refresh is missing"
+look_before=$(jq -c '[.material.appearance, .material.appearances, .appearances]' "$REFRESH_ITEM")
+printf '%s\n' '{"name":"Refresh PLA","from":"User","filament_type":["PLA"],"nozzle_temperature":["230"],"filament_colour":["#0000FF"]}' > "$REFRESH"
+ui_focus_main
+ui_mark
+ui_command "Edit Materials"
+ui_expect_new "Materials opened without a design" "the manager opened on My library"
+ui_expect_new "Materials import at" "Import from Slicer has its place"
+ui_focus_dialog '^Materials$'
+ui_click_logged "Materials import"
+ui_expect_new "Materials import menu: From a file… | Presets of Bambu Studio…" "the preset import menu"
+ui_key Down Down Return
+ui_focus_dialog '^Import Presets$'
+ui_expect_new "Slicer presets select_changed at" "the changed presets action has its place"
+ui_click_logged "Slicer presets select_changed"
+ui_expect_new "Slicer presets ticked: 1, Import 1 Preset" "only the changed filament is selected"
+ui_key alt+i
+ui_focus_dialog '^Review Print Settings$'
+ui_expect_new '210 → 230' "the review names both values"
+expect_item "$REFRESH_ITEM" '.material.filament.temperature == 210' 'true' "the review leaves the library untouched"
+ui_key alt+u
+ui_expect_new 'Materials imported into user: material Refresh PLA' "the reviewed refresh completed"
+expect_item "$REFRESH_ITEM" '.material.filament.temperature == 230' 'true' "the reviewed temperature was applied"
+expect_item "$REFRESH_ITEM" '[.material.appearance, .material.appearances, .appearances]' "$look_before" "the previous appearance was kept"
+ui_focus_dialog '^Materials$'
+ui_key Escape
+ui_expect_new "Materials closed" "closed"
+
 echo "--- 5. The first opening on a library of slicer imports (mitcad#1018), the Materials manager without a design"
 # A slicer's data folder like an installed one's: a vendor of system
 # presets (30 printer models, 120 printers, 480 processes, 1200
@@ -393,13 +426,21 @@ export MITCAD_PRINT_LIBRARY_DIR=$WORK/slicer-library
 count=$(find "$MITCAD_PRINT_LIBRARY_DIR" -name '*.json' | wc -l)
 [ "$count" -ge 41 ] || ui_fail "My library has $count items, not the 41 imported"
 echo "ok   $count items imported into My library"
+filaments=$(find "$MITCAD_PRINT_LIBRARY_DIR/materials" -name '*.json' | wc -l)
+[ "$filaments" -ge 30 ] || ui_fail "My library has $filaments materials, not the 30 filaments imported"
 ui_stop_app
 ui_start_app --no-native-dialogs
 ui_mark
 ui_command "Edit Materials"
 ui_expect_new "Materials opened without a design" "the Materials manager opened on the libraries"
 ui_expect_new "Materials timing: " "it logs its opening's time"
-ui_expect_new "Materials loaded: " "the list filled when the items were read off the UI thread" 60
+ui_expect_new "Materials loaded: " "the list filled when the items were read" 60
+# The opening logs its time when it returns; what a read off the UI thread
+# brought comes after that.
+order=$(tail -n +$((UI_MARK + 1)) "$UI_LOG" | awk '/^Materials (timing|loaded): / { printf "%s", $2 }')
+[[ $order == timing:loaded:* ]] || ui_fail "the items were read before the opening returned, on the UI thread: '$order'"
+echo "ok   read off the UI thread: the manager was open before its items came"
+ui_expect_new "Materials groups: My library $filaments | Built-in " "the imported filaments are listed" 20
 ui_expect_new "Materials slicers: " "the slicer's presets looked for"
 ui_expect_new "Materials close at" "Close has its place"
 # The times as logged, for the record; none is asserted.

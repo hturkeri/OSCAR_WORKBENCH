@@ -93,7 +93,6 @@ mod tests {
                     color: None,
                     shape: MockShape::imported("mesh", 1),
                     face_colors: Vec::new(),
-                    face_names: Vec::new(),
                 }])
             })
             .unwrap();
@@ -115,30 +114,6 @@ mod tests {
 
     fn history(doc: &Document<crate::testing::MockKernel>, body: BodyUid) -> String {
         doc.body_shape(body).expect("the body").history.clone()
-    }
-
-    #[test]
-    fn combine_refuses_a_mesh_body_by_name_before_the_kernel() {
-        let (mut b, mesh) = block_and_mesh();
-        for (target, tool) in [("F2.b0", "F3.b0"), ("F3.b0", "F2.b0")] {
-            for operation in ["join", "cut", "intersect"] {
-                let uid = add(
-                    &mut b.doc,
-                    json!({"type": "combine", "target": target, "tools": [tool],
-                           "operation": operation}),
-                );
-                assert_eq!(
-                    failure(&b.doc, uid),
-                    "body F3.b0 (from scan) is a mesh body (triangles without surfaces), which \
-                     Combine cannot use; it works on solid and surface bodies"
-                );
-                b.doc.delete_feature(uid, false).unwrap();
-            }
-        }
-        for op in ["unite", "join", "cut", "intersect"] {
-            assert_eq!(b.doc.kernel().count(op), 0, "{op}");
-        }
-        assert!(history(&b.doc, mesh).contains(",mesh)"));
     }
 
     #[test]

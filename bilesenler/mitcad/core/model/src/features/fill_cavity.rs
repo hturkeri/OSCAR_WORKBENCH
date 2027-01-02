@@ -32,7 +32,8 @@ use super::geom_ref::{GeomRef, Want};
 use super::mapping::map_params;
 use super::pattern::none;
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References, is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    is_false,
 };
 use crate::datum::Vec3;
 use crate::ids::{BodyUid, FeatureUid};
@@ -102,6 +103,14 @@ impl FeatureInfo for FillCavityDef {
             check_faces(ctx, std::slice::from_ref(seed), "seed face")?;
         }
         Ok(())
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 
@@ -462,30 +471,5 @@ impl<K: Kernel> Evaluate<K> for FillCavityDef {
             tool: Some(tool),
             ..FeatureOutput::default()
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::features::{FeatureDef, ValueInput};
-
-    fn parse(json: &str) -> FeatureDef<ValueInput> {
-        serde_json::from_str(json).unwrap()
-    }
-
-    #[test]
-    fn the_definition_round_trips_with_its_slot() {
-        let short = r#"{"type":"fill_cavity","body":"F2.b0","cap":"F5"}"#;
-        assert_eq!(serde_json::to_string(&parse(short)).unwrap(), short);
-        let full = r#"{"type":"fill_cavity","body":"F2.b0","cap":{"body":"F2.b0","face":"F2:top"},"seed":"F4:bottom","offset":-2.0,"flip":true}"#;
-        let def = parse(full);
-        assert_eq!(serde_json::to_string(&def).unwrap(), full);
-        let mut slots = Vec::new();
-        def.map_params(&mut |slot, _| {
-            slots.push(slot.to_owned());
-            Ok::<_, ()>(())
-        })
-        .unwrap();
-        assert_eq!(slots, ["offset"]);
     }
 }

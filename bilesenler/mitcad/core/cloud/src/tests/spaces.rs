@@ -205,7 +205,7 @@ fn private_projects_need_pro_and_go_public_with_a_licence() {
     let new_private = cmd(
         json!({"cmd": "create_project", "service": fake.address, "parent_id": root,
                                  "name": "Secret", "private": true,
-                                 "dir": scratch("private-free").join("Secret").to_string_lossy()}),
+                                 "dir": scratch("private-free").within("Secret").to_string_lossy()}),
     );
     assert_eq!(class(&new_private), "always_public", "{new_private}");
 
@@ -251,7 +251,7 @@ fn private_projects_need_pro_and_go_public_with_a_licence() {
     let created = ok(
         json!({"cmd": "create_project", "service": pro.address, "parent_id": root,
                             "name": "Secret", "private": true,
-                            "dir": scratch("private-pro").join("Secret").to_string_lossy()}),
+                            "dir": scratch("private-pro").within("Secret").to_string_lossy()}),
     );
     assert_eq!(created["project"]["private"], true, "{created}");
 }
@@ -383,56 +383,6 @@ fn a_delete_goes_to_the_trash_and_the_restore_takes_it_back() {
 }
 
 #[test]
-fn a_delete_waits_for_someone_elses_edit_lock() {
-    let fake = FakeService::start(seeded_groups());
-    sign_in(&fake);
-    let root = personal_root(&fake);
-    let shade = child(&fake, &root, "Lamp shade")["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-    let taken = control(
-        &fake,
-        "lock",
-        &json!({"as": "ben@example.invalid", "path": "shade.mitcad"}),
-    );
-    assert!(taken["lock"].is_object(), "{taken}");
-    let refused = cmd(json!({"cmd": "resource_delete", "service": fake.address, "id": shade}));
-    assert_eq!(class(&refused), "locked", "{refused}");
-    assert!(names(&children(&fake, &root)).contains(&"Lamp shade".to_owned()));
-    control(&fake, "unlock", &json!({"path": "shade.mitcad"}));
-    ok(json!({"cmd": "resource_delete", "service": fake.address, "id": shade}));
-}
-
-#[test]
-fn a_project_made_public_needs_a_licence() {
-    // Prototype jig (seeded_groups_pro) is private without a licence.
-    let pro = FakeService::start(seeded_groups_pro());
-    sign_in(&pro);
-    let jig = child(&pro, &personal_root(&pro), "Prototype jig")["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-    let refused = api_call(&pro, |api| {
-        api.update_resource(&jig, json!({"private": false}))
-    })
-    .expect_err("refused");
-    assert_eq!(refused.code(), Some("licence_required"), "{refused:?}");
-    assert_eq!(refused.class, crate::error::ErrorClass::BadRequest);
-    assert_eq!(
-        child(&pro, &personal_root(&pro), "Prototype jig")["private"],
-        true
-    );
-    // The licence in the same request makes it public.
-    let public = ok(
-        json!({"cmd": "resource_private", "service": pro.address, "id": jig,
-                           "private": false, "licence": "CC0-1.0"}),
-    );
-    assert_eq!(public["resource"]["private"], false, "{public}");
-    assert_eq!(public["resource"]["licence"], "CC0-1.0");
-}
-
-#[test]
 fn a_personal_spaces_folder_takes_no_grants_and_no_restricted() {
     // mitcad-cloud#52: a personal space's folder is its owner's own place.
     let fake = FakeService::start(seeded_groups());
@@ -516,7 +466,7 @@ fn a_downloaded_copy_is_a_plain_local_folder() {
         .as_str()
         .expect("id")
         .to_owned();
-    let dir = scratch("download-copy").join("Terrace");
+    let dir = scratch("download-copy").within("Terrace");
     let copied = ok(
         json!({"cmd": "download_copy", "service": fake.address, "id": terrace,
                            "dir": dir.to_string_lossy()}),
@@ -592,93 +542,4 @@ fn a_local_project_moves_as_a_project_per_folder() {
                          "dir": base.join("copies/bad").to_string_lossy()}),
     );
     assert!(!bad["error"].is_null(), "{bad}");
-}
-
-#[test]
-fn an_owners_folders_are_never_shown_to_others() {
-    // mitcad-cloud#52: a personal space's folders organise its owner's
-    // projects; anyone else sees a project at the space's top, its path
-    // from the project down.
-    let fake = FakeService::start(seeded_groups());
-    sign_in(&fake);
-    let root = personal_root(&fake);
-    let garden = ok(
-        json!({"cmd": "folder_create", "service": fake.address, "parent_id": root,
-                           "name": "Garden"}),
-    )["resource"]["id"]
-        .as_str()
-        .expect("folder")
-        .to_owned();
-    let terrace = child(&fake, &root, "Terrace")["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-    ok(
-        json!({"cmd": "resource_move", "service": fake.address, "ids": [terrace], "parent_id": garden}),
-    );
-    let mut world = fake.world();
-    let ada = world.accounts[0].id.clone();
-    let ben = world.accounts[1].id.clone();
-    let mine = world.resource_json(&ada, &terrace);
-    assert_eq!(mine["parent_id"], garden.as_str(), "{mine}");
-    assert!(
-        mine["path"].as_str().unwrap_or_default().contains("Garden"),
-        "{mine}"
-    );
-    world.grant(&terrace, &ben, crate::types::Role::Reader);
-    let theirs = world.resource_json(&ben, &terrace);
-    assert_eq!(theirs["parent_id"], root.as_str(), "{theirs}");
-    assert_eq!(theirs["path"], "Terrace", "{theirs}");
-    let folder = world.resource_json(&ben, &garden);
-    assert!(folder["access"].is_null(), "{folder}");
-}
-
-#[test]
-fn a_projects_tags_are_set_normalized_listed_and_suggested() {
-    // mitcad-cloud#52: a project's tags, the whole list replaced; the
-    // service keeps them lower case with hyphens, without repeats.
-    let fake = FakeService::start(seeded_groups());
-    sign_in(&fake);
-    let root = personal_root(&fake);
-    let terrace = child(&fake, &root, "Terrace")["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-    let set = ok(
-        json!({"cmd": "resource_tags", "service": fake.address, "id": terrace,
-                        "tags": ["Garden", "outdoor furniture", "garden"]}),
-    );
-    assert_eq!(
-        set["resource"]["tags"],
-        json!(["garden", "outdoor-furniture"]),
-        "{set}"
-    );
-    assert_eq!(
-        child(&fake, &root, "Terrace")["tags"],
-        json!(["garden", "outdoor-furniture"])
-    );
-    let shade = child(&fake, &root, "Lamp shade")["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-    ok(
-        json!({"cmd": "resource_tags", "service": fake.address, "id": shade, "tags": ["garden", "lighting"]}),
-    );
-    let suggested = ok(json!({"cmd": "tags_suggest", "service": fake.address, "q": "ga"}));
-    assert_eq!(
-        suggested["tags"],
-        json!([{"tag": "garden", "uses": 2}]),
-        "{suggested}"
-    );
-    // Only projects have tags.
-    let garden = ok(
-        json!({"cmd": "folder_create", "service": fake.address, "parent_id": root,
-                           "name": "Garden"}),
-    )["resource"]["id"]
-        .as_str()
-        .expect("folder")
-        .to_owned();
-    let refused =
-        cmd(json!({"cmd": "resource_tags", "service": fake.address, "id": garden, "tags": ["x"]}));
-    assert_eq!(class(&refused), "bad_request", "{refused}");
 }

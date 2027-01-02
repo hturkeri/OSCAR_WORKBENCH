@@ -8,6 +8,7 @@
 #include "MainWindow.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -25,13 +26,17 @@
 #include "browser/Bindings.hpp"
 #include "browser/BrowserController.hpp"
 #include "browser/ConvertToFeatures.hpp"
+#include "browser/DependenciesDialog.hpp"
 #include "browser/SelectionSets.hpp"
 #include "build/BuildModel.hpp"
+#include "commands/HoleChoices.hpp"
 #include "files/LinkedSource.hpp"
 #include "framework/CommandRegistry.hpp"
 #include "framework/Icons.hpp"
+#include "framework/KindSubmenu.hpp"
 #include "framework/MenuSort.hpp"
 #include "framework/Ribbon.hpp"
+#include "framework/Unfinished.hpp"
 #include "framework/CommandLayout.hpp"
 #include "mitcad/geometry/import.hpp"
 #include "mitcad/geometry/shape.hpp"
@@ -39,6 +44,10 @@
 #include "sketch/SketchSurface.hpp"
 // A sketch's origin chosen on its plane (mitcad#3204).
 #include "sketch/SketchOrigin.hpp"
+// A lone line's or dimension's menu (mitcad#5781).
+#include "mcp/LogNames.hpp"
+#include "sketch/SketchController.hpp"
+#include "sketch/SketchModel.hpp"
 
 namespace mitcad {
 namespace {
@@ -55,7 +64,7 @@ Kind kindOf(const CommandDef& def) {
   if (home.tab == QStringLiteral("BUILD")) {
     return Kind::Build;
   }
-  if (Ribbon::workspaceOfTab(home.tab) == QLatin1String("MAKE")) { // 3D Print, Laser, CNC
+  if (Ribbon::workspaceOfTab(home.tab) == QLatin1String("MAKE")) { // 3D Print, Laser, Saw, CNC
     return Kind::Make;
   }
   if (home.group == QStringLiteral("CONSTRUCT")) {
@@ -124,10 +133,6 @@ public:
     QObject::connect(action, &QAction::triggered, m_menu, std::move(call));
     m_entries << text;
   }
-  void addMenu(QMenu* menu) {
-    m_menu->addMenu(menu);
-    m_entries << menu->title();
-  }
   void log(const QString& name) const {
     qDebug().noquote() << QStringLiteral("Context menu %1: %2").arg(name, m_entries.join(QStringLiteral(" | ")));
   }
@@ -138,6 +143,22 @@ private:
 };
 
 } // namespace
+
+QString MainWindow::editableFeatureOf(const SelectionItem& item, QString* name) const {
+  const QString feature = item.creatingFeature();
+  if (feature.isEmpty()) {
+    return QString();
+  }
+  // A Form opens in Edit Form, which edits no definition (mitcad#1757).
+  const DocumentSnapshot::Feature* made = m_snapshot.feature(feature);
+  if (made != nullptr && made->type == QStringLiteral("form")) {
+    if (name != nullptr) {
+      *name = made->name;
+    }
+    return feature;
+  }
+  return editorOf(feature, name) != nullptr ? feature : QString();
+}
 
 bool MainWindow::isPrintBedFace(const SelectionItem& face, const QStringList& bedFaces,
                                 const std::shared_ptr<geometry::Shape>& shape) {
@@ -158,6 +179,74 @@ bool MainWindow::isPrintBedFace(const SelectionItem& face, const QStringList& be
   return false;
 }
 
+void MainWindow::addSimulationResultEntries(QMenu& menu, QStringList& entries) {
+  if (m_mode != Mode::Idle || m_session || (m_simulationShown.empty() && !simulateWorkspaceShown())) {
+    return;
+  }
+  // The commands themselves, so that their names and check marks are the
+  // same here as in the RESULTS group (mitcad#8158).
+  bool first = true;
+  for (const char* id : {"simulate.hide_results", "simulate.mesh_edges", "simulate.supports_loads"}) {
+    QAction* action = m_registry->action(QString::fromLatin1(id));
+    if (action == nullptr || !action->isEnabled()) {
+      continue;
+    }
+    if (first) {
+      menu.addSeparator();
+      first = false;
+    }
+    menu.addAction(action);
+    const QString name = action->text().remove(QLatin1Char('&'));
+    entries << name;
+    if (action->isChecked()) {
+      qDebug().noquote() << "Context menu checked:" << name;
+    }
+  }
+}
+
+std::shared_ptr<void> MainWindow::shareReads(const QString& what) {
+  if (m_queryMemo != nullptr) {
+    return nullptr; // a caller's answers are used as they are
+  }
+  struct Shared {
+    MainWindow* window = nullptr;
+    QString what;
+    QHash<QString, QJsonValue> answers;
+    ReadCount count;
+    QElapsedTimer clock;
+    ~Shared() {
+      window->m_queryMemo = nullptr;
+      window->m_readCount = nullptr;
+      // What the same questions cost when each reads the model, and how often
+      // the whole tree of occurrences was wanted (mitcad#8052): a step that
+      // walks it for each ancestor again shows here, not in the queries.
+      const QString tree = QStringLiteral("{\"query\":\"components\"}");
+      int asked = 0;
+      double anew = 0.0;
+      for (auto it = count.asked.cbegin(); it != count.asked.cend(); ++it) {
+        asked += it.value();
+        anew += it.value() * (static_cast<double>(count.nanoseconds.value(it.key())) / 1e6);
+      }
+      qDebug().noquote() << QStringLiteral("Model reads of the %1: %2 in %3 ms; asked %4 times, %5 ms with each read "
+                                           "anew; components %6 times, %7 ms each")
+                                .arg(what)
+                                .arg(answers.size())
+                                .arg(clock.elapsed())
+                                .arg(asked)
+                                .arg(anew, 0, 'f', 1)
+                                .arg(count.asked.value(tree))
+                                .arg(static_cast<double>(count.nanoseconds.value(tree)) / 1e6, 0, 'f', 2);
+    }
+  };
+  const auto shared = std::make_shared<Shared>();
+  shared->window = this;
+  shared->what = what;
+  shared->clock.start();
+  m_queryMemo = &shared->answers;
+  m_readCount = &shared->count;
+  return shared;
+}
+
 void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const SelectionItem& picked) {
   const auto add = [&menu, &entries](QAction* action) {
     if (menu.actions().contains(action)) {
@@ -170,6 +259,17 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
     QAction* action = new QAction(themeIcon(icon), text, &menu);
     connect(action, &QAction::triggered, &menu, std::move(call));
     add(action);
+  };
+  // The system's key of the entry added last beside it (mitcad#6585); the
+  // window takes the key itself (clipboardKey). Logged as "Context menu
+  // keys: Copy Ctrl+C", for the UI tests.
+  const auto keyOfLast = [&menu](QKeySequence::StandardKey key) {
+    QAction* action = menu.actions().constLast();
+    action->setShortcut(QKeySequence(key));
+    action->setShortcutContext(Qt::WidgetShortcut);
+    action->setShortcutVisibleInContextMenu(true);
+    qDebug().noquote() << QStringLiteral("Context menu keys: %1 %2")
+                              .arg(action->text(), action->shortcut().toString(QKeySequence::PortableText));
   };
   const auto addSubmenu = [&menu, &entries](const Submenu& submenu) {
     menu.addMenu(submenu.menu());
@@ -229,11 +329,15 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
       addCall(def->icon, def->name, [this] { m_controller->unisolate(); });
     }
   };
-  if (m_viewer->hasHiddenFaces()) {
-    addCall(QStringLiteral("eye"), tr("Show Hidden Faces"), [this] { m_viewer->showHiddenFaces(); });
-  }
   if (m_selection.isEmpty()) {
     addIsolation(Selection());
+    // Paste (mitcad#4094) over empty space: what was copied, bodies of this
+    // design or another, into the active component, as its Browser row's
+    // Paste.
+    if (m_controller != nullptr && !windowReadOnly() && m_controller->offersPaste()) {
+      addCall(QStringLiteral("paste"), tr("Paste"), [this] { m_controller->pasteHere(); });
+      keyOfLast(QKeySequence::Paste);
+    }
     add(m_registry->action(QStringLiteral("edit.undo")));
     return;
   }
@@ -243,8 +347,9 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
   // The BUILD parts the items belong to: the BUILD submenu is only theirs.
   QVector<build::BuildPart> parts;
   bool allParts = true;
+  build::PartFinder finder(model());
   for (const SelectionItem& item : selection) {
-    const std::optional<build::BuildPart> part = onBody(item) ? build::partOf(item, model()) : std::nullopt;
+    const std::optional<build::BuildPart> part = onBody(item) ? finder.partOf(item) : std::nullopt;
     allParts = allParts && part.has_value();
     if (part && std::none_of(parts.begin(), parts.end(),
                              [&part](const build::BuildPart& other) { return other.component == part->component; })) {
@@ -262,9 +367,21 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
   // Those the menu offers at its top level (mitcad#735: Move/Copy).
   QVector<const CommandDef*> atTop;
   for (const auto& def : m_registry->commands()) {
+    // Hidden in the UI (mitcad#4451): never offered.
+    if (def->hiddenInUi) {
+      continue;
+    }
     if (def->kind == CommandDef::Kind::Feature && def->offeredAtTop && isAvailable(*def) &&
         def->offeredAtTop(selection)) {
       atTop.append(def.get());
+      continue;
+    }
+    // An action that says which items it takes (Flatten Board and Bend
+    // Again on a bent board): the selection alone completes it.
+    if (def->kind == CommandDef::Kind::Action && def->offeredFor) {
+      if (isAvailable(*def) && def->offeredFor(selection)) {
+        fitting[static_cast<int>(kindOf(*def))].append({def.get(), true});
+      }
       continue;
     }
     const InputDef* input = def->primarySelection();
@@ -286,27 +403,17 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
         {def.get(), def->completedBy(selection, defaultHome(def->id).group == QStringLiteral("CREATE"))});
   }
   // `key` names the submenu in the log, "Context menu Solid: A | More" and
-  // "Context menu Solid More: B | C".
-  const auto addKind = [this, &menu, &addSubmenu, &fitting](Kind kind, const QString& title, const QString& key) {
-    const QVector<QPair<const CommandDef*, bool>>& commands = fitting[static_cast<int>(kind)];
-    if (commands.isEmpty()) {
-      return;
+  // "Context menu Solid More: B | C"; one command alone is an entry of the
+  // menu itself (mitcad#7264).
+  const auto addKind = [this, &menu, &entries, &fitting](Kind kind, const QString& title, const QString& key) {
+    QList<QAction*> first;
+    QList<QAction*> further;
+    for (const QPair<const CommandDef*, bool>& command : fitting[static_cast<int>(kind)]) {
+      (command.second ? first : further) << m_registry->action(command.first->id);
     }
-    Submenu submenu(title, &menu);
-    Submenu more(tr("More"), submenu.menu());
-    for (const QPair<const CommandDef*, bool>& command : commands) {
-      (command.second ? submenu : more).add(m_registry->action(command.first->id));
-    }
-    if (!more.isEmpty()) {
-      if (!submenu.isEmpty()) {
-        submenu.menu()->addSeparator();
-      }
-      submenu.addMenu(more.menu());
-    }
-    addSubmenu(submenu);
-    submenu.log(key);
-    if (!more.isEmpty()) {
-      more.log(key + QStringLiteral(" More"));
+    const QString entry = addKindSubmenu(menu, title, key, tr("More"), first, further);
+    if (!entry.isEmpty()) {
+      entries << entry;
     }
   };
   addKind(Kind::Solid, tr("Solid"), QStringLiteral("Solid"));
@@ -338,14 +445,47 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
   }
   const QString feature = first.creatingFeature();
   QString name;
-  // A Form opens in Edit Form, which edits no definition (mitcad#1757).
-  const DocumentSnapshot::Feature* made = feature.isEmpty() ? nullptr : m_snapshot.feature(feature);
-  const bool form = made != nullptr && made->type == QStringLiteral("form");
-  if (form) {
-    name = made->name;
-  }
-  if (selection.size() == 1 && !feature.isEmpty() && (form || editorOf(feature, &name) != nullptr)) {
+  // A Form opens in Edit Form, which edits no definition (mitcad#1757); a
+  // double-click on the item opens the same edit (mitcad#4143,
+  // featureDoubleClicked).
+  if (selection.size() == 1 && !editableFeatureOf(first, &name).isEmpty()) {
     addCall(QStringLiteral("edit"), tr("Edit %1").arg(name), [this, feature] { editFeature(feature); });
+  }
+  // The sketch of the feature that made a face or a body (mitcad#5089), as
+  // Shift+double-click opens it: Edit Sketch, or with several sketches a
+  // submenu Edit Sketch of their names. A sketch's own items keep their
+  // Edit Sketch below (sketchesOfItem offers nothing for them).
+  if (selection.size() == 1) {
+    const QStringList sketches = sketchesOfItem(first);
+    if (sketches.size() == 1) {
+      const QString sketch = sketches.front();
+      addCall(QStringLiteral("sketch"), tr("Edit Sketch"), [this, sketch] { editFeature(sketch); });
+    } else if (sketches.size() > 1) {
+      Submenu submenu(tr("Edit Sketch"), &menu);
+      submenu.menu()->setIcon(themeIcon(QStringLiteral("sketch")));
+      for (const QString& sketch : sketches) {
+        submenu.addCall(sketchNameOf(sketch), [this, sketch] { editFeature(sketch); });
+      }
+      addSubmenu(submenu);
+      submenu.log(QStringLiteral("Edit Sketch"));
+    }
+  }
+  // A hole placed by a sketch's points (mitcad#4777): that sketch, whose
+  // points move, add and take away its holes.
+  if (const DocumentSnapshot::Feature* made = m_snapshot.feature(feature);
+      selection.size() == 1 && made != nullptr && made->type == QStringLiteral("hole")) {
+    QString positions;
+    try {
+      positions = cmd::holePositionsSketch(
+          queryObject({{QStringLiteral("query"), QStringLiteral("feature")}, {QStringLiteral("uid"), feature}})
+              .value(QStringLiteral("def"))
+              .toObject());
+    } catch (const std::exception&) {
+      positions.clear();
+    }
+    if (!positions.isEmpty()) {
+      addCall(QStringLiteral("sketch"), tr("Edit Hole Positions"), [this, positions] { editSketch(positions); });
+    }
   }
   // An imported Form body's kept cage as an editable Form (mitcad#1757).
   if (selection.size() == 1 && first.occurrence.isEmpty() &&
@@ -369,8 +509,11 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
     addCall(QStringLiteral("export"), tr("Export DXF…"), [this, sketch] { exportSketch(sketch); });
   }
   // A planar face's outline for cutting (mitcad#1049): the Make tab's
-  // Export Face as DXF…, here too.
-  if (selection.size() == 1 && first.kind == SelectKind::Face && first.geometry == QStringLiteral("plane")) {
+  // Export Face as DXF…, here too, its panel opening with the face for its
+  // Outline (mitcad#5281); a cylindrical or conical face's laid flat at its
+  // own size (mitcad#4131), an oblique cone's too (mitcad#4205): the faces
+  // the command's Face input takes.
+  if (selection.size() == 1 && exportsAsDxf(first)) {
     add(m_registry->action(QStringLiteral("make.export_face_dxf")));
   }
   // Look At the right-clicked plane, planar face (also of an occurrence, a
@@ -381,8 +524,57 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
     const SelectionItem item = *target;
     addCall(QStringLiteral("look-at"), tr("Look At"), [this, item] { lookAt(item); });
   }
-  for (const QPair<const CommandDef*, bool>& command : fitting[static_cast<int>(Kind::Inspect)]) {
-    add(m_registry->action(command.first->id));
+  // INSPECT's commands that take the selection (mitcad#5601): Measure and
+  // Add Comment, those a person reaches for most, are entries of the menu
+  // itself; the analyses (Draft Analysis, Zebra, Check Geometry, …) go into
+  // Inspect ▸, in the registry's order, so that the menu on a body fits in
+  // one column on a 1080 px screen (docs/ui-conventions.md, "Context
+  // menus"). One analysis alone stays an entry of the menu itself.
+  {
+    QStringList before; // Measure, and one analysis alone
+    QStringList analyses;
+    QStringList after; // Add Comment
+    for (const QPair<const CommandDef*, bool>& command : fitting[static_cast<int>(Kind::Inspect)]) {
+      const QString& id = command.first->id;
+      (id == QStringLiteral("comment.add")       ? after
+       : id == QStringLiteral("inspect.measure") ? before
+                                                 : analyses)
+          << id;
+    }
+    // Dependencies… (mitcad#5752) of the one item right-clicked: with the
+    // analyses in Inspect ▸, alone an entry of the menu itself.
+    QAction* dependencies = nullptr;
+    if (m_controller != nullptr && (picked.isValid() || selection.size() == 1)) {
+      const QJsonObject of = dependencyTarget(picked.isValid() ? picked : first);
+      if (!of.isEmpty()) {
+        dependencies = new QAction(themeIcon(QStringLiteral("link")), tr("Dependencies…"), &menu);
+        connect(dependencies, &QAction::triggered, &menu, [this, of] { m_controller->showDependencies(of); });
+      }
+    }
+    if (analyses.size() + (dependencies != nullptr ? 1 : 0) < 2) {
+      before << analyses;
+      analyses.clear();
+    }
+    for (const QString& id : std::as_const(before)) {
+      add(m_registry->action(id));
+    }
+    if (dependencies != nullptr && analyses.isEmpty()) {
+      add(dependencies);
+    }
+    if (!analyses.isEmpty()) {
+      Submenu submenu(tr("Inspect"), &menu);
+      for (const QString& id : std::as_const(analyses)) {
+        submenu.add(m_registry->action(id));
+      }
+      if (dependencies != nullptr) {
+        submenu.add(dependencies);
+      }
+      addSubmenu(submenu);
+      submenu.log(QStringLiteral("Inspect"));
+    }
+    for (const QString& id : std::as_const(after)) {
+      add(m_registry->action(id));
+    }
   }
   // Appearances of the bodies selected or picked on (mitcad#46): Appearance…
   // starts the Appearance tool with them (mitcad#1059).
@@ -405,19 +597,14 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
       materialBound = materialBound || !bodyState.materialExpr.isEmpty();
     }
     QStringList bound;
-    const auto addBound = [&menu, &entries, &bound](const QString& icon, const QString& text,
-                                                    std::function<void()> call, bool fx) {
-      QAction* action = new QAction(fx ? boundIcon(themeIcon(icon)) : themeIcon(icon),
-                                    fx ? text + QStringLiteral("\tfx") : text, &menu);
-      connect(action, &QAction::triggered, &menu, std::move(call));
-      menu.addAction(action);
-      entries << text;
-      if (fx) {
-        bound << text;
-      }
-    };
-    addBound(QStringLiteral("appearance"), tr("Appearance…"), [this, targets] { m_controller->openAppearances(targets); },
-             appearanceBound);
+    // Appearance ▸ (mitcad#4924): the design's, the recent and the
+    // library's appearances, picked at once (a face's own for a face);
+    // More… starts the Appearance tool with the targets.
+    menu.addMenu(m_controller->appearanceMenu(&menu, targets, appearanceBound));
+    entries << tr("Appearance");
+    if (appearanceBound) {
+      bound << tr("Appearance");
+    }
     // Material ▸ (mitcad#1046): the design's materials, the library ones
     // assigned last, More… (the Material tool, mitcad#1059).
     menu.addMenu(m_controller->materialMenu(&menu, bodies, QString(), materialBound));
@@ -470,10 +657,10 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
     const bool onBed = !broken && isPrintBedFace(first, body.printBedFaces, bodyShape(uid));
     if (!surfaces && !onBed && first.geometry == QStringLiteral("plane")) {
       const QString face = first.name;
-      addCall(QStringLiteral("print-3d"), tr("Set as Print Bed Face"), [setBedFace, face] { setBedFace(face); });
+      addCall(QStringLiteral("print-bed-face"), tr("Set as Print Bed Face"), [setBedFace, face] { setBedFace(face); });
     }
     if (onBed || broken) {
-      addCall(QStringLiteral("print-3d"), tr("Clear Print Bed Face"), [setBedFace] { setBedFace(QString()); });
+      addCall(QStringLiteral("print-bed-face"), tr("Clear Print Bed Face"), [setBedFace] { setBedFace(QString()); });
     }
     if (!surfaces && !onBed && body.printBedError.isEmpty() && !body.printBedFaces.isEmpty()) {
       m_printBedShown = SelectionItem{SelectKind::Face, uid, body.printBedFaces.first(), QStringLiteral("plane"),
@@ -495,7 +682,7 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
       (first.kind == SelectKind::Plane ||
        (first.kind == SelectKind::Face && first.geometry == QStringLiteral("plane") && !surfaces))) {
     const SelectionItem item = first;
-    addCall(QStringLiteral("print-3d"), tr("Filament Change Here…"), [this, item] { filamentChangeHere(item); });
+    addCall(QStringLiteral("filament-change"), tr("Filament Change Here…"), [this, item] { filamentChangeHere(item); });
   }
   // Why a planar face of a surface body offers no print bed face
   // (mitcad#1182: a body a feature left open).
@@ -506,7 +693,7 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
             .arg(bodyName(first.owner));
     showHint(hint);
     // (Hints are not logged; this one is, for the UI tests.)
-    qInfo().noquote() << QStringLiteral("Print bed face hint: %1").arg(hint);
+    qInfo().noquote() << QStringLiteral("Print bed face hint: %1").arg(logname::text(hint));
   }
 
   // Delete: whole things, each shown when the selection has it, each one
@@ -514,6 +701,17 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
   // by the features that make it.
   const QStringList bodies = BrowserController::hideableBodies(selection);
   const QStringList occurrences = BrowserController::hideableOccurrences(selection);
+  // A submenu of one entry is that entry in the menu itself, as Delete's and
+  // Hide's entries say in full what they do (mitcad#7262).
+  const auto addFolded = [&add, &addSubmenu](const Submenu& submenu, const QString& key) {
+    const QList<QAction*> actions = submenu.menu()->actions();
+    if (actions.size() == 1) {
+      add(actions.constFirst());
+      return;
+    }
+    addSubmenu(submenu);
+    submenu.log(key);
+  };
   if (!windowReadOnly()) {
     Submenu remove(tr("Delete"), &menu);
     if (!parts.isEmpty()) {
@@ -526,20 +724,24 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
           sets << lead;
         }
       }
-      remove.addCall(members.size() == 1 ? tr("Delete Member") : tr("Delete %1 Members").arg(members.size()),
+      remove.addCall(members.size() == 1 ? tr("Delete Member")
+                                         : tr("Delete %n Members", nullptr, static_cast<int>(members.size())),
                      [this, members] { deleteBuildParts(members, false); });
       if (!sets.isEmpty()) {
-        remove.addCall(sets.size() == 1 ? tr("Delete Spacing Set") : tr("Delete %1 Spacing Sets").arg(sets.size()),
+        remove.addCall(sets.size() == 1 ? tr("Delete Spacing Set")
+                                        : tr("Delete %n Spacing Sets", nullptr, static_cast<int>(sets.size())),
                        [this, sets] { deleteBuildParts(sets, true); });
       }
     }
     if (!bodies.isEmpty()) {
-      remove.addCall(bodies.size() == 1 ? tr("Delete Body") : tr("Delete %1 Bodies").arg(bodies.size()),
+      remove.addCall(bodies.size() == 1 ? tr("Delete Body")
+                                        : tr("Delete %n Bodies", nullptr, static_cast<int>(bodies.size())),
                      [this, selection] { m_controller->deleteBodies(selection); });
     }
     if (!occurrences.isEmpty()) {
       remove.addCall(occurrences.size() == 1 ? tr("Delete Component")
-                                             : tr("Delete %1 Components").arg(occurrences.size()),
+                                             : tr("Delete %n Components", nullptr,
+                                                  static_cast<int>(occurrences.size())),
                      [this, selection] { m_controller->deleteOccurrences(selection); });
     }
     // The feature that made the items, when one did and it is in the
@@ -552,35 +754,47 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
       }
     }
     if (parts.isEmpty() && !features.isEmpty()) {
-      remove.addCall(features.size() == 1 ? tr("Delete Feature") : tr("Delete %1 Features").arg(features.size()),
+      remove.addCall(features.size() == 1 ? tr("Delete Feature")
+                                          : tr("Delete %n Features", nullptr, static_cast<int>(features.size())),
                      [this, features] { m_controller->deleteFeatures(features); });
     }
     if (!remove.isEmpty()) {
-      addSubmenu(remove);
-      remove.log(QStringLiteral("Delete"));
+      addFolded(remove, QStringLiteral("Delete"));
     }
   }
   // Hide Body and Hide Component: the bodies of the faces, edges, vertices
   // and bodies selected, and the occurrences that place them (mitcad#347).
-  if (!bodies.isEmpty()) {
+  // Hide Joint Origin (a library component's mount frame, mitcad#7679), as
+  // its row's eye, and all the origins of its component, as the Browser's
+  // In the View ▸ Hide Origins.
+  const QStringList jointOrigins =
+      m_controller != nullptr ? m_controller->hideableJointOrigins(selection) : QStringList();
+  if (!bodies.isEmpty() || !jointOrigins.isEmpty()) {
     Submenu hide(tr("Hide"), &menu);
-    hide.addCall(bodies.size() == 1 ? tr("Hide Body") : tr("Hide %1 Bodies").arg(bodies.size()),
-                 [this, selection] { m_controller->hideBodies(selection); });
-    if (!occurrences.isEmpty()) {
-      hide.addCall(occurrences.size() == 1 ? tr("Hide Component") : tr("Hide %1 Components").arg(occurrences.size()),
+    if (!bodies.isEmpty()) {
+      hide.addCall(bodies.size() == 1 ? tr("Hide Body")
+                                      : tr("Hide %n Bodies", nullptr, static_cast<int>(bodies.size())),
+                   [this, selection] { m_controller->hideBodies(selection); });
+    }
+    if (!bodies.isEmpty() && !occurrences.isEmpty()) {
+      hide.addCall(occurrences.size() == 1 ? tr("Hide Component")
+                                           : tr("Hide %n Components", nullptr, static_cast<int>(occurrences.size())),
                    [this, selection] { m_controller->hideOccurrences(selection); });
     }
-    if (std::all_of(selection.cbegin(), selection.cend(), [](const SelectionItem& item) {
-          return item.kind == SelectKind::Face && !item.name.isEmpty();
-        })) {
-      hide.addCall(selection.size() == 1 ? tr("Hide Face") : tr("Hide %1 Faces").arg(selection.size()),
-                   [this, selection] {
-                     m_viewer->hideFaces(selection);
-                     clearSelection();
-                   });
+    if (!jointOrigins.isEmpty()) {
+      hide.addCall(jointOrigins.size() == 1 ? tr("Hide Joint Origin")
+                                            : tr("Hide %n Joint Origins", nullptr,
+                                                 static_cast<int>(jointOrigins.size())),
+                   [this, selection] { m_controller->hideJointOrigins(selection); });
+      if (const QString component = m_controller->originsComponent(selection); !component.isEmpty()) {
+        // An ampersand of the name is no mnemonic.
+        QString name = m_snapshot.componentName(component);
+        name.replace(QLatin1Char('&'), QStringLiteral("&&"));
+        hide.addCall(tr("Hide Origins of %1").arg(name),
+                     [this, component] { m_controller->setOriginsShown(component, false); });
+      }
     }
-    addSubmenu(hide);
-    hide.log(QStringLiteral("Hide"));
+    addFolded(hide, QStringLiteral("Hide"));
   }
   // Transparent (mitcad#1093): the bodies of the faces, edges, vertices and
   // bodies selected and the components selected, checked while all of
@@ -596,6 +810,34 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
     if (all) {
       qDebug().noquote() << "Context menu checked: Transparent";
     }
+  }
+  // Keep Screen Size (mitcad#4634): the right-clicked construction plane or
+  // axis (or the one selected) drawn at a size on the screen whatever the
+  // zoom, checked while it is, as on its Browser row.
+  if (const SelectionItem& datum = picked.isValid() ? picked : first;
+      (picked.isValid() || selection.size() == 1) &&
+      (datum.kind == SelectKind::Plane || datum.kind == SelectKind::Axis) &&
+      m_controller->offersScreenSize(datum.owner)) {
+    const QString uid = datum.owner;
+    const bool on = m_controller->datumScreenSized(uid);
+    QAction* action = new QAction(tr("Keep Screen Size"), &menu);
+    action->setCheckable(true);
+    action->setChecked(on);
+    connect(action, &QAction::triggered, &menu, [this, uid, on] { m_controller->setDatumScreenSize(uid, !on); });
+    add(action);
+    if (on) {
+      qDebug().noquote() << "Context menu checked: Keep Screen Size";
+    }
+    // Reset Size and Position (mitcad#8084), as on its Browser row.
+    const QString blocked = m_controller->datumResetBlocked(uid);
+    QAction* reset = new QAction(tr("Reset Size and Position"), &menu);
+    connect(reset, &QAction::triggered, &menu, [this, uid] { m_controller->resetDatumDrawing(uid); });
+    if (!blocked.isEmpty()) {
+      reset->setEnabled(false);
+      reset->setToolTip(blocked);
+      menu.setToolTipsVisible(true);
+    }
+    add(reset);
   }
   // Selectable (mitcad#3292): the rows' Selectable (mitcad#3244) for the
   // selected bodies (in the occurrence they were picked in) and components,
@@ -619,8 +861,8 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
   // right-clicked, none over empty space.
   addSurroundingToggle(menu, entries, picked);
   // Create Selection Set (mitcad#2192): when every item selected is one a
-  // set takes (faces, bodies, components, sketches, construction geometry,
-  // joints, features; not edges or vertices).
+  // set takes (bodies, components, sketches, construction geometry,
+  // joints, features; not faces, edges or vertices).
   if (!windowReadOnly()) {
     const QJsonArray setMembers = m_controller->selectionSetMembers(selection);
     if (!setMembers.isEmpty() && !setMembersOf(selection).isEmpty()) {
@@ -628,29 +870,44 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
               [this, setMembers] { m_controller->createSelectionSet(setMembers); });
     }
   }
+  // Copy (mitcad#4094): the selected bodies and components, placed as they
+  // are, for a Paste in this design or another open one.
+  if (m_controller != nullptr && BrowserController::offersCopy(selection)) {
+    addCall(QStringLiteral("copy"), tr("Copy"), [this, selection] { m_controller->copyItems(selection); });
+    keyOfLast(QKeySequence::Copy);
+  }
   // A feature selected as its faces (mitcad#28) has no row of its own.
   if (selection.size() == 1 && first.kind != SelectKind::Feature && (onBody(first) || !feature.isEmpty())) {
     addCall(QStringLiteral("browser"), tr("Find in Browser"), [this, first] { m_controller->findInBrowser(first); });
   }
   // A linked design's occurrence, or a body of it (mitcad#1416): opened in
   // a tab of its own, its file read again now, or every linked design's.
-  if (selection.size() == 1 && (first.kind == SelectKind::Component || onBody(first))) {
-    const QString component =
-        first.kind == SelectKind::Component ? first.owner : m_snapshot.bodies.value(first.owner).component;
+  if (const QString component = selectedComponent(m_snapshot, selection); !component.isEmpty()) {
+    // Open Linked Design, as its command decides it (mitcad#6574): also for
+    // a component inside a design linked with its components, below.
+    const QString design = linkedDesignToOpen(m_snapshot, component,
+                                              [this](const QString& link) { return linkWithoutAccess(link); });
+    if (!design.isEmpty()) {
+      addCall(QStringLiteral("open"), tr("Open Linked Design"), [this, component] { openLinkedDesign(component); });
+    }
     for (const DocumentSnapshot::Component& c : std::as_const(m_snapshot.components)) {
-      if (!component.isEmpty() && c.uid == component && c.linked && !c.library) {
+      if (c.uid == component && c.linked && !c.library) {
         // A MitCad Cloud file the user cannot read: as saved (mitcad#1957).
         if (linkWithoutAccess(c.link)) {
           break;
         }
-        addCall(QStringLiteral("open"), tr("Open Linked Design"), [this, component] { openLinkedDesign(component); });
         if (!windowReadOnly()) {
           // Its design edited inside this one (mitcad#2321).
           addCall(QStringLiteral("edit"), tr("Edit in Place"), [this, component] { editInPlace(component); });
           addCall(QStringLiteral("update"), tr("Update Link"), [this, component] { updateLink(component); });
           addCall(QStringLiteral("update"), tr("Update All Links"), [this] { updateLink(QString()); });
+          // Its file is not there (mitcad#7826), as on its Browser row.
+          if (!c.missingLinkFile.isEmpty()) {
+            addCall(QStringLiteral("open"), tr("Locate Missing File…"),
+                    [this, component] { locateMissingFile(component); });
+          }
           // Linked parts of the design (mitcad#2130, mitcad#2252).
-          addCall(QStringLiteral("component"), tr("Choose Linked Parts…"),
+          addCall(QStringLiteral("choose-linked-parts"), tr("Choose Linked Parts…"),
                   [this, component] { chooseLinkedParts(component); });
           // A circuit board linked from its file (mitcad#2847): the
           // options it is read with, as on its Browser row.
@@ -665,6 +922,9 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
           // The occurrence picked (mitcad#2691: the scope's Only this
           // occurrence).
           const QString occurrence = first.occurrence;
+          if (editsPiping(occurrence)) { // mitcad#7161
+            addCall(QStringLiteral("edit"), tr("Edit Piping…"), [this, occurrence] { editPiping(occurrence); });
+          }
           addCall(QStringLiteral("parameters"), tr("Edit Options…"), [this, component, componentName, occurrence] {
             if (m_controller != nullptr) {
               m_controller->editOptions(component, componentName, occurrence);
@@ -676,14 +936,12 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
     }
     // A component inside a design linked with its components, or a body of
     // it (mitcad#3894): the linked design that owns it opened in a tab of
-    // its own, or edited here with this component active (mitcad#3657).
+    // its own (above), or edited here with this component active
+    // (mitcad#3657).
     const QString owner = linkedSourceOwner(m_snapshot, component);
     if (!owner.isEmpty() && owner != component) {
       const LinkedSourceCommands commands = linkedSourceCommands(
           m_snapshot, owner, windowReadOnly(), [this](const QString& link) { return linkWithoutAccess(link); });
-      if (commands.open) {
-        addCall(QStringLiteral("open"), tr("Open Linked Design"), [this, owner] { openLinkedDesign(owner); });
-      }
       if (commands.editInPlace) {
         addCall(QStringLiteral("edit"), tr("Edit in Place"), [this, component] { editInPlace(component); });
       }
@@ -708,6 +966,27 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
     const QString path = first.occurrence;
     addCall(QStringLiteral("component"), tr("Replace Component…"),
             [this, path] { m_controller->openReplaceComponent(path); });
+    // What it is in a loudspeaker (mitcad#7998), as on its Browser row.
+    if (!unfinished::commandHidden(QStringLiteral("simulate.driver_data"))) {
+      addCall(QStringLiteral("simulate-driver-data"), tr("Driver Data…"), [this, first] { openDriverData(first); });
+    }
+  }
+  // A component Mount Component mounted (mitcad#7328), picked itself or by
+  // its bodies' geometry: its mount taken out of those it was made with, or
+  // taken apart into features, as on its Browser row.
+  if (m_controller != nullptr && !windowReadOnly()) {
+    const QString mounted = selection.size() == 1 && first.kind == SelectKind::Component
+                                ? first.owner
+                                : m_controller->componentIsolationTarget(selection).owner;
+    if (!mounted.isEmpty() && m_controller->isMounted(mounted)) {
+      if (m_controller->isMountedInSet(mounted)) {
+        addCall(QStringLiteral("build-mount"), BrowserController::takeMountOutText(),
+                [this, mounted] { m_controller->takeMountOut(mounted); });
+      }
+      addCall(QStringLiteral("build-mount"), BrowserController::separateMountsText(),
+              [this, mounted] { m_controller->separateMounts(mounted, false); });
+      withTip(BrowserController::separateMountsTip());
+    }
   }
   // Save as Holder… (TL6b): one body (or a face, edge or vertex of it, as
   // a right click in the view picks), modelled as a tool holder sits in
@@ -715,7 +994,14 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
   // Mesh…, as in the browser's menu.
   if (selection.size() == 1 && onBody(first) && !first.owner.isEmpty()) {
     const QString body = first.owner;
-    addCall(QStringLiteral("export"), tr("Save as Holder…"), [this, body] { saveBodyAsHolder(body); });
+    addCall(QStringLiteral("save-holder"), tr("Save as Holder…"), [this, body] { saveBodyAsHolder(body); });
+  }
+  // Save as Fixture… (FX2): the bodies and components selected, what holds
+  // the stock, into the user's fixture library.
+  if (!selection.isEmpty() && std::all_of(selection.begin(), selection.end(), [](const SelectionItem& item) {
+        return onBody(item) ? !item.owner.isEmpty() : item.kind == SelectKind::Component && !item.occurrence.isEmpty();
+      })) {
+    addCall(QStringLiteral("save-fixture"), tr("Save as Fixture…"), [this, selection] { saveAsFixture(selection); });
   }
   // Save As Mesh (mitcad#734): the bodies of the bodies, faces, edges,
   // vertices and components selected to mesh files; disabled with the
@@ -735,7 +1021,7 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
     }
     add(exportAction);
     const QString meshBlocked = saveAsMeshBlocked(selection);
-    QAction* meshAction = new QAction(themeIcon(QStringLiteral("export")), tr("Save as Mesh…"), &menu);
+    QAction* meshAction = new QAction(themeIcon(QStringLiteral("save-mesh")), tr("Save as Mesh…"), &menu);
     connect(meshAction, &QAction::triggered, &menu, [this, selection] { saveAsMesh(selection); });
     if (!meshBlocked.isEmpty()) {
       meshAction->setEnabled(false);
@@ -767,22 +1053,21 @@ void MainWindow::deleteBuildParts(const QStringList& components, bool sets) {
     showStatus(readOnly.isEmpty() ? changeBlockedReason() : readOnly, NoticeLevel::Error);
     return;
   }
-  QJsonArray commands;
+  // In one delete_set, as the Build tab's Delete and the Browser do
+  // (mitcad#7845): a member by where it is, a set as its operation; the
+  // copies of a mount are a set of their first mount too.
+  QJsonArray gone;
   QStringList names;
   const QVector<build::BuildPart> parts = build::buildParts(model());
   for (const QString& component : components) {
-    QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("build_remove")},
-                        {QStringLiteral("component"), component}};
-    if (sets) {
-      command.insert(QStringLiteral("set"), true);
-    }
-    commands.append(command);
+    gone.append(sets ? QStringLiteral("spacing:") + component : m_snapshot.firstOccurrence(component));
     const auto part = std::find_if(parts.begin(), parts.end(),
                                    [&component](const build::BuildPart& p) { return p.component == component; });
     names << (part != parts.end() ? part->shownName() : component);
   }
-  const QString label = sets ? tr("Delete Spacing Sets") : tr("Delete Members");
-  if (runModelCommands(commands, label)) {
+  const QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("delete_set")},
+                            {sets ? QStringLiteral("operations") : QStringLiteral("components"), gone}};
+  if (runModelCommands(QJsonArray{command}, sets ? tr("Delete Spacing Sets") : tr("Delete Members"))) {
     qDebug().noquote() << QStringLiteral("Deleted %1 %2")
                               .arg(sets ? QStringLiteral("spacing set of") : QStringLiteral("member"),
                                    names.join(QStringLiteral(", ")));
@@ -794,7 +1079,12 @@ void MainWindow::deleteBuildParts(const QStringList& components, bool sets) {
 
 void MainWindow::rememberStartedCommand(const CommandDef& def, bool fresh) {
   if (def.mode != CommandDef::Mode::Sketch) {
-    m_lastCommand = def.id; // the model's Repeat and Enter (mitcad#1620)
+    // The model's Repeat and Enter (mitcad#1620); a new panel only, not an
+    // edit of a feature, which the user did not start as a command
+    // (mitcad#4632).
+    if (fresh) {
+      m_lastCommand = def.id;
+    }
     return;
   }
   // A sketch panel (Mirror, Offset, a pattern) is the sketch's last command
@@ -828,9 +1118,16 @@ const CommandDef* MainWindow::repeatableSketchCommand() const {
   return last != nullptr && isAvailable(*last) ? last : nullptr;
 }
 
-void MainWindow::addSketchRepeat(QMenu& menu, QStringList& entries) {
+void MainWindow::addSketchRepeat(QMenu& menu, QStringList& entries, const SelectionItem& focus) {
   const CommandDef* last = repeatableSketchCommand();
   if (last == nullptr) {
+    return;
+  }
+  // A lone line's or dimension's menu (mitcad#5781): Repeat Sketch
+  // Dimension or Repeat Offset on a line, not Repeat Line.
+  if (focus.isValid() && !sketchFocusTakes(last->id, focus)) {
+    qDebug().noquote() << QStringLiteral("Repeat %1 left out: it does not apply to %2 alone")
+                              .arg(last->name, focus.name);
     return;
   }
   const QString id = last->id;
@@ -846,6 +1143,77 @@ void MainWindow::addSketchRepeat(QMenu& menu, QStringList& entries) {
   pinMenuEntry(action); // first also in a sorted menu (mitcad#3260)
   entries << action->text().remove(QLatin1Char('&'));
   menu.addSeparator();
+}
+
+// ---------------------------------------------------------------------------
+// A lone line's or dimension's menu in a sketch (mitcad#5781, GitHub
+// mitcad/Mitcad#1812 and #1815)
+
+SelectionItem MainWindow::sketchMenuFocus(const SelectionItem& item, const QPoint& globalPosition) const {
+  if (m_session || m_mode != Mode::Sketch || !m_sketch->isActive() ||
+      (m_sketch3d != nullptr && m_sketch3d->isActive()) || m_selection.size() != 1) {
+    return SelectionItem();
+  }
+  const SelectionItem& only = m_selection.first();
+  if (only.owner != m_sketch->uid()) {
+    return SelectionItem();
+  }
+  // A dimension's value or a constraint's symbol takes the right click from
+  // the geometry under it (SketchController::viewerEvent selects it): the
+  // menu is the dimension's while that value alone is selected; a
+  // constraint's symbol keeps the general menu.
+  const QPointF at = m_viewer->mapFromGlobal(globalPosition);
+  if (const SelectionItem annotation = m_sketch->annotationItemAt(at); annotation.isValid()) {
+    const bool dimension = annotation.kind == SelectKind::SketchDimension &&
+                           only.kind == SelectKind::SketchDimension && only.name == annotation.name &&
+                           m_sketch->model().dimension(only.name) != nullptr;
+    return dimension ? only : SelectionItem();
+  }
+  // A line hit right there, not an axis. Empty space keeps the general
+  // menu, whatever stays selected; so do other curves and points.
+  if (!item.isValid() || item.kind != SelectKind::SketchCurve || only.kind != SelectKind::SketchCurve ||
+      item.owner != only.owner || item.name != only.name || sketch::isAxisSelection(only)) {
+    return SelectionItem();
+  }
+  const sketch::CurveData* curve = m_sketch->model().curve(only.name);
+  return curve != nullptr && curve->isLine() ? only : SelectionItem();
+}
+
+bool MainWindow::sketchFocusTakes(const QString& id, const SelectionItem& focus) const {
+  if (!focus.isValid()) {
+    return false;
+  }
+  // The item's own actions by name: a line's edits and the tools that take
+  // it (Sketch Dimension measures it, Trim cuts it); a dimension's Delete.
+  // Its other entries (Edit Dimension, Make Driven, Activate) are the
+  // menu's own calls, not commands.
+  static const QStringList lineActions = {
+      QStringLiteral("sketch.delete"),          QStringLiteral("sketch.construction"),
+      QStringLiteral("sketch.constraint.fix"),  QStringLiteral("sketch.cut"),
+      QStringLiteral("sketch.copy"),            QStringLiteral("sketch.dimension"),
+      QStringLiteral("sketch.trim"),
+  };
+  const bool own = focus.kind == SelectKind::SketchCurve ? lineActions.contains(id)
+                                                         : id == QLatin1String("sketch.delete");
+  if (own) {
+    return true;
+  }
+  const CommandDef* def = m_registry->find(id);
+  return def != nullptr && commandTakesAlone(*def, focus);
+}
+
+bool MainWindow::commandTakesAlone(const CommandDef& def, const SelectionItem& item) const {
+  const InputDef* input = def.primarySelection();
+  // Hidden in the UI (mitcad#4451): never offered. One item must be enough
+  // for the first input; its later inputs are picked after.
+  if (def.kind != CommandDef::Kind::Feature || input == nullptr || def.hiddenInUi || input->min > 1 ||
+      !input->takes(item) || !isAvailable(def)) {
+    return false;
+  }
+  // As the command starts: its pick rule in the inputs' start state, as the
+  // panel's first pick would be (Extrude takes a sketch curve only where it
+  // bounds no area).
+  return input->takesIn(item, def.initialState());
 }
 
 } // namespace mitcad

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Mesh tools for reverse engineering (mitcad#1871; commands.md, "Mesh tools
+// Mesh tools for reverse engineering (mitcad#1871; reference/import-export.md, "Mesh tools
 // for reverse engineering"), in the SOLID tab's MODIFY group under Mesh,
 // after Convert Mesh:
-// - Mesh Section: a mesh body's sections into sketches on a plane, one or
-//   a parallel series (the `mesh_section` command, previewed as it is
-//   applied and taken back);
+// - Mesh Section: a mesh body's sections into sketches, spread over the
+//   whole mesh along a plane's normal (the default Extent, mitcad#5968) or
+//   from a plane, one or a parallel series (the `mesh_section` command,
+//   previewed as it is applied and taken back);
 // - Repair Mesh, Decimate Mesh, Remove Region, Segment Mesh and Fit
 //   Surface: features that make new bodies of a mesh body, the mesh body
 //   hidden. Remove Region picks triangles with a lasso clicked round them
@@ -25,6 +26,7 @@
 
 #include <gp_Ax3.hxx>
 
+#include "../mcp/LogNames.hpp"
 #include "CommandFactories.hpp"
 #include "CommandSupport.hpp"
 #include "MeshToolsSupport.hpp"
@@ -103,29 +105,69 @@ using namespace meshtools;
 
 // Mesh Section -------------------------------------------------------------
 
+namespace {
+
+// Mesh Section's Extent (mitcad#5968), for the catalogues: the panel looks
+// the label up in the context Choice (mitcad#2737).
+[[maybe_unused]] const char* const kSectionExtentChoiceNames[] = {
+    QT_TRANSLATE_NOOP("Choice", "Whole Mesh"),
+    QT_TRANSLATE_NOOP("Choice", "From Plane"),
+};
+
+// Whole Mesh (the default): the sections spread over the mesh's extent
+// along the plane's normal; From Plane: the first on the plane, the rest
+// Spacing apart.
+const Choices kSectionExtents = {
+    {QStringLiteral("mesh"), QStringLiteral("Whole Mesh")},
+    {QStringLiteral("plane"), QStringLiteral("From Plane")},
+};
+
+bool sectionsOverWholeMesh(const CommandState& state) {
+  return state.choice(QStringLiteral("extent")) != QStringLiteral("plane");
+}
+
+// The Sections value the extent shows: Whole Mesh's own (10 by default) or
+// From Plane's (1 by default, as before mitcad#5968).
+QString sectionCountInput(const CommandState& state) {
+  return sectionsOverWholeMesh(state) ? QStringLiteral("mesh_count") : QStringLiteral("count");
+}
+
+} // namespace
+
 CommandDef meshSectionCommand(const CommandContext& context) {
   CommandDef def;
   def.id = QStringLiteral("solid.mesh_section");
   def.name = QObject::tr("Mesh Section");
   def.icon = QStringLiteral("mesh-section");
-  def.tooltip = QObject::tr("Cuts a mesh body by a plane into a sketch of lines and arcs");
+  def.tooltip = QObject::tr("Cuts a mesh body by parallel planes into sketches of lines and arcs");
   def.keywords = {QStringLiteral("mesh"), QStringLiteral("section"), QStringLiteral("scan"),
                   QStringLiteral("reverse"), QStringLiteral("stl"), QStringLiteral("slice")};
   def.sketchCommand = true;
+  // One section is one sketch, named in the panel (mitcad#6699).
+  def.makesFeature = QStringLiteral("sketch");
+  def.makesOneFeature = [](const CommandState& state) { return state.value(sectionCountInput(state)) == 1.0; };
   def.inputs = {
       meshBodyInput(QObject::tr("Mesh Section")),
       selectionInput(QStringLiteral("plane"), QObject::tr("Plane"), kPlaneKinds, 1, 1)
-          .withTooltip(QObject::tr("The plane of the first section: a plane or a planar face; a new sketch goes "
-                                   "on it"))
+          .withTooltip(QObject::tr("A plane or planar face the sections lie parallel to"))
           .withAccepts(isPlanar)
           .withoutMeshes(),
+      choiceInput(QStringLiteral("extent"), QObject::tr("Extent"), kSectionExtents, QStringLiteral("mesh"))
+          .withTooltip(
+              QObject::tr("Whole Mesh: from the mesh's bottom to its top. From Plane: the first on the plane")),
       valueInput(QStringLiteral("tolerance"), QObject::tr("Tolerance"), ValueKind::Length, QStringLiteral("0.05 mm"))
           .withTooltip(QObject::tr("How far the lines and arcs may lie from the section's points")),
+      valueInput(QStringLiteral("mesh_count"), QObject::tr("Sections"), ValueKind::Unitless, QStringLiteral("10"))
+          .withTooltip(QObject::tr("The number of sections over the mesh's height, each in a sketch of its own"))
+          .withVisible(sectionsOverWholeMesh),
       valueInput(QStringLiteral("count"), QObject::tr("Sections"), ValueKind::Unitless, QStringLiteral("1"))
-          .withTooltip(QObject::tr("The number of parallel sections, each in a sketch of its own")),
+          .withTooltip(QObject::tr("The number of parallel sections, each in a sketch of its own"))
+          .withVisible([](const CommandState& state) { return !sectionsOverWholeMesh(state); }),
       valueInput(QStringLiteral("spacing"), QObject::tr("Spacing"), ValueKind::Length, QStringLiteral("5 mm"))
           .withTooltip(QObject::tr("The distance between neighboring sections, along the plane's normal"))
-          .withVisible([](const CommandState& state) { return state.value(QStringLiteral("count")) > 1.0; }),
+          .withVisible([](const CommandState& state) {
+            return !sectionsOverWholeMesh(state) && state.value(QStringLiteral("count")) > 1.0;
+          }),
   };
   def.enabled = [&context] { return hasBodies(context); };
   def.build = [](const CommandState& state, const CommandContext&) {
@@ -135,21 +177,27 @@ CommandDef meshSectionCommand(const CommandContext& context) {
     if (body.isEmpty() || plane.isEmpty()) {
       return result;
     }
+    const bool wholeMesh = sectionsOverWholeMesh(state);
+    const QString countInput = sectionCountInput(state);
     const double tolerance = state.value(QStringLiteral("tolerance"));
-    const double count = state.value(QStringLiteral("count"));
+    const double count = state.value(countInput);
     const double spacing = state.value(QStringLiteral("spacing"));
     if (qIsNaN(tolerance) || qIsNaN(count)) {
       return result;
     }
     if (count < 1.0 || count != std::floor(count)) {
-      return Built::failure(QObject::tr("The number of sections is a whole number, 1 or more."),
-                            QStringLiteral("count"));
+      return Built::failure(QObject::tr("The number of sections is a whole number, 1 or more."), countInput);
     }
     QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("mesh_section")},
                         {QStringLiteral("body"), body},
                         {QStringLiteral("plane"), plane.first().reference()},
                         {QStringLiteral("tolerance"), tolerance}};
-    if (count > 1.0) {
+    if (wholeMesh) {
+      // Whole Mesh (mitcad#5968): the spacing follows from the count and
+      // the mesh's height.
+      command.insert(QStringLiteral("extent"), QStringLiteral("mesh"));
+      command.insert(QStringLiteral("count"), static_cast<int>(count));
+    } else if (count > 1.0) {
       if (qIsNaN(spacing)) {
         return result;
       }
@@ -160,9 +208,10 @@ CommandDef meshSectionCommand(const CommandContext& context) {
     return result;
   };
   def.describe = [](const CommandState& state, const CommandContext&) {
-    return QStringLiteral("Added mesh section of %1, %2 section(s)")
+    return QStringLiteral("Added mesh section of %1, %2 section(s)%3")
         .arg(meshBody(state))
-        .arg(number(state.value(QStringLiteral("count"))));
+        .arg(number(state.value(sectionCountInput(state))))
+        .arg(sectionsOverWholeMesh(state) ? QStringLiteral(" over the whole mesh") : QString());
   };
   return def;
 }
@@ -273,7 +322,7 @@ int countedTriangles(const QString& body, const CommandContext& context) {
     return triangleCount(body, context);
   } catch (const std::exception& e) {
     qDebug().noquote() << QStringLiteral("Decimate Mesh: the mesh body %1 could not be counted: %2")
-                              .arg(body, QString::fromUtf8(e.what()));
+                              .arg(body, logname::text(QString::fromUtf8(e.what())));
     return 0;
   }
 }
@@ -301,7 +350,7 @@ std::pair<QJsonValue, double> savedCount(const QJsonValue& slot, const QJsonObje
     }
   } catch (const std::exception& e) {
     qDebug().noquote() << QStringLiteral("Decimate Mesh: the parameters could not be read: %1")
-                              .arg(QString::fromUtf8(e.what()));
+                              .arg(logname::text(QString::fromUtf8(e.what())));
   }
   return {slot, qQNaN()};
 }
@@ -497,7 +546,7 @@ QJsonArray meshTriangles(const QString& body, const QString& key, const QJsonVal
         .toArray();
   } catch (const std::exception& e) {
     qDebug().noquote() << QStringLiteral("Remove Region triangles: the mesh's triangles are not known: %1")
-                              .arg(QString::fromUtf8(e.what()));
+                              .arg(logname::text(QString::fromUtf8(e.what())));
     return QJsonArray();
   }
 }
@@ -899,42 +948,6 @@ const Choices kFitSurfaces = {
     {QStringLiteral("sphere"), QStringLiteral("Sphere")},     {QStringLiteral("bspline"), QStringLiteral("B-Spline")},
 };
 
-// A B-spline surface's control points: as many as the tolerance needs, the
-// chosen ones, those and more where needed, or the small surface over the
-// mean plane that designs without these settings hold.
-const Choices kFitControls = {
-    {QStringLiteral("auto"), QStringLiteral("Automatic")},
-    {QStringLiteral("chosen"), QStringLiteral("Chosen")},
-    {QStringLiteral("refined"), QStringLiteral("Chosen, Refined")},
-    {QStringLiteral("simple"), QStringLiteral("Up to 12, Flat Regions")},
-};
-
-// Their labels for the catalogues (mitcad#2737).
-[[maybe_unused]] const char* const kFitChoiceNames[] = {
-    QT_TRANSLATE_NOOP("Choice", "Chosen"),       QT_TRANSLATE_NOOP("Choice", "Chosen, Refined"),
-    QT_TRANSLATE_NOOP("Choice", "Up to 12, Flat Regions"),
-    QT_TRANSLATE_NOOP("Choice", "Mean Plane"),   QT_TRANSLATE_NOOP("Choice", "Its Triangles"),
-};
-
-const Choices kFitBases = {
-    {QStringLiteral("auto"), QStringLiteral("Auto")},         {QStringLiteral("plane"), QStringLiteral("Mean Plane")},
-    {QStringLiteral("cylinder"), QStringLiteral("Cylinder")}, {QStringLiteral("cone"), QStringLiteral("Cone")},
-    {QStringLiteral("mesh"), QStringLiteral("Its Triangles")},
-};
-
-bool fitsBSpline(const CommandState& state) {
-  return state.choice(QStringLiteral("surface")) == QStringLiteral("bspline");
-}
-
-bool fitsFreeform(const CommandState& state) {
-  return fitsBSpline(state) && state.choice(QStringLiteral("control")) != QStringLiteral("simple");
-}
-
-bool fitsChosenPoints(const CommandState& state) {
-  const QString control = state.choice(QStringLiteral("control"));
-  return fitsBSpline(state) && (control == QStringLiteral("chosen") || control == QStringLiteral("refined"));
-}
-
 } // namespace
 
 CommandDef meshFitSurfaceCommand(const CommandContext& context) {
@@ -952,25 +965,6 @@ CommandDef meshFitSurfaceCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("Auto: the simplest that lies within the tolerance")),
       valueInput(QStringLiteral("tolerance"), QObject::tr("Tolerance"), ValueKind::Length, QStringLiteral("0.05 mm"))
           .withTooltip(QObject::tr("How far the surface may lie from the mesh")),
-      choiceInput(QStringLiteral("control"), QObject::tr("Control Points"), kFitControls, QStringLiteral("auto"))
-          .withVisible(fitsBSpline)
-          .withTooltip(QObject::tr("Automatic: as many as the tolerance needs, no more than the mesh's noise allows")),
-      valueInput(QStringLiteral("u_points"), QObject::tr("Points Along U"), ValueKind::Unitless, QStringLiteral("12"))
-          .withVisible(fitsChosenPoints)
-          .withTooltip(QObject::tr("4 to 64 control points along the region's longer side, or round the cylinder")),
-      valueInput(QStringLiteral("v_points"), QObject::tr("Points Along V"), ValueKind::Unitless, QStringLiteral("12"))
-          .withVisible(fitsChosenPoints)
-          .withTooltip(QObject::tr("4 to 64 control points across that")),
-      choiceInput(QStringLiteral("base"), QObject::tr("Lay Flat Over"), kFitBases, QStringLiteral("auto"))
-          .withVisible(fitsFreeform)
-          .withTooltip(QObject::tr("What the region is laid flat over before the fit; Auto: the first it does not "
-                                   "fold over")),
-      valueInput(QStringLiteral("smoothing"), QObject::tr("Smoothing"), ValueKind::Unitless, QStringLiteral("1"))
-          .withVisible(fitsFreeform)
-          .withTooltip(QObject::tr("Larger values bend the surface less, across holes and noise; try 100 or 10000")),
-      checkInput(QStringLiteral("trim"), QObject::tr("Trim to Border"), false)
-          .withVisible(fitsFreeform)
-          .withTooltip(QObject::tr("Trims the surface to a smooth curve along the region's outer border")),
   };
   def.enabled = [&context] { return hasBodies(context); };
   def.build = [](const CommandState& state, const CommandContext&) {
@@ -986,26 +980,6 @@ CommandDef meshFitSurfaceCommand(const CommandContext& context) {
     if (!surface.isEmpty() && surface != QStringLiteral("auto")) {
       result.def.insert(QStringLiteral("surface"), surface);
     }
-    if (fitsChosenPoints(state)) {
-      result.def.insert(QStringLiteral("u_points"), state.expression(QStringLiteral("u_points")));
-      result.def.insert(QStringLiteral("v_points"), state.expression(QStringLiteral("v_points")));
-    }
-    if (fitsFreeform(state)) {
-      if (state.choice(QStringLiteral("control")) != QStringLiteral("chosen")) {
-        result.def.insert(QStringLiteral("refine"), true);
-      }
-      const QString base = state.choice(QStringLiteral("base"));
-      if (!base.isEmpty() && base != QStringLiteral("auto")) {
-        result.def.insert(QStringLiteral("base"), base);
-      }
-      // An expression whose value is 1 now may change.
-      if (state.expression(QStringLiteral("smoothing")).trimmed() != QStringLiteral("1")) {
-        result.def.insert(QStringLiteral("smoothing"), state.expression(QStringLiteral("smoothing")));
-      }
-      if (state.checked(QStringLiteral("trim"))) {
-        result.def.insert(QStringLiteral("trim"), true);
-      }
-    }
     return result;
   };
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
@@ -1013,24 +987,6 @@ CommandDef meshFitSurfaceCommand(const CommandContext& context) {
     const QString surface = feature.value(QStringLiteral("surface")).toString();
     state.setChoice(QStringLiteral("surface"), surface.isEmpty() ? QStringLiteral("auto") : surface);
     loadValue(state, QStringLiteral("tolerance"), feature.value(QStringLiteral("tolerance")), feature, context);
-    const bool chosen = feature.contains(QStringLiteral("u_points"));
-    const bool refine = feature.value(QStringLiteral("refine")).toBool();
-    bool freeform = chosen || refine;
-    for (const QString& setting : {QStringLiteral("base"), QStringLiteral("smoothing"), QStringLiteral("trim")}) {
-      freeform = freeform || feature.contains(setting);
-    }
-    state.setChoice(QStringLiteral("control"),
-                    chosen     ? (refine ? QStringLiteral("refined") : QStringLiteral("chosen"))
-                    : freeform || surface != QStringLiteral("bspline") ? QStringLiteral("auto")
-                                                                       : QStringLiteral("simple"));
-    for (const QString& value : {QStringLiteral("u_points"), QStringLiteral("v_points"), QStringLiteral("smoothing")}) {
-      if (feature.contains(value)) {
-        loadValue(state, value, feature.value(value), feature, context);
-      }
-    }
-    const QString base = feature.value(QStringLiteral("base")).toString();
-    state.setChoice(QStringLiteral("base"), base.isEmpty() ? QStringLiteral("auto") : base);
-    state.setChecked(QStringLiteral("trim"), feature.value(QStringLiteral("trim")).toBool());
   };
   def.describe = [](const CommandState& state, const CommandContext&) {
     return QStringLiteral("Added mesh fit surface (%1) of %2")

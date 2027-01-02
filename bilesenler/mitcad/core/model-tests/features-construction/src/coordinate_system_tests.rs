@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! Coordinate System (mitcad#1775): frames at a point with axes along
 //! edges, and exports in a frame, with the kernel of the construction tests
-//! (`GeoKernel`: the mock plus the geometry of extruded rectangles).
+//! (the mock with the geometry of extruded rectangles, `prism_kernel`).
 
 use serde_json::{Value, json};
 
 use mitcad_model::Document;
 use mitcad_model::exchange::read_stl;
+use mitcad_model::testing::MockKernel;
 use mitcad_model::transform::Transform;
 use mitcad_model_api::DocumentApi;
 
 use crate::construction_tests::{
-    BACK, GeoKernel, RIGHT, assert_near, block, command, edge, face, query, side, top, vertex,
+    BACK, RIGHT, assert_near, block, command, edge, face, query, side, top, vertex,
 };
 
 /// The block's corner at (60, 40, 20).
@@ -37,7 +38,7 @@ fn add(fields: &Value) -> Value {
 }
 
 /// Adds a coordinate system that evaluates; returns its uid.
-fn construct(doc: &mut Document<GeoKernel>, fields: Value) -> String {
+fn construct(doc: &mut Document<MockKernel>, fields: Value) -> String {
     let added = command(doc, add(&fields));
     let uid = added["uid"].as_str().unwrap().to_owned();
     let feature = query(doc, json!({"query": "feature", "uid": uid}));
@@ -45,13 +46,13 @@ fn construct(doc: &mut Document<GeoKernel>, fields: Value) -> String {
     uid
 }
 
-fn frame(doc: &mut Document<GeoKernel>, fields: Value) -> Value {
+fn frame(doc: &mut Document<MockKernel>, fields: Value) -> Value {
     let uid = construct(doc, fields);
     query(doc, json!({"query": "datum", "uid": uid}))
 }
 
 /// Why the model refuses a coordinate system of these fields.
-fn refusal(doc: &mut Document<GeoKernel>, fields: Value) -> String {
+fn refusal(doc: &mut Document<MockKernel>, fields: Value) -> String {
     let command = add(&fields);
     doc.command(&command.to_string())
         .map(|r| panic!("{command} succeeded: {r}"))
@@ -62,7 +63,7 @@ fn refusal(doc: &mut Document<GeoKernel>, fields: Value) -> String {
 /// The corner frame: origin at (60, 40, 20), X along the back's top edge
 /// away from the corner (-X), Z down the upright edge (-Z), so Y = Z × X is
 /// +Y.
-fn corner_frame(doc: &mut Document<GeoKernel>) -> String {
+fn corner_frame(doc: &mut Document<MockKernel>) -> String {
     construct(
         doc,
         json!({"origin": corner(), "z_axis": back_right(), "x_axis": back_top()}),
@@ -132,29 +133,27 @@ fn a_frame_at_a_corner_has_its_axes_along_the_edges_away_from_it() {
 }
 
 #[test]
-fn a_frame_is_construction_geometry_that_sketches_and_joints_take() {
-    let mut doc = block();
-    let uid = corner_frame(&mut doc);
-    let feature = query(&doc, json!({"query": "feature", "uid": uid}));
-    assert_eq!(feature["type"], "coordinate_system");
-    // A sketch on it: its plane is the frame.
-    command(&mut doc, json!({"cmd": "sketch.create", "plane": uid}));
-    let sketch = query(&doc, json!({"query": "sketch", "uid": "F4"}));
-    assert_near(&sketch["frame"]["origin"], [60.0, 40.0, 20.0]);
-    assert_near(&sketch["frame"]["x_axis"], [-1.0, 0.0, 0.0]);
-    assert_near(&sketch["frame"]["y_axis"], [0.0, 1.0, 0.0]);
-    // Another frame's Z from it: its normal.
-    let stacked = frame(&mut doc, json!({"origin": corner(), "z_axis": uid}));
-    assert_near(&stacked["normal"], [0.0, 0.0, -1.0]);
-}
-
-#[test]
 fn frames_refuse_what_gives_no_origin_or_direction() {
     let mut doc = block();
-    // A point gives no direction, nor does a vertex.
-    let error = refusal(&mut doc, json!({"origin": corner(), "z_axis": "origin"}));
-    assert!(error.contains("gives no direction"), "{error}");
-    let error = refusal(&mut doc, json!({"origin": corner(), "z_axis": corner()}));
+    // A point gives the direction from the origin to it (mitcad#5478): the
+    // origin point from the corner; the corner itself, at the frame's
+    // origin, none (the feature fails in words).
+    let toward = frame(&mut doc, json!({"origin": corner(), "z_axis": "origin"}));
+    let n = (60.0f64 * 60.0 + 40.0 * 40.0 + 20.0 * 20.0).sqrt();
+    assert_near(&toward["normal"], [-60.0 / n, -40.0 / n, -20.0 / n]);
+    let added = command(
+        &mut doc,
+        add(&json!({"origin": corner(), "z_axis": corner()})),
+    );
+    let feature = query(&doc, json!({"query": "feature", "uid": added["uid"]}));
+    assert_eq!(feature["status"], "error");
+    let error = feature["error"].as_str().unwrap();
+    assert!(error.contains("at the frame's origin"), "{error}");
+    // A body gives none.
+    let error = refusal(
+        &mut doc,
+        json!({"origin": corner(), "z_axis": {"body": "F2.b0"}}),
+    );
     assert!(error.contains("is not an axis"), "{error}");
     // A face is no origin.
     let error = refusal(&mut doc, json!({"origin": face(&top())}));
@@ -243,7 +242,6 @@ fn exports_write_the_bodies_in_a_frame() {
         );
         let placements = doc
             .kernel()
-            .mock
             .written_placements
             .borrow()
             .last()

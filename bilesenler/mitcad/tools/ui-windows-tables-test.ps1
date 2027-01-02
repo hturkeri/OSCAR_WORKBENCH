@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/ParametersDialog.cpp app/browser/TablesPage.cpp app/framework/FormulaEditor.cpp
-# check-all sources: app/framework/ParameterField.cpp app/framework/ParameterSuggest.cpp core/model/src/tables.rs
+# check-all sources: app/framework/ParameterField.cpp app/framework/ParameterSuggest.cpp core/model-leaves/src/tables.rs
 # Input-driven Windows UI test of tables in Edit Parameters (mitcad#667,
 # docs/table-lookups.md) in the build VM (tools/ui-windows-lib.ps1 says how
 # the input is posted), on the demo block (60 x 40 x 20 mm: d1, d2, d3), as
@@ -11,8 +11,8 @@
 #      Value column in mm with one empty row.
 #   2. Cells typed: M4 7, Add Row (Alt+W), M5; abc in Value is refused and
 #      stays red with the model's reason; 8.5 is taken.
-#   3. The Parameters tab (Alt+P), d3 found by typing its name, Edit
-#      Formula (Alt+F): XLOOKUP('M5'; Screws.Key; Screws. completes the
+#   3. The Model Parameters tab (Alt+M), d3 found by typing its name, Edit
+#      Formula (Alt+E): XLOOKUP('M5'; Screws.Key; Screws. completes the
 #      table's columns, V and Tab put Value in, Ctrl+Enter: the block
 #      8.5 mm high.
 #   4. The Tables tab: d3 uses the table; M5's Value 10 makes the block
@@ -59,7 +59,7 @@ Write-Host '--- 1. A new table'
 Ui-Mark
 Ui-Step 'Edit Parameters (F7)'          { Ui-Key 'F7' }
 Ui-ExpectNew 'Parameters dialog opened' 'the dialog opened'
-Ui-FocusDialog '^Parameters$'
+Ui-FocusDialog '^Parameters( |$)'
 Ui-Mark
 Ui-Step 'the Tables tab (Alt+T)'          { Ui-Key 'alt+t' }
 Ui-ExpectNew 'Parameters tab shown: Tables' 'the Tables tab'
@@ -74,7 +74,7 @@ Ui-ExpectNew 'Table Screws columns: Key [Text], Value [mm]' 'a key column and a 
 Ui-ExpectNew 'Table Screws rows: [[null,null]]' 'one empty row'
 
 Write-Host '--- 2. Cells typed, a wrong one refused'
-Ui-FocusDialog '^Parameters$'
+Ui-FocusDialog '^Parameters( |$)'
 Ui-Mark
 Ui-Step 'M4 (Enter)'                      { Ui-Type 'M4'; Ui-Key 'Return' }
 Ui-ExpectNew 'Table Screws row 1 Key: M4' 'a text cell'
@@ -100,12 +100,11 @@ Ui-ExpectNew 'Table Screws refused cells: none' 'nothing refused any more'
 
 Write-Host '--- 3. A dimension through XLOOKUP, typed in the Formula Editor'
 Ui-Mark
-Ui-Step 'the Parameters tab (Alt+P)'      { Ui-Key 'alt+p' }
-Ui-ExpectNew 'Parameters tab shown: Parameters' 'the Parameters tab'
+Ui-Step 'the Model Parameters tab (Alt+M)' { Ui-Key 'alt+m' }
+Ui-ExpectNew 'Parameters tab shown: Model Parameters' 'the Model Parameters tab (d3 is the model''s)'
 Ui-Step 'go to d3 (type its name)'        { Ui-Type 'd3' }
-Start-Sleep -Milliseconds 800
 Ui-Mark
-Ui-Step 'Edit Formula (Alt+F)'            { Ui-Key 'alt+f' }
+Ui-Step 'Edit Formula (Alt+E)'            { Ui-Key 'alt+e' }
 Ui-FocusDialog '^Formula Editor$'
 Ui-ExpectNew 'Formula editor OK at' 'the Formula Editor opened'
 Ui-Mark
@@ -118,7 +117,7 @@ Ui-Step 'Tab'                             { Ui-Key 'Tab' }
 Ui-ExpectNew "Formula completion inserted Value: XLOOKUP('M5'; Screws.Key; Screws.Value" 'Value put in'
 Ui-Mark
 Ui-Step ') and OK (Ctrl+Enter)'           { Ui-Type ')'; Ui-Key 'ctrl+Return' }
-Ui-FocusDialog '^Parameters$'
+Ui-FocusDialog '^Parameters( |$)'
 Ui-ExpectNew "XLOOKUP('M5'; Screws.Key; Screws.Value) = 8.5 mm" 'd3 looks its value up'
 Expect-Volume 20400 'the block 60 x 40 x 8.5'
 
@@ -136,7 +135,7 @@ Write-Host '--- 5. Import CSV...'
 Ui-Mark
 Ui-Step 'Import CSV... (Alt+I)'           { Ui-Key 'alt+i' }
 Ui-FocusDialog '^Import Table from CSV$'
-Ui-Step 'type the path (Enter)'           { Ui-Key 'ctrl+a'; Ui-Type $csv; Start-Sleep -Milliseconds 300; Ui-Key 'Return' }
+Ui-Step 'type the path (Enter)'           { Ui-TypePath $csv }
 Ui-FocusDialog '^Import Table$'
 Ui-ExpectNew 'Table import preview of Screws.csv as Screws: ' 'the preview, for the table of the file''s name'
 Ui-ExpectNew 'Table import column Value [mm]' 'the file''s columns'
@@ -149,7 +148,7 @@ Ui-Step 'Import (Enter)'                  { Ui-Key 'Return' }
 Ui-ExpectNew 'Imported table Screws from Screws.csv: ' 'imported'
 Ui-ExpectNew 'Table Screws rows: [["M4",7],["M5",9],["M6",10]]' 'the file''s rows'
 Expect-Volume 21600 'the block 60 x 40 x 9'
-Ui-FocusDialog '^Parameters$'
+Ui-FocusDialog '^Parameters( |$)'
 Ui-Step 'close (Esc)'                     { Ui-Key 'Escape' }
 Ui-FocusMain
 Ui-Mark

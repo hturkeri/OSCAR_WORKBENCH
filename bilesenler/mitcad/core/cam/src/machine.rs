@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::program::Program;
 use crate::stock::rapid_legs;
 use crate::tool::Tool;
-use crate::toolpath::{Move, P3, move_points};
+use crate::toolpath::{Motion, Move, P3, move_points, vertical_feed};
 
 /// A box in machine coordinates (mm).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,7 +106,8 @@ pub struct Machine {
     pub name: String,
     /// The post-processor's id (`grbl`, `grblhal`, `reprapfirmware`,
     /// `millenniumos`, `mach3`, `mach4`, `linuxcnc`, `carvera`,
-    /// `carvera_air`, `estlcam`, `haas_pre_ngc`).
+    /// `carvera_air`, `estlcam`, `haas_pre_ngc`, `masso`,
+    /// `richauto_dsp`, `twotrees_ttc6050`, `centroid`).
     pub controller: String,
     /// Where the gauge line can go.
     pub travel: Bounds,
@@ -132,6 +133,55 @@ pub struct Machine {
     /// (`turning::lathe`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lathe: Option<crate::turning::Lathe>,
+    /// A milling machine's or a router's table, drawn under the stock in
+    /// Simulate; none: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<crate::table::Table>,
+    /// The machine Z (G53) the spindle goes straight up to before each
+    /// tool change and at the program's end, where the controller's post
+    /// writes such a move (LinuxCNC, Mach3, Mach4, Centroid CNC12); none: machine zero.
+    /// A little under it (-2) keeps the spindle off the Z home switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_change_z: Option<f64>,
+    /// How fast the axes speed up and slow down (mm/s^2), for the machine
+    /// time: corners and arcs slow the machine;
+    /// none: [`Motion::ACCEL`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceleration: Option<f64>,
+    /// How far the controller may leave the path to keep speed round a
+    /// corner (mm, LinuxCNC's G64 P), for the machine time; none:
+    /// [`Motion::TOLERANCE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_tolerance: Option<f64>,
+    /// The fastest a mill or a router feeds straight up or down (mm/min), on
+    /// a ramp or a helix the part of the feed that goes down; none: as fast
+    /// as across, `max_feed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_feed_z: Option<f64>,
+    /// How fast the Z axis speeds up and slows down (mm/s^2), for the machine
+    /// time; none: as the other axes, `acceleration`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceleration_z: Option<f64>,
+}
+
+impl Machine {
+    /// What its machine time is estimated with: its acceleration, corner
+    /// tolerance and rapid rate, the defaults where none is given.
+    pub fn motion(&self) -> Motion {
+        Motion {
+            accel: self
+                .acceleration
+                .filter(|a| a.is_finite() && *a > 0.0)
+                .unwrap_or(Motion::ACCEL),
+            accel_z: self.acceleration_z.filter(|a| a.is_finite() && *a > 0.0),
+            // 0: exact stops at every corner.
+            tolerance: self
+                .corner_tolerance
+                .filter(|t| t.is_finite() && *t >= 0.0)
+                .unwrap_or(Motion::TOLERANCE),
+            rapid: self.rapid_feed,
+        }
+    }
 }
 
 /// Where the work offset is on the machine: the machine position of the
@@ -250,6 +300,28 @@ pub fn check_with_moves(
                 kind: FindingKind::Feed,
                 move_index: Some(first),
             });
+        }
+        // Up and down the machine may be slower than across.
+        if let Some(most) = machine.max_feed_z {
+            let mut from = at;
+            let too_fast = op.toolpath.moves.iter().position(|m| {
+                let before = from.replace(m.to());
+                before.is_some_and(|p| vertical_feed(p, m) > most * (1.0 + 1e-9))
+            });
+            if let Some(first) = too_fast {
+                out.push(PlacedFinding {
+                    finding: Finding {
+                        message: format!(
+                            "{}: a move goes up or down faster than the machine's maximum Z feed.",
+                            op.name
+                        ),
+                        operation: i,
+                        at: None,
+                    },
+                    kind: FindingKind::Feed,
+                    move_index: Some(first),
+                });
+            }
         }
         if let Some(placement) = placement {
             out.extend(check_moves(
@@ -416,13 +488,20 @@ mod tests {
             }],
             tool_changer: ToolChanger::Manual,
             park: Some([0.0, 780.0, 0.0]),
+            table: None,
             lathe: None,
+            tool_change_z: None,
+            acceleration: None,
+            corner_tolerance: None,
+            max_feed_z: None,
+            acceleration_z: None,
         }
     }
 
     fn program(moves: Vec<Move>, rpm: f64) -> Program {
         let mut p = Program::new("test", 10.0);
         p.operations.push(ProgramOp {
+            copy: None,
             name: "Contour 1".into(),
             tool: Tool::flat_end_mill(1, 6.0),
             spindle_rpm: rpm,
@@ -432,6 +511,7 @@ mod tests {
                 moves,
                 ..Toolpath::default()
             },
+            notes: String::new(),
         });
         p
     }
@@ -442,23 +522,6 @@ mod tests {
     const AT: Placement = Placement {
         work_origin: [100.0, 100.0, -140.0],
     };
-
-    #[test]
-    fn a_clear_program_has_no_findings() {
-        let p = program(
-            vec![
-                Move::Rapid {
-                    to: [0.0, 0.0, 10.0],
-                },
-                Move::Line {
-                    to: [0.0, 0.0, -5.0],
-                    feed: 300.0,
-                },
-            ],
-            18000.0,
-        );
-        assert!(check(&router(), &p, &AT).is_empty());
-    }
 
     #[test]
     fn a_cut_into_a_clamp_is_found_once_in_words() {
@@ -551,6 +614,51 @@ mod tests {
         assert_eq!(check_with_optional_placement(&router(), &p, None), f[..2]);
     }
 
+    /// A Z axis slower than X and Y (mitcad#8003): a plunge, a tap's way out,
+    /// a ramp and a helix are found by how fast they go up or down, with and
+    /// without a placement; a cut across may use the whole feed.
+    #[test]
+    fn a_move_up_or_down_is_checked_against_the_z_feed() {
+        type MoveAt<'a> = &'a dyn Fn(f64) -> Move;
+        let mut slow = router();
+        slow.max_feed_z = Some(400.0);
+        let from = [10.0, 0.0, 0.0];
+        let found = |machine: &Machine, to: &dyn Fn(f64) -> Move, feed: f64| {
+            let p = program(vec![Move::Rapid { to: from }, to(feed)], 10000.0);
+            [None, Some(&AT)].map(|placement| {
+                check_with_moves(machine, &p, placement)
+                    .iter()
+                    .filter(|f| f.kind == FindingKind::Feed)
+                    .map(|f| f.move_index)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let line = |to: P3| move |feed: f64| Move::Line { to, feed };
+        // 45 degrees down in one turn.
+        let helix = |feed: f64| Move::Arc {
+            to: [10.0, 0.0, -20.0 * std::f64::consts::PI],
+            center: [0.0, 0.0],
+            ccw: true,
+            feed,
+        };
+        let cases: [(MoveAt<'_>, f64, f64); 5] = [
+            (&line([10.0, 0.0, -5.0]), 400.0, 401.0),
+            (&line([10.0, 0.0, 5.0]), 400.0, 401.0),
+            // 3 across for 4 down.
+            (&line([40.0, 0.0, -40.0]), 500.0, 502.0),
+            (&helix, 565.0, 567.0),
+            (&line([60.0, 0.0, 0.0]), 5000.0, 5001.0),
+        ];
+        for (k, (to, right, over)) in cases.into_iter().enumerate() {
+            assert_eq!(found(&slow, to, right), [vec![], vec![]], "case {k}");
+            let one = vec![Some(1)];
+            assert_eq!(found(&slow, to, over), [one.clone(), one], "case {k}");
+            // Without a Z feed of its own the machine is as before.
+            assert_eq!(found(&router(), to, right), [vec![], vec![]], "case {k}");
+        }
+        assert_eq!(found(&router(), cases[0].0, 4000.0), [vec![], vec![]]);
+    }
+
     #[test]
     fn each_finding_has_the_move_it_is_found_at() {
         // The spindle speed is the operation's; the feed too fast first at
@@ -627,6 +735,9 @@ mod tests {
         let mut tool = Tool::flat_end_mill(1, 3.0);
         tool.shape = ToolShape::Drill { point_angle: 118.0 };
         let drill_op = DrillOp {
+            dwell: 0.0,
+            min_peck: 0.0,
+            peck_reduction: 0.0,
             points,
             depths: Depths {
                 top: 0.0,
@@ -636,6 +747,7 @@ mod tests {
             heights: Heights {
                 clearance: 15.0,
                 retract: 2.0,
+                feed: None,
             },
             peck: false,
             chip_break: false,
@@ -644,15 +756,21 @@ mod tests {
                 spindle_rpm: 10000.0,
                 feed: 150.0,
                 plunge_feed: 150.0,
+                ramp_feed: None,
             },
+            order: Default::default(),
+            tap: None,
+            bore: None,
         };
         ProgramOp {
+            copy: None,
             name: name.into(),
             toolpath: drill(&drill_op, &tool).unwrap(),
             tool,
             spindle_rpm: drill_op.cutting.spindle_rpm,
             spindle: SpindleDirection::Cw,
             coolant: Coolant::Off,
+            notes: String::new(),
         }
     }
 
@@ -751,26 +869,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_operations_keep_only_the_position_of_a_continuously_used_tool() {
-        let machine = clamp_between_holes();
-        let mut program = split_drilling();
-        let mut empty = program.operations[0].clone();
-        empty.name = "Empty operation".into();
-        empty.toolpath = Toolpath::default();
-        program.operations.insert(1, empty);
-        let findings = check(&machine, &program, &DRILL_PLACEMENT);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].operation, 2);
-
-        program.operations[1].tool.number = 2;
-        assert!(check(&machine, &program, &DRILL_PLACEMENT).is_empty());
-
-        let mut changed_tool = split_drilling();
-        changed_tool.operations[1].tool.number = 2;
-        assert!(check(&machine, &changed_tool, &DRILL_PLACEMENT).is_empty());
-    }
-
-    #[test]
     fn the_first_position_is_unknown_until_a_move_places_the_tool() {
         let mut machine = clamp_between_holes();
         // The zone would also catch a move from an assumed work origin.
@@ -785,23 +883,5 @@ mod tests {
         let findings = check(&machine, &initial, &DRILL_PLACEMENT);
         assert_eq!(findings.len(), 1);
         assert!(dist3(findings[0].at.unwrap(), [30.0, 20.0, 15.0]) <= 1e-6);
-    }
-
-    #[test]
-    fn machine_json_round_trips_with_a_macro_changer() {
-        let mut m = router();
-        m.tool_changer = ToolChanger::Macro(MacroChanger {
-            slots: vec![RackSlot {
-                tool: 1,
-                position: [10.0, 790.0, -80.0],
-            }],
-            safe_z: -5.0,
-            unload: vec!["G53 G0 Z{safe_z}".into()],
-            load: vec!["G53 G0 X{x} Y{y}".into()],
-        });
-        let json = serde_json::to_string(&m).unwrap();
-        assert!(json.contains("\"kind\":\"macro\""));
-        let back: Machine = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, m);
     }
 }

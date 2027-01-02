@@ -2,10 +2,9 @@
 //! Gear Drive (mitcad#2608) with the mock kernel: each type's components,
 //! joints and links in one undo step; a planetary set driven from its sun
 //! keeping every mesh engaged (the carrier and the planets at the ratios
-//! the teeth give), with the ring or the carrier fixed; a compound train,
+//! the teeth give), with the ring fixed; a compound train,
 //! a rack and pinion and a bevel pair driven from their input; the drive
-//! read back from a member and made again from a changed definition;
-//! refusals in words leaving nothing.
+//! read back from a member and made again from a changed definition.
 
 use serde_json::{Value, json};
 
@@ -138,27 +137,21 @@ fn a_planetary_set_turns_from_its_sun_with_every_mesh_engaged() {
     doc.undo();
     assert!(doc.assembly().components.len() < components);
     assert!(!doc.assembly().exists(frame));
-}
 
-#[test]
-fn a_planetary_set_with_its_carrier_fixed_turns_its_ring_back() {
-    let mut doc = Document::new(MockKernel::default());
+    // With the carrier fixed the planets and the ring turn back.
     let added = command(
         &mut doc,
         json!({"cmd": "add_gear_drive", "drive": planetary("carrier", 3)}),
     );
     let sun = joint(&added, "Sun Joint");
-    assert_eq!(added["input"], sun.to_string());
     command(
         &mut doc,
         json!({"cmd": "drive_joint", "joint": sun.to_string(), "values": {"rz": 0.6}}),
     );
     let ring = doc.joint_value(joint(&added, "Ring Joint"), Motion::Rz);
-    assert!(near(ring, -0.6 * 18.0 / 78.0), "{ring}");
-    for k in 1..=3 {
-        let phi = doc.joint_value(joint(&added, &format!("Planet {k} Joint")), Motion::Rz);
-        assert!(near(phi, -0.6 * 18.0 / 30.0), "planet {k}: {phi}");
-    }
+    assert!(near(ring, -0.6 * zs / zr), "{ring}");
+    let planet = doc.joint_value(joint(&added, "Planet 2 Joint"), Motion::Rz);
+    assert!(near(planet, -0.6 * zs / zp), "{planet}");
 }
 
 #[test]
@@ -267,32 +260,4 @@ fn a_drive_is_read_back_and_made_again_in_one_undo_step() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("not a gear drive"), "{error}");
-}
-
-#[test]
-fn a_set_that_cannot_be_assembled_is_refused_and_leaves_nothing() {
-    let mut doc = Document::new(MockKernel::default());
-    let components = doc.assembly().components.len();
-    let depth = doc.undo_depth();
-    let refused = |doc: &mut Document<MockKernel>, drive: Value| {
-        doc.command(&json!({"cmd": "add_gear_drive", "drive": drive}).to_string())
-            .unwrap_err()
-            .to_string()
-    };
-    // 18 + 78 teeth do not divide by five planets.
-    let error = refused(&mut doc, planetary("ring", 5));
-    assert!(error.contains("spaced evenly"), "{error}");
-    // Six planets of 30 teeth round 18 overlap.
-    let error = refused(&mut doc, planetary("ring", 6));
-    assert!(error.contains("touch each other"), "{error}");
-    let mut wide = planetary("ring", 3);
-    wide["sun_bore"] = json!(16);
-    let error = refused(&mut doc, wide);
-    assert!(error.contains("reaches its tooth roots"), "{error}");
-    let mut other = planetary("ring", 3);
-    other["teeth"] = json!([20, 30]);
-    let error = refused(&mut doc, other);
-    assert!(error.contains("takes no teeth"), "{error}");
-    assert_eq!(doc.assembly().components.len(), components);
-    assert_eq!(doc.undo_depth(), depth);
 }

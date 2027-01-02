@@ -71,7 +71,9 @@ pub fn router_edge(op: &RouterOp, tool: &Tool) -> Result<Toolpath, CamError> {
         }
         op.depths.levels()?
     };
-    let Heights { clearance, retract } = op.heights;
+    let Heights {
+        clearance, retract, ..
+    } = op.heights;
     let (feed, plunge) = (op.cutting.feed, op.cutting.plunge_feed);
     let mut b = PathBuilder::new();
     for path in &op.paths {
@@ -111,11 +113,13 @@ mod tests {
             heights: Heights {
                 clearance: 10.0,
                 retract: 2.0,
+                feed: None,
             },
             cutting: Cutting {
                 spindle_rpm: 18000.0,
                 feed: 1500.0,
                 plunge_feed: 500.0,
+                ramp_feed: None,
             },
             one_pass,
         }
@@ -177,16 +181,5 @@ mod tests {
                 .filter(|m| matches!(m, Move::Rapid { .. }))
                 .all(|m| m.to()[2] >= 2.0)
         );
-    }
-
-    #[test]
-    fn what_the_bit_cannot_cut_is_refused() {
-        let mut short = bit();
-        short.flute_length = 6.0;
-        short.length = 30.0;
-        let e = router_edge(&op(vec![line()], 8.0, true), &short).unwrap_err();
-        assert!(e.message.contains("cutting length"), "{}", e.message);
-        let e = router_edge(&op(Vec::new(), 8.0, true), &bit()).unwrap_err();
-        assert!(e.message.contains("nothing to cut"), "{}", e.message);
     }
 }

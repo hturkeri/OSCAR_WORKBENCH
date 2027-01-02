@@ -7,8 +7,9 @@
 # the vertical distance k15 from c5's end p3 to p9; two fixed points' Fix
 # symbols frame the fit):
 #   1. Both shown. A quick pass over c5 and c8 reveals nothing; a rest on c5
-#      highlights k11, k12 (the relation c5 shares with c8) and k13 only,
-#      everything else drawn as before; leaving it ends that.
+#      highlights k11, k12 (the relation c5 shares with c8), k13 and k15
+#      (the distance from its end p3, mitcad#4297) only, everything else
+#      drawn as before; leaving it ends that.
 #   2. Points: a rest on p9 and on c5's end p3 reveals k15, the distance
 #      the two points share, and nothing of c5's own.
 #   3. Constraints hidden by the palette: a rest on c5 draws its three
@@ -17,9 +18,10 @@
 #      k12 (both its symbols) and k14. The pointer goes on to k14's value:
 #      it stays, a click selects it and a double-click edits it; an A typed
 #      into the value field is text. Off it, the reveal ends.
-#   5. A in all four starting states: both hidden, constraints hidden,
-#      dimensions hidden show both; both shown hide both; the palette's
-#      boxes follow.
+#   5. A steps on (mitcad#6970, GitHub mitcad/Mitcad#1978): both hidden,
+#      dimensions only, constraints only, both shown, both hidden again;
+#      after a change in the palette it steps on from that state; the
+#      palette's boxes follow.
 #   6. The reveal ends as a tool starts, as a drag of geometry starts and as
 #      the sketch is finished; outside sketches A is not this command.
 # The rest is 1.5 s and the linger 5 s here (MITCAD_TEST_REVEAL_MS,
@@ -48,8 +50,8 @@ sleep 2500
 expect-no-log '^Sketch hover reveals '
 mark
 sketch-move -12 0
-wait-log '^Sketch hover reveals c5: constraints k11 k12; dimensions k13; hidden kinds shown: none$' 10
-wait-log '^Sketch hover reveal drawn for c5: 3 dimension\(s\), 5 constraint symbol\(s\); highlighted k11 k12 k13$' 10
+wait-log '^Sketch hover reveals c5: constraints k11 k12; dimensions k13 k15; hidden kinds shown: none$' 10
+wait-log '^Sketch hover reveal drawn for c5: 3 dimension\(s\), 5 constraint symbol\(s\); highlighted k11 k12 k13 k15$' 10
 screenshot '${MITCAD_TEST_WORK}/sketch-hover-reveal-c5.png'
 sketch-move 30 -22
 wait-log '^Sketch hover reveal of c5 ended \(the pointer left\)$' 10
@@ -71,13 +73,13 @@ wait-idle
 
 # 3. Constraints hidden: c5's own symbols drawn, no other one.
 mark
-button '^Show constraints$' paletteConstraints
+button '^Constraints$' paletteConstraints
 wait-idle
 expect-widget-property paletteConstraints checked false
 mark
 sketch-move -12 0
-wait-log '^Sketch hover reveals c5: constraints k11 k12; dimensions k13; hidden kinds shown: constraints$' 10
-wait-log '^Sketch hover reveal drawn for c5: 3 dimension\(s\), 3 constraint symbol\(s\); highlighted k11 k12 k13$' 10
+wait-log '^Sketch hover reveals c5: constraints k11 k12; dimensions k13 k15; hidden kinds shown: constraints$' 10
+wait-log '^Sketch hover reveal drawn for c5: 3 dimension\(s\), 3 constraint symbol\(s\); highlighted k11 k12 k13 k15$' 10
 expect-widget-property paletteDimensions checked true
 expect-widget-property paletteConstraints checked false
 sketch-move 30 -22
@@ -85,14 +87,14 @@ wait-log '^Sketch hover reveal of c5 ended \(the pointer left\)$' 10
 wait-log '^Sketch hover reveal drawn: none$' 10
 expect-widget-property paletteConstraints checked false
 mark
-button '^Show constraints$' paletteConstraints
+button '^Constraints$' paletteConstraints
 wait-idle
 expect-widget-property paletteConstraints checked true
 
 # 4. A hides both; a rest on c8 draws only its own, which stay reachable.
 mark
 key a
-wait-log '^Sketch dimensions and constraints hidden$' 10
+wait-log '^Sketch dimensions hidden, constraints hidden$' 10
 wait-idle
 expect-widget-property paletteDimensions checked false
 expect-widget-property paletteConstraints checked false
@@ -126,7 +128,7 @@ key Backspace
 type 5
 key Return
 wait-log '^Dimension k14 = 45 ' 10
-expect-no-log '^Sketch dimensions and constraints (shown|hidden)$'
+expect-no-log '^Sketch dimensions (shown|hidden), constraints '
 expect-no-log '^Sketch hover reveal of c8 ended'
 expect-widget-property paletteDimensions checked false
 expect-widget-property paletteConstraints checked false
@@ -138,40 +140,51 @@ wait-log '^Sketch hover reveal drawn: none$' 10
 key Escape
 wait-idle
 
-# 5. A from all four states; the palette's boxes follow.
+# 5. A steps from both hidden through dimensions only, constraints only and
+#    both shown back to both hidden, and on; the palette's boxes follow.
 mark
 key a
-wait-log '^Sketch dimensions and constraints shown$' 10
+wait-log '^Sketch dimensions shown, constraints hidden$' 10
 wait-idle
 expect-widget-property paletteDimensions checked true
-expect-widget-property paletteConstraints checked true
-mark
-button '^Show constraints$' paletteConstraints
-wait-idle
 expect-widget-property paletteConstraints checked false
-key a
-wait-log '^Sketch dimensions and constraints shown$' 10
-wait-idle
-expect-widget-property paletteDimensions checked true
-expect-widget-property paletteConstraints checked true
 mark
-button '^Show dimensions$' paletteDimensions
+key a
+wait-log '^Sketch dimensions hidden, constraints shown$' 10
 wait-idle
 expect-widget-property paletteDimensions checked false
+expect-widget-property paletteConstraints checked true
+mark
 key a
-wait-log '^Sketch dimensions and constraints shown$' 10
+wait-log '^Sketch dimensions shown, constraints shown$' 10
 wait-idle
 expect-widget-property paletteDimensions checked true
 expect-widget-property paletteConstraints checked true
 mark
 key a
-wait-log '^Sketch dimensions and constraints hidden$' 10
+wait-log '^Sketch dimensions hidden, constraints hidden$' 10
 wait-idle
 expect-widget-property paletteDimensions checked false
 expect-widget-property paletteConstraints checked false
 mark
 key a
-wait-log '^Sketch dimensions and constraints shown$' 10
+wait-log '^Sketch dimensions shown, constraints hidden$' 10
+wait-idle
+expect-widget-property paletteDimensions checked true
+expect-widget-property paletteConstraints checked false
+# Constraints checked and Dimensions unchecked in the palette: A steps on
+# from constraints only, not from its own last step.
+mark
+button '^Constraints$' paletteConstraints
+wait-log '^Show constraints on$' 10
+button '^Dimensions$' paletteDimensions
+wait-log '^Show dimensions off$' 10
+wait-idle
+expect-widget-property paletteDimensions checked false
+expect-widget-property paletteConstraints checked true
+mark
+key a
+wait-log '^Sketch dimensions shown, constraints shown$' 10
 wait-idle
 expect-widget-property paletteDimensions checked true
 expect-widget-property paletteConstraints checked true
@@ -205,5 +218,5 @@ wait-idle
 mark
 key a
 wait-idle
-expect-no-log '^Sketch dimensions and constraints (shown|hidden)$'
+expect-no-log '^Sketch dimensions (shown|hidden), constraints '
 expect-never 'Recompute failed|TestDriver: FAIL'

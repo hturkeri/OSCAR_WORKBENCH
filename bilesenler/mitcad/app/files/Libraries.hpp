@@ -4,7 +4,7 @@
 // Component libraries in the application (mitcad#64, mitcad#63): the
 // settings (the sources the user chose: libraries by URL or folder, each
 // on or off), where fetched libraries are kept, and
-// the library commands (core/model-api/src/commands.md, "Component
+// the library commands (core/model-api/src/reference/linked-designs.md, "Component
 // libraries"). Local commands (list, show, search, preview, diff) run at
 // once; fetches run on a thread of their own with progress and Cancel, and
 // when the user asks, or at start-up for the sources with Auto-update on
@@ -46,7 +46,8 @@ struct LibrarySettings {
   // order: the ones fetched at start-up.
   QStringList autoUpdateUrls() const;
   // Adds a source (enabled, Auto-update off) unless it or another form of
-  // its repository's URL is listed (mitcad#1436, sameRepository); true when
+  // its repository's URL is listed (mitcad#1436, sameRepository) or it is a
+  // Community library's address (isCommunityLibraryAddress); true when
   // added.
   bool add(const QString& url);
   // The listed source that names the same repository as `url` in any form
@@ -67,6 +68,14 @@ QList<LibrarySource> defaultLibrarySources();
 // drops it from the saved sources once, logged "Library sources: the
 // community index removed (<url>)".
 QString retiredCommunityIndex();
+
+// Whether `url` is a Community library's address in MitCad Cloud
+// (`<service>/libraries/<id>`, of the service this run uses or of the
+// default one). It is no git repository (community_library_fetch gets such
+// a library), so it is never a source (mitcad#6099): LibrarySettings::add
+// refuses it, and LibrarySettings::load drops one saved earlier, logged
+// "Library sources: a Community library's address removed (<url>)".
+bool isCommunityLibraryAddress(const QString& url);
 
 // A source's URL compared as written, without a trailing slash, the
 // separators of a folder as '/'.
@@ -94,28 +103,60 @@ QString librariesDirectory();
 
 // Tells the model where libraries are (once, at start).
 void configureLibraries();
+// The folder of My Library (the user's own materials, print profiles,
+// thread sizes and symbols); empty before configureLibraries.
+QString myLibraryFolder();
 
 // The library_fetch command for `url`, with use_git as the settings say
 // (mitcad#1224).
 QJsonObject libraryFetchCommand(const QString& url);
 
-// Runs a local library command; a failure is {"error": {"message"}}.
+// Runs a local library command; a failure is {"error": {"message"}}. Logs
+// its notes (logLibraryNotes). On any thread.
 QJsonObject libraryCommand(const QJsonObject& command);
 
+// The `library_show` command for one component of a library at the version
+// `rev` ("" the newest): the answer has the library's versions and that
+// component alone, and only its design is read (mitcad#7269). `component`
+// "": the versions and the library's name alone, no design. The manifest
+// comes without its list of the components.
+QJsonObject componentQuestion(const QString& url, const QString& library, const QString& rev,
+                              const QString& component);
+
+// Whether an enabled source has been fetched to this computer.
+bool anyLibraryFetched();
+// Whether the pickers have a library to read: any on this computer, an enabled
+// source or not (one that a design brought), but a removed source's.
+bool anyLibraryRead();
+
+// Logs an answer's `notes` ("Library note: …"), each once per run: a
+// library whose min_mitcad is no version of MitCad (mitcad#7272).
+void logLibraryNotes(const QJsonObject& answer);
+
 // Fetches the URLs one after another with a progress dialog (Cancel ends
-// git); the answers in order (a failed one has "error"). Logs each. A
-// background fetch at start-up that is still running is ended first.
-QList<QJsonObject> fetchLibraries(QWidget* parent, const QStringList& urls);
+// git), modal to the window of `parent`; the answers in order (a failed one
+// has "error"). Logs each. A background fetch at start-up that is still
+// running is ended first. `canceled` (when given) tells whether Cancel was
+// pressed.
+QList<QJsonObject> fetchLibraries(QWidget* parent, const QStringList& urls, bool* canceled = nullptr);
 
 // Logs a fetch's answer: "Library fetched: ..." or "Library fetch failed:
 // ...".
 void logLibraryFetch(const QString& url, const QJsonObject& answer);
 
 // A licence's note for users ("Credit the authors ..."), empty when the
-// licence is not one of the accepted ones.
+// licence is not one MitCad knows.
 QString licenseNote(const QString& license);
 
-// The licences the browsers accept without asking (Accepted licenses).
-QStringList acceptedLicenses();
+// A licence as people read it: the Part Library Licence of MitCad's
+// libraries for subscribers by its name (mitcad#6093), any other by its id.
+QString licenseName(const QString& license);
+
+// Whether it is that licence: only a subscription gets such a library from
+// MitCad Cloud.
+bool isPartLibraryLicense(const QString& license);
+
+// The licences offered for a library or a component of one's own.
+QStringList offeredLicenses();
 
 } // namespace mitcad

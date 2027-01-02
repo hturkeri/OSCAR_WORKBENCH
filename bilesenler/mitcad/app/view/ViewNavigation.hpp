@@ -43,18 +43,26 @@ public:
   void setTurning(bool on) { m_turning = on; }
   bool turning() const { return m_turning; }
   // A step of input without a release, at `now`.
-  void stepped(std::int64_t now) { m_quietUntil = now + kQuietMilliseconds; }
+  void stepped(std::int64_t now) {
+    m_quietUntil = now + kQuietMilliseconds;
+    m_stepToDraw = true;
+  }
   // The camera moved at `now`: within a step's navigation, the quiet time
-  // starts again.
+  // starts again. The frame that draws a step may take longer than the quiet
+  // time (a large view, mitcad#8048): it is the step's all the same.
   void cameraMoved(std::int64_t now) {
-    if (now < m_quietUntil) {
+    if (m_stepToDraw || now < m_quietUntil) {
       m_quietUntil = now + kQuietMilliseconds;
     }
+    m_stepToDraw = false;
   }
   // Evaluates the state at `now`, with whether a camera animation runs;
   // says whether the navigation started or ended since the last update.
   Change update(std::int64_t now, bool animating) {
-    m_moving = m_buttons || m_scrollDrag || m_pointerMove || animating || now < m_quietUntil;
+    if (now >= m_quietUntil) {
+      m_stepToDraw = false; // it moved no camera
+    }
+    m_moving = movingAt(now, animating);
     const bool active = m_moving || m_turning;
     if (active == m_active) {
       return Change::None;
@@ -68,6 +76,11 @@ public:
   // update(): a navigation other than View › Turntable's turn alone
   // (mitcad#3481: the view's hover picks wait while it does).
   bool moving() const { return m_moving; }
+  // The same at `now`, for a frame about to be drawn (mitcad#7385): the
+  // input that came with it is known, the state not evaluated yet.
+  bool movingAt(std::int64_t now, bool animating) const {
+    return m_buttons || m_scrollDrag || m_pointerMove || animating || now < m_quietUntil;
+  }
   // How long the quiet time still lasts at `now` (0: over).
   int quietLeft(std::int64_t now) const {
     return now < m_quietUntil ? static_cast<int>(m_quietUntil - now) : 0;
@@ -80,6 +93,7 @@ private:
   bool m_turning = false;
   bool m_active = false;
   bool m_moving = false;
+  bool m_stepToDraw = false; // a step whose camera no frame has shown yet
   std::int64_t m_quietUntil = 0;
 };
 

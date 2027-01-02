@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The CONSTRUCT group (U4): every construction plane, axis and point of the
-// model (commands.md, "construction_plane, construction_axis,
+// model (reference/construction-measure.md, "construction_plane, construction_axis,
 // construction_point"), one command each in the menu. They share
 // one shape: a definition type with references and values, so they are
 // made from a table. Coordinate System (mitcad#1775) has a command of its
@@ -24,7 +24,9 @@
 #include "../framework/CommandRegistry.hpp"
 #include "../framework/ModelShapes.hpp"
 #include "CommandSupport.hpp"
+#include "FramePicks.hpp"
 #include "PlaceInputs.hpp"
+#include "SketchNormal.hpp"
 #include "SpatialPaths.hpp"
 
 namespace mitcad {
@@ -49,6 +51,8 @@ enum class Field {
   // Optional: an axis, an edge, a plane or a face of revolution, for its
   // direction (mitcad#2111).
   Direction,
+  // A solid body, for its center of mass (mitcad#4148).
+  Body,
 };
 
 struct FieldSpec {
@@ -112,7 +116,7 @@ const std::vector<Spec>& specs() {
         {"offset", QT_TRANSLATE_NOOP("QObject", "Offset"), Field::Offset}}},
       {"construct.plane_perpendicular_point", QT_TRANSLATE_NOOP("QObject", "Plane Perpendicular to Face at Point"),
        "plane-perpendicular",
-       QT_TRANSLATE_NOOP("QObject", "A plane square to a face where it is nearest to a point, turned about the face's normal"),
+       QT_TRANSLATE_NOOP("QObject", "A plane square to a face where it is nearest to a point, turned about its normal"),
        "construction_plane", "perpendicular_at_point",
        {{"face", QT_TRANSLATE_NOOP("QObject", "Face"), Field::Face},
         {"point", QT_TRANSLATE_NOOP("QObject", "Point"), Field::Point},
@@ -162,6 +166,13 @@ const std::vector<Spec>& specs() {
        QT_TRANSLATE_NOOP("QObject", "Along a straight edge"),
        "construction_axis", "edge",
        {{"edge", QT_TRANSLATE_NOOP("QObject", "Edge"), Field::Line}}},
+      // Through a point, parallel to an axis, a straight edge or a sketch
+      // line (mitcad#5563).
+      {"construct.axis_parallel_point", QT_TRANSLATE_NOOP("QObject", "Axis Parallel Through Point"), "construction-axis",
+       QT_TRANSLATE_NOOP("QObject", "Through a point, parallel to an axis or straight edge"),
+       "construction_axis", "parallel_through_point",
+       {{"line", QT_TRANSLATE_NOOP("QObject", "Line"), Field::Line},
+        {"point", QT_TRANSLATE_NOOP("QObject", "Point"), Field::Point}}},
       {"construct.axis_normal_face", QT_TRANSLATE_NOOP("QObject", "Axis Perpendicular to Face at Point"), "construction-axis",
        QT_TRANSLATE_NOOP("QObject", "Through a point, along the face's normal nearest to it"),
        "construction_axis", "normal_to_face_at_point",
@@ -173,7 +184,7 @@ const std::vector<Spec>& specs() {
        "construction_point", "point",
        {{"point", QT_TRANSLATE_NOOP("QObject", "Point"), Field::Point}}},
       {"construct.point_two_edges", QT_TRANSLATE_NOOP("QObject", "Point Through Two Edges"), "construction-point",
-       QT_TRANSLATE_NOOP("QObject", "Where two lines (extended) meet"),
+       QT_TRANSLATE_NOOP("QObject", "Where two lines or their extensions meet"),
        "construction_point", "two_edges",
        {{"line1", QT_TRANSLATE_NOOP("QObject", "Line 1"), Field::Line},
         {"line2", QT_TRANSLATE_NOOP("QObject", "Line 2"), Field::Line}}},
@@ -197,6 +208,13 @@ const std::vector<Spec>& specs() {
        "construction_point", "along_path",
        {{"path", QT_TRANSLATE_NOOP("QObject", "Path"), Field::Path},
         {"distance", QT_TRANSLATE_NOOP("QObject", "Distance"), Field::Along}}},
+      // A body's volume centroid at uniform density (mitcad#4148), listed
+      // last among the points (default.json).
+      {"construct.point_body_center", QT_TRANSLATE_NOOP("QObject", "Point at Body Center of Mass"),
+       "construction-point",
+       QT_TRANSLATE_NOOP("QObject", "At the center of mass of a solid body, its density taken as even throughout"),
+       "construction_point", "body_center",
+       {{"body", QT_TRANSLATE_NOOP("QObject", "Body"), Field::Body}}},
   };
   return all;
 }
@@ -246,38 +264,30 @@ bool keepTouch(QJsonObject& report, CommandState& state) {
 }
 
 // A construction plane's normal in its preview (mitcad#2048): a short arrow
-// along the previewed plane's normal, Reverse Normal included, towards a
-// corner of the drawn plane, clear of the Distance arrow at its middle. The
-// plane is drawn without a front or a back, so the marker is what shows
-// Reverse Normal.
+// along the previewed plane's normal, Reverse Normal included, from the
+// plane's origin (mitcad#6564, GitHub mitcad/Mitcad#1910: at a corner of the
+// drawn rectangle, which is fitted to what the plane is made from, its place
+// read as random). The plane is drawn without a front or a back, so the
+// marker is what shows Reverse Normal. Left out where the command's own
+// arrow shows the normal there: Offset Plane's Distance, a tangent plane's
+// Offset.
 std::vector<PreviewMarker> planeNormalMarker(const QJsonObject& report) {
   const QJsonObject datum = report.value(QStringLiteral("datum")).toObject();
-  if (datum.value(QStringLiteral("type")).toString() != QStringLiteral("plane")) {
+  if (datum.value(QStringLiteral("type")).toString() != QStringLiteral("plane") ||
+      datum.value(QStringLiteral("origin")).toArray().size() != 3) {
     return {};
   }
   const gp_Vec normal = vectorOf(datum.value(QStringLiteral("normal")));
   if (normal.Magnitude() < 1e-9) {
     return {};
   }
-  gp_Pnt at = pointOf(datum.value(QStringLiteral("origin")));
-  const QJsonObject rect =
-      datum.value(QStringLiteral("drawn")).toObject().value(QStringLiteral("rect")).toObject();
-  if (!rect.isEmpty()) {
-    const gp_Vec x = vectorOf(rect.value(QStringLiteral("x_axis")));
-    const gp_Vec y = vectorOf(rect.value(QStringLiteral("y_axis")));
-    const double width = rect.value(QStringLiteral("width")).toDouble();
-    const double height = rect.value(QStringLiteral("height")).toDouble();
-    at = pointOf(rect.value(QStringLiteral("center")));
-    if (x.Magnitude() > 1e-9 && y.Magnitude() > 1e-9 && std::isfinite(width) && std::isfinite(height)) {
-      at.Translate(x.Normalized() * (0.35 * width) + y.Normalized() * (0.35 * height));
-    }
-  }
   PreviewMarker marker;
   marker.label = QStringLiteral("normal");
-  marker.point = at;
+  marker.point = pointOf(datum.value(QStringLiteral("origin")));
   marker.direction = gp_Dir(normal);
-  // Captioned Plane normal (mitcad#3895, GitHub mitcad/Mitcad#1195): a
-  // dark arrow that takes no drag says what it is, so that it is not read
+  marker.unlessArrow = true;
+  // Captioned Plane normal (mitcad#3895, GitHub mitcad/Mitcad#1195): an
+  // arrow that takes no drag says what it is, so that it is not read
   // as a handle that does not work. The log keeps "normal".
   marker.captioned = true;
   marker.caption = QObject::tr("Plane normal");
@@ -332,26 +342,48 @@ std::vector<PreviewMarker> alongPathMarkers(const QJsonObject& report, const Com
 // tangent where the plane is. Against the tangent (Reverse Normal) a drag
 // towards the head lowers the value. The value stays on the path, from 0
 // to 1 (or to the path's length). None without a preview or limits.
+//
+// Point Along Path's Distance handle (mitcad#4639, GitHub
+// mitcad/Mitcad#1524) is the same arrow from where the previewed point
+// stands (the datum's `point`), along the path's tangent there: a point has
+// no normal of its own, and the Distance grows along the tangent.
 std::optional<Manipulator> alongPathHandle(const QJsonObject& report, bool physical) {
   const QJsonObject datum = report.value(QStringLiteral("datum")).toObject();
   const QJsonObject limits = report.value(QStringLiteral("path_limits")).toObject();
   const double length = limits.value(QStringLiteral("length")).toDouble();
   const QJsonValue at = limits.value(QStringLiteral("at"));
   const gp_Vec tangent = vectorOf(limits.value(QStringLiteral("tangent")));
-  const gp_Vec normal = vectorOf(datum.value(QStringLiteral("normal")));
-  if (datum.value(QStringLiteral("type")).toString() != QStringLiteral("plane") ||
-      datum.value(QStringLiteral("origin")).toArray().size() != 3 || !at.isDouble() ||
-      !std::isfinite(at.toDouble()) || !std::isfinite(length) || length <= 0.0 || tangent.Magnitude() < 1e-9 ||
-      normal.Magnitude() < 1e-9) {
+  if (!at.isDouble() || !std::isfinite(at.toDouble()) || !std::isfinite(length) || length <= 0.0 ||
+      tangent.Magnitude() < 1e-9) {
     return std::nullopt;
   }
-  // The plane's normal is the tangent, or against it with Reverse Normal.
-  const double along = normal.Normalized().Dot(tangent.Normalized());
-  if (std::abs(along) < 0.5) {
+  const QString type = datum.value(QStringLiteral("type")).toString();
+  gp_Pnt from;
+  gp_Vec way;
+  double sign = 1.0;
+  if (type == QStringLiteral("plane")) {
+    const gp_Vec normal = vectorOf(datum.value(QStringLiteral("normal")));
+    if (datum.value(QStringLiteral("origin")).toArray().size() != 3 || normal.Magnitude() < 1e-9) {
+      return std::nullopt;
+    }
+    // The plane's normal is the tangent, or against it with Reverse Normal.
+    const double along = normal.Normalized().Dot(tangent.Normalized());
+    if (std::abs(along) < 0.5) {
+      return std::nullopt;
+    }
+    from = pointOf(datum.value(QStringLiteral("origin")));
+    way = normal;
+    sign = along > 0.0 ? 1.0 : -1.0;
+  } else if (type == QStringLiteral("point")) {
+    if (datum.value(QStringLiteral("point")).toArray().size() != 3) {
+      return std::nullopt;
+    }
+    from = pointOf(datum.value(QStringLiteral("point")));
+    way = tangent;
+  } else {
     return std::nullopt;
   }
-  Manipulator handle = arrow(pointOf(datum.value(QStringLiteral("origin"))), gp_Dir(normal));
-  const double sign = along > 0.0 ? 1.0 : -1.0;
+  Manipulator handle = arrow(from, gp_Dir(way));
   // Millimetres along the arrow per unit of the value: the path's length
   // per Distance, one per millimetre of Length.
   handle.factor = sign * (physical ? 1.0 : length);
@@ -464,11 +496,13 @@ InputDef fieldInput(const FieldSpec& field, const CommandContext& context) {
           return sketchPlaneItem(item, context);
         });
   case Field::Line:
-    return selectionInput(key, name, SelectKind::Axis | SelectKind::Edge | SelectKind::SketchCurve, 1, 1)
-        .withTooltip(QObject::tr("An axis, a straight edge or a sketch line"))
-        .withAccepts([](const SelectionItem& item) {
-          return item.kind == SelectKind::Axis || isLine(item);
-        });
+    // A curve feature's straight curve too (mitcad#5478: a Curve Through
+    // Points of two points made Straight); the model says in words when
+    // the curve is not one straight line.
+    return selectionInput(key, name, kLineInputKinds, 1, 1)
+        .withTooltip(QObject::tr("An axis, a straight edge, a sketch line or a curve feature's straight curve"))
+        .withAccepts(isLineInputItem)
+        .withRefusedHint([](const SelectionItem& item, const CommandState&) { return notACurveFeature(item); });
   case Field::Point:
     return selectionInput(key, name, kPointKinds, 1, 1)
         .withTooltip(QObject::tr("A vertex, a sketch point or a construction point"));
@@ -531,6 +565,12 @@ InputDef fieldInput(const FieldSpec& field, const CommandContext& context) {
     return selectionInput(key, name, kAxisKinds | SelectKind::Plane, 0, 1)
         .withTooltip(QObject::tr("Where the angle starts: an edge, an axis, a plane or a cylinder"))
         .withAccepts([](const SelectionItem& item) { return isAxial(item) || isPlanar(item); });
+  case Field::Body:
+    // A mesh body is not taken; the model says so of a surface body
+    // (mitcad#4148).
+    return selectionInput(key, name, SelectKind::Body, 1, 1)
+        .withoutMeshes()
+        .withTooltip(QObject::tr("A solid body, of this component or another"));
   case Field::Along:
     break;
   }
@@ -563,7 +603,7 @@ QJsonValue pathRef(const Selection& items, Built& error, const CommandContext& c
     // or kept from the edited datum; a kept direction against the chain
     // stays (keep2dPathDirection).
     QJsonValue path = items.size() == 1 ? QJsonValue(items.first().reference())
-                                        : pathOf(items, false, error, QStringLiteral("path"));
+                                        : pathOf(items, false, error, QStringLiteral("path"), PathPicks::CurveFeatures);
     if (!error.error.isEmpty()) {
       return QJsonValue();
     }
@@ -574,7 +614,7 @@ QJsonValue pathRef(const Selection& items, Built& error, const CommandContext& c
     }
     return path;
   }
-  return pathOf(items, false, error, QStringLiteral("path"));
+  return pathOf(items, false, error, QStringLiteral("path"), PathPicks::CurveFeatures);
 }
 
 // The direction of an edited datum's path along curves of a 2D sketch
@@ -598,13 +638,33 @@ void keep2dPathDirection(const QJsonValue& path, CommandState& state, const QStr
   state.setObject(key + QStringLiteral("_direction"), keptDirection(parts));
 }
 
+// Where the occurrence at `path` places its component in the design; the
+// identity for the root's empty path and for one that leads nowhere.
+gp_Trsf placementAt(const QString& path, const CommandContext& context) {
+  if (path.isEmpty()) {
+    return gp_Trsf();
+  }
+  try {
+    return occurrenceWorldIn(componentsOf(context).value(QStringLiteral("occurrences")).toArray(), path)
+        .value_or(gp_Trsf());
+  } catch (const std::exception&) {
+    return gp_Trsf();
+  }
+}
+
+// The normal of `plane` as the view shows it beside `pick`, the geometry a
+// Construct command is about (mitcad#6581; below, after DatumHome).
+std::optional<gp_Dir> normalBeside(const SelectionItem& plane, const SelectionItem& pick, const CommandState& state,
+                                   const CommandContext& context);
+
 // Tangent Plane's reference plane at first (mitcad#446): the origin plane
 // whose normal, turned onto the face's axis at right angles, points closest
 // to the clicked point, so that angle 0 (180 deg when it points away from
 // it) gives the plane touching the face there. An origin plane at right
-// angles to the axis cannot be the reference. The click is in the face's
-// component's coordinates, the axis in the model's: the same for a body of
-// the design itself.
+// angles to the axis cannot be the reference. All compared in the design,
+// where the face is seen (mitcad#6581): the axis is read there, the click
+// is in the face's component's coordinates and the origin planes in the
+// datum's component's.
 void tangentReference(const SelectionItem& item, CommandState& state, const CommandContext& context) {
   const QString plane = QStringLiteral("plane");
   if (!item.at || !state.items(plane).isEmpty()) {
@@ -615,7 +675,9 @@ void tangentReference(const SelectionItem& item, CommandState& state, const Comm
     return;
   }
   const gp_Vec along(axis->second);
-  gp_Vec towards(axis->first, gp_Pnt((*item.at)[0], (*item.at)[1], (*item.at)[2]));
+  const gp_Pnt clicked =
+      gp_Pnt((*item.at)[0], (*item.at)[1], (*item.at)[2]).Transformed(placementAt(item.occurrence, context));
+  gp_Vec towards(axis->first, clicked);
   towards -= along * towards.Dot(along);
   if (towards.Magnitude() < 1e-9) {
     return;
@@ -625,11 +687,11 @@ void tangentReference(const SelectionItem& item, CommandState& state, const Comm
   double closest = 0.0;
   for (const char* origin : {"xy", "xz", "yz"}) {
     const SelectionItem candidate = itemOf(QString::fromLatin1(origin), context);
-    const auto frame = frameOf(candidate, context);
-    if (!frame) {
+    const std::optional<gp_Dir> facing = normalBeside(candidate, item, state, context);
+    if (!facing) {
       continue;
     }
-    gp_Vec normal(frame->normal);
+    gp_Vec normal(*facing);
     normal -= along * normal.Dot(along);
     if (normal.Magnitude() < 1e-6) {
       continue;
@@ -643,6 +705,8 @@ void tangentReference(const SelectionItem& item, CommandState& state, const Comm
   if (!best.isValid()) {
     return;
   }
+  // Where the view draws the origin, as a click on the plane gives it.
+  best.occurrence = context.originDrawnAt();
   state.setItems(plane, {best});
   // The side of the face, unless an angle was typed.
   const QString angle = QStringLiteral("angle");
@@ -656,11 +720,12 @@ void tangentReference(const SelectionItem& item, CommandState& state, const Comm
 }
 
 // Geometry of other components (mitcad#1029): the datum is made in its
-// component (an edited datum's own, else the active one), seen at that
-// component's first occurrence (where the view shows the finished datum),
-// or at the occurrence an edited datum's links were made at while it still
-// places the component. A face, edge or vertex picked in an occurrence of
-// another component is linked from there (the model's `links`, commands.md
+// component (an edited datum's own, else the active one), seen where the
+// view shows the finished datum (seenOccurrence(): the component's first
+// shown occurrence, mitcad#6471), or at the occurrence an edited datum's
+// links were made at while it still places the component. A face, edge or
+// vertex picked in an occurrence of another component is linked from there
+// (the model's `links`, reference/construction-measure.md
 // "construction_plane, construction_axis, construction_point"), so that the
 // other component need not be activated.
 struct DatumHome {
@@ -692,13 +757,7 @@ DatumHome homeOf(const CommandState& state, const CommandContext& context) {
     home.occurrence = target;
     return home;
   }
-  bool found = false;
-  eachOccurrence(context, [&home, &found](const QJsonObject& node, const QString& at) {
-    if (!found && str(node, "component") == home.component) {
-      home.occurrence = at;
-      found = true;
-    }
-  });
+  home.occurrence = seenOccurrence(home.component, context);
   return home;
 }
 
@@ -709,7 +768,9 @@ DatumHome homeOf(const CommandState& state, const CommandContext& context) {
 // body).
 bool addDatumLink(QJsonObject& links, const SelectionItem& item, const DatumHome& home,
                   const CommandContext& context) {
-  if (item.kind != SelectKind::Face && item.kind != SelectKind::Edge && item.kind != SelectKind::Vertex) {
+  // A whole body too, for its center of mass (mitcad#4148).
+  if (item.kind != SelectKind::Face && item.kind != SelectKind::Edge && item.kind != SelectKind::Vertex &&
+      item.kind != SelectKind::Body) {
     return true;
   }
   const QString component = occurrenceComponent(item.occurrence, context);
@@ -733,8 +794,37 @@ bool addDatumLink(QJsonObject& links, const SelectionItem& item, const DatumHome
 // Picks the model reads from a construction feature or a sketch (the item's
 // owner) rather than from a body.
 bool onDatumOrSketch(const SelectionItem& item) {
+  // A curve feature's curve (mitcad#5478), which the model reads through
+  // the same links.
   return item.kind == SelectKind::Plane || item.kind == SelectKind::Axis || item.kind == SelectKind::Point ||
-         item.kind == SelectKind::SketchCurve || item.kind == SelectKind::SketchPoint;
+         item.kind == SelectKind::SketchCurve || item.kind == SelectKind::SketchPoint || isFeatureCurve(item);
+}
+
+// A plane datum's frame is in its component's coordinates (frameOf), a
+// pick's axis and middle where its occurrence places it in the design. The
+// datum's component's own planes (its origin planes too) are turned as the
+// pick is seen: by the pick's occurrence when that places the component,
+// else by the one the pick is linked to (homeOf). Another component's plane
+// is turned by the occurrence it is linked from. A face is read in the
+// design already.
+std::optional<gp_Dir> normalBeside(const SelectionItem& plane, const SelectionItem& pick, const CommandState& state,
+                                   const CommandContext& context) {
+  const std::optional<PlaneFrame> frame = frameOf(plane, context);
+  if (!frame) {
+    return std::nullopt;
+  }
+  if (plane.kind == SelectKind::Face) {
+    return frame->normal;
+  }
+  const DatumHome home = homeOf(state, context);
+  const QString component = planeComponent(plane, context); // empty: an origin plane
+  QString seenAt = home.occurrence;
+  if (!component.isEmpty() && component != home.component) {
+    seenAt = linkSource(plane, component, context);
+  } else if (occurrenceComponent(pick.occurrence, context) == home.component) {
+    seenAt = pick.occurrence;
+  }
+  return frame->normal.Transformed(placementAt(seenAt, context));
 }
 
 // A construction plane, axis or point (mitcad#1035), or a sketch curve or
@@ -767,19 +857,7 @@ void addDatumRefLink(QJsonObject& datumLinks, const SelectionItem& item, const D
   if (component == home.component) {
     return;
   }
-  // The pick's occurrence while it places the datum's component, else the
-  // component's first one (where the view shows its datums).
-  QString source = item.occurrence;
-  if (occurrenceComponent(source, context) != component) {
-    source.clear();
-    bool found = component == QStringLiteral("C0");
-    eachOccurrence(context, [&component, &source, &found](const QJsonObject& node, const QString& at) {
-      if (!found && str(node, "component") == component) {
-        source = at;
-        found = true;
-      }
-    });
-  }
+  const QString source = linkSource(item, component, context);
   QJsonObject link;
   if (!source.isEmpty()) {
     link.insert(QStringLiteral("source"), source);
@@ -788,6 +866,65 @@ void addDatumRefLink(QJsonObject& datumLinks, const SelectionItem& item, const D
     link.insert(QStringLiteral("target"), home.occurrence);
   }
   datumLinks.insert(item.owner, link);
+}
+
+// A construction plane's or axis's Display Size (mitcad#4634): how large
+// the view draws it, its square's side or its line's length, given with the
+// feature (add_feature's and edit_feature's `display_size`, one undo step
+// with the feature). Empty: drawn fitted to what it is made from, or at the
+// default size; an edit's emptied field clears the size its resize handles
+// or an earlier panel set, and where a plane's handles moved it
+// (mitcad#8084).
+const QString kDisplaySize = QStringLiteral("display_size");
+// Keep Screen Size (mitcad#8084), the menus' entry as a check box after it:
+// add_feature's and edit_feature's `screen_size`.
+const QString kScreenSize = QStringLiteral("screen_size");
+// The shown preview's datum with its `drawn` (previewReported), for the
+// empty field's placeholder: the size it is drawn at without one.
+const QString kDrawnDatum = QStringLiteral("display_drawn");
+// An edit's Display Size as the panel loaded it: left as it was, the edit
+// keeps the stored size as it is (no rounding through the field's text).
+// `rectangle`: the text is a plane's width and height, "220 mm × 30 mm",
+// which can only be left or replaced; `screen`: Keep Screen Size as loaded.
+const QString kLoadedSize = QStringLiteral("display_size_loaded");
+// The largest display size the model keeps, mm (a kilometre).
+constexpr double kMaxDisplaySize = 1.0e6;
+
+// The Display Size typed, mm; none when the field is empty or not a value.
+std::optional<double> typedDisplaySize(const CommandState& state) {
+  if (state.text(kDisplaySize).trimmed().isEmpty()) {
+    return std::nullopt;
+  }
+  const double value = state.value(kDisplaySize);
+  if (!std::isfinite(value)) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+InputDef displaySizeInput(bool plane) {
+  return valueInput(kDisplaySize, QObject::tr("Display Size"), ValueKind::Length, QString())
+      .withStepMinimum(0.0, true)
+      .withTooltip(plane ? QObject::tr("The side of the plane's square; empty: the size and position fitted to what "
+                                       "it is made from")
+                         : QObject::tr("How long the axis is drawn. Empty: fitted to what it is made from."))
+      .withKeptText([](const QString& text, const CommandState& state) {
+        // A rectangle its handles set, as the edit loaded it (mitcad#8084).
+        const QJsonObject loaded = state.object(kLoadedSize);
+        return loaded.value(QStringLiteral("rectangle")).toBool() &&
+               loaded.value(QStringLiteral("text")).toString() == text;
+      })
+      .withAuto([](const CommandState& state, const CommandContext& context) {
+        // The size the preview draws it at without one.
+        const std::optional<DrawnDatum> drawn = drawnDatum(state.object(kDrawnDatum));
+        if (!drawn || !std::isfinite(drawn->width) || drawn->width <= 0.0) {
+          return QString();
+        }
+        if (!drawn->plane || std::abs(drawn->width - drawn->height) < 1e-6) {
+          return lengthText(drawn->width, context);
+        }
+        return QObject::tr("%1 × %2").arg(lengthText(drawn->width, context), lengthText(drawn->height, context));
+      });
 }
 
 CommandDef construction(const Spec& spec, const CommandContext& context) {
@@ -821,20 +958,23 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
         if (items.isEmpty()) {
           return std::nullopt;
         }
-        const auto frame = frameOf(items.first(), context);
+        const auto normal = normalBeside(items.first(), items.first(), state, context);
         const auto center = centerOf(items, context);
-        if (!frame || !center) {
+        if (!normal || !center) {
           return std::nullopt;
         }
-        return arrow(*center, frame->normal);
+        return arrow(*center, *normal);
       });
     } else if (field.kind == Field::Offset) {
       // An arrow along the plane's normal from where it touches the face,
-      // as Offset Plane's distance has (mitcad#1779).
-      input.withManipulator([](const CommandState& state, const CommandContext&) -> std::optional<Manipulator> {
+      // as Offset Plane's distance has (mitcad#1779). In the coordinates of
+      // the report's datum: the session places it where the view shows the
+      // previewed plane, as the plane's normal marker (mitcad#6579).
+      input.withPreviewManipulator([](const CommandState& state, const CommandContext&,
+                                      const QJsonObject& report) -> std::optional<Manipulator> {
         const QJsonObject touch = state.object(kTouch);
-        if (touch.isEmpty()) {
-          return std::nullopt; // no preview shown yet
+        if (touch.isEmpty() || !report.contains(QStringLiteral("datum"))) {
+          return std::nullopt; // no preview shown
         }
         const gp_Vec normal = vectorOf(touch.value(QStringLiteral("normal")));
         if (normal.Magnitude() < 1e-9) {
@@ -845,11 +985,13 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
       def.previewReported = keepTouch;
     } else if (field.kind == Field::Angle && type == QStringLiteral("perpendicular_at_point")) {
       // A ring about the face's normal where the plane stands on the face,
-      // angle 0 along the reference (mitcad#2111).
-      input.withManipulator([](const CommandState& state, const CommandContext&) -> std::optional<Manipulator> {
+      // angle 0 along the reference (mitcad#2111). Placed as the Offset's
+      // arrow above (mitcad#6579).
+      input.withPreviewManipulator([](const CommandState& state, const CommandContext&,
+                                      const QJsonObject& report) -> std::optional<Manipulator> {
         const QJsonObject frame = state.object(kPerpendicular);
-        if (frame.isEmpty()) {
-          return std::nullopt; // no preview shown yet
+        if (frame.isEmpty() || !report.contains(QStringLiteral("datum"))) {
+          return std::nullopt; // no preview shown
         }
         const gp_Vec normal = vectorOf(frame.value(QStringLiteral("normal")));
         const gp_Vec reference = vectorOf(frame.value(QStringLiteral("reference")));
@@ -874,12 +1016,17 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
         if (!axis || !center) {
           return std::nullopt;
         }
-        Manipulator handle = ring(*center, axis->second);
+        // An origin or construction axis is read in its component's
+        // coordinates, everything else where it is seen (mitcad#6581).
+        const gp_Dir about = items.first().kind == SelectKind::Axis
+                                 ? axis->second.Transformed(placementAt(items.first().occurrence, context))
+                                 : axis->second;
+        Manipulator handle = ring(*center, about);
         // Angle 0 lies in the reference plane, across the line.
         const Selection& reference = state.items(QStringLiteral("plane"));
         if (!reference.isEmpty()) {
-          if (const auto frame = frameOf(reference.first(), context)) {
-            const gp_Vec across = gp_Vec(frame->normal).Crossed(gp_Vec(axis->second));
+          if (const auto normal = normalBeside(reference.first(), items.first(), state, context)) {
+            const gp_Vec across = gp_Vec(*normal).Crossed(gp_Vec(about));
             if (across.Magnitude() > 1e-9) {
               handle.reference = gp_Dir(across);
             }
@@ -906,13 +1053,16 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
               if (sketchComponent != homeOf(state, context).component) {
                 return;
               }
-              const QJsonValue sketchPlane =
-                  context
-                      .queryObject({{QStringLiteral("query"), QStringLiteral("sketch")},
-                                    {QStringLiteral("uid"), item.owner}})
-                      .value(QStringLiteral("plane"));
-              const SelectionItem reference = itemOf(sketchPlane, context);
+              const QJsonObject sketch = context.queryObject(
+                  {{QStringLiteral("query"), QStringLiteral("sketch")}, {QStringLiteral("uid"), item.owner}});
+              SelectionItem reference = itemOf(sketch.value(QStringLiteral("plane")), context);
               if (reference.isValid()) {
+                // Seen beside the line picked (mitcad#6581), a face of
+                // another component where the sketch's link saw it.
+                const QJsonValue link = sketch.value(QStringLiteral("plane_link"));
+                reference.occurrence = reference.kind == SelectKind::Face && link.isObject()
+                                           ? str(link.toObject(), "source")
+                                           : item.occurrence;
                 state.setItems(QStringLiteral("plane"), {reference});
               }
             } catch (const std::exception&) {
@@ -921,9 +1071,10 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
           },
           false);
     }
-    // Plane Along Path's Distance dragged along the path (mitcad#3895).
-    const bool alongPlane = field.kind == Field::Along && plane && type == QStringLiteral("along_path");
-    if (alongPlane) {
+    // Plane Along Path's Distance dragged along the path (mitcad#3895),
+    // and Point Along Path's (mitcad#4639).
+    const bool alongPath = field.kind == Field::Along && type == QStringLiteral("along_path");
+    if (alongPath) {
       input.withPreviewManipulator([](const CommandState&, const CommandContext&, const QJsonObject& report) {
         return alongPathHandle(report, false);
       });
@@ -935,10 +1086,11 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
                             .withTooltip(QObject::tr("A length along the path instead of a fraction")));
       InputDef length = valueInput(QStringLiteral("length"), QObject::tr("Length"), ValueKind::Length,
                                    QStringLiteral("10 mm"))
+                            .withTooltip(QObject::tr("The distance along the path from its start"))
                             .withVisible([](const CommandState& state) {
                               return state.checked(QStringLiteral("physical"));
                             });
-      if (alongPlane) {
+      if (alongPath) {
         // With Physical Distance the same handle drags the Length.
         length.withPreviewManipulator([](const CommandState&, const CommandContext&, const QJsonObject& report) {
           return alongPathHandle(report, true);
@@ -967,6 +1119,55 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
   } else if (def.featureType != QStringLiteral("construction_point")) {
     def.inputs.append(flipInput(QStringLiteral("flip"), QObject::tr("Flip"))
                           .withTooltip(QObject::tr("Turn the axis round")));
+  } else if (type == QStringLiteral("along_path")) {
+    // Point Along Path's path ends, as the plane's (mitcad#4639).
+    def.previewMarkersIn = [&context](const QJsonObject& report, const CommandState& state) {
+      return alongPathMarkers(report, state, context);
+    };
+  }
+  // Display Size and Keep Screen Size, the last inputs of a plane's or an
+  // axis's panel (mitcad#4634, mitcad#8084).
+  const bool sized = plane || def.featureType == QStringLiteral("construction_axis");
+  if (sized) {
+    def.inputs.append(displaySizeInput(plane));
+    def.inputs.append(checkInput(kScreenSize, QObject::tr("Keep Screen Size"))
+                          .withTooltip(plane ? QObject::tr("Draw the plane at the same size on the screen, whatever the "
+                                                           "zoom.")
+                                             : QObject::tr("Draw the axis at the same size on the screen, whatever the "
+                                                           "zoom.")));
+    // A new plane or axis (each of a batch, mitcad#2670) with its size;
+    // empty: none.
+    def.addOptions = [](QJsonObject& command, const CommandState& state) {
+      if (const std::optional<double> size = typedDisplaySize(state)) {
+        command.insert(kDisplaySize, *size);
+      }
+      if (state.checked(kScreenSize)) {
+        command.insert(kScreenSize, true);
+      }
+    };
+    // An edit: the size typed, or null when emptied, with which a plane goes
+    // back to its fitted place too (mitcad#8084); left as loaded, the stored
+    // size and place stay as they are.
+    def.editOptions = [plane](QJsonObject& command, const CommandState& state) {
+      const QString text = state.text(kDisplaySize).trimmed();
+      const QJsonObject loaded = state.object(kLoadedSize);
+      if (state.checked(kScreenSize) != loaded.value(QStringLiteral("screen")).toBool()) {
+        command.insert(kScreenSize, state.checked(kScreenSize));
+      }
+      if (loaded.contains(QStringLiteral("text")) && loaded.value(QStringLiteral("text")).toString() == text) {
+        return;
+      }
+      const std::optional<double> size = typedDisplaySize(state);
+      command.insert(kDisplaySize, size ? QJsonValue(*size) : QJsonValue(QJsonValue::Null));
+      if (plane && !size) {
+        command.insert(QStringLiteral("display_offset"), QJsonValue::Null);
+      }
+    };
+    // The preview's drawn extent, for the empty field's placeholder.
+    def.previewReported = [kept = def.previewReported](QJsonObject& report, CommandState& state) {
+      state.setObject(kDrawnDatum, report.value(QStringLiteral("datum")).toObject());
+      return kept ? kept(report, state) : false;
+    };
   }
 
   if (type == QStringLiteral("perpendicular_at_point")) {
@@ -1092,16 +1293,24 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
       return faces > 1 ? QObject::tr("OK adds %n axis(es), one through each face.", nullptr, faces) : QString();
     };
   }
-  // A construction feature of several picks (Axis Through Two Planes and
-  // the rest, mitcad#2670): Shift + click on OK adds it and opens the
+  // Every construction feature (mitcad#2670: the commands of several
+  // picks; mitcad#5784: the one-pick ones too, Offset Plane, Point at
+  // Vertex and the rest): Shift + click on OK adds it and opens the
   // command again for the next one, its values kept, its picks empty.
-  int picks = 0;
-  for (const FieldSpec& field : fields) {
-    if (isSelection(field.kind) && field.kind != Field::Direction) {
-      ++picks;
-    }
+  // An edit never offers it (CommandPanel, CommandSession).
+  def.okAgain = true;
+  if (sized) {
+    // A Display Size the model does not keep is refused here, in words
+    // (mitcad#4634); a batch's axes each take the same size.
+    def.build = [inner = def.build](const CommandState& state, const CommandContext& context) {
+      if (const std::optional<double> size = typedDisplaySize(state);
+          size && !(*size > 0.0 && *size <= kMaxDisplaySize)) {
+        return Built::failure(
+            QObject::tr("Enter a display size greater than zero and no larger than one kilometer."), kDisplaySize);
+      }
+      return inner(state, context);
+    };
   }
-  def.okAgain = picks >= 2;
 
   def.load = [fields](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
     const QJsonObject definition = feature.value(QStringLiteral("definition")).toObject();
@@ -1153,8 +1362,8 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
         continue;
       }
       for (SelectionItem& item : state.items(QString::fromLatin1(field.key))) {
-        const bool onBody =
-            item.kind == SelectKind::Face || item.kind == SelectKind::Edge || item.kind == SelectKind::Vertex;
+        const bool onBody = item.kind == SelectKind::Face || item.kind == SelectKind::Edge ||
+                            item.kind == SelectKind::Vertex || item.kind == SelectKind::Body;
         if (onBody && links.contains(item.owner)) {
           item.occurrence = str(links.value(item.owner).toObject(), "source");
         } else if (onDatumOrSketch(item) && datumLinks.contains(item.owner)) {
@@ -1180,6 +1389,41 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
     }
     state.setObject(kHome, home);
   };
+
+  if (sized) {
+    // Its Display Size as the model keeps it (mitcad#4634), set in a panel
+    // or by its resize handles; read from the `feature` query, which
+    // answers while the edit has rolled the timeline back.
+    def.load = [load = def.load](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
+      load(feature, state, context);
+      QString text;
+      bool rectangle = false;
+      bool screen = false;
+      try {
+        const QJsonObject kept =
+            context.queryObject({{QStringLiteral("query"), QStringLiteral("feature")},
+                                 {QStringLiteral("uid"), feature.value(QStringLiteral("uid")).toString()}});
+        screen = kept.value(kScreenSize).toBool();
+        const QJsonArray sides = kept.value(kDisplaySize).toArray();
+        const double size = kept.value(kDisplaySize).toDouble(0.0);
+        if (sides.size() == 2) {
+          // A width and a height its handles set (mitcad#8084).
+          rectangle = true;
+          text = QObject::tr("%1 × %2").arg(lengthText(sides.at(0).toDouble(), context),
+                                            lengthText(sides.at(1).toDouble(), context));
+        } else if (size > 0.0) {
+          text = lengthText(size, context);
+        }
+      } catch (const std::exception&) {
+        // Not known: none, as for a new one.
+      }
+      state.setText(kDisplaySize, text);
+      state.setChecked(kScreenSize, screen);
+      state.setObject(kLoadedSize, QJsonObject{{QStringLiteral("text"), text},
+                                               {QStringLiteral("rectangle"), rectangle},
+                                               {QStringLiteral("screen"), screen}});
+    };
+  }
 
   def.canEdit = [fields, type](const QJsonObject& feature) {
     const QJsonObject definition = feature.value(QStringLiteral("definition")).toObject();
@@ -1219,7 +1463,8 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
     const QString kind = datum.value(QStringLiteral("type")).toString();
     QString geometry = datumText(datum);
     // A datum of a placed component also where the view shows it, at the
-    // component's first occurrence (mitcad#1029), for logs and UI tests.
+    // component's first shown occurrence (mitcad#1029, mitcad#6471), for
+    // logs and UI tests.
     try {
       const QString component = context
                                     .queryObject({{QStringLiteral("query"), QStringLiteral("feature")},
@@ -1227,16 +1472,11 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
                                     .value(QStringLiteral("component"))
                                     .toString(QStringLiteral("C0"));
       if (component != QStringLiteral("C0")) {
-        QJsonArray world;
-        bool found = false;
-        eachOccurrence(context, [&component, &world, &found](const QJsonObject& node, const QString&) {
-          if (!found && str(node, "component") == component) {
-            world = node.value(QStringLiteral("world")).toArray();
-            found = true;
-          }
-        });
-        if (found) {
-          geometry += QStringLiteral("; in the design: %1").arg(datumText(placedDatum(datum, trsfOf(world))));
+        const QJsonObject components = componentsOf(context);
+        const QString at = seenOccurrencePath(components, component);
+        const QJsonArray occurrences = components.value(QStringLiteral("occurrences")).toArray();
+        if (const auto world = at.isEmpty() ? std::nullopt : occurrenceWorldIn(occurrences, at)) {
+          geometry += QStringLiteral("; in the design: %1").arg(datumText(placedDatum(datum, *world)));
         }
       }
     } catch (const std::exception&) {
@@ -1250,19 +1490,32 @@ CommandDef construction(const Spec& spec, const CommandContext& context) {
 
 // ---------------------------------------------------------------------------
 // Coordinate System (mitcad#1775): a frame at a point with its axes along
-// edges, axes or faces (commands.md, "coordinate_system").
+// edges, axes or faces (reference/construction-measure.md, "coordinate_system").
 
 // What gives an axis's direction: an axis, a straight or circular edge, a
-// sketch line, a cylinder, cone or torus face, a plane or a planar face.
-bool givesDirection(const SelectionItem& item) {
-  return isAxial(item) || isPlanar(item);
+// sketch line, a cylinder, cone or torus face, a plane or a planar face;
+// a sketch circle or arc, a curve feature's straight curve and a point
+// (the direction from Origin to it) too (mitcad#5478).
+InputDef directionInput(const QString& key, const QString& label, const QString& tooltip) {
+  return selectionInput(key, label, kFrameDirectionKinds, 0, 1)
+      .withTooltip(tooltip)
+      .withAccepts(isFrameDirection)
+      .withRefusedHint([](const SelectionItem& item, const CommandState&) { return notACurveFeature(item); });
 }
 
-InputDef directionInput(const QString& key, const QString& label, const QString& tooltip) {
-  return selectionInput(key, label, kAxisKinds | SelectKind::Plane, 0, 1)
-      .withTooltip(tooltip)
-      .withAccepts(givesDirection);
+// Which of Z Axis, X Axis and Y Axis follows from the other two
+// (mitcad#5478, the model's `coordinate_system`): Y unless Y Axis has a
+// pick, then Z when X Axis has one too, else X. Its flip is hidden and
+// not written: the flips of the axes given turn it.
+QString followingAxis(const CommandState& state) {
+  if (state.items(QStringLiteral("y_axis")).isEmpty()) {
+    return QStringLiteral("y_axis");
+  }
+  return state.items(QStringLiteral("x_axis")).isEmpty() ? QStringLiteral("x_axis") : QStringLiteral("z_axis");
 }
+
+// The flip of an axis, shown and written unless the axis follows.
+bool flipApplies(const CommandState& state, const QString& axis) { return followingAxis(state) != axis; }
 
 // Why a pick cannot be used: geometry of another component than the
 // coordinate system's own, which it reads only in its component (empty
@@ -1294,6 +1547,87 @@ QString foreignPick(const SelectionItem& item, const DatumHome& home, const Comm
   return QObject::tr("Select geometry of %1 itself.").arg(componentName(home.component, context));
 }
 
+// Coordinate System's frame before its Offset and Angle (mitcad#4639,
+// GitHub mitcad/Mitcad#1524), from the shown preview's frame
+// (CommandDef::previewReported): its origin moved back by the Offset along
+// Z, Z itself, and its X turned back about Z by the Angle (where Angle 0
+// points), for the Offset's arrow and the Angle's ring. Nothing to compute
+// again; empty while no preview is shown.
+const QString kFrameBase = QStringLiteral("frame_base");
+
+// A value input's number, 0 while it is none (as the model takes an Offset
+// or Angle left out).
+double valueOrZero(const CommandState& state, const QString& key) {
+  const double value = state.value(key);
+  return std::isfinite(value) ? value : 0.0;
+}
+
+bool keepFrameBase(QJsonObject& report, CommandState& state) {
+  QJsonObject base;
+  const QJsonObject datum = report.value(QStringLiteral("datum")).toObject();
+  const QJsonArray origin = datum.value(QStringLiteral("origin")).toArray();
+  const gp_Vec z = vectorOf(datum.value(QStringLiteral("normal")));
+  const gp_Vec x = vectorOf(datum.value(QStringLiteral("x_axis")));
+  if (datum.value(QStringLiteral("type")).toString() == QStringLiteral("plane") && origin.size() == 3 &&
+      z.Magnitude() > 1e-9 && x.Magnitude() > 1e-9) {
+    const gp_Vec normal = z.Normalized();
+    const double offset = valueOrZero(state, QStringLiteral("offset"));
+    const double angle = valueOrZero(state, QStringLiteral("angle"));
+    const gp_Vec start = x * std::cos(angle) - normal.Crossed(x) * std::sin(angle);
+    QJsonArray at;
+    QJsonArray along;
+    QJsonArray zero;
+    for (int i = 0; i < 3; ++i) {
+      at.append(origin.at(i).toDouble() - offset * normal.Coord(i + 1));
+      along.append(normal.Coord(i + 1));
+      zero.append(start.Coord(i + 1));
+    }
+    base.insert(QStringLiteral("origin"), at);
+    base.insert(QStringLiteral("normal"), along);
+    base.insert(QStringLiteral("reference"), zero);
+  }
+  state.setObject(kFrameBase, base);
+  return false;
+}
+
+// Offset's arrow (mitcad#4639): along Z from the frame's origin before the
+// Offset, its knob where the origin is moved to, as a construction
+// plane's Distance arrow from its reference. None while no preview is
+// shown.
+std::optional<Manipulator> frameOffsetHandle(const CommandState& state, const CommandContext&,
+                                             const QJsonObject& report) {
+  const QJsonObject base = state.object(kFrameBase);
+  const gp_Vec normal = vectorOf(base.value(QStringLiteral("normal")));
+  if (report.isEmpty() || base.isEmpty() || normal.Magnitude() < 1e-9) {
+    return std::nullopt;
+  }
+  Manipulator handle = arrow(pointOf(base.value(QStringLiteral("origin"))), gp_Dir(normal));
+  // Named (element 0): it keeps its drag while each preview places it
+  // again, as Plane Along Path's arrow (Manipulator::element).
+  handle.element = 0;
+  return handle;
+}
+
+// Angle's ring (mitcad#4639): about Z at the frame's origin (the Offset
+// as it is now), Angle 0 where X points before the Angle, as a
+// construction plane's Angle ring about its line. None while no preview
+// is shown.
+std::optional<Manipulator> frameAngleHandle(const CommandState& state, const CommandContext&,
+                                            const QJsonObject& report) {
+  const QJsonObject base = state.object(kFrameBase);
+  const gp_Vec normal = vectorOf(base.value(QStringLiteral("normal")));
+  const gp_Vec reference = vectorOf(base.value(QStringLiteral("reference")));
+  if (report.isEmpty() || base.isEmpty() || normal.Magnitude() < 1e-9 || reference.Magnitude() < 1e-9) {
+    return std::nullopt;
+  }
+  const gp_Pnt at = pointOf(base.value(QStringLiteral("origin")))
+                        .Translated(normal.Normalized() * valueOrZero(state, QStringLiteral("offset")));
+  Manipulator handle = ring(at, gp_Dir(normal));
+  handle.reference = gp_Dir(reference);
+  handle.element = 0; // as the Offset's arrow
+  return handle;
+}
+
 CommandDef coordinateSystem(const CommandContext& context) {
   CommandDef def;
   def.id = QStringLiteral("construct.coordinate_system");
@@ -1305,27 +1639,44 @@ CommandDef coordinateSystem(const CommandContext& context) {
   def.keywords = {QStringLiteral("frame"), QStringLiteral("triad"), QStringLiteral("ucs"),
                   QStringLiteral("datum"), QStringLiteral("construction")};
   def.featureType = QStringLiteral("coordinate_system");
+  // A sketch circle's center too, of a 2D or a 3D sketch (mitcad#5478).
   def.inputs = {
-      selectionInput(QStringLiteral("origin"), QObject::tr("Origin"), kPointKinds | SelectKind::Edge, 1, 1)
-          .withTooltip(QObject::tr("A vertex, a point, a circle's center or a sketch point"))
-          .withAccepts([](const SelectionItem& item) { return item.kind != SelectKind::Edge || isCircular(item); }),
+      selectionInput(QStringLiteral("origin"), QObject::tr("Origin"), kFrameOriginKinds, 1, 1)
+          .withTooltip(QObject::tr("A vertex, a point, a sketch point, or the center of a circular edge or a "
+                                   "sketch circle"))
+          .withAccepts(isFrameOrigin),
       directionInput(QStringLiteral("z_axis"), QObject::tr("Z Axis"),
-                     QObject::tr("An edge, an axis, a plane (its normal) or a cylinder (its axis); the "
-                                 "component's Z when empty")),
-      flipInput(QStringLiteral("flip_z"), QObject::tr("Flip Z")).withTooltip(QObject::tr("Turn the Z axis round")),
-      directionInput(QStringLiteral("x_axis"), QObject::tr("X Axis"),
-                     QObject::tr("An edge, an axis, a plane or a cylinder, turned square to Z; the component's X "
+                     QObject::tr("An edge, axis, straight curve, circle, plane, cylinder or point; the component's Z "
                                  "when empty")),
-      flipInput(QStringLiteral("flip_x"), QObject::tr("Flip X")).withTooltip(QObject::tr("Turn the X axis round")),
+      flipInput(QStringLiteral("flip_z"), QObject::tr("Flip Z"))
+          .withTooltip(QObject::tr("Turn the Z axis round"))
+          .withVisible([](const CommandState& state) { return flipApplies(state, QStringLiteral("z_axis")); }),
+      directionInput(QStringLiteral("x_axis"), QObject::tr("X Axis"),
+                     QObject::tr("As Z Axis takes, turned square to Z; the component's X when empty")),
+      flipInput(QStringLiteral("flip_x"), QObject::tr("Flip X"))
+          .withTooltip(QObject::tr("Turn the X axis round"))
+          .withVisible([](const CommandState& state) { return flipApplies(state, QStringLiteral("x_axis")); }),
+      // Origin + X Axis + Y Axis (mitcad#5478): with Z Axis empty, Z is
+      // X × Y; with X Axis empty, X is Y × Z.
+      directionInput(QStringLiteral("y_axis"), QObject::tr("Y Axis"),
+                     QObject::tr("Instead of Z or X, as they take; the axis left empty follows from the other two")),
+      flipInput(QStringLiteral("flip_y"), QObject::tr("Flip Y"))
+          .withTooltip(QObject::tr("Turn the Y axis round"))
+          .withVisible([](const CommandState& state) { return flipApplies(state, QStringLiteral("y_axis")); }),
+      // An arrow along Z and a ring about it in the view (mitcad#4639).
       valueInput(QStringLiteral("offset"), QObject::tr("Offset"), ValueKind::Length, QStringLiteral("0 mm"))
-          .withTooltip(QObject::tr("Along the Z axis")),
+          .withTooltip(QObject::tr("Along the Z axis"))
+          .withPreviewManipulator(frameOffsetHandle),
       valueInput(QStringLiteral("angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
-          .withTooltip(QObject::tr("About the Z axis")),
+          .withTooltip(QObject::tr("About the Z axis"))
+          .withPreviewManipulator(frameAngleHandle),
   };
+  def.previewReported = keepFrameBase;
 
   def.build = [](const CommandState& state, const CommandContext& context) {
     const DatumHome home = homeOf(state, context);
-    for (const QString& key : {QStringLiteral("origin"), QStringLiteral("z_axis"), QStringLiteral("x_axis")}) {
+    const QStringList axes = {QStringLiteral("z_axis"), QStringLiteral("x_axis"), QStringLiteral("y_axis")};
+    for (const QString& key : QStringList{QStringLiteral("origin")} + axes) {
       for (const SelectionItem& item : state.items(key)) {
         const QString refusal = foreignPick(item, home, context);
         if (!refusal.isEmpty()) {
@@ -1333,16 +1684,22 @@ CommandDef coordinateSystem(const CommandContext& context) {
         }
       }
     }
+    // Two of the three axes at most (mitcad#5478).
+    if (std::all_of(axes.begin(), axes.end(), [&state](const QString& key) { return !state.items(key).isEmpty(); })) {
+      return Built::failure(QObject::tr("Pick two of Z Axis, X Axis and Y Axis."), QStringLiteral("y_axis"));
+    }
     QJsonObject frame{{QStringLiteral("type"), QStringLiteral("coordinate_system")},
                       {QStringLiteral("origin"), state.items(QStringLiteral("origin")).first().reference()}};
-    for (const QString& key : {QStringLiteral("z_axis"), QStringLiteral("x_axis")}) {
+    for (const QString& key : axes) {
       const Selection& items = state.items(key);
       if (!items.isEmpty()) {
         frame.insert(key, items.first().reference());
       }
     }
-    for (const QString& key : {QStringLiteral("flip_z"), QStringLiteral("flip_x")}) {
-      if (state.checked(key)) {
+    // The flip of the axis that follows is hidden and not written.
+    for (const QString& axis : axes) {
+      const QString key = QStringLiteral("flip_") + axis.left(1);
+      if (state.checked(key) && flipApplies(state, axis)) {
         frame.insert(key, true);
       }
     }
@@ -1356,12 +1713,13 @@ CommandDef coordinateSystem(const CommandContext& context) {
 
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
     state.setItems(QStringLiteral("origin"), {itemOf(feature.value(QStringLiteral("origin")), context)});
-    for (const QString& key : {QStringLiteral("z_axis"), QStringLiteral("x_axis")}) {
+    // Y Axis and Flip Y too (mitcad#5478).
+    for (const QString& key : {QStringLiteral("z_axis"), QStringLiteral("x_axis"), QStringLiteral("y_axis")}) {
       if (feature.contains(key)) {
         state.setItems(key, {itemOf(feature.value(key), context)});
       }
     }
-    for (const QString& key : {QStringLiteral("flip_z"), QStringLiteral("flip_x")}) {
+    for (const QString& key : {QStringLiteral("flip_z"), QStringLiteral("flip_x"), QStringLiteral("flip_y")}) {
       state.setChecked(key, feature.value(key).toBool());
     }
     for (const QString& key : {QStringLiteral("offset"), QStringLiteral("angle")}) {
@@ -1381,7 +1739,7 @@ CommandDef coordinateSystem(const CommandContext& context) {
   };
 
   def.canEdit = [&context](const QJsonObject& feature) {
-    for (const char* key : {"origin", "z_axis", "x_axis"}) {
+    for (const char* key : {"origin", "z_axis", "x_axis", "y_axis"}) {
       const QJsonValue ref = feature.value(QLatin1String(key));
       if (!ref.isUndefined() && !isShowable(ref, context)) {
         return false;
@@ -1420,13 +1778,16 @@ CommandDef coordinateSystem(const CommandContext& context) {
     return QStringLiteral("Added coordinate system %1: origin %2, x %3, y %4, z %5")
         .arg(str(made, "name"), xyz("origin"), xyz("x_axis"), xyz("y_axis"), xyz("normal"));
   };
+  // Shift + click on OK adds it and opens the command again, its values
+  // kept, its picks empty (mitcad#5784); not in an edit.
+  def.okAgain = true;
   return def;
 }
 
 // ---------------------------------------------------------------------------
 // Point Offset from Plane or Face and Points from Coordinates (mitcad#3953,
 // GitHub mitcad/Mitcad#1352): construction points for cabling and piping
-// (commands.md, "Construction points offset from a face and at
+// (reference/construction-measure.md, "Points offset from a face and at
 // coordinates").
 
 // An edited construction point's own component, for homeOf().
@@ -1661,6 +2022,10 @@ CommandDef pointOffset() {
     return str(definition, "type") == QStringLiteral("face_offset");
   };
   def.describe = [](const CommandState&, const CommandContext& context) { return describeNewPoint(context); };
+  // Shift + click on OK adds the point and opens the command again, its
+  // Offset kept, its pick empty (mitcad#5784); not in an edit. Points
+  // from Coordinates has none: its Add Point rows make several in one OK.
+  def.okAgain = true;
   return def;
 }
 
@@ -1673,6 +2038,58 @@ const QString kRows = QStringLiteral("points");
 
 bool isFrame(const SelectionItem& item) {
   return item.kind == SelectKind::Plane || (item.kind == SelectKind::Point && item.owner == QStringLiteral("origin"));
+}
+
+// The frame a row's X, Y and Z run along, as the model's `coordinates`
+// takes it: the component's own axes for its origin, else the picked
+// plane datum's origin, x and y axes and normal.
+std::optional<PlaneFrame> coordinateFrame(const SelectionItem& item, const CommandContext& context) {
+  if (item.kind == SelectKind::Point) {
+    return PlaneFrame{}; // the origin and the component's X, Y and Z
+  }
+  return frameOf(item, context);
+}
+
+// A row's arrow along the frame's axis `axis` (0: X, 1: Y, 2: Z;
+// mitcad#4639, GitHub mitcad/Mitcad#1524), which drags that row's value:
+// as Free Move's arrows, each starts from the row's point without its own
+// value, so that its knob is at the point, in the axis' color. Placed in
+// the design where the shown preview places the points (the session moves
+// a preview's handle as the datum is placed, mitcad#1029); none while no
+// preview is shown or a value of the row is no number.
+std::function<std::optional<Manipulator>(const CommandState&, const CommandContext&, const QJsonObject&)>
+coordinateHandle(int axis) {
+  return [axis](const CommandState& row, const CommandContext& context,
+                const QJsonObject& report) -> std::optional<Manipulator> {
+    if (!report.contains(QStringLiteral("datum"))) {
+      return std::nullopt;
+    }
+    const CommandState whole = row.whole(); // the frame is outside the list
+    const Selection& frames = whole.items(kFrameOn);
+    if (frames.isEmpty()) {
+      return std::nullopt;
+    }
+    const std::optional<PlaneFrame> frame = coordinateFrame(frames.first(), context);
+    if (!frame) {
+      return std::nullopt;
+    }
+    const gp_Dir axes[3] = {frame->x, frame->y, frame->normal};
+    gp_Pnt at = frame->origin;
+    const char* ids[3] = {"x", "y", "z"};
+    for (int i = 0; i < 3; ++i) {
+      const double value = row.value(QString::fromLatin1(ids[i]));
+      if (!std::isfinite(value)) {
+        return std::nullopt;
+      }
+      if (i != axis) {
+        at.Translate(gp_Vec(axes[i]) * value);
+      }
+    }
+    Manipulator handle = arrow(at, axes[axis]);
+    handle.color = axis == 0 ? ColorRole::AxisX : axis == 1 ? ColorRole::AxisY : ColorRole::AxisZ;
+    handle.large = true;
+    return handle;
+  };
 }
 
 CommandDef pointsFromCoordinates() {
@@ -1689,10 +2106,21 @@ CommandDef pointsFromCoordinates() {
       selectionInput(kFrameOn, QObject::tr("Origin"), SelectKind::Point | SelectKind::Plane, 1, 1)
           .withTooltip(QObject::tr("The component's origin or a coordinate system, whose axes the values run along"))
           .withAccepts(isFrame),
+      // An arrow along each axis at the point of the row being edited
+      // (mitcad#4639).
       listInput(kRows, QObject::tr("Points"),
-                {valueInput(QStringLiteral("x"), QObject::tr("X"), ValueKind::Length, QStringLiteral("0 mm")),
-                 valueInput(QStringLiteral("y"), QObject::tr("Y"), ValueKind::Length, QStringLiteral("0 mm")),
-                 valueInput(QStringLiteral("z"), QObject::tr("Z"), ValueKind::Length, QStringLiteral("0 mm"))},
+                {valueInput(QStringLiteral("x"), QObject::tr("X"), ValueKind::Length, QStringLiteral("0 mm"))
+                     .withTooltip(QObject::tr("The point's distance from the origin along its X axis"))
+                     .withPreviewManipulator(coordinateHandle(0))
+                     .withHandlesInEditedRow(),
+                 valueInput(QStringLiteral("y"), QObject::tr("Y"), ValueKind::Length, QStringLiteral("0 mm"))
+                     .withTooltip(QObject::tr("The point's distance from the origin along its Y axis"))
+                     .withPreviewManipulator(coordinateHandle(1))
+                     .withHandlesInEditedRow(),
+                 valueInput(QStringLiteral("z"), QObject::tr("Z"), ValueKind::Length, QStringLiteral("0 mm"))
+                     .withTooltip(QObject::tr("The point's distance from the origin along its Z axis"))
+                     .withPreviewManipulator(coordinateHandle(2))
+                     .withHandlesInEditedRow()},
                 QObject::tr("Add Point"), QObject::tr("Point %1"), 1)
           .withTooltip(QObject::tr("Each row is a point of its own")),
   };

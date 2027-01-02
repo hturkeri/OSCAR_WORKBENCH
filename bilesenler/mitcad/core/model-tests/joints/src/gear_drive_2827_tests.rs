@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Gear Drive's housing, lists, edit in place and worm drive (mitcad#2827)
+//! Gear Drive's housing, lists and edit in place (mitcad#2827)
 //! with the mock kernel: the housing's inside clear of every member's
 //! body by its clearance and a bore at each shaft, for every type; the
 //! members and the housing listed in the Bill of Materials and the Cut
 //! List with the drive's component; an edit keeping the ids of the
-//! members, joints and links, a feature built on a member following it;
-//! a worm drive's wheel following its worm by the ratio of the wheel's
-//! teeth to the worm's starts.
+//! members, joints and links, a feature built on a member following it.
 
 use serde_json::{Value, json};
 
@@ -203,6 +201,31 @@ pub(crate) fn has_bore(added: &Value, on: [f64; 3], axis: [f64; 3]) -> bool {
     })
 }
 
+/// From where to where along x the box of the drive's `Housing Inside`
+/// goes, read from the mock's history of the housing's body
+/// (`box(<feature>:LxWxH@x,y,z)`, the low corner after the @).
+fn hollow_along_x(doc: &Document<MockKernel>, added: &Value) -> (f64, f64) {
+    let component: ComponentUid = added["housing"]["component"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let body = doc.component_bodies(component)[0];
+    let history = &doc.body_shape(body).unwrap().history;
+    let inside = doc
+        .features()
+        .find(|f| f.component == component && f.name.starts_with("Housing Inside"))
+        .unwrap()
+        .uid;
+    let (_, cut) = history
+        .split_once(&format!("box({inside}:"))
+        .unwrap_or_else(|| panic!("no box of {inside}: {history}"));
+    let (size, rest) = cut.split_once('@').unwrap();
+    let length: f64 = size.split('x').next().unwrap().parse().unwrap();
+    let from: f64 = rest.split(',').next().unwrap().parse().unwrap();
+    (from, from + length)
+}
+
 #[test]
 fn a_housing_holds_every_shaft_clear_of_every_member() {
     let mut doc = Document::new(MockKernel::default());
@@ -254,6 +277,11 @@ fn a_housing_holds_every_shaft_clear_of_every_member() {
     );
     check_housing(&doc, &rack, 2.0, 4.0);
     assert!(has_bore(&rack, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), "{rack}");
+    // The box that hollows it goes a wall's thickness past both ends.
+    let (from, to) = hollow_along_x(&doc, &rack);
+    let outside = &rack["housing"]["outside"];
+    assert!(near(from, point(&outside["min"])[0] - 4.0), "{from} {rack}");
+    assert!(near(to, point(&outside["max"])[0] + 4.0), "{to} {rack}");
 
     // A bevel pair at right angles: each shaft out through its gear's
     // back only.
@@ -433,88 +461,4 @@ fn an_edit_keeps_the_ids_and_a_feature_on_a_member_follows_it() {
         near(values["pitch_diameter"].as_f64().unwrap(), 24.0),
         "{values}"
     );
-}
-
-#[test]
-fn a_worm_drive_turns_its_wheel_by_the_ratio_of_its_teeth_to_the_starts() {
-    let mut doc = Document::new(MockKernel::default());
-    let values = query(
-        &doc,
-        json!({"query": "gear_drive_values", "drive": {"type": "worm_drive", "module": 2,
-               "face_width": 10, "wheel_teeth": 30}}),
-    );
-    assert_eq!(values["ratio"], 30.0, "{values}");
-    assert!(near(values["centre_distance"].as_f64().unwrap(), 40.0));
-    let added = command(
-        &mut doc,
-        json!({"cmd": "add_gear_drive", "drive": {"type": "worm_drive", "module": 2,
-               "face_width": 10, "wheel_teeth": 30}}),
-    );
-    assert_eq!(doc.undo_label(), Some("Add Gear Drive"));
-    assert_eq!(added["name"], "Worm Drive");
-    let names = |list: &str| -> Vec<String> {
-        uids(&added, list)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect()
-    };
-    assert_eq!(names("members"), ["Wheel", "Worm"]);
-    assert_eq!(names("joints"), ["Wheel Joint", "Worm Joint"]);
-    assert_eq!(names("links"), ["Worm Mesh"]);
-    let worm = joint(&added, "Worm Joint");
-    assert_eq!(added["input"], worm.to_string());
-    // The worm 40 mm from the wheel's axis (towards -y), its length's
-    // middle across the wheel's centre along x.
-    let worm_component: ComponentUid = member(&added, "Worm")["component"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let (low, high) = body_bounds(&doc, worm_component);
-    assert!(
-        near(low[0] + high[0], 0.0) && high[1] < -27.0 && low[1] > -53.0,
-        "{low:?} {high:?}"
-    );
-
-    // Driven from the worm: 0.6 radians turn the wheel 0.6 / 30 back.
-    command(
-        &mut doc,
-        json!({"cmd": "drive_joint", "joint": worm.to_string(), "values": {"rz": 0.6}}),
-    );
-    let wheel = doc.joint_value(joint(&added, "Wheel Joint"), Motion::Rz);
-    assert!(near(doc.joint_value(worm, Motion::Rz), 0.6));
-    assert!(near(wheel, -0.02), "{wheel}");
-
-    // Two starts, left-handed: the wheel turns the same way, twice as far.
-    let left = command(
-        &mut doc,
-        json!({"cmd": "add_gear_drive", "drive": {"type": "worm_drive", "module": 2,
-               "face_width": 10, "starts": 2, "wheel_teeth": 30, "left_handed": true},
-               "transform": {"translation": [200, 0, 0]}}),
-    );
-    assert_eq!(left["name"], "Worm Drive (2)");
-    assert_eq!(left["values"]["ratio"], 15.0);
-    let worm = joint(&left, "Worm Joint");
-    command(
-        &mut doc,
-        json!({"cmd": "drive_joint", "joint": worm.to_string(), "values": {"rz": 0.6}}),
-    );
-    let wheel = doc.joint_value(joint(&left, "Wheel Joint"), Motion::Rz);
-    assert!(near(wheel, 0.04), "{wheel}");
-
-    // Refused in words, nothing made.
-    let components = doc.assembly().components.len();
-    let error = doc
-        .command(
-            &json!({"cmd": "add_gear_drive", "drive": {"type": "worm_drive", "module": 2,
-                    "face_width": 30, "wheel_teeth": 30}})
-            .to_string(),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("less than the worm's outside diameter"),
-        "{error}"
-    );
-    assert_eq!(doc.assembly().components.len(), components);
 }

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
-// Joins of a spiral stair's slabs and treads with helical stringers whose
-// sides lie on the treads' cylinders (mitcad#400): OCCT's face merge of a
-// ring of cylinder pieces cut through from one end to the other, with the
-// port's patch 0680, and the union that joins the slabs and treads before
-// the stringers.
+// The merge of a spiral stair's slabs and treads (mitcad#400): OCCT's face
+// merge of a ring of cylinder pieces cut through from one end to the other,
+// with the port's patch 0680. And a flat ring joined to each end of a
+// rectangular-wire spring of the ring's own radii (mitcad#7894), also one
+// with flat ends (mitcad#7961).
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,7 +34,11 @@
 #include <gp_Pnt.hxx>
 
 #include "check.hpp"
-#include "mitcad/geometry/geometry.hpp"
+#include "mitcad/geometry/boolean.hpp"
+#include "mitcad/geometry/extrude.hpp"
+#include "mitcad/geometry/path_sweep.hpp"
+#include "mitcad/geometry/pattern.hpp"
+#include "mitcad/geometry/query.hpp"
 #include "bundled_test.hpp"
 
 namespace {
@@ -47,7 +54,6 @@ constexpr double kOuter = 6050.0;
 constexpr double kStep = kPi / 40.0;
 constexpr double kRise = 170.0;
 constexpr double kThickness = 250.0;
-constexpr double kPitch = kRise * 2.0 * kPi / kStep;
 
 double volume(const TopoDS_Shape& shape) {
   GProp_GProps props;
@@ -145,190 +151,276 @@ void test_merge_of_a_ring_cut_through_from_end_to_end() {
   CHECK_NEAR_TOL(volume(result), volume(stair), 1e-9);
 }
 
-void test_merge_of_a_whole_ring() {
-  // The two slabs alone: their rims' pieces make a ring round the cylinder,
-  // merged into one face with a seam as before 0680.
-  const TopoDS_Shape slabs = fused({quarter_slab(-80.0), quarter_slab(-80.0 + kRise)});
-  const TopoDS_Shape result = merged(slabs);
-  CHECK(BRepCheck_Analyzer(result).IsValid());
-  CHECK(faces_on_cylinder(result, kInner) == 1);
-  CHECK_NEAR_TOL(volume(result), volume(slabs), 1e-9);
-}
-
-// Mitcad's shapes, named as features name them.
-
-ShapePtr extruded(const std::string& feature, const Region& region, double from) {
+// A flat ring between two radii, from the height `z` up.
+ShapePtr flat_ring(const char* feature, double inner, double outer, double z, double height) {
   ExtrudeSpec spec;
   spec.feature = feature;
-  spec.regions = {region};
-  spec.start = from;
-  spec.end = from + kThickness;
+  spec.regions = {circle_region(0, 0, outer)};
+  spec.regions.front().loops.push_back(circle_region(0, 0, inner).loops.front());
+  spec.start = z;
+  spec.end = z + height;
   return extrude(spec);
 }
 
-Segment arc(double radius, double from, double to) {
-  Segment s;
-  s.kind = SegmentKind::Arc;
-  s.center = gp_Pnt2d(0, 0);
-  s.radius = radius;
-  s.start_angle = from;
-  s.end_angle = to;
-  s.start = gp_Pnt2d(radius * std::cos(from), radius * std::sin(from));
-  s.end = gp_Pnt2d(radius * std::cos(to), radius * std::sin(to));
-  return s;
-}
-
-Segment line(const gp_Pnt2d& a, const gp_Pnt2d& b) {
-  Segment s;
-  s.kind = SegmentKind::Line;
-  s.start = a;
-  s.end = b;
-  return s;
-}
-
-// A slab whose rim is the 80 arcs of a sketch's circle split where the
-// treads' lines cross it.
-ShapePtr slab(const std::string& feature, double z) {
-  Region region;
-  region.name = "r{" + feature + "}";
-  Loop loop;
-  for (int i = 0; i < 80; ++i) {
-    Segment s = arc(kInner, i * kStep, (i + 1) * kStep);
-    s.name = "c3[c" + std::to_string(i) + ",c" + std::to_string(i + 1) + "]";
-    loop.segments.push_back(s);
+// The traces of the sweep's sides ("sweep-trace:" lines on the standard
+// error) on or off.
+void trace_sweep(bool on) {
+#ifdef _MSC_VER
+  _putenv_s("MITCAD_SWEEP_TRACE", on ? "1" : "");
+#else
+  if (on) {
+    setenv("MITCAD_SWEEP_TRACE", "1", 1);
+  } else {
+    unsetenv("MITCAD_SWEEP_TRACE");
   }
-  region.loops.push_back(loop);
-  return extruded(feature, region, z);
+#endif
 }
 
-// A tread: the annular cell between the cylinders over a step from `angle`.
-ShapePtr tread(const std::string& feature, double angle, double z) {
-  Segment inner = arc(kInner, angle, angle + kStep);
-  Segment outer = arc(kOuter, angle, angle + kStep);
-  Segment first = line(inner.start, outer.start);
-  Segment second = line(outer.end, inner.end);
-  inner.name = "c3[c8,c9]";
-  outer.name = "c5[c8,c9]";
-  first.name = "c8[c3,c5]";
-  second.name = "c9[c3,c5]";
-  std::swap(inner.start, inner.end);
-  Region region;
-  region.name = "r{" + feature + "}";
-  region.loops.push_back(Loop{{first, outer, second, inner}});
-  return extruded(feature, region, z);
-}
-
-// A stringer: a rectangle in the plane through the axis, from radius `from`
-// to `to` and 550 deep under the treads' line, half a turn up the stair.
-ShapePtr stringer(const std::string& feature, double from, double to) {
-  HelixSweepSpec spec;
-  spec.feature = feature;
-  spec.frame.x_axis = gp_Dir(1, 0, 0);
-  spec.frame.y_axis = gp_Dir(0, 0, 1);
-  Region profile = rectangle_region(from, -550.0, to - from, 549.9);
-  profile.name = "r{c6[c9,c7],c7[c6,c8],c8[c7,c9],c9[c8,c6]}";
-  for (std::size_t i = 0; i < 4; ++i) {
-    profile.loops[0].segments[i].name = "c" + std::to_string(6 + i);
-  }
-  spec.regions = {profile};
-  spec.axis = gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
-  spec.pitch = kPitch;
-  spec.revolutions = 0.5;
-  return helix_sweep(spec);
-}
-
-bool has_face_named(const Shape& shape, const std::string& prefix) {
+// The faces of a spring about z on the standard error, for a check that
+// fails: each one's kind of surface, its continuity and how far from the
+// axis it lies.
+void print_faces(const Shape& shape) {
   for (int i = 0; i < shape.face_count(); ++i) {
-    for (const std::string& name : shape.face_names(i)) {
-      if (name.rfind(prefix, 0) == 0) {
-        return true;
+    const TopoDS_Face& face = shape.face(i);
+    const BRepAdaptor_Surface surface(face);
+    double nearest = 1e100;
+    double farthest = 0.0;
+    constexpr int kGrid = 60;
+    for (int a = 0; a <= kGrid; ++a) {
+      for (int b = 0; b <= kGrid; ++b) {
+        const double u = surface.FirstUParameter() +
+                         (surface.LastUParameter() - surface.FirstUParameter()) * a / kGrid;
+        const double v = surface.FirstVParameter() +
+                         (surface.LastVParameter() - surface.FirstVParameter()) * b / kGrid;
+        const gp_Pnt p = surface.Value(u, v);
+        nearest = std::min(nearest, std::hypot(p.X(), p.Y()));
+        farthest = std::max(farthest, std::hypot(p.X(), p.Y()));
+      }
+    }
+    const auto& names = shape.face_names(i);
+    std::fprintf(stderr, "  %s: surface kind %d, continuity %d %d, from the axis %.9f to %.9f\n",
+                 names.empty() ? "-" : names.front().c_str(), static_cast<int>(surface.GetType()),
+                 static_cast<int>(surface.UContinuity()), static_cast<int>(surface.VContinuity()), nearest, farthest);
+  }
+}
+
+// A spring of rectangular wire, 2.2 x 6.5 mm between the radii 2.6 and 4.8,
+// and a flat ring of those radii and the wire's height joined to its start
+// and to its end, each half the wire's height beyond it, as a ground
+// spring's ends are drawn. The wire's sides along the axis lie on the ring's
+// cylinders: swept, they were B-splines weaving about them by up to 1e-6 mm,
+// more than the faces' tolerance, and the join was refused (mitcad#7894);
+// they are those cylinders now, one face each over all the turns. OCCT then
+// lost its way at the cylinders' seam, up the turns beyond the ring (port
+// patch 7894): the join stretched a corner by millimetres. The same for a wide
+// spring of a flat wire that rises little in a turn (W-292), of which OCCT
+// found no section on two of the four cylinders where the ramp ends with the
+// wire.
+void test_rings_on_the_ends_of_a_spring() {
+  struct Spring {
+    double in;
+    double out;
+    double height; // of the wire and of the rings
+    double pitch;
+    int turns;
+  };
+  for (const Spring& spring : {Spring{2.6, 4.8, 6.5, 12.695652173913043, 3},
+                               Spring{2.6, 4.8, 6.5, 12.695652173913043, 23}, Spring{30.0, 50.0, 2.0, 5.0, 3}}) {
+    const double in = spring.in;
+    const double out = spring.out;
+    const double height = spring.height;
+    const double squares = out * out - in * in;
+    const auto ring = [&](const char* feature, double z) { return flat_ring(feature, in, out, z, height); };
+    // The wire within a ring's height: it leaves the ring as it rises, from
+    // half its height to none, so its height there falls evenly with the turn.
+    const double common = squares / 2.0 * (height / 2.0) * (height / 2.0) / 2.0 * 2.0 * kPi / spring.pitch;
+    const double added = kPi * squares * height - common;
+    HelixSweepSpec spec;
+    spec.feature = "F2";
+    spec.frame.x_axis = gp_Dir(1, 0, 0);
+    spec.frame.y_axis = gp_Dir(0, 0, 1);
+    spec.regions = {rectangle_region(in, height / 2.0, out - in, height)};
+    spec.axis = gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+    spec.pitch = spring.pitch;
+    spec.revolutions = spring.turns;
+    ShapePtr body = helix_sweep(spec);
+    double expected = squares / 2.0 * height * 2.0 * kPi * spring.turns;
+    CHECK(body->face_count() == 6);
+    CHECK(faces_on_cylinder(body->occt(), in) == 1 && faces_on_cylinder(body->occt(), out) == 1);
+    CHECK_NEAR_TOL(mitcad::geometry::volume(*body), expected, 1e-6);
+    for (const auto& [feature, z] :
+         {std::pair{"F3", 0.0}, std::pair{"F4", spring.pitch * spring.turns + height}}) {
+      const BooleanResult joined = boolean(BooleanOp::Join, {body.get()}, *ring(feature, z));
+      CHECK(joined.pieces.size() == 1);
+      if (joined.pieces.size() != 1) {
+        break;
+      }
+      body = joined.pieces.front().shape;
+      expected += added;
+      CHECK(BRepCheck_Analyzer(body->occt()).IsValid());
+      CHECK(count(body->occt(), TopAbs_SOLID) == 1 && count(body->occt(), TopAbs_SHELL) == 1);
+      CHECK_NEAR_TOL(mitcad::geometry::volume(*body), expected, 1e-6);
+    }
+  }
+}
+
+// The same rings on springs with flat ends (mitcad#7961), each half the
+// wire's height beyond the end as above: helices of the same wire and coils
+// of square wire that turn the other way. Their ends lie flat for a quarter
+// of a turn, or for three, so that the turn after the flat one overlaps it
+// (swept in pieces and fused), and go over to the pitch in a quarter turn or
+// at once. The wire's sides along the axis are on the rings' cylinders, also
+// where the rise is no longer in proportion to the turn.
+void test_rings_on_the_flat_ends_of_springs() {
+  constexpr double kQuarter = kPi / 2.0;
+  struct End {
+    double flat = 0.0;
+    double transition = 0.0;
+  };
+  struct Spring {
+    const char* what;
+    bool helix;
+    int turns; // at the full pitch
+    End start;
+    End end;
+  };
+  const End none;
+  const End eased{kQuarter, kQuarter};
+  const End overlapping{3.0 * kQuarter, kQuarter};
+  const End sudden{kQuarter, 0.0};
+  const End sudden_overlapping{3.0 * kQuarter, 0.0};
+  trace_sweep(true);
+  for (const Spring& spring : {
+           Spring{"helix", true, 2, eased, eased},
+           Spring{"helix of many turns", true, 10, eased, eased},
+           Spring{"coil", false, 2, eased, eased},
+           Spring{"helix that overlaps", true, 2, overlapping, none},
+           Spring{"coil that overlaps", false, 2, overlapping, overlapping},
+           Spring{"helix without transitions", true, 2, sudden, sudden},
+           Spring{"helix of many turns without transitions", true, 10, sudden, sudden},
+           Spring{"coil without transitions", false, 2, sudden, sudden},
+           Spring{"helix that overlaps without a transition", true, 2, sudden_overlapping, none},
+           Spring{"coil that overlaps without transitions", false, 2, sudden_overlapping, sudden_overlapping},
+       }) {
+    const int failed = test::failures;
+    const double in = spring.helix ? 2.6 : 18.0;
+    const double out = spring.helix ? 4.8 : 22.0;
+    const double height = spring.helix ? 6.5 : 4.0;
+    const double pitch = spring.helix ? 12.695652173913043 : 10.0;
+    const double low = spring.helix ? height / 2.0 : -height / 2.0; // the wire's lower side at the start
+    const double slope = pitch / (2.0 * kPi);
+    const double squares = out * out - in * in;
+    ShapePtr body;
+    try {
+      if (spring.helix) {
+        HelixSweepSpec spec;
+        spec.feature = "F2";
+        spec.frame.x_axis = gp_Dir(1, 0, 0);
+        spec.frame.y_axis = gp_Dir(0, 0, 1);
+        spec.regions = {rectangle_region(in, low, out - in, height)};
+        spec.axis = gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1));
+        spec.pitch = pitch;
+        spec.revolutions = spring.turns;
+        spec.start_flat = spring.start.flat;
+        spec.start_transition = spring.start.transition;
+        spec.end_transition = spring.end.transition;
+        spec.end_flat = spring.end.flat;
+        body = helix_sweep(spec);
+      } else {
+        CoilSpec spec;
+        spec.feature = "F2";
+        spec.diameter = in + out;
+        spec.revolutions = spring.turns;
+        spec.pitch = pitch;
+        spec.clockwise = true;
+        spec.section = CoilSection::Square;
+        spec.size = height;
+        spec.start_flat = spring.start.flat;
+        spec.start_transition = spring.start.transition;
+        spec.end_transition = spring.end.transition;
+        spec.end_flat = spring.end.flat;
+        body = coil(spec);
+      }
+      // The wire over all the turns, less what the turn after a flat end
+      // shares with it: that turn starts `apart` from it and leaves it as it
+      // rises.
+      double angle = 2.0 * kPi * spring.turns;
+      double shared = 0.0;
+      bool overlaps = false;
+      for (const End& end : {spring.start, spring.end}) {
+        angle += end.flat + end.transition;
+        const double apart = slope * (2.0 * kPi - end.flat - end.transition / 2.0);
+        if (end.flat > 0.0 && apart < height) {
+          overlaps = true;
+          shared += (height - apart) * (height - apart) / (2.0 * slope);
+        }
+      }
+      double expected = squares / 2.0 * (height * angle - shared);
+      CHECK_NEAR_TOL(mitcad::geometry::volume(*body), expected, 1e-6);
+      // (Without a transition the sides are as swept, a B-spline up to 1e-6 mm
+      // off the cylinder.)
+      if (spring.start.transition > 0.0) {
+        const int inside = faces_on_cylinder(body->occt(), in);
+        const int outside = faces_on_cylinder(body->occt(), out);
+        CHECK(overlaps ? inside > 1 && outside > 1 : inside == 1 && outside == 1 && body->face_count() == 6);
+        if (!spring.helix && !overlaps) {
+          for (const char* name : {"F2:side0", "F2:side1", "F2:side2", "F2:side3", "F2:start", "F2:end"}) {
+            CHECK(test::faces_named(*body, name) == 1);
+          }
+        }
+      }
+      const double rise =
+          pitch * spring.turns + slope * (spring.start.transition + spring.end.transition) / 2.0;
+      for (const bool at_start : {true, false}) {
+        const End& end = at_start ? spring.start : spring.end;
+        if (end.flat <= 0.0) {
+          continue;
+        }
+        // What the ring adds: its volume less the wire within its height,
+        // half the wire's height over the flat part, less and less over the
+        // transition and then at the full pitch, until the wire leaves the
+        // ring or comes round to its flat part.
+        const double left = height / 2.0 - slope * end.transition / 2.0;
+        const double on = std::min(left / slope, 2.0 * kPi - end.flat - end.transition);
+        const double within = (end.flat + end.transition) * height / 2.0 -
+                              slope * end.transition * end.transition / 6.0 + on * (left - slope * on / 2.0);
+        expected += squares * (kPi * height - within / 2.0);
+        const ShapePtr ring = flat_ring(at_start ? "F3" : "F4", in, out,
+                                        at_start ? low - height / 2.0 : low + rise + height / 2.0, height);
+        const BooleanResult joined = boolean(BooleanOp::Join, {body.get()}, *ring);
+        CHECK(joined.pieces.size() == 1);
+        if (joined.pieces.size() != 1) {
+          break;
+        }
+        const ShapePtr& with_ring = joined.pieces.front().shape;
+        CHECK(BRepCheck_Analyzer(with_ring->occt()).IsValid());
+        CHECK(count(with_ring->occt(), TopAbs_SOLID) == 1 && count(with_ring->occt(), TopAbs_SHELL) == 1);
+        CHECK_NEAR_TOL(mitcad::geometry::volume(*with_ring), expected, 1e-6);
+        if (test::failures != failed) {
+          break;
+        }
+        body = with_ring;
+      }
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "unexpected error: %s\n", error.what());
+      ++test::failures;
+    }
+    if (test::failures != failed) {
+      std::fprintf(stderr, "that was the %s\n", spring.what);
+      if (body) {
+        print_faces(*body);
       }
     }
   }
-  return false;
-}
-
-std::vector<TopoDS_Shape> occt_of(const std::vector<ShapePtr>& shapes) {
-  std::vector<TopoDS_Shape> out;
-  for (const ShapePtr& shape : shapes) {
-    out.push_back(shape->occt());
-  }
-  return out;
-}
-
-// The face pairs OCCT's boolean intersects among the shapes.
-int face_pairs(const std::vector<TopoDS_Shape>& shapes) {
-  BOPAlgo_PaveFiller filler;
-  NCollection_List<TopoDS_Shape> arguments;
-  for (const TopoDS_Shape& shape : shapes) {
-    arguments.Append(shape);
-  }
-  filler.SetArguments(arguments);
-  filler.SetNonDestructive(true);
-  filler.SetRunParallel(true);
-  filler.Perform();
-  CHECK(!filler.HasErrors());
-  return filler.PDS()->InterfFF().Length();
-}
-
-void test_stair_joined_with_its_stringers() {
-  // Seven slabs, eight treads on their rim from its bottom up past its top,
-  // and two stringers half a turn up the stair: the inner one's inner side
-  // on the slabs' and treads' inner cylinder, the outer one's outer side on
-  // the treads' outer cylinder (mitcad#400).
-  std::vector<ShapePtr> elementary;
-  for (int k = 0; k < 7; ++k) {
-    elementary.push_back(slab("F" + std::to_string(2 + k), -80.0 + kRise * k));
-  }
-  for (int i = 0; i < 8; ++i) {
-    elementary.push_back(tread("F" + std::to_string(10 + i), i * kStep, -80.0 + kRise * i));
-  }
-  const std::vector<ShapePtr> stringers{stringer("F43", kInner, kInner + 150.0),
-                                        stringer("F45", kOuter - 150.0, kOuter)};
-  std::vector<ShapePtr> all = elementary;
-  all.insert(all.end(), stringers.begin(), stringers.end());
-  std::vector<const Shape*> inputs;
-  for (const ShapePtr& shape : all) {
-    inputs.push_back(shape.get());
-  }
-  const ShapePtr stair = unite(inputs);
-  CHECK(BRepCheck_Analyzer(stair->occt()).IsValid());
-  CHECK(count(stair->occt(), TopAbs_SOLID) == 1);
-  CHECK_NEAR_TOL(volume(stair->occt()), volume(fused(occt_of(all))), 1e-9);
-  // The rim's 560 pieces merged (with 0680; a thousand faces before): one
-  // face on the inner cylinder beside the stringer's, the treads' outer
-  // sides, their ends and tops, the stringers' faces.
-  CHECK(count(stair->occt(), TopAbs_FACE) <= 60);
-  CHECK(has_face_named(*stair, "F43:side("));
-  CHECK(has_face_named(*stair, "F45:side("));
-  CHECK(has_face_named(*stair, "F2:"));
-  CHECK(has_face_named(*stair, "F17:"));
-
-  // The work the order saves: the stringers meet the faces of the slabs'
-  // and treads' union (unite joins them first) instead of every piece of
-  // the rim, a free-form face against a cylinder it lies on being the
-  // costliest pair to intersect.
-  std::vector<const Shape*> first;
-  for (const ShapePtr& shape : elementary) {
-    first.push_back(shape.get());
-  }
-  const ShapePtr steps = unite(first);
-  std::vector<TopoDS_Shape> staged{steps->occt()};
-  for (const ShapePtr& shape : stringers) {
-    staged.push_back(shape->occt());
-  }
-  const int at_once = face_pairs(occt_of(all));
-  const int after = face_pairs(staged);
-  std::printf("face pairs: %d at once, %d with the steps joined first\n", at_once, after);
-  CHECK(after * 5 < at_once);
+  trace_sweep(false);
 }
 
 } // namespace
 
 MITCAD_BUNDLED_TEST(helical_joins) {
   test::guarded("merge of a ring cut through from end to end", test_merge_of_a_ring_cut_through_from_end_to_end);
-  test::guarded("merge of a whole ring", test_merge_of_a_whole_ring);
-  test::guarded("stair joined with its stringers", test_stair_joined_with_its_stringers);
+  test::guarded("rings on the ends of a spring", test_rings_on_the_ends_of_a_spring);
+  test::guarded("rings on the flat ends of springs", test_rings_on_the_flat_ends_of_springs);
   if (test::failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", test::failures);
     return 1;

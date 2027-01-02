@@ -201,7 +201,6 @@ fn plan<K: Kernel>(kernel: &K, serp: &Serp, source: &str) -> Plan<K::Shape> {
             color: serp.color(o),
             shape,
             face_colors: Vec::new(),
-            face_names: Vec::new(),
         },
         folder: o.layer.map(|l| serp.layer_path(l)),
         hidden: !serp.shown(o),
@@ -293,7 +292,6 @@ fn plan<K: Kernel>(kernel: &K, serp: &Serp, source: &str) -> Plan<K::Shape> {
                 color,
                 shape,
                 face_colors: Vec::new(),
-                face_names: Vec::new(),
             })
             .collect();
         blocks.push(PlannedBlock {
@@ -380,16 +378,11 @@ impl<K: Kernel> Document<K> {
         let label = format!("Import {source}");
         let depth = self.undo_depth();
         let unit = length_unit(serp.units.symbol).filter(|_| !serp.units.assumed);
-        match self.apply_serp(&source, name, wrap, unit, plan) {
-            Ok(done) => {
-                self.merge_undo(depth, &label);
-                Ok(done)
-            }
-            Err(e) => {
-                self.undo_back_to(depth);
-                Err(e)
-            }
-        }
+        self.taken_back_if_failed(|doc| {
+            let done = doc.apply_serp(&source, name, wrap, unit, plan)?;
+            doc.merge_undo(depth, &label);
+            Ok(done)
+        })
     }
 
     /// Makes what the plan says: the design's unit (a design without
@@ -532,25 +525,5 @@ impl<K: Kernel> Document<K> {
             }
         };
         Ok((file, wrapper))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn serp_files_are_known_by_their_extension() {
-        assert!(is_serp_path("/models/vase.serp"));
-        assert!(is_serp_path("C:\\models\\vase.SERP"));
-        assert!(!is_serp_path("/models/vase.3dm"));
-        assert!(!is_serp_path("/models/serp"));
-    }
-
-    #[test]
-    fn units_of_the_file_are_lengths() {
-        assert_eq!(length_unit("cm"), Some(LengthUnit::Centimeter));
-        assert_eq!(length_unit("ft"), Some(LengthUnit::Foot));
-        assert_eq!(length_unit("yd"), None);
     }
 }

@@ -20,7 +20,7 @@ use super::{
 use crate::assembly::{Assembly, inverse};
 use crate::fingerprint::Fingerprint;
 use crate::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
-use crate::kernel::{BooleanOp, BooleanOutput, Kernel, KernelError};
+use crate::kernel::{BooleanOp, BooleanOutput, BooleanPiece, Kernel, KernelError};
 use crate::recompute::Read;
 use crate::transform::Transform;
 
@@ -95,6 +95,13 @@ pub struct CutScope {
     /// when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<MachinedFrame>,
+    /// The cut goes with its own references instead of keeping where it
+    /// lies on the part (mitcad#6892: a mount's holes, which stay under the
+    /// mounted component): it is made again where the occurrences are at
+    /// its place in the timeline, and keeps no frames. An explicit scope's
+    /// only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
 }
 
 /// Where an assembly cut lies against an occurrence it machines
@@ -128,7 +135,8 @@ pub(crate) struct PlaceMut<'a> {
 
 /// Features of one component moved into another (Move to Component,
 /// Move History into Component; mitcad#859).
-pub(crate) struct ComponentMove<'a> {
+#[doc(hidden)]
+pub struct ComponentMove<'a> {
     pub from: ComponentUid,
     pub to: ComponentUid,
     /// Where a path from the root that places `from` places `to` now.
@@ -191,6 +199,18 @@ pub struct CutTargetRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub walls: Option<String>,
     pub bodies: Vec<CutBody>,
+    /// An automatic scope leaves a body of this row as it is because the
+    /// cut would take it away whole (mitcad#4329): the Affected components
+    /// list lets the row be checked, which turns the scope explicit with
+    /// it, as a row that moves through joints (mitcad#1789). Left out when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_whole: bool,
+    /// The cut's boolean failed on a body of this row (mitcad#5895): its
+    /// `reason` says why, in the kernel's words with their places, and
+    /// `intersects` is unknown rather than false. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -225,7 +245,9 @@ impl CutScope {
     /// Affected components as it was evaluated: its output's). Components
     /// the cut does not reach refuse nothing; the copies are checked
     /// against them ([`CutScope::copy_reach`]). The assembly and body reads
-    /// of the discovery invalidate a cached replay when a target changes.
+    /// of the discovery invalidate a cached replay when a target changes; a
+    /// saved explicit scope's are of what it names only (mitcad#4588), and
+    /// the copies reach no other component than it includes.
     pub(crate) fn local_replay_bodies<K: Kernel>(
         &self,
         ctx: &mut EvalContext<'_, K>,
@@ -300,9 +322,11 @@ impl CutScope {
     }
 
     /// The kept frame of an occurrence the cut machines (mitcad#2131).
-    pub(crate) fn frame_of(&self, target: &ComponentTarget) -> Option<Transform> {
+    #[doc(hidden)]
+    pub fn frame_of(&self, target: &ComponentTarget) -> Option<Transform> {
         self.frames
             .iter()
+            .filter(|_| !self.follows)
             .find(|f| f.component == target.component && f.occurrence == target.occurrence)
             .map(|f| f.transform)
     }
@@ -310,23 +334,104 @@ impl CutScope {
     /// Whether the cut machines `target` when it includes it: another
     /// component's occurrence that is linked, inside a linked component, or
     /// of a component placed more than once (mitcad#2131).
-    pub(crate) fn machines(&self, assembly: &Assembly, target: &ComponentTarget) -> bool {
-        if target.component == self.context.component {
-            return false;
+    #[doc(hidden)]
+    pub fn machines(&self, assembly: &Assembly, target: &ComponentTarget) -> bool {
+        target.component != self.context.component
+            && (self.machines_placed_once(assembly, target)
+                || assembly.paths_to(target.component).len() > 1)
+    }
+
+    /// Whether the cut would machine `target` as the only placement of its
+    /// component too (mitcad#7774): another component's occurrence that is
+    /// linked or inside a linked component.
+    #[doc(hidden)]
+    pub fn machines_placed_once(&self, assembly: &Assembly, target: &ComponentTarget) -> bool {
+        target.component != self.context.component
+            && read_only(assembly, target.component, &target.occurrence.0)
+    }
+
+    /// Which of `targets` an automatic scope leaves alone wherever the cut
+    /// reaches, as [`CutScope::discover`] does: an occurrence of another
+    /// component that is linked or placed more than once (mitcad#2131), one
+    /// that moves against the cut's own through joints (mitcad#1667) and the
+    /// assembly around a design edited in place (mitcad#6250).
+    #[doc(hidden)]
+    pub fn passes_over(
+        &self,
+        features: &[Arc<FeatureEntry>],
+        assembly: &Assembly,
+        targets: &[ComponentTarget],
+    ) -> Vec<bool> {
+        let motion = JointMotion::of(features, assembly);
+        targets
+            .iter()
+            .map(|target| {
+                target.component != self.context.component
+                    && (self.machines(assembly, target)
+                        || assembly
+                            .component(target.component)
+                            .is_some_and(|c| c.in_place)
+                        || motion.between(&target.occurrence.0, &self.context.occurrence.0))
+            })
+            .collect()
+    }
+
+    /// Whether what the cut does depends on where the occurrence `uid` is
+    /// placed (mitcad#6688): how the parts it may reach lie against its
+    /// context. Its own component is cut where the context is, and a
+    /// machined occurrence in its kept frame, so neither counts; nor does
+    /// what places both the context and the part. `bounded`: the cut ends
+    /// at any component's body it reaches (To Next, a hole). `reads` is what
+    /// its last evaluation read, which says the components that had bodies
+    /// there; without it every component may have.
+    pub(crate) fn uses_place(
+        &self,
+        assembly: &Assembly,
+        bounded: bool,
+        reads: Option<&[Read]>,
+        uid: OccurrenceUid,
+    ) -> bool {
+        let context = self.context.occurrence.0.as_slice();
+        let automatic = matches!(self.targets, TargetScope::Automatic { .. });
+        if !automatic && !bounded {
+            return self.included().iter().any(|target| {
+                target.component != self.context.component
+                    && !(self.frame_of(target).is_some() && self.machines(assembly, target))
+                    && crate::links::apart(context, &target.occurrence.0, uid)
+            });
         }
-        let linked = |component: ComponentUid| {
-            assembly
-                .component(component)
-                .is_some_and(|c| c.link.is_some())
+        let has_bodies = |component: ComponentUid| {
+            reads.is_none_or(|reads| {
+                reads.iter().any(|read| {
+                    matches!(read, Read::BodiesIn(of, bodies)
+                        if *of == component && !bodies.is_empty())
+                })
+            })
         };
-        linked(target.component)
-            || target
-                .occurrence
-                .0
-                .iter()
-                .filter_map(|uid| assembly.occurrence(*uid))
-                .any(|o| linked(o.component))
-            || assembly.paths_to(target.component).len() > 1
+        let components =
+            std::iter::once(ComponentUid::ROOT).chain(assembly.components.iter().map(|c| c.uid));
+        for component in components {
+            if component == self.context.component || !has_bodies(component) {
+                continue;
+            }
+            for path in assembly.paths_to(component) {
+                if !crate::links::apart(context, &path, uid) {
+                    continue;
+                }
+                let target = ComponentTarget {
+                    component,
+                    occurrence: OccurrencePath(path),
+                };
+                // What an automatic scope leaves alone, wherever it is.
+                let left_alone = !bounded
+                    && (self.stored_targets().contains(&target)
+                        || self.machines(assembly, &target));
+                if !left_alone {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Keeps where the cut lies against each included occurrence it
@@ -339,6 +444,12 @@ impl CutScope {
         assembly: &Assembly,
         placement: &dyn Fn(OccurrenceUid) -> Transform,
     ) -> bool {
+        // A cut that goes with its references keeps none (mitcad#6892).
+        if self.follows {
+            let kept = !self.frames.is_empty();
+            self.frames.clear();
+            return kept;
+        }
         let world = |path: &OccurrencePath| {
             path.0
                 .iter()
@@ -400,6 +511,16 @@ impl CutScope {
             .chain(self.excluded_bodies().iter().map(|t| &t.occurrence))
             .chain(self.picked_bodies().iter().map(|t| &t.occurrence))
             .collect()
+    }
+
+    /// Why an explicit scope that names nothing to cut fails (no component
+    /// included, no body picked): said before anything else of the cut is
+    /// worked out (mitcad#4588: a saved one reads no other body, so a side
+    /// through all would otherwise find none to go through first).
+    pub(crate) fn selects_nothing(&self) -> Option<&'static str> {
+        (matches!(&self.targets, TargetScope::Explicit { included, .. } if included.is_empty())
+            && self.picked_bodies().is_empty())
+        .then_some(NO_COMPONENTS_SELECTED)
     }
 
     /// The components an explicit scope cuts by name; an automatic scope
@@ -474,6 +595,50 @@ impl CutScope {
             }
             kept
         });
+        dropped
+    }
+
+    /// Drops its exclusions, of components and of bodies, at the
+    /// occurrence paths `at` picks (mitcad#6250).
+    pub(crate) fn drop_exclusions_at(&mut self, at: &dyn Fn(&[OccurrenceUid]) -> bool) {
+        if let TargetScope::Automatic { excluded, .. } = &mut self.targets {
+            excluded.retain(|t| !at(&t.occurrence.0));
+        }
+        let (TargetScope::Automatic {
+            excluded_bodies, ..
+        }
+        | TargetScope::Explicit {
+            excluded_bodies, ..
+        }) = &mut self.targets;
+        excluded_bodies.retain(|b| !at(&b.occurrence.0));
+    }
+
+    /// Drops everything but its context at the occurrence paths `at` picks:
+    /// its exclusions there ([`CutScope::drop_exclusions_at`]), the
+    /// components an explicit scope includes there with the bodies it cuts
+    /// by name (mitcad#3230), and where the cut lay against them. Returns
+    /// the included paths dropped, which the cut loses; an exclusion lost
+    /// changes nothing it cuts elsewhere.
+    pub(crate) fn drop_places_at(
+        &mut self,
+        at: &dyn Fn(&[OccurrenceUid]) -> bool,
+    ) -> Vec<OccurrencePath> {
+        self.drop_exclusions_at(at);
+        let mut dropped = Vec::new();
+        if let TargetScope::Explicit {
+            included, bodies, ..
+        } = &mut self.targets
+        {
+            bodies.retain(|b| !at(&b.occurrence.0));
+            included.retain(|t| {
+                let gone = at(&t.occurrence.0);
+                if gone {
+                    dropped.push(t.occurrence.clone());
+                }
+                !gone
+            });
+        }
+        self.frames.retain(|f| !at(&f.occurrence.0));
         dropped
     }
 
@@ -571,6 +736,9 @@ impl CutScope {
         if self.initialize_on_cut {
             return Err("cut_scope.initialize_on_cut must be resolved before Cut".to_owned());
         }
+        if self.follows && matches!(self.targets, TargetScope::Automatic { .. }) {
+            return Err("cut_scope.follows is for an explicit scope".to_owned());
+        }
         let targets = self.stored_targets();
         for (i, target) in targets.iter().enumerate() {
             if targets[..i].contains(target) {
@@ -626,7 +794,8 @@ impl CutScope {
     /// and makers, the context on its maker. Automatic discovery is a
     /// timeline-state read, and an exclusion names what the cut leaves
     /// alone (mitcad#1236): neither depends on anything.
-    pub(crate) fn depends_on(&self, assembly: &Assembly, earlier: &FeatureEntry) -> bool {
+    #[doc(hidden)]
+    pub fn depends_on(&self, assembly: &Assembly, earlier: &FeatureEntry) -> bool {
         self.included()
             .iter()
             .any(|t| t.component == earlier.component)
@@ -677,10 +846,71 @@ pub(crate) const MACHINE_SHARED: &str = "Placed more than once, so it is left ou
 /// (mitcad#2131: after Update Link brought other geometry, or a move).
 pub(crate) const MACHINED_MISSED: &str = "The cut no longer reaches a component it machines in this assembly; that component is left as it is.";
 
+/// The warning of an automatic scope's cut that would take away a whole
+/// body of another component, which is left as it is (mitcad#4329: a part
+/// that came to lie in the tool when its joint was deleted).
+pub const KEPT_WHOLE: &str =
+    "The cut would take away a whole body of another component, so that body is left as it is.";
+
+/// The failure of an automatic scope's cut whose only bodies to cut are
+/// whole bodies of other components (mitcad#4329).
+pub const KEPT_WHOLE_ONLY: &str = "The cut would only take away whole bodies of other components, so they are left as they are and nothing is cut.";
+
+/// The reason on the row of a component with a body an automatic scope's
+/// cut would take away whole (mitcad#4329).
+pub const KEPT_WHOLE_ROW: &str = "Lies wholly inside the cut, so it is left as it is.";
+
+/// What an automatic scope leaves out of the assembly shown around a design
+/// edited in place (mitcad#6250), as its row's reason: that assembly is
+/// there for picks and measures only, and the saved design does not have
+/// it.
+pub const AROUND_THE_DESIGN: &str =
+    "Part of the assembly around the design, so it is left out; the cut changes only the design.";
+
 /// What an automatic scope leaves alone that moves against the cut's own
 /// occurrence through joints (mitcad#1667), as its row's reason.
 pub(crate) const MOVES_THROUGH_JOINTS: &str =
     "Moves against this component through joints, so it is left out; check it to cut it as well.";
+
+/// The reason on the row of a target the scope names at an occurrence that
+/// no longer places its component (moved elsewhere or deleted;
+/// mitcad#5911). The feature's failure ([`SCOPE_PLACE_GONE_FAILURE`])
+/// names both in its detail for agents.
+pub const SCOPE_PLACE_GONE: &str =
+    "This occurrence is no longer where the cut was set up: check it again.";
+
+/// The reason on the row of a target the scope names at an occurrence not
+/// placed at the cut's point of the timeline (mitcad#5911).
+pub const SCOPE_NOT_PLACED_HERE: &str = "This occurrence is not placed at this point of the timeline: move the cut after it or leave it out.";
+
+/// The reason on the row of the cut's own component included at another
+/// occurrence than the one the cut is made in (mitcad#769, mitcad#5911).
+pub const SCOPE_OWN_ELSEWHERE: &str =
+    "Cut in its own definition: include it at the occurrence the cut is made in.";
+
+/// The reason on the row of an occurrence whose excluded body is now in
+/// another component (mitcad#5911).
+pub const SCOPE_BODY_GONE: &str = "An excluded body is no longer in this component.";
+
+// The feature's failures of a stale scope (mitcad#5967): what a person
+// reads in the timeline, the Browser and the panel, in words; the
+// failure's detail keeps the occurrence, component and body ids for agents.
+
+/// The failure of a cut whose scope or context names an occurrence that no
+/// longer places the component it was set up for (moved elsewhere or
+/// deleted).
+pub const SCOPE_PLACE_GONE_FAILURE: &str = "An occurrence the cut is set up for is no longer where it was: edit the cut and check its Affected components again.";
+
+/// The failure of a cut whose scope or context names an occurrence not
+/// placed at the cut's point of the timeline.
+pub const SCOPE_NOT_PLACED_FAILURE: &str = "An occurrence the cut is set up for is not placed at this point of the timeline: move the cut after it or leave it out of the Affected components.";
+
+/// The failure of a cut whose explicit scope includes its own component at
+/// another occurrence than the one the cut is made in.
+pub const SCOPE_OWN_ELSEWHERE_FAILURE: &str = "The cut's own component is cut in its own definition: include it in the Affected components at the occurrence the cut is made in.";
+
+/// The failure of a cut whose excluded body is now in another component.
+pub const SCOPE_BODY_GONE_FAILURE: &str = "An excluded body is no longer in the component it was left out of: edit the cut and check its Affected components again.";
 
 /// Which occurrences the design's joints let move against each other
 /// (mitcad#1667). A unit is what the joint solver moves as one: an
@@ -693,6 +923,7 @@ pub(crate) const MOVES_THROUGH_JOINTS: &str =
 /// counts, wherever it is in the timeline: they say how the design moves,
 /// not what it looks like at one point. Assembly constraint sets are left
 /// out (how much they hold is the solver's to say).
+#[derive(PartialEq, Eq)]
 pub(crate) struct JointMotion {
     /// Each named occurrence's unit (an occurrence standing for it).
     unit: BTreeMap<OccurrenceUid, OccurrenceUid>,
@@ -843,6 +1074,15 @@ pub(crate) fn assembly_key<S>(env: &Env<'_, S>) -> u128 {
             .option(c.created_by, |k, uid| {
                 k.u64(uid.0);
             });
+        // One of New Components' (mitcad#7513): its area.
+        if let Some(area) = c.created_for {
+            key.str("created_for").u32(area);
+        }
+        // The assembly around a design edited in place is left out
+        // (mitcad#6250); every other design's key is as it was.
+        if c.in_place {
+            key.str("in_place");
+        }
     }
     key.u64(a.occurrences.len() as u64);
     for o in &a.occurrences {
@@ -856,44 +1096,266 @@ pub(crate) fn assembly_key<S>(env: &Env<'_, S>) -> u128 {
     JointMotion::of(env.features, a).fingerprint(&mut key);
     // Which occurrences earlier assembly cuts machined (mitcad#2131).
     env.machined.fingerprint(&mut key);
+    // Which placements Remove Component steps ended (mitcad#8216).
+    env.ended().fingerprint(&mut key);
     key.finish()
 }
 
+/// [`assembly_key`] for a feature that asks neither for a component's name
+/// nor what moves against what through joints (mitcad#7018): only the
+/// automatic cut scope does. A joint or a rename so leaves an Envelope, a
+/// body transfer, a Flex item, a mortise and tenon, a component Move and
+/// the sheets of parts as they are. (What such a feature says when it
+/// fails or warns may name components, and so may its information:
+/// `recompute::evaluate` then reads the whole key too.)
+pub(crate) fn structure_key<S>(env: &Env<'_, S>) -> u128 {
+    let a = env.assembly;
+    let mut key = Fingerprint::new("assembly-structure-v1");
+    key.u64(a.components.len() as u64);
+    for c in &a.components {
+        component_structure(&mut key, c);
+    }
+    key.u64(a.occurrences.len() as u64);
+    for o in &a.occurrences {
+        key.u32(o.uid.0)
+            .u32(o.parent.0)
+            .u32(o.component.0)
+            .bool(env.placements.contains_key(&o.uid));
+    }
+    env.machined.fingerprint(&mut key);
+    env.ended().fingerprint(&mut key);
+    key.finish()
+}
+
+/// What [`structure_key`] takes of a component.
+fn component_structure(key: &mut Fingerprint, c: &crate::assembly::ComponentDef) {
+    key.u32(c.uid.0)
+        .bool(c.link.is_some())
+        .option(c.created_by, |k, uid| {
+            k.u64(uid.0);
+        })
+        .bool(c.in_place);
+}
+
+/// Whether two assemblies have the same structure as [`structure_key`]
+/// tells it, but for what the timeline has placed and machined.
+pub(crate) fn same_structure(from: &Assembly, to: &Assembly) -> bool {
+    let key = |a: &Assembly| {
+        let mut key = Fingerprint::new("structure");
+        for c in &a.components {
+            component_structure(&mut key, c);
+        }
+        key.finish()
+    };
+    from.components.len() == to.components.len()
+        && from.occurrences.len() == to.occurrences.len()
+        && key(from) == key(to)
+        && from.occurrences.iter().zip(&to.occurrences).all(|(a, b)| {
+            (a.uid, a.parent, a.component) == (b.uid, b.parent, b.component)
+                && a.pattern == b.pattern
+        })
+}
+
+/// Whether an occurrence of `path` is no longer in the design: an exclusion
+/// there leaves nothing alone (mitcad#1236, mitcad#6250). A path whose
+/// occurrences all exist but that places another component is no such one:
+/// it is a choice gone stale.
+pub(crate) fn place_gone(assembly: &Assembly, path: &[OccurrenceUid]) -> bool {
+    path.iter().any(|uid| assembly.occurrence(*uid).is_none())
+}
+
+/// Where `target` lies in the design at this point, its placements read
+/// one by one when `record` (an automatic scope, or one listing every
+/// candidate); a saved explicit scope reads them through its
+/// [`ScopePlaces`] (mitcad#4588).
 fn resolve<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     target: &ComponentTarget,
+    record: bool,
 ) -> Result<Transform, String> {
+    // In words for a person, the ids in the detail (mitcad#5967).
     let actual =
-        crate::joints::path_component(ctx.env.assembly, ComponentUid::ROOT, &target.occurrence.0)?;
+        crate::joints::path_component(ctx.env.assembly, ComponentUid::ROOT, &target.occurrence.0)
+            .map_err(|detail| crate::notice::said(SCOPE_PLACE_GONE_FAILURE, detail))?;
     if actual != target.component {
-        return Err(format!(
-            "occurrence {} no longer places component {}",
-            target.occurrence, target.component
+        return Err(crate::notice::said(
+            SCOPE_PLACE_GONE_FAILURE,
+            format!(
+                "occurrence {} no longer places component {}",
+                target.occurrence, target.component
+            ),
         ));
     }
+    if record {
+        // Missing path reads participate in failure-cache invalidation too.
+        for uid in &target.occurrence.0 {
+            ctx.placement(*uid);
+        }
+    }
+    world_of(&ctx.env, target)
+}
+
+/// Where `target` lies in the design at this point, without reading it:
+/// its occurrences' placements, each available here. Its path is not
+/// checked against its component ([`resolve`] does). Its failure says it
+/// in words, the occurrence's id in the detail (mitcad#5967).
+fn world_of<S>(env: &Env<'_, S>, target: &ComponentTarget) -> Result<Transform, String> {
     let mut transform = Transform::IDENTITY;
     for uid in &target.occurrence.0 {
-        let placed = ctx.placement(*uid);
-        if !ctx.env.placements.contains_key(uid) {
-            return Err(format!(
-                "occurrence {uid} is unavailable at this timeline position"
+        let Some(placed) = env.placements.get(uid) else {
+            return Err(crate::notice::said(
+                SCOPE_NOT_PLACED_FAILURE,
+                format!("occurrence {uid} is unavailable at this timeline position"),
             ));
-        }
-        transform = transform.after(&placed);
+        };
+        transform = transform.after(placed);
     }
     Ok(transform)
 }
 
+/// The paths from the root that place `component` at this point: every
+/// occurrence on them is available here.
+fn placed_paths<S>(env: &Env<'_, S>, component: ComponentUid) -> Vec<Vec<OccurrenceUid>> {
+    env.assembly
+        .paths_to(component)
+        .into_iter()
+        .filter(|path| path.iter().all(|uid| env.placements.contains_key(uid)))
+        .collect()
+}
+
+/// Whether another component's occurrence at `path` is linked or inside a
+/// linked component, so that a cut may not change its definition.
+fn read_only(assembly: &Assembly, component: ComponentUid, path: &[OccurrenceUid]) -> bool {
+    let linked = |component: ComponentUid| {
+        assembly
+            .component(component)
+            .is_some_and(|c| c.link.is_some())
+    };
+    linked(component)
+        || path
+            .iter()
+            .filter_map(|uid| assembly.occurrence(*uid))
+            .any(|o| linked(o.component))
+}
+
+/// What the evaluation of a saved explicit scope reads of the assembly
+/// (mitcad#4588), as [`Read::CutScope`]: the places the scope names, with
+/// the frames it keeps. Its key ([`scope_key`]) holds what decides the cut
+/// there: whether each place still places its component and is available
+/// at this point, whether another component's occurrence is machined in
+/// this assembly only (linked or placed more than once, mitcad#2131) and
+/// the pieces earlier cuts left there, and where each included occurrence
+/// of another component lies against the context, unless the cut machines
+/// it in a kept frame. Nothing else of the assembly: moving the context
+/// with its own bodies, or any occurrence the scope does not name, leaves
+/// the key as it is, as it leaves a Local Bodies cut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopePlaces {
+    pub context: ComponentTarget,
+    /// The other places it names: included components, and the occurrences
+    /// of the bodies it leaves out or picks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<ComponentTarget>,
+    /// The included occurrences with a kept frame (mitcad#2131).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub framed: Vec<ComponentTarget>,
+}
+
+/// The key of a saved explicit scope's [`ScopePlaces`] at this point
+/// (mitcad#4588).
+pub(crate) fn scope_key<S>(env: &Env<'_, S>, places: &ScopePlaces) -> u128 {
+    fn place<S>(key: &mut Fingerprint, env: &Env<'_, S>, target: &ComponentTarget) {
+        let path = &target.occurrence.0;
+        match crate::joints::path_component(env.assembly, ComponentUid::ROOT, path) {
+            Ok(component) => key.bool(true).u32(component.0),
+            Err(_) => key.bool(false),
+        };
+        key.u32(target.component.0).u64(path.len() as u64);
+        for uid in path {
+            key.u32(uid.0).bool(env.placements.contains_key(uid));
+        }
+        key.option(
+            env.assembly
+                .component(target.component)
+                .and_then(|c| c.created_by),
+            |k, uid| {
+                k.u64(uid.0);
+            },
+        );
+    }
+    let mut key = Fingerprint::new("cut-scope-places-v1");
+    let ended = env.ended();
+    place(&mut key, env, &places.context);
+    let source = world_of(env, &places.context);
+    key.bool(source.is_ok());
+    key.u64(places.places.len() as u64);
+    for target in &places.places {
+        place(&mut key, env, target);
+        // The own component is cut in its definition, wherever it is
+        // (mitcad#769).
+        if target.component == places.context.component {
+            continue;
+        }
+        let path = &target.occurrence.0;
+        // Removed before the cut (mitcad#8216): nothing to cut there.
+        if ended.ends(path) {
+            key.str("ended");
+        }
+        let machined = read_only(env.assembly, target.component, path)
+            || placed_paths(env, target.component).len() != 1;
+        key.bool(machined);
+        // The pieces earlier cuts left at the occurrence (mitcad#2131).
+        match env.machined.at(path) {
+            Some(o) => {
+                key.bool(true)
+                    .u32(o.component.0)
+                    .u64(o.replaced.len() as u64);
+                for (replaced, pieces) in &o.replaced {
+                    key.u64(replaced.feature.0)
+                        .u32(replaced.index)
+                        .u64(pieces.len() as u64);
+                    for piece in pieces {
+                        key.u64(piece.feature.0).u32(piece.index);
+                    }
+                }
+            }
+            None => {
+                key.bool(false);
+            }
+        }
+        if machined && places.framed.contains(target) {
+            continue;
+        }
+        // Where it lies against the context, as the discovery works it
+        // out (bit for bit: the same key, the same cut).
+        match (&source, world_of(env, target)) {
+            (Ok(source), Ok(world)) => {
+                key.bool(true);
+                for bits in crate::recompute::placement_bits(&inverse(&world).after(source)) {
+                    key.u64(bits);
+                }
+            }
+            _ => {
+                key.bool(false);
+            }
+        }
+    }
+    key.finish()
+}
+
 /// The target's path places its component in the design, but not at this
-/// timeline position: an occurrence on it is not placed yet.
+/// timeline position: an occurrence on it is not placed yet, or a Remove
+/// Component step before ended the placement (mitcad#8216).
 fn unplaced<K: Kernel>(ctx: &EvalContext<'_, K>, target: &ComponentTarget) -> bool {
     crate::joints::path_component(ctx.env.assembly, ComponentUid::ROOT, &target.occurrence.0)
         .is_ok_and(|actual| actual == target.component)
-        && target
+        && (target
             .occurrence
             .0
             .iter()
             .any(|uid| !ctx.env.placements.contains_key(uid))
+            || ctx.env.ended().ends(&target.occurrence.0))
 }
 
 struct Candidate<S> {
@@ -911,6 +1373,13 @@ struct Candidate<S> {
     /// The bodies of `shapes` the scope cuts by name (mitcad#3230); none
     /// when it names no bodies.
     picked: Option<Vec<BodyUid>>,
+    /// Its bodies bound a side through all ([`Discovery::in_source_frame`]):
+    /// every candidate of an automatic scope, and of a discovery for a side
+    /// To Next or a hole ([`CutScope::discover_every`]); only the checked
+    /// ones of an explicit scope otherwise (mitcad#4588), so that the cut
+    /// is the same whether its evaluation reads the other components or
+    /// not.
+    bounds: bool,
 }
 
 pub(crate) struct Discovery<S> {
@@ -925,17 +1394,55 @@ impl<S> Discovery<S> {
             candidate.shapes.retain(|(uid, _)| !bodies.contains(uid));
         }
     }
+
+    /// The shapes of every candidate's bodies, as they are before the cut:
+    /// the faces a Combine cut's Keep Appearances leaves the targets'
+    /// (mitcad#5759).
+    pub(crate) fn target_shapes(&self) -> Vec<S>
+    where
+        S: Clone,
+    {
+        self.candidates
+            .iter()
+            .flat_map(|candidate| candidate.shapes.iter().map(|(_, shape)| shape.clone()))
+            .collect()
+    }
 }
 
 impl<S: Clone> Discovery<S> {
-    /// All available candidates, including unchecked and disabled rows: Through
-    /// All does not shrink when the user excludes the farthest component.
+    /// The bodies of [`Self::in_source_frame`] where their components have
+    /// them, not placed in the cut's coordinates: for a hole that needs to
+    /// know which bodies there are, not where they lie (mitcad#7526).
+    /// Placing one copies it whole.
+    pub(crate) fn unplaced(&self) -> Vec<(BodyUid, S)> {
+        let any = self.candidates.iter().any(|c| c.bounds);
+        self.candidates
+            .iter()
+            .filter(|c| c.bounds || !any)
+            .flat_map(|c| c.shapes.iter().cloned())
+            .collect()
+    }
+
+    /// The bodies that bound a side through all or To Next, in the cut's
+    /// coordinates. An automatic scope's are all available candidates,
+    /// unchecked and disabled rows included: Through All does not shrink
+    /// when the user excludes the farthest component. An explicit scope's
+    /// are those of the components it includes (mitcad#4588): a side
+    /// through all still goes through every body it cuts, and the other
+    /// components do not decide the cut, so that a cut of its own
+    /// component only does not depend on where other parts are. A side To
+    /// Next and a hole see every candidate ([`CutScope::discover_every`]).
+    /// One that includes nothing (Select none) goes through every candidate
+    /// it found, so that the open command still lists them under the
+    /// scope's own failure; a saved one found none, and fails with it
+    /// ([`CutScope::selects_nothing`]).
     pub(crate) fn in_source_frame<K: Kernel<Shape = S>>(
         &self,
         ctx: &EvalContext<'_, K>,
     ) -> Result<Vec<(BodyUid, S)>, String> {
         let mut bodies = Vec::new();
-        for c in &self.candidates {
+        let any = self.candidates.iter().any(|c| c.bounds);
+        for c in self.candidates.iter().filter(|c| c.bounds || !any) {
             let transform = inverse(&c.to_local);
             for (uid, shape) in &c.shapes {
                 bodies.push((
@@ -995,133 +1502,301 @@ fn row(assembly: &Assembly, target: &ComponentTarget, reason: Option<String>) ->
         assembly_cut: false,
         walls: None,
         bodies: Vec::new(),
+        kept_whole: false,
+        failed: false,
     }
 }
 
 impl CutScope {
+    /// The places a saved explicit scope's evaluation reads (mitcad#4588,
+    /// [`ScopePlaces`]).
+    fn scope_places(&self) -> ScopePlaces {
+        let mut places: Vec<ComponentTarget> = Vec::new();
+        for target in self
+            .included()
+            .iter()
+            .cloned()
+            .chain(self.excluded_bodies().iter().map(BodyTarget::target))
+            .chain(self.picked_bodies().iter().map(BodyTarget::target))
+        {
+            if target != self.context && !places.contains(&target) {
+                places.push(target);
+            }
+        }
+        let framed = self
+            .frames
+            .iter()
+            .map(|f| ComponentTarget {
+                component: f.component,
+                occurrence: f.occurrence.clone(),
+            })
+            .filter(|t| self.included().contains(t))
+            .collect();
+        ScopePlaces {
+            context: self.context.clone(),
+            places,
+            framed,
+        }
+    }
+
+    /// The included places of an explicit scope that are candidates at this
+    /// point, in the order a discovery of every candidate has them (the
+    /// cut then names its pieces alike), each with how many occurrences
+    /// place its component here. The own component is a candidate at the
+    /// context only (mitcad#769); an included place that no longer places
+    /// its component, or is not available here, is said by the discovery.
+    fn included_places<S>(
+        &self,
+        env: &Env<'_, S>,
+    ) -> Vec<(ComponentUid, Vec<OccurrenceUid>, usize)> {
+        let mut places = Vec::new();
+        let ended = env.ended();
+        let components = std::iter::once(ComponentUid::ROOT)
+            .chain(env.assembly.components.iter().map(|c| c.uid));
+        for component in components {
+            if !self.included().iter().any(|t| t.component == component) {
+                continue;
+            }
+            // However many are removed (mitcad#8216), the definition stays
+            // shared by them: the count is of all.
+            let all = placed_paths(env, component);
+            let count = all.len();
+            if component == self.context.component {
+                if self.included().contains(&self.context) {
+                    places.push((component, self.context.occurrence.0.clone(), count));
+                }
+                continue;
+            }
+            for path in all.into_iter().filter(|path| !ended.ends(path)) {
+                if self
+                    .included()
+                    .iter()
+                    .any(|t| t.component == component && t.occurrence.0 == path)
+                {
+                    places.push((component, path, count));
+                }
+            }
+        }
+        places
+    }
+
+    /// The scope's candidates at this point, for its cut ([`Self::apply`]).
+    /// An automatic scope finds every component the cut may reach, and
+    /// reads the whole assembly. A saved explicit scope reads only what it
+    /// names (mitcad#4588): the bodies of the components it includes, and
+    /// of the assembly its [`ScopePlaces`]; moving other parts, or the
+    /// context with its own bodies, leaves its cached result as it is. The
+    /// open command's preview of the feature ([`Env::lists_targets`]) finds
+    /// every component all the same, for the Affected components list; it
+    /// cuts the same.
     pub(crate) fn discover<K: Kernel>(
         &self,
         ctx: &mut EvalContext<'_, K>,
     ) -> Result<Discovery<K::Shape>, String> {
-        ctx.reads.push(Read::Assembly(assembly_key(&ctx.env)));
-        // Missing path reads participate in failure-cache invalidation too.
-        for path in self.paths() {
-            for uid in &path.0 {
-                ctx.placement(*uid);
+        self.discover_in(ctx, false)
+    }
+
+    /// As [`Self::discover`], with every candidate's bodies bounding the
+    /// cut ([`Discovery::in_source_frame`]), in an explicit scope too: a
+    /// side To Next ends at the first body of any component it reaches,
+    /// and a hole is sized and shaped by all of them, so they read every
+    /// candidate.
+    pub(crate) fn discover_every<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+    ) -> Result<Discovery<K::Shape>, String> {
+        self.discover_in(ctx, true)
+    }
+
+    /// Whether the evaluation reads only what the scope names (mitcad#4588):
+    /// a saved explicit scope's, not the open command's preview of it.
+    pub(crate) fn reads_named_only<K: Kernel>(&self, ctx: &EvalContext<'_, K>) -> bool {
+        matches!(self.targets, TargetScope::Explicit { .. }) && !ctx.env.lists_targets
+    }
+
+    /// Reads the assembly as a saved explicit scope does (mitcad#4588,
+    /// [`ScopePlaces`]): its places and their key.
+    pub(crate) fn read_places<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) {
+        let places = self.scope_places();
+        let key = scope_key(&ctx.env, &places);
+        ctx.reads.push(Read::CutScope(Box::new(places), key));
+    }
+
+    /// Reads the whole assembly where a saved explicit scope's recompute
+    /// would read only its places: the open command's preview listing every
+    /// target says so ([`Read::ListsTargets`], mitcad#5464), so that its
+    /// result, whose reads change with every placement, stays that
+    /// preview's and the command's OK, a drag's release or an undo
+    /// evaluate the scope's own reads.
+    pub(crate) fn read_listing<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) {
+        if matches!(self.targets, TargetScope::Explicit { .. }) && ctx.env.lists_targets {
+            ctx.reads.push(Read::ListsTargets);
+        }
+    }
+
+    fn discover_in<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        every: bool,
+    ) -> Result<Discovery<K::Shape>, String> {
+        let automatic = matches!(self.targets, TargetScope::Automatic { .. });
+        // A saved explicit scope reads only what it names (mitcad#4588).
+        let narrow = !every && self.reads_named_only(ctx);
+        if narrow {
+            self.read_places(ctx);
+        } else {
+            // (Every candidate a side To Next or a hole reads is read alike
+            // by the preview and a recompute: no listing of its own.)
+            if !every {
+                self.read_listing(ctx);
+            }
+            ctx.reads.push(Read::Assembly(assembly_key(&ctx.env)));
+            // Missing path reads participate in failure-cache invalidation too.
+            for path in self.paths() {
+                for uid in &path.0 {
+                    ctx.placement(*uid);
+                }
             }
         }
         if self.context.component != ctx.component() {
             return Err("cut_scope.context must name the extrusion's owning component".to_owned());
         }
-        let source_world = resolve(ctx, &self.context)?;
-        let mut effective = ctx.env.assembly.clone();
-        effective
-            .occurrences
-            .retain(|o| ctx.env.placements.contains_key(&o.uid));
-        let components: Vec<_> = std::iter::once(ComponentUid::ROOT)
-            .chain(effective.components.iter().map(|c| c.uid))
-            .collect();
+        let source_world = resolve(ctx, &self.context, !narrow)?;
+        // Each candidate's place: its component, its path and how many
+        // occurrences place the component at this point.
+        let mut places = Vec::new();
+        let mut component_shapes = BTreeMap::new();
+        if narrow {
+            places = self.included_places(&ctx.env);
+            for (component, _, _) in &places {
+                if !component_shapes.contains_key(component) {
+                    let shapes = ctx.bodies_in(*component);
+                    component_shapes.insert(*component, shapes);
+                }
+            }
+        } else {
+            let ended = ctx.env.ended();
+            let components: Vec<_> = std::iter::once(ComponentUid::ROOT)
+                .chain(ctx.env.assembly.components.iter().map(|c| c.uid))
+                .collect();
+            for component in components {
+                let shapes = ctx.bodies_in(component);
+                component_shapes.insert(component, shapes);
+                let all_paths = placed_paths(&ctx.env, component);
+                let occurrences = all_paths.len();
+                // The extrusion's own component is cut in its own
+                // definition (mitcad#769), as any of its features is: its
+                // bodies are one candidate, in the context's frame, however
+                // many occurrences place it, and the result shows in all of
+                // them. Only another component's shared definition stays
+                // refused below.
+                if component == self.context.component {
+                    places.push((component, self.context.occurrence.0.clone(), occurrences));
+                } else {
+                    // Not what a Remove Component step before the cut
+                    // ended (mitcad#8216).
+                    places.extend(
+                        all_paths
+                            .into_iter()
+                            .filter(|p| !ended.ends(p))
+                            .map(|p| (component, p, occurrences)),
+                    );
+                }
+            }
+        }
         // An automatic scope leaves alone what moves against the context
         // through joints (mitcad#1667): its bodies would change with the
         // mechanism's pose. An explicit scope cuts what the user chose.
-        let automatic = matches!(self.targets, TargetScope::Automatic { .. });
         let motion = automatic.then(|| JointMotion::of(ctx.env.features, ctx.env.assembly));
         let mut candidates = Vec::new();
-        for component in components {
-            let shapes = ctx.bodies_in(component);
-            let all_paths = effective.paths_to(component);
-            let occurrences = all_paths.len();
-            // The extrusion's own component is cut in its own definition
-            // (mitcad#769), as any of its features is: its bodies are one
-            // candidate, in the context's frame, however many occurrences
-            // place it, and the result shows in all of them. Only another
-            // component's shared definition stays refused below.
+        for (component, path, occurrences) in places {
             let own = component == self.context.component;
-            let paths = if own {
-                vec![self.context.occurrence.0.clone()]
-            } else {
-                all_paths
+            let target = ComponentTarget {
+                component,
+                occurrence: OccurrencePath(path.clone()),
             };
-            for path in &paths {
-                let target = ComponentTarget {
-                    component,
-                    occurrence: OccurrencePath(path.clone()),
-                };
-                let readonly = effective
+            let readonly = read_only(ctx.env.assembly, component, &path);
+            // Another component's occurrence whose definition the cut may
+            // not change, being linked or shared, is machined instead
+            // (mitcad#2131): in this assembly only, when the scope includes
+            // it by name. An automatic scope leaves it out until it is
+            // checked, so that a cut through linked hardware stays as it
+            // was.
+            let machined = !own && (readonly || occurrences != 1);
+            // The assembly around a design edited in place (mitcad#6250) is
+            // not the design's: an automatic scope never reaches it, so the
+            // cut is the same in the mode, saved and opened on its own.
+            let around = !own
+                && ctx
+                    .env
+                    .assembly
                     .component(component)
-                    .is_some_and(|c| c.link.is_some())
-                    || path
-                        .iter()
-                        .filter_map(|uid| effective.occurrence(*uid))
-                        .any(|o| {
-                            effective
-                                .component(o.component)
-                                .is_some_and(|c| c.link.is_some())
-                        });
-                // Another component's occurrence whose definition the cut
-                // may not change, being linked or shared, is machined
-                // instead (mitcad#2131): in this assembly only, when the
-                // scope includes it by name. An automatic scope leaves it
-                // out until it is checked, so that a cut through linked
-                // hardware stays as it was.
-                let machined = !own && (readonly || paths.len() != 1);
-                let reason = if machined {
-                    automatic.then(|| {
-                        if readonly {
-                            MACHINE_LINKED.to_owned()
-                        } else {
-                            MACHINE_SHARED.to_owned()
-                        }
-                    })
-                } else if !own
-                    && motion
-                        .as_ref()
-                        .is_some_and(|m| m.between(path, &self.context.occurrence.0))
-                {
-                    Some(MOVES_THROUGH_JOINTS.to_owned())
-                } else {
-                    None
-                };
-                let world = resolve(ctx, &target)?;
-                // A machined occurrence keeps the frame the cut was made
-                // in (mitcad#2131): what moves the part later does not
-                // move the removed material on it.
-                let to_local = match self.frame_of(&target) {
-                    Some(frame) if machined => frame,
-                    _ => inverse(&world).after(&source_world),
-                };
-                let joint_motion = reason.as_deref() == Some(MOVES_THROUGH_JOINTS);
-                let mut target_row = row(&effective, &target, reason);
-                target_row.joint_motion = joint_motion;
-                target_row.assembly_cut = machined && automatic;
-                if machined && !automatic {
-                    target_row.note = Some(crate::assembly_cut::MACHINED_NOTE.to_owned());
-                }
-                if own && occurrences > 1 {
-                    target_row.note = Some(format!(
-                        "Component being edited; the cut changes all {occurrences} occurrences."
-                    ));
-                }
-                // A machined occurrence is what its pieces are.
-                let shapes = if machined {
-                    ctx.bodies_at(component, path)
-                } else {
-                    shapes.clone()
-                };
-                candidates.push(Candidate {
-                    row: target_row,
-                    target,
-                    to_local,
-                    shapes,
-                    machined,
-                    picked: None,
-                });
+                    .is_some_and(|c| c.in_place);
+            let reason = if automatic && around {
+                Some(AROUND_THE_DESIGN.to_owned())
+            } else if machined {
+                automatic.then(|| {
+                    if readonly {
+                        MACHINE_LINKED.to_owned()
+                    } else {
+                        MACHINE_SHARED.to_owned()
+                    }
+                })
+            } else if !own
+                && motion
+                    .as_ref()
+                    .is_some_and(|m| m.between(&path, &self.context.occurrence.0))
+            {
+                Some(MOVES_THROUGH_JOINTS.to_owned())
+            } else {
+                None
+            };
+            let world = resolve(ctx, &target, !narrow)?;
+            // The own component's bodies are where the context is: cut as
+            // they are, wherever the context lies (mitcad#4588). A machined
+            // occurrence keeps the frame the cut was made in (mitcad#2131):
+            // what moves the part later does not move the removed material
+            // on it.
+            let to_local = match self.frame_of(&target) {
+                _ if own => Transform::IDENTITY,
+                Some(frame) if machined => frame,
+                _ => inverse(&world).after(&source_world),
+            };
+            let joint_motion = reason.as_deref() == Some(MOVES_THROUGH_JOINTS);
+            let mut target_row = row(ctx.env.assembly, &target, reason);
+            target_row.joint_motion = joint_motion;
+            target_row.assembly_cut = machined && automatic;
+            if machined && !automatic {
+                target_row.note = Some(crate::assembly_cut::MACHINED_NOTE.to_owned());
             }
+            if own && occurrences > 1 {
+                target_row.note = Some(format!(
+                    "Component being edited; the cut changes all {occurrences} occurrences."
+                ));
+            }
+            // A machined occurrence is what its pieces are.
+            let shapes = if machined {
+                ctx.bodies_at(component, &path)
+            } else {
+                component_shapes
+                    .get(&component)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let bounds = automatic || every || self.checked(&target);
+            candidates.push(Candidate {
+                row: target_row,
+                target,
+                to_local,
+                shapes,
+                machined,
+                picked: None,
+                bounds,
+            });
         }
         let mut report = self.report();
         let mut error = None;
         // Each stored place, and whether it is an exclusion.
-        let automatic = matches!(self.targets, TargetScope::Automatic { .. });
         let stored: Vec<_> = self
             .stored_targets()
             .iter()
@@ -1131,20 +1806,47 @@ impl CutScope {
         for (target, exclusion) in stored {
             // An exclusion of an occurrence not placed at this timeline
             // position (its maker comes later or is suppressed) leaves
-            // nothing alone here (mitcad#1236).
-            if exclusion && unplaced(ctx, &target) {
+            // nothing alone here (mitcad#1236); nor does one of an
+            // occurrence the design does not have (mitcad#6250: designs
+            // saved from Edit in Place named the assembly around them).
+            if exclusion
+                && (unplaced(ctx, &target) || place_gone(ctx.env.assembly, &target.occurrence.0))
+            {
                 continue;
             }
-            if let Err(message) = resolve(ctx, &target) {
-                error.get_or_insert(message.clone());
+            // Removed by a step before the cut (mitcad#8216): not placed here,
+            // though its placement evaluates. The cut's own component is cut
+            // in its definition, whatever is removed.
+            let placed = if target != self.context && ctx.env.ended().ends(&target.occurrence.0) {
+                Err(crate::notice::said(
+                    SCOPE_NOT_PLACED_FAILURE,
+                    format!(
+                        "a Remove Component step before the cut ended occurrence {}",
+                        target.occurrence
+                    ),
+                ))
+            } else {
+                resolve(ctx, &target, !narrow)
+            };
+            if let Err(message) = placed {
+                // The feature's error says it in words, its detail naming
+                // the occurrence and component for agents (mitcad#5967);
+                // the row, under the component's name, says it in words
+                // too (mitcad#5911).
+                error.get_or_insert(message);
                 if !report
                     .rows
                     .iter()
                     .any(|r| r.component == target.component && r.occurrence == target.occurrence)
                 {
+                    let reason = if unplaced(ctx, &target) {
+                        SCOPE_NOT_PLACED_HERE
+                    } else {
+                        SCOPE_PLACE_GONE
+                    };
                     report
                         .rows
-                        .push(row(ctx.env.assembly, &target, Some(message)));
+                        .push(row(ctx.env.assembly, &target, Some(reason.to_owned())));
                 }
             }
         }
@@ -1156,33 +1858,47 @@ impl CutScope {
                 .iter()
                 .find(|t| t.component == self.context.component && **t != self.context)
         {
-            let message = format!(
-                "component {} is cut in its own definition; include it at the context occurrence {}",
-                target.component, self.context.occurrence
+            let message = crate::notice::said(
+                SCOPE_OWN_ELSEWHERE_FAILURE,
+                format!(
+                    "component {} is cut in its own definition; include it at the context occurrence {}",
+                    target.component, self.context.occurrence
+                ),
             );
-            error.get_or_insert(message.clone());
-            report
-                .rows
-                .push(row(ctx.env.assembly, target, Some(message)));
+            error.get_or_insert(message);
+            report.rows.push(row(
+                ctx.env.assembly,
+                target,
+                Some(SCOPE_OWN_ELSEWHERE.to_owned()),
+            ));
         }
         for body in self.excluded_bodies() {
             // A body not made yet at this position, or consumed before it,
-            // leaves nothing alone (mitcad#1236); one in another component
-            // is a stale choice.
+            // leaves nothing alone (mitcad#1236), nor does one at an
+            // occurrence the design does not have (mitcad#6250); one in
+            // another component is a stale choice.
+            if place_gone(ctx.env.assembly, &body.occurrence.0) {
+                continue;
+            }
             if ctx
                 .env
                 .owners
                 .get(&body.body)
                 .is_some_and(|owner| *owner != body.component)
             {
-                let message = format!(
-                    "excluded body {} is no longer in component {}",
-                    body.body, body.component
+                let message = crate::notice::said(
+                    SCOPE_BODY_GONE_FAILURE,
+                    format!(
+                        "excluded body {} is no longer in component {}",
+                        body.body, body.component
+                    ),
                 );
-                error.get_or_insert(message.clone());
-                report
-                    .rows
-                    .push(row(ctx.env.assembly, &body.target(), Some(message)));
+                error.get_or_insert(message);
+                report.rows.push(row(
+                    ctx.env.assembly,
+                    &body.target(),
+                    Some(SCOPE_BODY_GONE.to_owned()),
+                ));
             }
         }
         // The bodies it cuts by name (mitcad#3230), found where they were
@@ -1269,6 +1985,10 @@ impl CutScope {
         let mut plain_included = false;
         // Bodies picked by name that the cut does not reach (mitcad#3230).
         let mut unreached = 0usize;
+        // Other components' bodies an automatic scope leaves as they are
+        // because the cut would take them away whole (mitcad#4329).
+        let mut kept_whole = 0usize;
+        let automatic = matches!(&self.targets, TargetScope::Automatic { .. });
         for mut candidate in discovery.candidates {
             if matches!(&self.targets, TargetScope::Explicit { included, .. } if included.contains(&candidate.target))
                 && let Some(reason) = &candidate.row.reason
@@ -1286,6 +2006,7 @@ impl CutScope {
             let requested = self.checked(&candidate.target) && candidate.row.eligible;
             let mut touched: Vec<(BodyUid, BooleanOutput<K::Shape>)> = Vec::new();
             let mut boolean_failed = false;
+            let mut reached: Vec<(BodyUid, &K::Shape)> = Vec::new();
             for (uid, shape) in &candidate.shapes {
                 // Mesh bodies are not cut (mitcad#399); where the scope
                 // names its bodies (mitcad#3230), the others are not tried.
@@ -1303,7 +2024,17 @@ impl CutScope {
                 {
                     continue;
                 }
-                match ctx.kernel.boolean(BooleanOp::Cut, &[shape], &local_tool) {
+                reached.push((*uid, shape));
+            }
+            // All at once where that works (mitcad#8151); else one by one,
+            // which tells the body that fails.
+            let mut at_once = cut_at_once(ctx.kernel, &reached, &local_tool)?.into_iter();
+            for (uid, shape) in &reached {
+                let cut = match at_once.next() {
+                    Some(cut) => Ok(cut),
+                    None => ctx.kernel.boolean(BooleanOp::Cut, &[*shape], &local_tool),
+                };
+                match cut {
                     Ok(result) if result.touched.first() == Some(&true) => {
                         touched.push((*uid, result))
                     }
@@ -1312,17 +2043,21 @@ impl CutScope {
                         boolean_failed = true;
                         let detail = error.to_string();
                         if KernelError::is_out_of_memory(&detail)
-                            || detail.contains("cancelled")
+                            || detail.contains("canceled")
                             || detail.contains("canceled")
                         {
                             return Err(detail);
                         }
                         let message = format!("{}: {error}", candidate.row.path_name);
                         if requested && self.takes(&candidate, *uid) {
-                            failed.get_or_insert(message.clone());
+                            failed.get_or_insert(message);
                             candidate.row.eligible = false;
                         }
-                        candidate.row.reason.get_or_insert(message);
+                        // The row says why under its own name (mitcad#5895):
+                        // the kernel's text without the name again, its
+                        // places in its tail for the list's hover.
+                        candidate.row.failed = true;
+                        candidate.row.reason.get_or_insert(error.to_string());
                         // An excluded body's failed intersection check does
                         // not disable the other requested bodies in its row.
                         candidate.row.bodies.push(CutBody {
@@ -1359,7 +2094,32 @@ impl CutScope {
             let mut machined_now: BTreeMap<BodyUid, Vec<BodyUid>> = BTreeMap::new();
             let mut machined_cut: Vec<BodyUid> = Vec::new();
             for (body, result) in touched {
-                let checked = selected && self.takes(&candidate, body);
+                let mut checked = selected && self.takes(&candidate, body);
+                let pieces: Vec<K::Shape> = result
+                    .pieces
+                    .into_iter()
+                    .filter(|p| p.sources.contains(&0))
+                    .map(|p| p.shape)
+                    .collect();
+                // An automatic scope finds its targets again at every
+                // recompute, so a part that comes to lie in the tool (its
+                // joint deleted, mitcad#4329) would be taken away whole
+                // without anyone choosing it: another component's body the
+                // cut leaves nothing of stays as it is, said below.
+                if checked
+                    && automatic
+                    && pieces.is_empty()
+                    && !candidate.machined
+                    && candidate.target.component != self.context.component
+                {
+                    checked = false;
+                    kept_whole += 1;
+                    candidate.row.kept_whole = true;
+                    candidate
+                        .row
+                        .reason
+                        .get_or_insert_with(|| KEPT_WHOLE_ROW.to_owned());
+                }
                 candidate.row.bodies.push(CutBody {
                     body,
                     name: body.to_string(),
@@ -1369,12 +2129,6 @@ impl CutScope {
                     continue;
                 }
                 report.selected_bodies += 1;
-                let pieces: Vec<K::Shape> = result
-                    .pieces
-                    .into_iter()
-                    .filter(|p| p.sources.contains(&0))
-                    .map(|p| p.shape)
-                    .collect();
                 if candidate.machined {
                     // An assembly cut (mitcad#2131): the occurrence shows
                     // pieces of its own; the definition stays.
@@ -1467,6 +2221,15 @@ impl CutScope {
             ctx.cut_targets = Some(report);
             return Ok(output);
         }
+        // A whole body of another component left as it is (mitcad#4329):
+        // said on the cut; a cut that takes nothing else fails with it.
+        if kept_whole > 0 && failed.is_none() {
+            if report.selected_bodies == 0 && self.picked_bodies().is_empty() {
+                failed = Some(KEPT_WHOLE_ONLY.to_owned());
+            } else {
+                ctx.warn(KEPT_WHOLE);
+            }
+        }
         // Picked bodies the tool misses are left as they are, as a one-body
         // Combine leaves its target (mitcad#2810): said, the cut kept.
         if unreached > 0 && failed.is_none() {
@@ -1481,7 +2244,7 @@ impl CutScope {
         }
         if report.selected_bodies == 0 && self.picked_bodies().is_empty() {
             failed.get_or_insert_with(|| if matches!(&self.targets, TargetScope::Explicit { included, .. } if included.is_empty()) {
-                "No components selected".to_owned()
+                NO_COMPONENTS_SELECTED.to_owned()
             } else { NO_INTERSECTION.to_owned() });
         }
         report.can_commit = failed.is_none();
@@ -1546,7 +2309,7 @@ impl CutScope {
                 Err(error) => {
                     let detail = error.to_string();
                     if KernelError::is_out_of_memory(&detail)
-                        || detail.contains("cancelled")
+                        || detail.contains("canceled")
                         || detail.contains("canceled")
                     {
                         return Err(detail);
@@ -1556,6 +2319,51 @@ impl CutScope {
         }
         Ok(false)
     }
+}
+
+/// What `tool` leaves of each of `bodies`, cut by the kernel in one call that
+/// may work on them beside each other (mitcad#8151,
+/// [`Kernel::cut_at_once`]): each as [`Kernel::boolean`] gives it for that body
+/// alone. Empty for fewer than two bodies, where the kernel has no such call
+/// and where one of the bodies fails: they are then cut one by one. An error
+/// only when the kernel ran out of memory or was cancelled.
+fn cut_at_once<K: Kernel>(
+    kernel: &K,
+    bodies: &[(BodyUid, &K::Shape)],
+    tool: &K::Shape,
+) -> Result<Vec<BooleanOutput<K::Shape>>, String> {
+    if bodies.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let targets: Vec<&K::Shape> = bodies.iter().map(|(_, shape)| *shape).collect();
+    let cut = match kernel.cut_at_once(&targets, tool) {
+        Ok(cut) => cut,
+        Err(error) => {
+            let detail = error.to_string();
+            return if KernelError::is_out_of_memory(&detail) || detail.contains("canceled") {
+                Err(detail)
+            } else {
+                Ok(Vec::new())
+            };
+        }
+    };
+    let mut each: Vec<BooleanOutput<K::Shape>> = cut
+        .touched
+        .iter()
+        .map(|touched| BooleanOutput {
+            pieces: Vec::new(),
+            touched: vec![*touched],
+        })
+        .collect();
+    for piece in cut.pieces {
+        if let Some(own) = piece.sources.first().and_then(|i| each.get_mut(*i)) {
+            own.pieces.push(BooleanPiece {
+                shape: piece.shape,
+                sources: vec![0],
+            });
+        }
+    }
+    Ok(each)
 }
 
 /// Why a mirror or a pattern does not repeat a scoped cut in its own
@@ -1637,6 +2445,9 @@ impl ReplayRefusal {
 
 /// The failure of a cut that reaches no body it may take.
 pub(crate) const NO_INTERSECTION: &str = "No eligible components intersect the cut";
+
+/// The failure of an explicit scope that includes nothing.
+pub(crate) const NO_COMPONENTS_SELECTED: &str = "No components selected";
 
 // A scope that names the bodies it cuts (mitcad#3230: a Combine Cut's
 // Target Bodies).

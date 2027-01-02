@@ -4,12 +4,11 @@
 # check-all sources: app/cloud/AccountIndicator.cpp app/cloud/MainWindowCloud.cpp app/files/MainWindowFiles.cpp
 # check-all sources: core/cloud tools/cli tools/ui-scripts/file-menu.mitcad-ui
 # The File menu of mitcad#2628 on Xvfb, by the shared steps
-# tools/ui-scripts/file-menu.mitcad-ui (the Windows counterpart is
-# tools/ui-windows-file-menu-test.ps1, the macOS one
-# tools/ui-macos-file-menu-test.sh), against the stand-in for MitCad Cloud
-# that mitcad-cli serves (cloud test-server): with no project, in a MitCad
-# Cloud project (an untitled design published as Hook) with its Sync, Open
-# in Browser and Close Project, and in the Local project Rama made here.
+# tools/ui-scripts/file-menu.mitcad-ui (on macOS
+# tools/ui-macos-file-menu-test.sh), against the stand-in for MitCad Cloud that
+# mitcad-cli serves (cloud test-server): with no project, in a MitCad Cloud
+# project (an untitled design published as Hook) with its Sync, Open in Browser
+# and Close Project, and in the Local project Rama made here.
 #
 # git's configuration and HOME are the test's own.
 # Usage: tools/ui-file-menu-test.sh
@@ -27,7 +26,7 @@ stop_server() {
 }
 trap 'stop_server; ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
-mkdir -p "$HOME" "$work/shots" "$work/local"
+mkdir -p "$HOME" "$work/local"
 export GIT_CONFIG_GLOBAL=$work/gitconfig
 export GIT_CONFIG_NOSYSTEM=1
 unset EMAIL GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_DIR GIT_WORK_TREE MITCAD_GIT
@@ -60,8 +59,7 @@ export MITCAD_CLOUD_SERVICE=$SERVICE
 export MITCAD_TEST_CLOUD_ENABLED=1
 export MITCAD_TEST_KEYCHAIN=off
 export MITCAD_TEST_CLOUD_BROWSER="curl -s -L -o /dev/null"
-export MITCAD_CLOUD_SHOTS=$work/shots
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/file-menu.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp

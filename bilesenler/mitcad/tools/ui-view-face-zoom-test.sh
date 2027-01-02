@@ -29,14 +29,18 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-view-face-zoom.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-view-face-zoom.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100 MITCAD_LOG_ORIENTATION_CUBE=1
+export MITCAD_TEST_WORK=$work MITCAD_LOG_ORIENTATION_CUBE=1
 # The Preferences dialog keeps its changes with OK, its default button.
 export MITCAD_TEST_PREFERENCES_DONE=Return
+# The wheel's zoom glides whatever the desktop asks for: the scripts wait for
+# the glide's end.
+export MITCAD_REDUCED_MOTION=0
 "$cli" run "$here/ui-scripts/view-face-zoom.json" --save "$work/view-face-zoom.mitcad" || exit 1
 ui_start_display
 for run in view-face-zoom:floating view-face-zoom-restored:docked; do
+  ui_layout_part "$run" || continue
   script=${run%%:*}
   chrome=${run##*:}
   echo "=== $script ($chrome)"

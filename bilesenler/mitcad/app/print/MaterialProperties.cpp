@@ -8,9 +8,11 @@
 #include <optional>
 #include <utility>
 
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFont>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonValue>
@@ -18,6 +20,9 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRect>
+#include <QRegularExpression>
+#include <QScrollArea>
+#include <QSettings>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QTableWidget>
@@ -30,14 +35,18 @@
 
 #include "../framework/AppSettings.hpp"
 #include "../framework/Command.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/Json.hpp"
 #include "../framework/Numbers.hpp"
 #include "../framework/PanelTree.hpp"
 #include "../framework/TestSync.hpp"
 #include "../framework/Theme.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../platform/MacDialogs.hpp"
 #include "PrintLibrary.hpp"
+#include "MachiningProperties.hpp"
+#include "RubberProperties.hpp"
 #include "mitcad_bridge/lib.h"
 
 namespace mitcad {
@@ -77,6 +86,87 @@ QString classTitle(const QString& id) {
   return QObject::tr("Other");
 }
 
+// Which region's grades the dataset's list shows, kept in the settings
+// (mitcad#7235): empty (all), `european` or `american`.
+const char* kDatasetRegionKey = "materials/datasetRegion";
+
+// A number and its unit in one piece for a text that wraps its words
+// (mitcad#7498): a nonbreaking space between them, and a word joiner (no
+// width, no mark) after a slash of the unit, where a line could end too
+// ("11.5 µm/" and "(m·°C)" on the next).
+QString sizeInOnePiece(const QString& number, QString unit) {
+  if (unit.isEmpty()) {
+    return number;
+  }
+  return number + QChar(0x00A0) + unit.replace(QLatin1Char('/'), QStringLiteral("/\u2060"));
+}
+
+// `words` with the millimeters and percentages in it kept beside their
+// numbers: "up to 16 mm thick", "30 % glass fiber". On the finished text, so
+// that a translation needs no nonbreaking space of its own.
+QString withSizesInOnePiece(QString words) {
+  static const QRegularExpression size(QStringLiteral("([0-9]) (mm|%)(?![A-Za-z0-9])"));
+  return words.replace(size, QStringLiteral("\\1\u00a0\\2"));
+}
+
+// What a value of the dataset is (mitcad#7235): "minimum, up to 16 mm
+// thick"; empty for an entry that does not say. The sizes are the
+// standards', in mm in every design.
+QString valueNoteText(const QJsonObject& note) {
+  const QString kind = text(note, "kind");
+  QStringList parts;
+  if (kind == QStringLiteral("minimum")) {
+    parts << QObject::tr("minimum");
+  } else if (kind == QStringLiteral("typical")) {
+    parts << QObject::tr("typical");
+  } else if (kind == QStringLiteral("characteristic")) {
+    parts << QObject::tr("characteristic");
+  }
+  const QString gauge = text(note, "gauge");
+  if (!gauge.isEmpty()) {
+    parts << gauge; // the elongation's gauge length as the standards write it: A, A80
+  }
+  const bool diameter = text(note, "of") == QStringLiteral("diameter");
+  const QJsonValue from = note.value(QStringLiteral("from"));
+  const QJsonValue to = note.value(QStringLiteral("to"));
+  if (from.isDouble() && from == to) {
+    const QString only = materialValueText(to.toDouble());
+    parts << (diameter ? QObject::tr("diameter %1 mm").arg(only) : QObject::tr("%1 mm thick").arg(only));
+  } else if (from.isDouble() && to.isDouble()) {
+    const QString least = materialValueText(from.toDouble());
+    const QString most = materialValueText(to.toDouble());
+    parts << (diameter ? QObject::tr("diameter %1 to %2 mm").arg(least, most)
+                       : QObject::tr("%1 to %2 mm thick").arg(least, most));
+  } else if (to.isDouble()) {
+    const QString most = materialValueText(to.toDouble());
+    parts << (diameter ? QObject::tr("diameter up to %1 mm").arg(most) : QObject::tr("up to %1 mm thick").arg(most));
+  } else if (from.isDouble()) {
+    const QString least = materialValueText(from.toDouble());
+    parts << (diameter ? QObject::tr("diameter over %1 mm").arg(least) : QObject::tr("over %1 mm thick").arg(least));
+  }
+  return withSizesInOnePiece(parts.join(QStringLiteral(", ")));
+}
+
+// A source as the window lists it: its words, then its address as a link
+// that shows the site's name.
+QString sourceLine(int number, const QString& source) {
+  const qsizetype at = source.lastIndexOf(QStringLiteral("https://"));
+  QString words = at >= 0 ? source.left(at).trimmed() : source;
+  while (words.endsWith(QLatin1Char(','))) {
+    words.chop(1);
+  }
+  QString line = QStringLiteral("[%1] %2").arg(number).arg(words.toHtmlEscaped());
+  if (at >= 0) {
+    const QString address = source.mid(at).trimmed();
+    QString site = address.mid(8).section(QLatin1Char('/'), 0, 0);
+    if (site.startsWith(QStringLiteral("www."))) {
+      site = site.mid(4);
+    }
+    line += QStringLiteral(", <a href=\"%1\">%2</a>").arg(address.toHtmlEscaped(), site.toHtmlEscaped());
+  }
+  return line;
+}
+
 } // namespace
 
 MaterialUnit MaterialUnits::unit(const QString& quantity) const {
@@ -110,7 +200,7 @@ MaterialUnits MaterialUnits::ask(const CommandContext& model) {
     return fromAnswer(model.queryObject({{QStringLiteral("query"), QStringLiteral("material_units")},
                                          {QStringLiteral("temperature"), preferredTemperatureUnit()}}));
   } catch (const std::exception& e) {
-    qWarning().noquote() << "Material units:" << e.what();
+    qWarning().noquote() << "Material units:" << logname::text(e.what());
     return MaterialUnits{};
   }
 }
@@ -122,7 +212,7 @@ void applyTemperaturePreference() {
   try {
     set_temperature_unit(rustStr(unit.toUtf8()));
   } catch (const std::exception& e) {
-    qWarning().noquote() << "Temperature unit:" << e.what();
+    qWarning().noquote() << "Temperature unit:" << logname::text(e.what());
   }
 }
 
@@ -178,13 +268,28 @@ MaterialPropertiesBox::MaterialPropertiesBox(QWidget* parent) : QWidget(parent) 
   box->setContentsMargins(0, 0, 0, 0);
   m_rows = new QWidget;
   box->addWidget(m_rows);
-  // Where the values came from, and that they are typical (mitcad#1213).
+  // How it is cut (mitcad#7215).
+  m_machining = new MachiningBox;
+  box->addWidget(m_machining);
+  connect(m_machining, &MachiningBox::changeRequested, this, [this](const QJsonObject& change, const QString& what) {
+    m_error->hide();
+    emit changeRequested(change, what);
+  });
+  connect(m_machining, &MachiningBox::refused, this, &MaterialPropertiesBox::setError);
+  connect(m_machining, &MachiningBox::fieldsChanged, this, &MaterialPropertiesBox::fieldsChanged);
+  // A rubber's law (mitcad#6862), under the other groups.
+  m_rubber = new RubberBox;
+  box->addWidget(m_rubber);
+  connect(m_rubber, &RubberBox::changeRequested, this, &MaterialPropertiesBox::changeRequested);
+  connect(m_rubber, &RubberBox::fieldsChanged, this, &MaterialPropertiesBox::fieldsChanged);
+  // Where the values came from, and to check them (mitcad#1213); not that
+  // they are typical: a European grade's are often a standard's least (mitcad#7500).
   m_reference = new QLabel;
   m_reference->setObjectName(QStringLiteral("materialReference"));
   m_reference->setWordWrap(true);
   m_reference->setTextInteractionFlags(Qt::TextSelectableByMouse);
   box->addWidget(m_reference);
-  m_caution = new QLabel(tr("Values are typical: check them against the supplier's data."));
+  m_caution = new QLabel(tr("Check the values against the supplier's data."));
   m_caution->setObjectName(QStringLiteral("materialCaution"));
   m_caution->setWordWrap(true);
   setRoleStyleSheet(m_caution, ColorRole::TextSecondary);
@@ -197,6 +302,11 @@ MaterialPropertiesBox::MaterialPropertiesBox(QWidget* parent) : QWidget(parent) 
   rebuild();
 }
 
+void MaterialPropertiesBox::setQuery(std::function<QJsonObject(const QJsonObject&)> query) {
+  m_machining->setQuery(query);
+  m_rubber->setQuery(std::move(query));
+}
+
 void MaterialPropertiesBox::setUnits(const MaterialUnits& units) {
   const bool same = units.system == m_units.system && units.temperature == m_units.temperature &&
                     units.properties == m_units.properties && units.curves == m_units.curves &&
@@ -204,6 +314,8 @@ void MaterialPropertiesBox::setUnits(const MaterialUnits& units) {
   m_units = units;
   if (!same) {
     rebuild();
+    m_rubber->setUnits(units);
+    m_machining->setUnits(units);
   }
   setMaterial(m_fieldsShown, m_editable, m_printing);
 }
@@ -253,28 +365,36 @@ void MaterialPropertiesBox::rebuild() {
       m_groups.last().second.append(index);
     }
   };
-  // The stress–strain curve (mitcad#3353) after its group's values.
-  m_curve = Curve();
-  const QJsonObject curve = m_units.curves.isEmpty() ? QJsonObject() : m_units.curves.first().toObject();
-  bool curveAdded = curve.isEmpty();
+  // The curves (mitcad#3353, mitcad#6150) after their group's values.
+  m_curves.clear();
+  QList<QJsonObject> waiting;
+  for (const QJsonValue& value : std::as_const(m_units.curves)) {
+    waiting.append(value.toObject());
+  }
+  const auto addCurvesOf = [this, &waiting](const QString& group) {
+    for (qsizetype i = 0; i < waiting.size();) {
+      if (text(waiting[i], "group") == group) {
+        addCurve(waiting.takeAt(i));
+      } else {
+        ++i;
+      }
+    }
+  };
   QString group;
   for (const QJsonValue& value : std::as_const(m_units.properties)) {
     const QJsonObject entry = value.toObject();
     if (text(entry, "group") != group) {
-      if (!curveAdded && group == text(curve, "group")) {
-        addCurve(curve);
-        curveAdded = true;
-      }
+      addCurvesOf(group);
       group = text(entry, "group");
       heading(text(entry, "group_title"));
     }
     addField(entry, false);
   }
-  if (!curveAdded) {
-    if (group != text(curve, "group")) {
-      heading(text(curve, "group_title"));
-    }
-    addCurve(curve);
+  addCurvesOf(group);
+  while (!waiting.isEmpty()) {
+    const QJsonObject curve = waiting.first();
+    heading(text(curve, "group_title"));
+    addCurvesOf(text(curve, "group"));
   }
   if (!m_units.printing.isEmpty()) {
     heading(tr("Printing"));
@@ -289,46 +409,50 @@ void MaterialPropertiesBox::addCurve(const QJsonObject& entry) {
   if (form == nullptr || entry.isEmpty()) {
     return;
   }
-  m_curve.key = text(entry, "key");
-  m_curve.name = text(entry, "name");
-  m_curve.quantity = text(entry, "stress_quantity");
-  m_curve.group = static_cast<int>(m_groups.size()) - 1;
-  m_curve.box = new QWidget;
-  auto* column = new QVBoxLayout(m_curve.box);
+  Curve curve;
+  curve.key = text(entry, "key");
+  curve.name = text(entry, "name");
+  curve.quantity = text(entry, "stress_quantity");
+  curve.group = static_cast<int>(m_groups.size()) - 1;
+  curve.box = new QWidget;
+  auto* column = new QVBoxLayout(curve.box);
   column->setContentsMargins(0, 0, 0, 0);
-  // Strain and true stress, the stress in the design's unit.
-  m_curve.table = new QTableWidget(0, 2);
-  m_curve.table->setObjectName(QStringLiteral("materialProperty_") + m_curve.key);
-  m_curve.table->setAccessibleName(m_curve.name);
+  // Strain and true stress (cycles and stress amplitude), the stress in the
+  // design's unit.
+  curve.table = new QTableWidget(0, 2);
+  curve.table->setObjectName(QStringLiteral("materialProperty_") + curve.key);
+  curve.table->setAccessibleName(curve.name);
   const QString stress = text(entry, "stress_name");
-  const QString symbol = m_units.unit(m_curve.quantity).symbol;
-  m_curve.table->setHorizontalHeaderLabels(
+  const QString symbol = m_units.unit(curve.quantity).symbol;
+  curve.table->setHorizontalHeaderLabels(
       {text(entry, "strain_name"), symbol.isEmpty() ? stress : QStringLiteral("%1 (%2)").arg(stress, symbol)});
-  m_curve.table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-  mac::styleListTable(m_curve.table);
-  m_curve.table->setSelectionMode(QAbstractItemView::SingleSelection);
+  curve.table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+  mac::styleListTable(curve.table);
+  curve.table->setSelectionMode(QAbstractItemView::SingleSelection);
   // As wide as a field and its unit; a few points high, then it scrolls.
-  m_curve.table->setFixedWidth(236);
-  m_curve.table->setFixedHeight(150);
-  column->addWidget(m_curve.table);
+  curve.table->setFixedWidth(236);
+  curve.table->setFixedHeight(150);
+  column->addWidget(curve.table);
   auto* buttons = new QHBoxLayout;
-  m_curve.add = new QPushButton(tr("Add Point"));
-  m_curve.add->setObjectName(QStringLiteral("materialCurveAdd"));
-  m_curve.add->setToolTip(tr("Add a point after the current one"));
-  m_curve.remove = new QPushButton(tr("Remove Point"));
-  m_curve.remove->setObjectName(QStringLiteral("materialCurveRemove"));
-  m_curve.remove->setToolTip(tr("Remove the current point"));
-  for (QPushButton* button : {m_curve.add, m_curve.remove}) {
+  const QString names = curve.isFirst() ? QString() : QStringLiteral("_") + curve.key;
+  curve.add = new QPushButton(tr("Add Point"));
+  curve.add->setObjectName(QStringLiteral("materialCurveAdd") + names);
+  curve.add->setToolTip(tr("Add a point after the current one"));
+  curve.remove = new QPushButton(tr("Remove Point"));
+  curve.remove->setObjectName(QStringLiteral("materialCurveRemove") + names);
+  curve.remove->setToolTip(tr("Remove the current point"));
+  for (QPushButton* button : {curve.add, curve.remove}) {
     button->setAutoDefault(false);
     buttons->addWidget(button);
   }
   buttons->addStretch(1);
   column->addLayout(buttons);
-  m_curve.label = new QLabel(m_curve.name);
-  form->addRow(m_curve.label, m_curve.box);
-  connect(m_curve.table, &QTableWidget::itemChanged, this, [this] { curveEdited(); });
-  connect(m_curve.add, &QPushButton::clicked, this, [this] {
-    QTableWidget* table = m_curve.table;
+  curve.label = new QLabel(curve.name);
+  form->addRow(curve.label, curve.box);
+  const qsizetype index = m_curves.size();
+  m_curves.append(curve);
+  connect(curve.table, &QTableWidget::itemChanged, this, [this, index] { curveEdited(index); });
+  connect(curve.add, &QPushButton::clicked, this, [table = curve.table] {
     const int row = table->currentRow() >= 0 ? table->currentRow() + 1 : table->rowCount();
     {
       const QSignalBlocker quiet(table);
@@ -340,43 +464,40 @@ void MaterialPropertiesBox::addCurve(const QJsonObject& entry) {
     table->setFocus(Qt::OtherFocusReason);
     table->editItem(table->item(row, 0));
   });
-  connect(m_curve.remove, &QPushButton::clicked, this, [this] {
-    QTableWidget* table = m_curve.table;
+  connect(curve.remove, &QPushButton::clicked, this, [this, index, table = curve.table] {
     const int row = table->currentRow() >= 0 ? table->currentRow() : table->rowCount() - 1;
     if (row >= 0) {
       table->removeRow(row);
-      curveEdited();
+      curveEdited(index);
     }
   });
 }
 
-void MaterialPropertiesBox::fillCurve(const QJsonArray& points) {
-  m_curve.shown = points;
-  m_curve.stale = false;
-  if (m_curve.table == nullptr) {
-    return;
-  }
-  const QSignalBlocker quiet(m_curve.table);
-  m_curve.table->setRowCount(0);
-  const MaterialUnit unit = m_units.unit(m_curve.quantity);
+void MaterialPropertiesBox::fillCurve(Curve& curve, const QJsonArray& points) {
+  curve.shown = points;
+  curve.stale = false;
+  const QSignalBlocker quiet(curve.table);
+  curve.table->setRowCount(0);
+  const MaterialUnit unit = m_units.unit(curve.quantity);
   for (const QJsonValue& value : points) {
     const QJsonArray point = value.toArray();
-    const int row = m_curve.table->rowCount();
-    m_curve.table->insertRow(row);
-    m_curve.table->setItem(row, 0, new QTableWidgetItem(materialValueText(point.at(0).toDouble())));
-    m_curve.table->setItem(row, 1, new QTableWidgetItem(materialValueText(unit.shown(point.at(1).toDouble()))));
+    const int row = curve.table->rowCount();
+    curve.table->insertRow(row);
+    curve.table->setItem(row, 0, new QTableWidgetItem(materialValueText(point.at(0).toDouble())));
+    curve.table->setItem(row, 1, new QTableWidgetItem(materialValueText(unit.shown(point.at(1).toDouble()))));
   }
 }
 
-void MaterialPropertiesBox::curveEdited() {
-  if (m_curve.table == nullptr || !m_editable) {
+void MaterialPropertiesBox::curveEdited(qsizetype index) {
+  if (index < 0 || index >= m_curves.size() || !m_editable) {
     return;
   }
-  const MaterialUnit unit = m_units.unit(m_curve.quantity);
+  Curve& curve = m_curves[index];
+  const MaterialUnit unit = m_units.unit(curve.quantity);
   QJsonArray points;
-  for (int row = 0; row < m_curve.table->rowCount(); ++row) {
-    const QTableWidgetItem* strainItem = m_curve.table->item(row, 0);
-    const QTableWidgetItem* stressItem = m_curve.table->item(row, 1);
+  for (int row = 0; row < curve.table->rowCount(); ++row) {
+    const QTableWidgetItem* strainItem = curve.table->item(row, 0);
+    const QTableWidgetItem* stressItem = curve.table->item(row, 1);
     const QString strainText = strainItem != nullptr ? strainItem->text().trimmed() : QString();
     const QString stressText = stressItem != nullptr ? stressItem->text().trimmed() : QString();
     if (strainText.isEmpty() && stressText.isEmpty()) {
@@ -388,21 +509,22 @@ void MaterialPropertiesBox::curveEdited() {
     const std::optional<double> strain = parsePlainNumber(strainText);
     const std::optional<double> stress = parsePlainNumber(stressText);
     if (!strain || !stress) {
-      setError(tr("Stress–strain curve: use a number for the strain and the true stress of point %1.").arg(row + 1));
+      setError(tr("%1: use a number for both values of point %2.").arg(curve.name).arg(row + 1));
       return;
     }
     points.append(QJsonArray{*strain, unit.model(*stress)});
   }
-  if (points == m_curve.shown) {
+  if (points == curve.shown) {
     return;
   }
   m_error->hide();
-  m_curve.shown = points;
+  curve.shown = points;
+  const QString key = curve.key;
   // The whole curve; an empty one is not given (null takes it away).
-  emit changeRequested({{QStringLiteral("properties"),
-                         QJsonObject{{m_curve.key, points.isEmpty() ? QJsonValue() : QJsonValue(points)}}}},
-                       QStringLiteral("%1 = %2").arg(m_curve.key, points.isEmpty() ? QStringLiteral("not given")
-                                                                                    : materialCurveText(points, unit)));
+  emit changeRequested(
+      {{QStringLiteral("properties"), QJsonObject{{key, points.isEmpty() ? QJsonValue() : QJsonValue(points)}}}},
+      QStringLiteral("%1 = %2").arg(
+          key, points.isEmpty() ? QStringLiteral("not given") : materialCurveText(points, unit)));
 }
 
 void MaterialPropertiesBox::setSearch(const QString& search) {
@@ -423,25 +545,43 @@ void MaterialPropertiesBox::applyVisibility() {
     field.label->setVisible(shown);
     anyShown = anyShown || shown;
   }
-  // The stress–strain curve as a field; its buttons only where it can be
-  // changed.
-  if (m_curve.table != nullptr) {
-    const bool shown = m_search.isEmpty() || m_curve.name.contains(m_search, Qt::CaseInsensitive);
-    m_curve.label->setVisible(shown);
-    m_curve.box->setVisible(shown);
-    m_curve.add->setVisible(m_editable);
-    m_curve.remove->setVisible(m_editable);
+  // A curve as a field; its buttons only where it can be changed.
+  for (const Curve& curve : std::as_const(m_curves)) {
+    const bool shown = m_search.isEmpty() || curve.name.contains(m_search, Qt::CaseInsensitive);
+    curve.label->setVisible(shown);
+    curve.box->setVisible(shown);
+    curve.add->setVisible(m_editable);
+    curve.remove->setVisible(m_editable);
     anyShown = anyShown || shown;
   }
   for (int group = 0; group < m_groups.size(); ++group) {
     const auto& [label, indices] = m_groups[group];
-    bool any = group == m_curve.group && m_curve.label != nullptr && m_curve.label->isVisibleTo(this);
+    bool any = false;
+    for (const Curve& curve : std::as_const(m_curves)) {
+      any = any || (curve.group == group && curve.label->isVisibleTo(this));
+    }
     for (int index : indices) {
       any = any || m_fields[index].label->isVisibleTo(this);
     }
     label->setVisible(any);
   }
-  // Where the values came from and that they are typical: with the values.
+  const bool machining = m_search.isEmpty() || MachiningBox::matches(m_search);
+  m_machining->setVisible(machining);
+  anyShown = anyShown || machining;
+  const bool rubber = m_search.isEmpty() || RubberBox::matches(m_search);
+  m_rubber->setVisible(rubber);
+  anyShown = anyShown || rubber;
+  // Its labels in one column with those above.
+  int labels = 0;
+  for (const Field& field : std::as_const(m_fields)) {
+    labels = std::max(labels, field.label->isVisibleTo(this) ? field.label->sizeHint().width() : 0);
+  }
+  for (const Curve& curve : std::as_const(m_curves)) {
+    labels = std::max(labels, curve.label->isVisibleTo(this) ? curve.label->sizeHint().width() : 0);
+  }
+  m_machining->setLabelWidth(labels);
+  m_rubber->setLabelWidth(labels);
+  // Where the values came from and to check them: with the values.
   const bool lines = m_search.isEmpty() || anyShown;
   m_reference->setVisible(lines && !m_reference->text().isEmpty());
   m_caution->setVisible(lines);
@@ -465,17 +605,19 @@ void MaterialPropertiesBox::setMaterial(const QJsonObject& fields, bool editable
     field.edit->setReadOnly(!editable);
     field.unit->setText(m_units.unit(field.quantity).symbol);
   }
-  // The curve filled again only when the material's differs from what the
+  // A curve filled again only when the material's differs from what the
   // table stands for, so that a point being typed stays (mitcad#3353).
-  if (m_curve.table != nullptr) {
-    const QJsonArray curve = properties.value(m_curve.key).toArray();
-    if (m_curve.stale || curve != m_curve.shown || text(fields, "id") != previousId) {
-      fillCurve(curve);
+  for (Curve& curve : m_curves) {
+    const QJsonArray points = properties.value(curve.key).toArray();
+    if (curve.stale || points != curve.shown || text(fields, "id") != previousId) {
+      fillCurve(curve, points);
     }
-    m_curve.table->setEditTriggers(editable ? QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed |
-                                                  QAbstractItemView::AnyKeyPressed | QAbstractItemView::SelectedClicked
-                                            : QAbstractItemView::EditTriggers(QAbstractItemView::NoEditTriggers));
+    curve.table->setEditTriggers(editable ? QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed |
+                                                QAbstractItemView::AnyKeyPressed | QAbstractItemView::SelectedClicked
+                                          : QAbstractItemView::EditTriggers(QAbstractItemView::NoEditTriggers));
   }
+  m_machining->setMachining(fields.value(QStringLiteral("machining")).toObject(), editable);
+  m_rubber->setRubber(text(fields, "id"), properties, editable);
   const QString reference = materialReferenceText(fields);
   m_reference->setText(reference.isEmpty() ? QString() : tr("Source: %1").arg(reference));
   applyVisibility();
@@ -529,10 +671,10 @@ QString MaterialPropertiesBox::shownText() const {
     parts << (field.given ? QStringLiteral("%1 %2 %3").arg(field.name, field.shown, symbol).trimmed()
                           : QStringLiteral("%1 not given").arg(field.name));
   }
-  if (m_curve.table != nullptr) {
-    const QString curve = materialCurveText(m_curve.shown, m_units.unit(m_curve.quantity));
-    parts << (curve.isEmpty() ? QStringLiteral("%1 not given").arg(m_curve.name)
-                              : QStringLiteral("%1 %2").arg(m_curve.name, curve));
+  for (const Curve& curve : m_curves) {
+    const QString points = materialCurveText(curve.shown, m_units.unit(curve.quantity));
+    parts << (points.isEmpty() ? QStringLiteral("%1 not given").arg(curve.name)
+                               : QStringLiteral("%1 %2").arg(curve.name, points));
   }
   return parts.join(QStringLiteral(" | "));
 }
@@ -545,18 +687,25 @@ QStringList MaterialPropertiesBox::places(const QString& prefix,
       lines << QStringLiteral("%1 property %2 at %3").arg(prefix, field.key, at(field.edit, field.edit->rect().center()));
     }
   }
-  if (m_curve.table != nullptr && m_curve.table->isVisibleTo(window())) {
+  for (const Curve& curve : m_curves) {
+    if (!curve.table->isVisibleTo(window())) {
+      continue;
+    }
     lines << QStringLiteral("%1 property %2 at %3")
-                 .arg(prefix, m_curve.key, at(m_curve.table, m_curve.table->rect().center()));
-    if (m_curve.add->isVisibleTo(window())) {
-      lines << QStringLiteral("%1 curve add at %2").arg(prefix, at(m_curve.add, m_curve.add->rect().center()));
-      lines << QStringLiteral("%1 curve remove at %2").arg(prefix, at(m_curve.remove, m_curve.remove->rect().center()));
+                 .arg(prefix, curve.key, at(curve.table, curve.table->rect().center()));
+    if (curve.add->isVisibleTo(window())) {
+      const QString named = curve.isFirst() ? QStringLiteral("curve") : curve.key;
+      lines << QStringLiteral("%1 %2 add at %3").arg(prefix, named, at(curve.add, curve.add->rect().center()));
+      lines << QStringLiteral("%1 %2 remove at %3").arg(prefix, named, at(curve.remove, curve.remove->rect().center()));
     }
   }
+  lines << m_machining->places(prefix, at);
+  lines << m_rubber->places(prefix, at);
   return lines;
 }
 
-MaterialDatasetDialog::MaterialDatasetDialog(const CommandContext& model, const MaterialUnits& units, QWidget* parent)
+MaterialDatasetDialog::MaterialDatasetDialog(const CommandContext& model, const MaterialUnits& units,
+                                             const QString& wanted, QWidget* parent)
     : QDialog(parent), m_model(model), m_units(units) {
   setWindowTitle(tr("Material Dataset"));
   setObjectName(QStringLiteral("materialDataset"));
@@ -567,7 +716,25 @@ MaterialDatasetDialog::MaterialDatasetDialog(const CommandContext& model, const 
   m_search->setPlaceholderText(tr("Search materials and grades"));
   m_search->setAccessibleName(tr("Search"));
   m_search->setClearButtonEnabled(true);
-  layout->addWidget(m_search);
+  m_search->setText(wanted);
+  // Where the grades are from (mitcad#7235), beside the search: both narrow
+  // the list.
+  m_region = new QComboBox;
+  m_region->setObjectName(QStringLiteral("materialDatasetRegion"));
+  m_region->addItem(tr("All"), QString());
+  m_region->addItem(tr("European"), QStringLiteral("european"));
+  m_region->addItem(tr("American"), QStringLiteral("american"));
+  m_region->setAccessibleName(tr("Grades"));
+  m_region->setToolTip(tr("List every material, or only the European or the American grades"));
+  const QString kept = QSettings().value(QLatin1String(kDatasetRegionKey)).toString();
+  m_region->setCurrentIndex(std::max(0, m_region->findData(kept)));
+  auto* regionLabel = new QLabel(tr("Grades"));
+  regionLabel->setBuddy(m_region);
+  auto* narrow = new QHBoxLayout;
+  narrow->addWidget(m_search, 1);
+  narrow->addWidget(regionLabel);
+  narrow->addWidget(m_region);
+  layout->addLayout(narrow);
   auto* middle = new QHBoxLayout;
   m_list = new QTreeWidget;
   m_list->setObjectName(QStringLiteral("materialDatasetList"));
@@ -588,12 +755,37 @@ MaterialDatasetDialog::MaterialDatasetDialog(const CommandContext& model, const 
   m_details->setWordWrap(true);
   m_details->setAlignment(Qt::AlignTop | Qt::AlignLeft);
   m_details->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  m_details->setMinimumWidth(240);
-  middle->addWidget(m_details, 2);
+  m_sources = new QLabel;
+  m_sources->setObjectName(QStringLiteral("materialDatasetSources"));
+  m_sources->setAccessibleName(tr("Sources of the values"));
+  m_sources->setWordWrap(true);
+  m_sources->setTextFormat(Qt::RichText);
+  m_sources->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+  m_sources->setTextInteractionFlags(Qt::TextBrowserInteraction);
+  m_sources->setOpenExternalLinks(true);
+  setRoleStyleSheet(m_sources, ColorRole::TextSecondary);
+  // The values and their sources scroll together: a grade's are longer than
+  // the window.
+  auto* shown = new QWidget;
+  auto* shownBox = new QVBoxLayout(shown);
+  shownBox->setContentsMargins(0, 0, 0, 0);
+  shownBox->addWidget(m_details);
+  shownBox->addWidget(m_sources);
+  shownBox->addStretch(1);
+  auto* scroll = new QScrollArea;
+  scroll->setObjectName(QStringLiteral("materialDatasetValues"));
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setWidgetResizable(true);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  scroll->setMinimumWidth(260);
+  scroll->setWidget(shown);
+  middle->addWidget(scroll, 2);
   layout->addLayout(middle, 1);
-  // Where the values come from, and that they are typical (mitcad#1213):
-  // the dataset's sources and their licences as the query gives them (the
-  // third-party dataset and MitCad's woods and panels, mitcad#1552).
+  // Where the values come from, and to check them (mitcad#1213); not that
+  // they are typical, since many are a standard's least (mitcad#7498): the
+  // dataset's sources and their licences as the query gives them (the
+  // third-party dataset, MitCad's woods and panels, mitcad#1552, and its
+  // European grades, mitcad#7235).
   auto* source = new QLabel;
   source->setObjectName(QStringLiteral("materialDatasetSource"));
   source->setWordWrap(true);
@@ -630,7 +822,14 @@ MaterialDatasetDialog::MaterialDatasetDialog(const CommandContext& model, const 
       accept();
     }
   });
-  search(QString());
+  connect(m_region, &QComboBox::activated, this, [this] {
+    QSettings().setValue(QLatin1String(kDatasetRegionKey), m_region->currentData().toString());
+    search(m_search->text());
+    qDebug().noquote() << QStringLiteral("Material dataset grades: %1, %2 shown")
+                              .arg(m_region->currentText())
+                              .arg(m_entries.size());
+  });
+  search(wanted);
   QStringList sources;
   QStringList logged;
   const QJsonArray listed = m_about.value(QStringLiteral("sources")).toArray();
@@ -647,8 +846,8 @@ MaterialDatasetDialog::MaterialDatasetDialog(const CommandContext& model, const 
   if (!sources.isEmpty()) {
     from = tr("%1 and %2").arg(sources.join(QStringLiteral(", ")), from);
   }
-  source->setText(tr("Values from %1, converted into the design's units. Values are typical: "
-                     "check them against the supplier's data.")
+  source->setText(tr("Values from %1, converted into the design's units. "
+                     "Check them against the supplier's data.")
                       .arg(from));
   qDebug().noquote() << QStringLiteral("Material dataset opened: %1 materials").arg(m_entries.size());
   qDebug().noquote() << QStringLiteral("Material dataset sources: %1").arg(logged.join(QStringLiteral(" | ")));
@@ -695,8 +894,13 @@ void MaterialDatasetDialog::picked() {
 
 void MaterialDatasetDialog::search(const QString& wanted) {
   try {
-    m_about = m_model.queryObject(
-        {{QStringLiteral("query"), QStringLiteral("material_dataset")}, {QStringLiteral("search"), wanted}});
+    QJsonObject query{{QStringLiteral("query"), QStringLiteral("material_dataset")},
+                      {QStringLiteral("search"), wanted}};
+    const QString region = m_region->currentData().toString();
+    if (!region.isEmpty()) {
+      query.insert(QStringLiteral("region"), region);
+    }
+    m_about = m_model.queryObject(query);
     m_entries = m_about.value(QStringLiteral("materials")).toArray();
   } catch (const std::exception& e) {
     m_entries = QJsonArray();
@@ -723,6 +927,11 @@ void MaterialDatasetDialog::search(const QString& wanted) {
     }
   }
   m_list->setCurrentItem(keep);
+  if (keep == nullptr) {
+    // Another list is read from its start, not from where the last one was
+    // scrolled to.
+    m_list->scrollToTop();
+  }
   m_list->clearSelection();
   for (QTreeWidgetItem* row : std::as_const(kept)) {
     row->setSelected(true);
@@ -752,42 +961,72 @@ void MaterialDatasetDialog::showSelected() {
   }
   if (entry.isEmpty()) {
     m_details->setText(tr("Pick a material and grade to see its values."));
+    m_sources->clear();
+    m_sources->hide();
     return;
   }
+  // What each value is and the number of its source (mitcad#7235); none for
+  // the entries that do not say.
+  const QJsonObject notes = entry.value(QStringLiteral("values")).toObject();
+  QStringList sources;
+  const auto noted = [&notes, &sources](const QString& line, const QString& key) {
+    const QJsonObject note = notes.value(key).toObject();
+    const QString source = text(note, "source");
+    if (note.isEmpty()) {
+      return line;
+    }
+    if (!sources.contains(source)) {
+      sources << source;
+    }
+    return QStringLiteral("%1 (%2) [%3]").arg(line, valueNoteText(note)).arg(sources.indexOf(source) + 1);
+  };
   // Its values in the design's units; one not given says so.
   QStringList lines;
-  const auto line = [&lines](const QString& name, const QJsonValue& value, const MaterialUnit& unit) {
-    lines << (value.isDouble() ? QStringLiteral("%1: %2 %3").arg(name, materialValueText(unit.shown(value.toDouble())),
-                                                                  unit.symbol)
-                                     .trimmed()
-                               : tr("%1: not given").arg(name));
+  const auto line = [&lines, &noted](const QString& name, const QJsonValue& value, const MaterialUnit& unit,
+                                     const QString& key) {
+    lines << (value.isDouble()
+                  ? noted(QStringLiteral("%1: %2").arg(
+                              name, sizeInOnePiece(materialValueText(unit.shown(value.toDouble())), unit.symbol)),
+                          key)
+                  : tr("%1: not given").arg(name));
   };
-  line(tr("Density"), entry.value(QStringLiteral("density")), m_units.unit(QStringLiteral("density")));
+  line(tr("Density"), entry.value(QStringLiteral("density")), m_units.unit(QStringLiteral("density")),
+       QStringLiteral("density"));
   const QJsonObject properties = entry.value(QStringLiteral("properties")).toObject();
   for (const QJsonValue& value : std::as_const(m_units.properties)) {
     const QJsonObject property = value.toObject();
-    line(text(property, "name"), properties.value(text(property, "key")), m_units.unit(text(property, "quantity")));
+    line(text(property, "name"), properties.value(text(property, "key")), m_units.unit(text(property, "quantity")),
+         text(property, "key"));
   }
   // A curve's points (mitcad#3353; the dataset gives none).
   for (const QJsonValue& value : std::as_const(m_units.curves)) {
     const QJsonObject curve = value.toObject();
-    const QString points = materialCurveText(properties.value(text(curve, "key")).toArray(),
-                                             m_units.unit(text(curve, "stress_quantity")));
+    MaterialUnit unit = m_units.unit(text(curve, "stress_quantity"));
+    const QString symbol = std::exchange(unit.symbol, QString());
+    const QString points = materialCurveText(properties.value(text(curve, "key")).toArray(), unit);
     lines << (points.isEmpty() ? tr("%1: not given").arg(text(curve, "name"))
-                               : QStringLiteral("%1: %2").arg(text(curve, "name"), points));
+                               : QStringLiteral("%1: %2").arg(text(curve, "name"), sizeInOnePiece(points, symbol)));
   }
   const QJsonObject filament = entry.value(QStringLiteral("filament")).toObject();
   if (!filament.isEmpty()) {
     for (const QJsonValue& value : std::as_const(m_units.printing)) {
       const QJsonObject setting = value.toObject();
-      line(text(setting, "name"), filament.value(text(setting, "key")), m_units.unit(QStringLiteral("temperature")));
+      line(text(setting, "name"), filament.value(text(setting, "key")), m_units.unit(QStringLiteral("temperature")),
+           QString());
     }
   }
   const QString reference = materialReferenceText(entry);
   if (!reference.isEmpty()) {
-    lines << tr("Source: %1").arg(reference);
+    lines << tr("Source: %1").arg(withSizesInOnePiece(reference));
   }
   m_details->setText(lines.join(QLatin1Char('\n')));
+  QStringList sourceLines;
+  for (qsizetype i = 0; i < sources.size(); ++i) {
+    sourceLines << sourceLine(static_cast<int>(i) + 1, sources.at(i));
+    lines << QStringLiteral("[%1] %2").arg(i + 1).arg(sources.at(i));
+  }
+  m_sources->setText(sourceLines.join(QStringLiteral("<br>")));
+  m_sources->setVisible(!sourceLines.isEmpty());
   const QString logged =
       QStringLiteral("Material dataset selected: %1: %2").arg(text(entry, "name"), lines.join(QStringLiteral(" | ")));
   if (logged != m_loggedSelected) {
@@ -803,6 +1042,9 @@ void MaterialDatasetDialog::showEvent(QShowEvent* event) {
 }
 
 void MaterialDatasetDialog::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible()) {
     return;
   }
@@ -814,6 +1056,7 @@ void MaterialDatasetDialog::logPlaces() {
   };
   QStringList lines;
   lines << QStringLiteral("Material dataset search at %1").arg(at(m_search, m_search->rect().center()));
+  lines << QStringLiteral("Material dataset grades at %1").arg(at(m_region, m_region->rect().center()));
   lines << QStringLiteral("Material dataset create at %1").arg(at(m_create, m_create->rect().center()));
   lines << QStringLiteral("Material dataset select all at %1").arg(at(m_selectAll, m_selectAll->rect().center()));
   for (QTreeWidgetItemIterator it(m_list); *it != nullptr; ++it) {

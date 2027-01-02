@@ -55,3 +55,34 @@ mod sheet_seam_tests;
 mod sheet_contour_options_tests;
 // Punch's forms of components and vertices as points (mitcad#3265).
 mod sheet_punch_form_tests;
+// A sheet metal body's and component's computed Thickness, and a property
+// that follows the parameter that drives it (mitcad#4504).
+mod sheet_thickness_4504_tests;
+// Sheet Cut projected along the sketch's normal (mitcad#6262).
+mod sheet_cut_projected_6262_tests;
+// Failed features of every type that changes a body block the sheets they
+// were to change (mitcad#6463).
+mod sheet_failed_change_6463_tests;
+// Fold along a curved line of a sheet of board (mitcad#6787).
+mod sheet_curved_fold_6787_tests;
+// The bodies a failed Thicken thickens and a failed Combine cuts with are not
+// blocked (mitcad#6843).
+mod sheet_failed_left_out_6843_tests;
+// The stages between a sheet's flat pattern and its finished shape
+// (mitcad#6759).
+mod sheet_folding_tests;
+// Sheet rules kept in libraries (mitcad#6984).
+mod sheet_rules_library_6984_tests;
+// Contour Flange measured by Tangent Length, a line's own reading and
+// Position (mitcad#7307).
+mod sheet_contour_tangent_7307_tests;
+// Jog: a step in a sheet along a sketch line (mitcad#7240).
+mod sheet_jog_7240_tests;
+// Cut sheets in one system with Nest Parts: the kerf from the Sheet Rules,
+// further sheets, offcuts, lengths that follow parameters (mitcad#7222).
+mod cut_sheet_system_7222_tests;
+// A component's Manufacturing Method and the Sheet Rules' limits for the
+// Manufacturing Check (mitcad#7292).
+mod manufacturing_method_7292_tests;
+// Solids that are plates made sheet parts, and their saw plan.
+mod sheet_parts_detected_tests;

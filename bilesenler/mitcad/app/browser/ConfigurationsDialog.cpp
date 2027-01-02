@@ -49,6 +49,7 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../framework/Diagnostics.hpp"
 #include "../framework/DialogFolders.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/FitToScreen.hpp"
@@ -59,6 +60,7 @@
 #include "../platform/NativeDialogs.hpp"
 #include "ConfigurationBindingsPage.hpp"
 #include "DocumentHost.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -258,7 +260,7 @@ public:
     selectUnit(m_unit, m_host.model().lengthUnit());
     m_value = new QLineEdit(QStringLiteral("0"));
     m_value->setObjectName(QStringLiteral("addOptionValue"));
-    m_value->setToolTip(tr("The option's value: a number (with its unit) or a text"));
+    m_value->setToolTip(tr("The option's value: a number with its unit, or a text"));
     form->addRow(tr("Parameter:"), m_parameter);
     form->addRow(tr("Name:"), m_name);
     form->addRow(tr("Unit:"), m_unit);
@@ -331,7 +333,8 @@ private:
       accept();
     } else if (!m_host.lastCancelled()) {
       m_message->setText(mitcad::modelMessage(m_host.lastError()));
-      qDebug().noquote() << QStringLiteral("Configurations add option %1 refused: %2").arg(name, m_host.lastError());
+      qDebug().noquote() << QStringLiteral("Configurations add option %1 refused: %2")
+                                .arg(name, logname::text(m_host.lastError()));
     }
   }
 
@@ -383,7 +386,7 @@ public:
     selectUnit(m_unit, m_host.model().lengthUnit());
     m_value = new QLineEdit(QStringLiteral("0"));
     m_value->setObjectName(QStringLiteral("addColumnValue"));
-    m_value->setToolTip(tr("The parameter's value, which every row then has: a number (with its unit) or a text"));
+    m_value->setToolTip(tr("The parameter's value, which every row then has: a number with its unit, or a text"));
     form->addRow(tr("Parameter:"), m_parameter);
     form->addRow(tr("Name:"), m_name);
     form->addRow(tr("Unit:"), m_unit);
@@ -460,7 +463,8 @@ private:
       accept();
     } else if (!m_host.lastCancelled()) {
       m_message->setText(mitcad::modelMessage(m_host.lastError()));
-      qDebug().noquote() << QStringLiteral("Configurations add column %1 refused: %2").arg(name, m_host.lastError());
+      qDebug().noquote() << QStringLiteral("Configurations add column %1 refused: %2")
+                                .arg(name, logname::text(m_host.lastError()));
     }
   }
 
@@ -675,7 +679,8 @@ private:
       accept();
     } else if (!m_host.lastCancelled()) {
       m_message->setText(mitcad::modelMessage(m_host.lastError()));
-      qDebug().noquote() << QStringLiteral("Option %1 domain refused: %2").arg(m_name, m_host.lastError());
+      qDebug().noquote() << QStringLiteral("Option %1 domain refused: %2")
+                                .arg(m_name, logname::text(m_host.lastError()));
     }
   }
 
@@ -916,7 +921,7 @@ private:
     } else if (!m_host.lastCancelled()) {
       m_message->setText(mitcad::modelMessage(m_host.lastError()));
       qDebug().noquote() << QStringLiteral("Configurations generate rows from %1 for %2 refused: %3")
-                                .arg(cfg::columnReference(table, column), option, mitcad::modelMessage(m_host.lastError()));
+                                .arg(cfg::columnReference(table, column), option, logname::text(mitcad::modelMessage(m_host.lastError())));
     }
   }
 
@@ -1049,7 +1054,8 @@ private:
       m_summary->setText(tr("%1: %2").arg(m_file, problem));
       m_problem->hide();
       m_import->setEnabled(false);
-      qDebug().noquote() << QStringLiteral("Rows import preview of %1 refused: %2").arg(m_file, problem);
+      qDebug().noquote() << QStringLiteral("Rows import preview of %1 refused: %2")
+                                .arg(logname::file(m_file), logname::text(problem));
       return;
     }
     const QString summary = answer.value(QStringLiteral("summary")).toString();
@@ -1059,7 +1065,7 @@ private:
                   "allowed.");
     }
     m_summary->setText(tr("%1: %2.%3").arg(m_file, summary, closes));
-    qDebug().noquote() << QStringLiteral("Rows import preview of %1: %2").arg(m_file, summary);
+    qDebug().noquote() << QStringLiteral("Rows import preview of %1: %2").arg(logname::file(m_file), summary);
 
     QStringList created;
     for (const QJsonValue& name : answer.value(QStringLiteral("created")).toArray()) {
@@ -1098,7 +1104,8 @@ private:
       const QString columnName = cell.value(QStringLiteral("column")).toString();
       const QString reason = mitcad::modelMessage(cell.value(QStringLiteral("reason")).toString());
       refusing << tr("Line %1, %2: %3").arg(line).arg(columnName, reason);
-      qDebug().noquote() << QStringLiteral("Rows import refused line %1 %2: %3").arg(line).arg(columnName, reason);
+      qDebug().noquote() << QStringLiteral("Rows import refused line %1 %2: %3")
+                                .arg(line).arg(columnName, logname::text(reason));
       const int r = line - 2; // the header is line 1
       const int c = static_cast<int>(names.indexOf(columnName));
       if (r >= 0 && r < m_cells->rowCount() && c >= 0) {
@@ -1114,7 +1121,7 @@ private:
     const QString tableProblem = mitcad::modelMessage(answer.value(QStringLiteral("problem")).toString());
     if (!tableProblem.isEmpty()) {
       refusing << tableProblem;
-      qDebug().noquote() << QStringLiteral("Rows import problem: %1").arg(tableProblem);
+      qDebug().noquote() << QStringLiteral("Rows import problem: %1").arg(logname::text(tableProblem));
     }
     m_problem->setText(refusing.isEmpty() ? QString()
                                           : refusing.join(QLatin1Char('\n')) + QLatin1Char('\n') +
@@ -1620,7 +1627,7 @@ void ConfigurationsDialog::refresh() {
   m_exportRows->setEnabled(!m_table.rows.isEmpty());
   m_generateRows->setEnabled(!m_tables.empty());
   m_generateRows->setToolTip(m_tables.empty()
-                                 ? tr("The design has no tables (Edit Parameters, Tables)")
+                                 ? tr("The design has no tables: add one in Edit Parameters, Tables")
                                  : tr("A row per value of a table's key column, setting an option to it"));
   if (!problems.isEmpty() && m_message->text().isEmpty()) {
     showMessage(problems.first(), true);
@@ -1998,7 +2005,7 @@ void ConfigurationsDialog::refuse(const QString& key, const QString& what, const
     m_refused.insert(key, {typed, reason});
   }
   showMessage(reason, true);
-  qDebug().noquote() << QStringLiteral("Configurations %1: %2 refused: %3").arg(what, typed, reason);
+  qDebug().noquote() << QStringLiteral("Configurations %1: %2 refused: %3").arg(what, typed, logname::text(reason));
 }
 
 bool ConfigurationsDialog::submitTable(const cfg::Table& table, const QString& key, const QString& typed,
@@ -2142,7 +2149,7 @@ void ConfigurationsDialog::optionEdited(QTreeWidgetItem* item, int column) {
         showMessage(notice, false);
         qDebug().noquote() << QStringLiteral("Configurations %1: %2").arg(what, typed);
         if (!notice.isEmpty()) {
-          qDebug().noquote() << QStringLiteral("Configuration moves: %1").arg(notice);
+          qDebug().noquote() << QStringLiteral("Configuration moves: %1").arg(logname::text(notice));
         }
       }
     } else if (!m_reason.isEmpty()) {
@@ -2280,7 +2287,7 @@ void ConfigurationsDialog::generateRows() {
     qDebug().noquote() << QStringLiteral("Configurations generated rows from %1 for %2: %3")
                               .arg(dialog.generatedReference(), dialog.generatedOption(), described);
     if (!notice.isEmpty()) {
-      qDebug().noquote() << QStringLiteral("Configuration moves: %1").arg(notice);
+      qDebug().noquote() << QStringLiteral("Configuration moves: %1").arg(logname::text(notice));
     }
     if (!rows.rows.isEmpty()) {
       m_selectRow = rows.rows.first();
@@ -2331,12 +2338,12 @@ void ConfigurationsDialog::applyRow() {
     showMessage(text, false);
     m_host.showStatus(text, NoticeLevel::Information);
     qDebug().noquote() << QStringLiteral("Configurations applied %1%2")
-                              .arg(name, notice.isEmpty() ? QString() : QStringLiteral("; moves: ") + notice);
+                              .arg(name, notice.isEmpty() ? QString() : QStringLiteral("; moves: ") + logname::text(notice));
     if (!notice.isEmpty()) {
-      qDebug().noquote() << QStringLiteral("Configuration moves: %1").arg(notice);
+      qDebug().noquote() << QStringLiteral("Configuration moves: %1").arg(logname::text(notice));
     }
   } else if (!m_reason.isEmpty()) {
-    qDebug().noquote() << QStringLiteral("Configurations apply %1 refused: %2").arg(name, m_reason);
+    qDebug().noquote() << QStringLiteral("Configurations apply %1 refused: %2").arg(name, logname::text(m_reason));
   }
   m_selectRow = name;
   refresh();
@@ -2494,7 +2501,8 @@ void ConfigurationsDialog::pasteCells() {
       const auto& cell = paste.cells.at(i);
       m_refused.insert(QStringLiteral("%1|%2").arg(cell.first, header(cell.second)), {typed.value(i), m_reason});
     }
-    qDebug().noquote() << QStringLiteral("Configurations paste of %1 cells at %2 refused: %3").arg(extent, at, m_reason);
+    qDebug().noquote() << QStringLiteral("Configurations paste of %1 cells at %2 refused: %3")
+                              .arg(extent, at, logname::text(m_reason));
   }
   refresh();
 }
@@ -2538,7 +2546,8 @@ void ConfigurationsDialog::importRows() {
   if (!input.open(QIODevice::ReadOnly)) {
     const QString problem = tr("Could not read %1: %2").arg(QDir::toNativeSeparators(path), input.errorString());
     showMessage(problem, true);
-    qDebug().noquote() << QStringLiteral("Import of configuration rows from %1 refused: %2").arg(file, problem);
+    qDebug().noquote() << QStringLiteral("Import of configuration rows from %1 refused: %2")
+                              .arg(logname::file(file), logname::text(problem));
     return;
   }
   const QString csv = QString::fromUtf8(input.readAll());
@@ -2546,7 +2555,7 @@ void ConfigurationsDialog::importRows() {
   RowsImportDialog dialog(m_host, csv, file, this);
   prepareModal(&dialog);
   if (execDialog(&dialog) != QDialog::Accepted) {
-    qDebug().noquote() << QStringLiteral("Import of configuration rows from %1 cancelled").arg(file);
+    qDebug().noquote() << QStringLiteral("Import of configuration rows from %1 cancelled").arg(logname::file(file));
     refresh();
     return;
   }
@@ -2558,12 +2567,13 @@ void ConfigurationsDialog::importRows() {
     const QString text = moves.isEmpty() ? imported : QStringLiteral("%1 %2").arg(imported, moves);
     showMessage(text, false);
     m_host.showStatus(text, NoticeLevel::Information);
-    qDebug().noquote() << QStringLiteral("Configurations imported rows from %1: %2").arg(file, summary);
+    qDebug().noquote() << QStringLiteral("Configurations imported rows from %1: %2").arg(logname::file(file), summary);
     if (!moves.isEmpty()) {
       qDebug().noquote() << QStringLiteral("Configuration moves: %1").arg(moves);
     }
   } else if (!m_reason.isEmpty()) {
-    qDebug().noquote() << QStringLiteral("Import of configuration rows from %1 refused: %2").arg(file, m_reason);
+    qDebug().noquote() << QStringLiteral("Import of configuration rows from %1 refused: %2")
+                              .arg(logname::file(file), logname::text(m_reason));
   }
   refresh();
 }
@@ -2591,7 +2601,7 @@ void ConfigurationsDialog::exportRows() {
   if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate) || output.write(bytes) != bytes.size()) {
     const QString problem = tr("Could not write %1: %2").arg(QDir::toNativeSeparators(path), output.errorString());
     showMessage(problem, true);
-    qDebug().noquote() << QStringLiteral("Export of configuration rows refused: %1").arg(problem);
+    qDebug().noquote() << QStringLiteral("Export of configuration rows refused: %1").arg(logname::text(problem));
     return;
   }
   output.close();
@@ -2606,6 +2616,9 @@ void ConfigurationsDialog::exportRows() {
 // The log, for UI tests
 
 void ConfigurationsDialog::logLayout() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible() || parentWidget() == nullptr) {
     return;
   }

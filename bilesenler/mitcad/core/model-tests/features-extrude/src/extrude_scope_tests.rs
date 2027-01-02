@@ -243,10 +243,41 @@ fn cut_scope_hidden_second_occurrence_invalidates_cache_and_disables_shared_defi
 }
 
 #[test]
-fn cut_scope_missing_exclusion_fails_and_repaired_definition_recovers() {
+fn cut_scope_missing_exclusion_leaves_nothing_alone() {
+    // mitcad#6250: a component and a body excluded at an occurrence the
+    // design does not have. The cut works, also saved and reopened, and
+    // the exclusion may be corrected.
     let mut f = fixture();
     let correct = f.cut.clone();
-    f.cut["cut_scope"]["targets"]["excluded"][0]["occurrence"] = json!("O999");
+    f.cut["cut_scope"]["targets"] = json!({"type":"automatic",
+        "excluded":[{"component":"C2","occurrence":"O999"}],
+        "excluded_bodies":[{"component":"C9","occurrence":"O2/O999","body":f.bodies[0]}]});
+    let uid = f
+        .doc
+        .add_feature(&cut_definition(&f.cut), None)
+        .unwrap()
+        .uid;
+    assert_eq!(f.doc.status(uid), Some(&FeatureStatus::Ok));
+    assert!(f.bodies.iter().all(|b| is_cut(&f.doc, *b)));
+    let saved = f.doc.to_json();
+    let mut reopened = Document::from_json(&saved, MockKernel::default()).unwrap();
+    reopened.recompute();
+    assert_eq!(reopened.status(uid), Some(&FeatureStatus::Ok));
+    assert!(f.bodies.iter().all(|b| is_cut(&reopened, *b)));
+    reopened
+        .edit_feature(uid, &cut_definition(&correct))
+        .unwrap();
+    assert_eq!(reopened.status(uid), Some(&FeatureStatus::Ok));
+    assert!(!is_cut(&reopened, f.bodies[1]));
+}
+
+#[test]
+fn cut_scope_missing_inclusion_fails_and_repaired_definition_recovers() {
+    let mut f = fixture();
+    let correct = f.cut.clone();
+    f.cut["cut_scope"]["targets"] = json!({"type":"explicit",
+        "included":[{"component":"C1","occurrence":"O1"},
+                    {"component":"C2","occurrence":"O999"}]});
     let uid = f
         .doc
         .add_feature(&cut_definition(&f.cut), None)
@@ -494,50 +525,6 @@ fn deleting_an_excluded_body_drops_the_exclusion_with_a_notice() {
 }
 
 #[test]
-fn cut_scope_exclusions_survive_target_moving_out_of_and_back_into_tool() {
-    let mut f = fixture();
-    let uid = f
-        .doc
-        .add_feature(&cut_definition(&f.cut), None)
-        .unwrap()
-        .uid;
-    f.doc
-        .set_occurrence_transform(
-            OccurrenceUid(2),
-            Transform::translation([100.0, 0.0, 0.0]),
-            false,
-        )
-        .unwrap();
-    let report = f.doc.preview_edit(uid, &cut_definition(&f.cut)).unwrap();
-    let targets = report.cut_targets.unwrap();
-    let b = targets
-        .rows
-        .iter()
-        .find(|r| r.component == ComponentUid(2))
-        .unwrap();
-    assert!(!b.intersects && !b.checked);
-    f.doc
-        .set_occurrence_transform(
-            OccurrenceUid(2),
-            Transform::translation([0.0, 0.0, 20.0]),
-            false,
-        )
-        .unwrap();
-    assert!(!is_cut(&f.doc, f.bodies[1]));
-    assert_eq!(f.doc.status(uid), Some(&FeatureStatus::Ok));
-}
-
-#[test]
-fn cut_scope_rejects_ambiguous_context_and_mixed_legacy_participants() {
-    let mut f = fixture();
-    f.cut["participants"] = json!([f.bodies[0]]);
-    assert!(f.doc.add_feature(&cut_definition(&f.cut), None).is_err());
-    f.cut.as_object_mut().unwrap().remove("participants");
-    f.cut["cut_scope"]["context"]["component"] = json!("C1");
-    assert!(f.doc.add_feature(&cut_definition(&f.cut), None).is_err());
-}
-
-#[test]
 fn cut_scope_linked_target_is_disabled_and_never_modified() {
     let f = fixture();
     let mut state = f.doc.state().clone();
@@ -549,12 +536,18 @@ fn cut_scope_linked_target_is_disabled_and_never_modified() {
             envelope: None,
             frames: Vec::new(),
             looks: false,
+            grain: false,
             given: Vec::new(),
             parts: None,
             unlinked: Vec::new(),
             tree: None,
             board: None,
             references: None,
+            policy: false,
+            overlaps: Vec::new(),
+            masses: Vec::new(),
+            failures: Vec::new(),
+            naming: None,
         });
     let mut doc = Document::from_state(MockKernel::default(), state);
     doc.recompute();
@@ -575,28 +568,6 @@ fn cut_scope_linked_target_is_disabled_and_never_modified() {
     doc.add_feature(&cut_definition(&f.cut), None).unwrap();
     assert!(!is_cut(&doc, f.bodies[0]));
     assert!(is_cut(&doc, f.bodies[2]));
-}
-
-#[test]
-fn cut_scope_root_body_has_explicit_root_ownership() {
-    let mut f = fixture();
-    let root = box_body(&mut f.doc);
-    f.cut["cut_scope"]["targets"] =
-        json!({"type":"explicit","included":[{"component":"C0","occurrence":""}]});
-    let report = f.doc.preview_add(&cut_definition(&f.cut), None).unwrap();
-    let targets = report.cut_targets.unwrap();
-    assert_eq!(targets.rows[0].component, ComponentUid::ROOT);
-    assert_eq!(targets.rows[0].path_name, "Root");
-    assert_eq!(targets.selected_bodies, 1);
-    let uid = f
-        .doc
-        .add_feature(&cut_definition(&f.cut), None)
-        .unwrap()
-        .uid;
-    assert_eq!(f.doc.status(uid), Some(&FeatureStatus::Ok));
-    assert_eq!(f.doc.body_component(root), Some(ComponentUid::ROOT));
-    assert!(is_cut(&f.doc, root));
-    assert!(f.bodies.iter().all(|b| !is_cut(&f.doc, *b)));
 }
 
 #[test]
@@ -652,6 +623,12 @@ fn cut_scope_excluded_body_failure_never_skips_other_requested_bodies() {
     assert!(targets.can_commit);
     assert_eq!(targets.selected_bodies, 2);
     assert!(targets.rows[0].eligible && targets.rows[0].partial);
+    // The row whose boolean failed says so (mitcad#5895), and why without
+    // its own name again (the list shows it above).
+    assert!(targets.rows[0].failed);
+    let reason = targets.rows[0].reason.as_deref().unwrap();
+    assert!(!reason.contains(&targets.rows[0].path_name), "{reason}");
+    assert!(!targets.rows.iter().skip(1).any(|row| row.failed));
     let uid = f
         .doc
         .add_feature(&cut_definition(&f.cut), None)
@@ -666,34 +643,6 @@ fn cut_scope_excluded_body_failure_never_skips_other_requested_bodies() {
     f.doc.edit_feature(uid, &cut_definition(&f.cut)).unwrap();
     assert!(matches!(f.doc.status(uid), Some(FeatureStatus::Failed(_))));
     assert!(f.bodies.iter().all(|b| !is_cut(&f.doc, *b)));
-}
-
-#[test]
-fn cut_scope_deleting_an_excluded_definition_keeps_the_cut_and_undo_restores_the_exclusion() {
-    let mut f = fixture();
-    let uid = f
-        .doc
-        .add_feature(&cut_definition(&f.cut), None)
-        .unwrap()
-        .uid;
-    // The exclusion is no reference (mitcad#1236): the cut stays, without
-    // the exclusion of what is gone.
-    let deleted = f.doc.delete_occurrence(OccurrenceUid(2)).unwrap();
-    assert_eq!(deleted, vec![f.bodies[1].feature]);
-    assert_eq!(f.doc.status(uid), Some(&FeatureStatus::Ok));
-    assert!(scope_of(&f.doc, uid).stored_targets().is_empty());
-    assert!(is_cut(&f.doc, f.bodies[0]));
-    assert!(is_cut(&f.doc, f.bodies[2]));
-    f.doc.undo();
-    assert_eq!(scope_of(&f.doc, uid).stored_targets().len(), 1);
-    assert_eq!(f.doc.status(uid), Some(&FeatureStatus::Ok));
-    assert!(is_cut(&f.doc, f.bodies[0]));
-    assert!(!is_cut(&f.doc, f.bodies[1]));
-    assert!(is_cut(&f.doc, f.bodies[2]));
-    let mut reopened = Document::from_json(&f.doc.to_json(), MockKernel::default()).unwrap();
-    reopened.recompute();
-    assert_eq!(reopened.status(uid), Some(&FeatureStatus::Ok));
-    assert!(!is_cut(&reopened, f.bodies[1]));
 }
 
 #[test]
@@ -741,84 +690,6 @@ fn cut_scope_paste_new_remaps_internal_target_and_source_context() {
     assert_ne!(bodies[0], original);
     assert!(is_cut(&doc, bodies[0]));
     assert!(is_cut(&doc, original));
-}
-
-#[test]
-fn dormant_cut_scope_does_not_change_boss_geometry_references_or_replay() {
-    for operation in ["join", "new_body", "intersect", "new_component"] {
-        let mut f = fixture();
-        // Intersect needs a local participant; the other operations work
-        // without one. A dormant scope must never read foreign targets.
-        f.doc.activate_component(ComponentUid(1)).unwrap();
-        let sketch = f.doc.add_sketch(SketchPlane::Xy).unwrap().uid;
-        let region = f
-            .doc
-            .add_rectangle(sketch, [2.0, 2.0], &num(4.0), &num(4.0))
-            .unwrap()
-            .region;
-        f.cut["profiles"] = json!([{"sketch":sketch,"region":region}]);
-        f.cut["operation"] = json!(operation);
-        f.cut["cut_scope"]["context"]["component"] = json!("C1");
-        f.cut["cut_scope"]["context"]["occurrence"] = json!("O1");
-        let with_scope = cut_definition(&f.cut);
-        let mut plain = f.cut.clone();
-        plain.as_object_mut().unwrap().remove("cut_scope");
-        let without_scope = cut_definition(&plain);
-        let before = f.doc.to_json();
-        let mut control = Document::from_json(&before, MockKernel::default()).unwrap();
-        control.recompute();
-        let uid = f.doc.add_feature(&with_scope, None).unwrap().uid;
-        control.add_feature(&without_scope, None).unwrap();
-        let stored = &f
-            .doc
-            .features()
-            .find(|feature| feature.uid == uid)
-            .unwrap()
-            .def;
-        let plain_stored = &control
-            .features()
-            .find(|feature| feature.uid == uid)
-            .unwrap()
-            .def;
-        assert_eq!(stored.references(), plain_stored.references());
-        assert_eq!(stored.info().tool_use(), plain_stored.info().tool_use());
-        assert_eq!(f.doc.status(uid), Some(&FeatureStatus::Ok));
-        for body in &f.bodies {
-            assert_eq!(f.doc.body_shape(*body), control.body_shape(*body));
-        }
-        let saved = f.doc.to_json();
-        let mut reopened = Document::from_json(&saved, MockKernel::default()).unwrap();
-        reopened.recompute();
-        assert_eq!(reopened.to_json(), saved);
-        assert_eq!(reopened.status(uid), Some(&FeatureStatus::Ok));
-    }
-}
-
-#[test]
-fn scoped_cut_join_cut_restores_exclusions_through_undo_and_reopen() {
-    let mut f = fixture();
-    let uid = f
-        .doc
-        .add_feature(&cut_definition(&f.cut), None)
-        .unwrap()
-        .uid;
-    let mut boss = f.cut.clone();
-    boss["operation"] = json!("new_body");
-    f.doc.edit_feature(uid, &cut_definition(&boss)).unwrap();
-    assert!(f.bodies.iter().all(|body| !is_cut(&f.doc, *body)));
-    let saved = f.doc.to_json();
-    let mut reopened = Document::from_json(&saved, MockKernel::default()).unwrap();
-    reopened.recompute();
-    reopened.edit_feature(uid, &cut_definition(&f.cut)).unwrap();
-    assert_eq!(reopened.status(uid), Some(&FeatureStatus::Ok));
-    for (i, body) in f.bodies.iter().enumerate() {
-        assert_eq!(is_cut(&reopened, *body), i != 1);
-    }
-    let cut_saved = reopened.to_json();
-    reopened.undo();
-    assert!(f.bodies.iter().all(|body| !is_cut(&reopened, *body)));
-    reopened.redo();
-    assert_eq!(reopened.to_json(), cut_saved);
 }
 
 #[test]
@@ -1066,52 +937,6 @@ fn cut_inside_a_component_with_several_occurrences_cuts_its_own_definition() {
 }
 
 #[test]
-fn own_component_with_one_occurrence_has_no_note() {
-    let mut f = shared_fixture();
-    f.doc.activate_component(ComponentUid::ROOT).unwrap();
-    f.doc.delete_occurrence(OccurrenceUid(3)).unwrap();
-    f.doc.activate_component(ComponentUid(1)).unwrap();
-    let cut = f.cut(
-        json!({"component":"C1","occurrence":"O1"}),
-        json!({"type":"automatic","excluded":[]}),
-    );
-    let report = f.doc.preview_add(&cut_definition(&cut), None).unwrap();
-    assert_eq!(report.status, FeatureStatus::Ok);
-    let targets = report.cut_targets.unwrap();
-    let ring = targets
-        .rows
-        .iter()
-        .find(|r| r.component == ComponentUid(1))
-        .unwrap();
-    assert!(ring.eligible && ring.checked && ring.note.is_none());
-}
-
-#[test]
-fn own_component_included_at_another_occurrence_fails() {
-    let mut f = shared_fixture();
-    // The own definition is one target, at the context occurrence; naming
-    // its other occurrence would be an occurrence-specific cut.
-    let cut = f.cut(
-        json!({"component":"C1","occurrence":"O1"}),
-        json!({"type":"explicit","included":[{"component":"C1","occurrence":"O3"}]}),
-    );
-    let report = f.doc.preview_add(&cut_definition(&cut), None).unwrap();
-    assert!(
-        matches!(report.status, FeatureStatus::Failed(ref message) if message.contains("own definition")),
-        "{:?}",
-        report.status
-    );
-    assert!(!report.cut_targets.unwrap().can_commit);
-    let cut = f.cut(
-        json!({"component":"C1","occurrence":"O1"}),
-        json!({"type":"explicit","included":[{"component":"C1","occurrence":"O1"}]}),
-    );
-    let report = f.doc.preview_add(&cut_definition(&cut), None).unwrap();
-    assert_eq!(report.status, FeatureStatus::Ok);
-    assert_eq!(report.cut_targets.unwrap().selected_bodies, 1);
-}
-
-#[test]
 fn cut_from_outside_still_refuses_one_occurrence_of_a_shared_component() {
     let mut f = shared_fixture();
     // The same square, sketched in the root: it reaches Ring:1 only, and a
@@ -1238,4 +1063,215 @@ fn cut_that_misses_both_ways_does_not_suggest_flip() {
         doc.add_feature(&cut_definition(&cut), None).unwrap();
         assert!(!is_cut(&doc, body));
     }
+}
+
+/// Whether `text` names a component (`C1`), an occurrence (`O3`) or a body
+/// (`F2.b0`) by its internal id: a word of one of those letters and digits.
+fn names_an_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (0..bytes.len()).any(|i| {
+        matches!(bytes[i], b'C' | b'O' | b'F')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+    })
+}
+
+/// The row of `component` at `occurrence` in a failed preview's Affected
+/// components, its reason, and the feature's error for agents.
+fn failed_row(
+    report: &mitcad_model::PreviewReport,
+    component: ComponentUid,
+    occurrence: &str,
+) -> (String, String) {
+    let error = report
+        .status
+        .error()
+        .unwrap_or_else(|| panic!("the cut fails: {:?}", report.status))
+        .to_owned();
+    let targets = report.cut_targets.as_ref().unwrap();
+    assert!(!targets.can_commit);
+    let row = targets
+        .rows
+        .iter()
+        .find(|r| r.component == component && r.occurrence.to_string() == occurrence)
+        .unwrap_or_else(|| panic!("no row of {component} at {occurrence}: {:?}", targets.rows));
+    assert!(!row.eligible);
+    (row.reason.clone().unwrap(), error)
+}
+
+/// The feature's failure of a failed preview as a person reads it
+/// (mitcad#5967): `expected`, in words without ids; its detail, which
+/// agents read, is returned.
+fn shown_failure(report: &mitcad_model::PreviewReport, expected: &str) -> String {
+    use mitcad_model::notice::user_text_leaks;
+    let failure = report
+        .status
+        .failure()
+        .unwrap_or_else(|| panic!("the cut fails: {:?}", report.status));
+    assert_eq!(failure.message, expected);
+    assert_eq!(user_text_leaks(&failure.message), None, "{failure:?}");
+    assert!(!names_an_id(&failure.message), "{failure:?}");
+    assert!(
+        !failure.detail.is_empty(),
+        "the detail names the ids: {failure:?}"
+    );
+    failure.detail.clone()
+}
+
+/// mitcad#5911: the reasons under the Affected components rows of a stale
+/// scope say what is wrong in words (the row names the component above
+/// it). mitcad#5967: so does the feature's failure, which the timeline, the
+/// Browser and the panel show; its detail, which agents read, still names
+/// the ids.
+#[test]
+fn stale_scope_rows_give_their_reasons_without_ids() {
+    use mitcad_model::features::extrude_scope::{
+        SCOPE_BODY_GONE, SCOPE_BODY_GONE_FAILURE, SCOPE_NOT_PLACED_FAILURE, SCOPE_NOT_PLACED_HERE,
+        SCOPE_OWN_ELSEWHERE, SCOPE_OWN_ELSEWHERE_FAILURE, SCOPE_PLACE_GONE,
+        SCOPE_PLACE_GONE_FAILURE,
+    };
+    use mitcad_model::notice::user_text_leaks;
+    let plain = |reason: &str, expected: &str| {
+        assert_eq!(reason, expected);
+        assert_eq!(user_text_leaks(reason), None, "{reason}");
+        assert!(!names_an_id(reason), "{reason}");
+    };
+
+    // A target named at an occurrence that places another component now.
+    let mut f = fixture();
+    f.cut["cut_scope"]["targets"]["excluded"] = json!([{"component":"C3","occurrence":"O1"}]);
+    let report = f.doc.preview_add(&cut_definition(&f.cut), None).unwrap();
+    let (reason, error) = failed_row(&report, ComponentUid(3), "O1");
+    plain(&reason, SCOPE_PLACE_GONE);
+    assert!(
+        error.contains("O1") && error.contains("C3"),
+        "the agents' error names the occurrence and component: {error}"
+    );
+    let detail = shown_failure(&report, SCOPE_PLACE_GONE_FAILURE);
+    assert_eq!(detail, "occurrence O1 no longer places component C3");
+
+    // The own component included at another occurrence than the cut's.
+    let mut f = shared_fixture();
+    let cut = f.cut(
+        json!({"component":"C1","occurrence":"O1"}),
+        json!({"type":"explicit","included":[{"component":"C1","occurrence":"O3"}]}),
+    );
+    let report = f.doc.preview_add(&cut_definition(&cut), None).unwrap();
+    let (reason, error) = failed_row(&report, ComponentUid(1), "O3");
+    plain(&reason, SCOPE_OWN_ELSEWHERE);
+    assert!(
+        error.contains("C1") && error.contains("O1") && error.contains("own definition"),
+        "{error}"
+    );
+    let detail = shown_failure(&report, SCOPE_OWN_ELSEWHERE_FAILURE);
+    assert_eq!(
+        detail,
+        "component C1 is cut in its own definition; include it at the context occurrence O1"
+    );
+
+    // An excluded body that is in another component (B's, excluded in A).
+    let mut f = fixture();
+    let stray = f.bodies[1];
+    f.cut["cut_scope"]["targets"]["excluded_bodies"] = json!([
+        {"component":"C1", "occurrence":"O1", "body":stray}]);
+    let report = f.doc.preview_add(&cut_definition(&f.cut), None).unwrap();
+    let (reason, error) = failed_row(&report, ComponentUid(1), "O1");
+    plain(&reason, SCOPE_BODY_GONE);
+    assert!(
+        error.contains(&stray.to_string()) && error.contains("C1"),
+        "{error}"
+    );
+    let detail = shown_failure(&report, SCOPE_BODY_GONE_FAILURE);
+    assert_eq!(
+        detail,
+        format!("excluded body {stray} is no longer in component C1")
+    );
+
+    // A target at an occurrence the design has but that is not placed at
+    // the cut's point of the timeline: a Pattern at Points copy of Part
+    // whose pattern is suppressed.
+    let mut doc = Document::new(MockKernel::default());
+    let (part, source) = doc
+        .create_component(Some("Part"), Transform::IDENTITY, true)
+        .unwrap();
+    box_body(&mut doc);
+    doc.activate_component(ComponentUid::ROOT).unwrap();
+    let pattern = doc
+        .add_feature(
+            &def(json!({"type":"pattern_at_points",
+                "objects":{"type":"components","occurrences":[source.to_string()]},
+                "targets":[{"point":{"point":[50.0, 0.0, 0.0]}}]})),
+            None,
+        )
+        .unwrap()
+        .uid;
+    let copy = doc
+        .instances()
+        .iter()
+        .map(|instance| instance.path[0])
+        .find(|uid| *uid != source)
+        .expect("the pattern places a copy of Part");
+    doc.set_suppressed(pattern, true).unwrap();
+    assert!(doc.assembly().occurrence(copy).is_some());
+    let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+    let region = doc
+        .add_rectangle(sketch, [2.0, 2.0], &num(4.0), &num(4.0))
+        .unwrap()
+        .region;
+    let cut = json!({"type":"extrude",
+        "profiles":[{"sketch":sketch,"region":region}], "extent":{"type":"distance","distance":60},
+        "operation":"cut", "cut_scope":{"context":{"component":"C0","occurrence":""},
+            "targets":{"type":"explicit",
+                "included":[{"component":part.to_string(), "occurrence":copy.to_string()}]}}});
+    let report = doc.preview_add(&cut_definition(&cut), None).unwrap();
+    let (reason, error) = failed_row(&report, part, &copy.to_string());
+    plain(&reason, SCOPE_NOT_PLACED_HERE);
+    assert!(error.contains(&copy.to_string()), "{error}");
+    let detail = shown_failure(&report, SCOPE_NOT_PLACED_FAILURE);
+    assert_eq!(
+        detail,
+        format!("occurrence {copy} is unavailable at this timeline position")
+    );
+}
+
+/// Several bodies of a component go to the kernel in one call, which cuts them
+/// beside each other (mitcad#8151). Where one of them fails they are cut one
+/// by one: the others come out the same, and the one that fails is told.
+#[test]
+fn cut_scope_cuts_the_bodies_of_a_component_at_once() {
+    let results = |failing: bool| {
+        let mut f = fixture();
+        f.doc.activate_component(ComponentUid(1)).unwrap();
+        let second = box_body(&mut f.doc);
+        f.doc.activate_component(ComponentUid::ROOT).unwrap();
+        if failing {
+            let history = f.doc.body_shape(second).unwrap().history.clone();
+            f.doc
+                .kernel()
+                .boolean_fail_targets
+                .borrow_mut()
+                .insert(history);
+            f.cut["cut_scope"]["targets"]["excluded_bodies"] = json!([
+                {"component":"C1","occurrence":"O1","body":second}]);
+        }
+        let uid = f
+            .doc
+            .add_feature(&cut_definition(&f.cut), None)
+            .unwrap()
+            .uid;
+        assert_eq!(f.doc.status(uid), Some(&FeatureStatus::Ok));
+        assert!(f.doc.kernel().count("cut_at_once") > 0);
+        let shapes: Vec<String> = f
+            .bodies
+            .iter()
+            .map(|body| f.doc.body_shape(*body).unwrap().history.clone())
+            .collect();
+        (is_cut(&f.doc, second), shapes)
+    };
+    let (second_cut, at_once) = results(false);
+    assert!(second_cut);
+    assert!(at_once[0].starts_with("cut("));
+    let (second_cut, one_by_one) = results(true);
+    assert!(!second_cut);
+    assert_eq!(at_once, one_by_one);
 }

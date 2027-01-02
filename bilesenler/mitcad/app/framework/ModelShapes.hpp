@@ -72,6 +72,10 @@ TopoDS_Shape frameTriadShape(const QJsonObject& datum, double length, int axis =
 // given, `x_axis` made square to the normal, without one the model's X
 // projected (Y when the plane faces X). Empty for a degenerate one.
 QJsonObject fixedPlaneDatum(const QJsonObject& plane);
+// A fixed axis of a definition (`{"origin", "direction"}`) as the `datum`
+// query gives an axis (`type`, `origin`, `direction` of length 1,
+// mitcad#6685). Empty for a degenerate one.
+QJsonObject fixedAxisDatum(const QJsonObject& axis);
 // A datum of the model's queries (in its component's coordinates) moved by
 // a placement: where an occurrence of its component shows it (mitcad#1029),
 // its `drawn` extent with it (mitcad#1827).
@@ -90,8 +94,11 @@ gp_Ax3 toAx3(const geometry::Frame& frame);
 // sketch on a cylindrical or conical face (its `surface`, mitcad#1768) has
 // them on the face: its curves from `onFace`, the `sketch_surface` query's
 // answer with `curves` (each curve's polyline on the face), the rest laid
-// onto the face by the same map.
-std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const QJsonObject& onFace = QJsonObject());
+// onto the face by the same map. With a `cache` (mitcad#4813), an entity
+// whose signature is the one it was last built from keeps that shape, and
+// the cache holds this build's shapes afterwards.
+std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const QJsonObject& onFace = QJsonObject(),
+                                                SketchShapeCache* cache = nullptr);
 
 // The points and curves of a `sketch3d` query's answer (mitcad#1524) in
 // its component's coordinates: points, lines, arcs, circles and splines

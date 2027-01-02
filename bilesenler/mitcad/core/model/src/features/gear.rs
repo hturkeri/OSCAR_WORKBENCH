@@ -98,8 +98,8 @@ use super::place_at::{PlaceAt, map_at};
 use super::seat::Seat;
 use super::thread::ThreadSize;
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput, References,
-    ToolUse, is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput,
+    References, ToolUse, is_false,
 };
 use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::{
@@ -372,6 +372,13 @@ pub struct GearDef<P = ParamId> {
     /// makes such a wheel. A plain-face wheel without it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub throated: bool,
+    /// Keep Appearances of a join (mitcad#5765, as an extrusion's,
+    /// mitcad#5763): where the join merges several existing bodies into
+    /// one, the faces of the bodies merged into it keep their looks. Left
+    /// out or false: the joined body shows its own look alone; the other
+    /// operations bring no other body's faces.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_appearances: bool,
 }
 
 fn is_origin(center: &[f64; 2]) -> bool {
@@ -492,6 +499,7 @@ impl<P> GearDef<P> {
             output_pin_diameter,
             spiral_angle,
             throated: self.throated,
+            keep_appearances: self.keep_appearances,
         })
     }
 }
@@ -1334,17 +1342,6 @@ impl GearDef<f64> {
             }
         }
         Ok(())
-    }
-}
-
-impl Tooth {
-    /// A rack's teeth: any count from one, the values as a gear's.
-    fn check_rack(&self) -> Result<(), String> {
-        Tooth {
-            teeth: self.teeth.max(gear_profile::MIN_TEETH),
-            ..*self
-        }
-        .check()
     }
 }
 
@@ -3235,6 +3232,18 @@ impl FeatureInfo for GearDef {
             participants: self.participants.clone(),
         })
     }
+
+    fn keeps_merged_appearances(&self) -> bool {
+        self.keep_appearances && self.operation == Operation::Join
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::by_operation(self.operation, &self.participants)
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for GearDef {
@@ -3246,9 +3255,7 @@ impl<K: Kernel> Evaluate<K> for GearDef {
         let mut output =
             apply_operation(ctx, self.operation, participants, tool, gear.kind.name())?;
         // The gear's frame (`link_gears` reads its axes).
-        output
-            .mounts
-            .insert(MOUNT.to_owned(), frame_transform(&at.frame));
+        output.extras.mount(MOUNT, frame_transform(&at.frame));
         Ok(output)
     }
 }

@@ -4,7 +4,7 @@
 # check-all sources: geometry/src/surface_fills.cpp core/cpp/bridge/surface_fills.cpp tools/cli
 # Boundary Surface's Fill a Loop through guide curves (mitcad#2526, GitHub
 # mitcad/Mitcad#711) and Patch's direction for sketch curves alone,
-# through the real UI (core/model-api/src/commands.md, "Guide curves of a
+# through the real UI (core/model-api/src/reference/sweeps-surfaces.md, "Guide curves of a
 # loop"):
 #   - Rim (F1, on XY) holds a circle of radius 20 as four arcs c6 to c9;
 #     Depth (F2, on XZ) the arc c4 from (20, 0, 0) through (0, 0, -8) to
@@ -28,7 +28,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-surface-boundary-guides.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-surface-boundary-guides.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 FILE=$WORK/bowl.mitcad
 ARC=$WORK/arc.mitcad

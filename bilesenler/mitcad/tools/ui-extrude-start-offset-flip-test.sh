@@ -24,9 +24,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-extrude-start-offset-flip.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-extrude-start-offset-flip.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/extrude-start-offset-flip.mitcad-ui
 "$cli" run "$here/ui-scripts/extrude-start-offset-flip.json" --save "$work/extrude-start-offset-flip.mitcad" || exit 1
 ui_start_display
@@ -53,6 +53,11 @@ start_offset_flip() {
   ui_expect_log 'TestDriver: done' 'Flip Start Offset reverses the start offset in edits and new extrusions'
 }
 
-start_offset_flip "Floating" --chrome=floating
-start_offset_flip "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7779).
+if ui_layout_pass floating; then
+  start_offset_flip "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  start_offset_flip "Docked" --chrome=docked
+fi
 ui_finish 'UI Extrude Flip Start Offset'

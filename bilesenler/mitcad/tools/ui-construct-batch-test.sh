@@ -11,9 +11,12 @@
 # two faces adds an axis through each as one undo step, one face still
 # adds one axis and its edit keeps one face; Shift + click on Axis Through
 # Two Planes' OK adds the axis and opens the command again with its picks
-# empty, a plain click, Enter and a secondary click do not, and Cancel in
-# the run it opened keeps the axis added. In the Docked layout, then in
-# the Floating one.
+# empty, a plain click, Enter and a secondary click do not. Offset Plane
+# (for the one-pick construction commands, its Distance kept), Point Offset
+# from Plane or Face (its Offset kept) and Coordinate System do the same
+# (mitcad#5784), and Cancel in the run they opened keeps what was added; an
+# edit offers no Shift-click, and Points from Coordinates keeps OK's plain
+# tooltip. In the Floating layout (Docked in this test's twin).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-construct-batch-test.sh
@@ -23,9 +26,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-construct-batch.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-construct-batch.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/construct-batch.mitcad-ui
 "$cli" run "$here/ui-scripts/construct-batch.json" --save "$work/construct-batch.mitcad" || exit 1
 ui_start_display
@@ -47,9 +50,18 @@ run() {
     "two round faces gave two axes in one undo step ($layout)"
   ui_expect_log 'Axis Through Two Planes again (Shift+click on OK)' \
     "Shift + click on OK opened Axis Through Two Planes again ($layout)"
+  ui_expect_log 'Offset Plane again (Shift+click on OK)' \
+    "Shift + click on OK opened Offset Plane again ($layout)"
+  ui_expect_log 'Coordinate System again (Shift+click on OK)' \
+    "Shift + click on OK opened Coordinate System again ($layout)"
   ui_expect_log 'TestDriver: done' "the construction batches ($layout)"
 }
 
-run docked
-run floating --chrome=floating
+if ui_layout_part docked; then
+  run docked
+fi
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  run floating --chrome=floating
+fi
 ui_finish 'UI construction batches'

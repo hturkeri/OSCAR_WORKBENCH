@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/MaterialCommands.cpp app/commands/MaterialBinding.cpp app/browser/LibraryPicker.cpp app/browser/BrowserController.cpp app/browser/BrowserMaterialMenu.cpp app/framework/CommandPanel.cpp app/framework/CommandSession.cpp app/files/MainWindowPrint.cpp app/print core/model tools/cli
+# check-all sources: app/commands/MaterialCommands.cpp app/commands/MaterialBinding.cpp app/browser/LibraryPicker.cpp app/browser/BrowserController.cpp app/browser/BrowserMaterialMenu.cpp app/framework/CommandPanel.cpp app/framework/CommandSession.cpp app/files/MainWindowPrint.cpp app/print core/model core/model-commands core/model-leaves core/model-cam tools/cli
 # The Material and Appearance tools (mitcad#1059) through the real UI, on
 # three boxes of the default material (Steel), a material of the design's
 # own (Acme PETG), a user library with Shop PETG, the text parameter Color
@@ -39,7 +39,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-material-tool.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-material-tool.XXXXXX") || exit 2
 FILE=$WORK/boxes.mitcad
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 
@@ -104,7 +104,7 @@ set_text() {
   ui_step "Edit Parameters (search)"     ui_command "Edit Parameters"
   ui_expect_new "Parameters dialog opened" "the table opened"
   ui_expect_log "Parameters $1 expression at" "$1's cells are logged"
-  ui_focus_dialog '^Parameters$'
+  ui_focus_dialog '^Parameters( |$)'
   ui_double_click_logged "Parameters $1 expression"
   ui_sync
   ui_key ctrl+a
@@ -183,7 +183,7 @@ not_since "Materials opened" "no window opened"
 ui_expect_new "Material tool: the targets follow $BOUND" "the tool reads Body3's binding"
 ui_expect_new "Panel Material label row0: Black (now)" "the row Black, the value now"
 ui_expect_new "Panel Material label row1: Red" "the row Red"
-ui_expect_new "Panel Material bodies note: 1 body: varies with Color" "the panel notes the binding"
+ui_expect_new "Panel Material bodies note: Body3 in Root: varies with Color" "the panel notes the binding"
 ui_step "Cancel (Escape)"                  ui_key Escape
 ui_step "Escape (clear the selection)"     ui_key Escape
 
@@ -222,7 +222,7 @@ ui_step "Escape (clear the selection)"     ui_key Escape
 echo "--- The Appearance tool: the picker, and a face"
 ui_mark
 ui_step "right-click Body2"                ui_click_logged "Browser Root/Bodies/Body2" 3
-ui_step "choose Appearance..."             ui_menu_choose "Appearance..."
+ui_step "Appearance > More..."             ui_menu_choose "Appearance" "More..."
 ui_expect_new "Appearance tool for F2.b0" "Appearance… opens the Appearance tool"
 not_since "Appearances dialog opened" "no window opened"
 ui_expect_new "Panel Appearance input value at" "the picker button's place is logged"
@@ -257,13 +257,32 @@ save
 expect_file '(.bodies[1].face_appearances // []) | length' '0' "the face shows its body's again"
 ui_step "Escape (clear the selection)"     ui_key Escape
 
+echo "--- Keep Appearances Set by Hand: Body2 gets the material and stays red"
+ui_mark
+ui_step "right-click Body2"                ui_click_logged "Browser Root/Bodies/Body2" 3
+ui_step "Material > More..."               ui_menu_choose "Material" "More..."
+ui_expect_new "Panel Material input material at" "the Material tool is open"
+ui_step "the picker: Acme PETG"            ui_picker_choose "Panel Material input material" "Material picker" "Acme PETG"
+ui_expect_new "Panel Material keep_appearance note: Set by hand: Body2" "the panel names the painted body"
+ui_step "Keep Appearances Set by Hand"     ui_click_logged "Panel Material input keep_appearance"
+ui_expect_new "Material: Keep Appearances Set by Hand = on" "the check is on"
+ui_mark
+ui_step "OK (Enter)"                       ui_key Return
+ui_expect_new "Material acme_petg set for 1 body(ies), appearance keep" "Acme PETG set, the appearance kept"
+save
+expect_file '.bodies[1] | [.material, .appearance]' '["acme_petg","paint_red"]' "Body2 is Acme PETG and still red"
+ui_mark
+ui_step "undo"                             ui_key ctrl+z
+ui_expect_new "Undo: Set Material of Body2" "one undo step"
+ui_step "Escape (clear the selection)"     ui_key Escape
+
 echo "--- The root's default material"
 ui_mark
 ui_step "right-click Root"                 ui_click_logged "Browser Root" 3
 # Default Material… (mitcad#3365; More… is for the root's bodies).
 ui_step "Material > Default Material..."   ui_menu_choose "Material" "Default Material..."
 ui_expect_new "Material tool for component C0" "the Material tool for the root"
-ui_expect_new "Panel Material bodies note: 1 component: Default" "the panel notes the component"
+ui_expect_new "Panel Material bodies note: Component Root: Default" "the panel notes the component"
 ui_step "the picker: Acme PETG"            ui_picker_choose "Panel Material input material" "Material picker" "Acme PETG"
 ui_mark
 ui_step "OK (Enter)"                       ui_key Return

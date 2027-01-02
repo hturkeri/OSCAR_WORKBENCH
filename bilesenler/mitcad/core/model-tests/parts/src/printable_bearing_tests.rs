@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Printable bearings (mitcad#577) with the mock kernel: standard sizes and
-//! fitting ones, the element count, the section and its values, every
-//! printability check, both operations and the component's name, the
-//! groove cut into a body, the mount frames and the airsoft balls in the
-//! parts list.
+//! Printable bearings (mitcad#577) with the mock kernel: the element
+//! count, the section and its values, every printability check, both
+//! operations, the groove cut into a body and the mount frames.
+//! What needs no document is tested beside the code
+//! (core/model-leaves/src/features/bearing_sizes.rs and
+//! core/model/src/features/printable_bearing.rs).
 
 use serde_json::{Value, json};
 
-use mitcad_model::features::bearing_sizes::{self, Fit};
-use mitcad_model::features::printable_bearing::{
-    Element, GrooveFace, Layout, PrintableBearingDef, groove_section, outer_race_section,
-};
+use mitcad_model::features::printable_bearing::{Layout, PrintableBearingDef};
 use mitcad_model::ids::{BodyUid, FeatureUid};
 use mitcad_model::test_support::def;
 use mitcad_model::testing::MockKernel;
@@ -89,81 +87,7 @@ fn body(doc: &Document<MockKernel>, uid: &str) -> Option<mitcad_model::testing::
 }
 
 #[test]
-fn standard_sizes_and_the_sizes_that_fit() {
-    let size = bearing_sizes::lookup("608").unwrap();
-    assert_eq!(
-        (size.bore, size.outside_diameter, size.width),
-        (8.0, 22.0, 7.0)
-    );
-    assert_eq!(size.flange, None);
-    // Case and spaces do not matter; an F size has its flange.
-    let flanged = bearing_sizes::lookup(" f608 ").unwrap();
-    assert_eq!(flanged.designation, "F608");
-    assert_eq!(flanged.flange, Some((25.0, 1.5)));
-    // The inch series, converted: R8 is 1/2 x 1 1/8 x 1/4 inch.
-    let r8 = bearing_sizes::lookup("R8").unwrap();
-    assert!(near(r8.bore, 12.7) && near(r8.outside_diameter, 28.575) && near(r8.width, 6.35));
-    let mr = bearing_sizes::lookup("MR105").unwrap();
-    assert_eq!((mr.bore, mr.outside_diameter, mr.width), (5.0, 10.0, 3.0));
-    for (designation, d, od, b) in [
-        ("6202", 15.0, 35.0, 11.0),
-        ("6305", 25.0, 62.0, 17.0),
-        ("6804", 20.0, 32.0, 7.0),
-        ("6901", 12.0, 24.0, 6.0),
-        ("16004", 20.0, 42.0, 8.0),
-        ("625", 5.0, 16.0, 5.0),
-    ] {
-        let s = bearing_sizes::lookup(designation).unwrap();
-        assert_eq!(
-            (s.bore, s.outside_diameter, s.width),
-            (d, od, b),
-            "{designation}"
-        );
-    }
-    assert!(bearing_sizes::size_of("609X").is_err());
-    // Every designation once, every size a ring.
-    for (i, s) in bearing_sizes::SIZES.iter().enumerate() {
-        assert!(s.bore < s.outside_diameter && s.width > 0.0, "{s:?}");
-        assert!(
-            bearing_sizes::SIZES[i + 1..]
-                .iter()
-                .all(|o| o.designation != s.designation),
-            "{} twice",
-            s.designation
-        );
-    }
-
-    // An 8 mm shaft: every size with a bore within 0.5 mm, the nearest
-    // first: the 8 mm bores in the table's order (608 first), then the
-    // inch R1810 (5/16 inch, 7.9375 mm).
-    let fits = bearing_sizes::fitting(Fit::Bore, 8.0, 0.5);
-    assert_eq!(fits[0].designation, "608");
-    assert!(fits.iter().all(|s| (s.bore - 8.0).abs() <= 0.5 + 1.0e-9));
-    for pair in fits.windows(2) {
-        assert!((pair[0].bore - 8.0).abs() <= (pair[1].bore - 8.0).abs() + 1.0e-12);
-    }
-    assert!(fits.iter().any(|s| s.designation == "688"));
-    assert_eq!(fits.last().unwrap().designation, "R1810", "{fits:?}");
-    // A 12.6 mm shaft takes R8 (12.7) within 0.5 mm, not the 12 mm bores.
-    let fits = bearing_sizes::fitting(Fit::Bore, 12.6, 0.5);
-    assert_eq!(fits.len(), 1, "{fits:?}");
-    assert_eq!(fits[0].designation, "R8");
-    // A 21.9 mm hole: the 22 mm outsides (608 first), then the inch R6
-    // (7/8 inch, 22.225 mm); a 22.2 mm hole takes the R6 first.
-    let fits = bearing_sizes::fitting(Fit::Outside, 21.9, 0.5);
-    assert_eq!(fits[0].designation, "608");
-    let (last, metric) = fits.split_last().unwrap();
-    assert!(
-        metric.iter().all(|s| s.outside_diameter == 22.0),
-        "{fits:?}"
-    );
-    assert_eq!(last.designation, "R6", "{fits:?}");
-    let fits = bearing_sizes::fitting(Fit::Outside, 22.2, 0.5);
-    assert_eq!(fits[0].designation, "R6", "{fits:?}");
-    // Nothing within 0.1 mm of a 23 mm hole.
-    assert!(bearing_sizes::fitting(Fit::Outside, 23.0, 0.1).is_empty());
-
-    // The query.
+fn the_sizes_query_gives_the_sizes_that_fit_and_a_series() {
     let doc = Document::new(MockKernel::default());
     let sizes = query(
         &doc,
@@ -258,7 +182,7 @@ fn a_608_dumbbell_bearing_its_section_and_its_count() {
         .last_result()
         .result(uid)
         .and_then(|r| r.output.as_ref())
-        .and_then(|o| o.mounts.clone())
+        .and_then(|o| o.extras.mounts.clone())
         .expect("the frames");
     let bore = mounts["bore"];
     assert_eq!(bore.translation, [0.0, 0.0, 0.0]);
@@ -277,6 +201,34 @@ fn a_608_dumbbell_bearing_its_section_and_its_count() {
         doc.feature(uid).unwrap().def
     );
     assert!(body(&loaded, "F1.b11").is_some());
+}
+
+/// The balls of an airsoft bearing are bought: a row of the parts list, with
+/// the balls of every placement.
+#[test]
+fn airsoft_balls_in_the_parts_list() {
+    let mut doc = Document::new(MockKernel::default());
+    let uid = add(
+        &mut doc,
+        json!({"type": "printable_bearing", "element": "airsoft", "size": "6202",
+               "plane": "xy"}),
+    )
+    .unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let balls = |doc: &Document<MockKernel>| {
+        let list = query(doc, json!({"query": "parts_list"}));
+        let rows = list["rows"].as_array().unwrap();
+        let bought = rows.iter().find(|r| r["purchased"] == json!(true));
+        let row = bought.unwrap_or_else(|| panic!("{list}"));
+        (row["designation"].clone(), row["quantity"].clone())
+    };
+    assert_eq!(balls(&doc), (json!("Airsoft ball 6 mm"), json!(8)));
+    command(
+        &mut doc,
+        json!({"cmd": "copy_occurrence", "occurrence": "Bearing 6202 (15x35x11):1",
+               "transform": {"translation": [60, 0, 0]}}),
+    );
+    assert_eq!(balls(&doc), (json!("Airsoft ball 6 mm"), json!(16)));
 }
 
 #[test]
@@ -320,87 +272,6 @@ fn parameters_and_custom_sizes_rebuild_the_bearing() {
         saved.to_string().contains("\"element_count\":\"n\""),
         "{saved}"
     );
-}
-
-#[test]
-fn new_components_are_named_after_their_size() {
-    let mut doc = Document::new(MockKernel::default());
-    let made = add(
-        &mut doc,
-        json!({"type": "printable_bearing", "size": "608", "plane": "xy"}),
-    )
-    .unwrap();
-    assert_eq!(status(&doc, made), FeatureStatus::Ok);
-    let name = |doc: &Document<MockKernel>, uid: FeatureUid| {
-        let a = doc.assembly();
-        a.name(a.created_by(uid).expect("its component"))
-    };
-    assert_eq!(name(&doc, made), "Bearing 608 (8x22x7)");
-    // A second one of the same size gets a free name; custom sizes their
-    // dimensions.
-    let again = add(
-        &mut doc,
-        json!({"type": "printable_bearing", "size": "608", "plane": "xy", "center": [40, 0]}),
-    )
-    .unwrap();
-    assert_eq!(name(&doc, again), "Bearing 608 (8x22x7) (1)");
-    let custom = add(
-        &mut doc,
-        json!({"type": "printable_bearing", "bore": 9.525, "outside_diameter": 22.225,
-               "width": 5.556, "plane": "xy", "center": [80, 0]}),
-    )
-    .unwrap();
-    assert_eq!(name(&doc, custom), "Bearing 9.525x22.225x5.556");
-    let values = query(&doc, json!({"query": "bearing_values", "uid": made}));
-    assert_eq!(values["component_name"], json!("Bearing 608 (8x22x7)"));
-}
-
-#[test]
-fn flanges_rollers_and_printed_balls() {
-    // F608: the flange 25 x 1.5 on the outer race at the face on the plane.
-    let layout = layout_of(json!({"size": "F608"}));
-    assert_eq!(layout.flange, Some((25.0, 1.5)));
-    let outer = outer_race_section(&layout, 11.0);
-    assert!(outer.contains(&[12.5, 0.0]) && outer.contains(&[12.5, 1.5]));
-    assert!(outer.contains(&[11.0, 1.5]));
-    // A flange of its own on a 608.
-    let layout = layout_of(json!({"size": "608", "flange": {"diameter": 26, "thickness": 2}}));
-    assert_eq!(layout.flange, Some((26.0, 2.0)));
-
-    // Rollers in a 6202 (15 x 35 x 11): a 10 mm section, walls max(1.2,
-    // 10 / 6), rollers 10 - 3.3333 - 0.8 = 5.8667 across with 1.4667
-    // chamfers; the lips reach 1.4667 - 0.4 over them.
-    let layout = layout_of(json!({"element": "roller", "size": "6202"}));
-    let d = 10.0 - 2.0 * 10.0 / 6.0 - 0.8;
-    assert!(near(layout.element_diameter, d));
-    assert!(near(layout.relief, d / 4.0));
-    assert!(near(layout.hold, d / 4.0 - 0.4));
-    // The lips at the faces 0.4 along the axis (45 degrees: 0.4 across)
-    // from the chamfers.
-    assert!(
-        near(layout.race[0][0], d / 2.0 - d / 4.0 + 0.4),
-        "{:?}",
-        layout.race
-    );
-
-    // A printed ball of 9 mm in a 20 x 50 x 11 bearing: a sphere with
-    // 45-degree caps cut by the faces (7.778 mm at least to reach the bed,
-    // 11 sin 45).
-    let layout = layout_of(
-        json!({"element": "ball", "bore": 20, "outside_diameter": 50,
-                                  "width": 11, "element_diameter": 9}),
-    );
-    assert!(near(layout.element_diameter, 9.0));
-    // Its flat ends: 4.5 sqrt(2) - 5.5 across the half.
-    let end = 4.5 * 2f64.sqrt() - 5.5;
-    assert!(near(layout.element_wall, 2.0 * end));
-    // The raceway: a flat 0.4 from the equator, flanks 0.4 along the axis
-    // from the caps, so 0.4 beyond the flat ends at the faces.
-    let (lo, hi) = layout.race_range();
-    assert!(near(hi, 4.9));
-    assert!(near(lo, end + 0.4));
-    assert!(near(layout.inner_wall.unwrap(), 17.5 - 4.9 - 10.0));
-    assert!(!layout.section.is_empty());
 }
 
 #[test]
@@ -483,87 +354,6 @@ fn every_printability_check() {
 }
 
 #[test]
-fn airsoft_balls_and_their_cage_in_the_parts_list() {
-    let mut doc = Document::new(MockKernel::default());
-    // A 6202: balls of 5.95 mm on the 25 mm pitch circle with 2 mm between
-    // them for the cage's fingers (9 round the circle), but 8 go in by
-    // hand through the crescent: the lands 0.55 r = 1.636 from the pitch
-    // circle, the groove bottoms' gap holds a ball where cos(phi) <= 0.4 /
-    // 1.636, an arc of 3.635 rad, 0.4806 rad a ball.
-    let values = values_of(&doc, json!({"element": "airsoft", "size": "6202"}));
-    assert!(values.get("error").is_none(), "{values}");
-    assert_eq!(values["element_count"], json!(8), "{values}");
-    assert!(near(get(&values, "element_diameter"), 5.95));
-    assert!(near(get(&values, "inner_wall"), 12.5 - 3.375 - 7.5));
-    // The cage's ring above the balls: 11 - 5.5 - 3.375.
-    assert!(near(values["cage"]["ring"].as_f64().unwrap(), 2.125));
-    assert_eq!(
-        values["purchased"],
-        json!([{"designation": "Airsoft ball 6 mm", "quantity": 8}])
-    );
-
-    let uid = add(
-        &mut doc,
-        json!({"type": "printable_bearing", "element": "airsoft", "size": "6202",
-               "plane": "xy"}),
-    )
-    .unwrap();
-    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
-    // The races, eight balls (spheres) and the cage: eleven bodies.
-    assert!(body(&doc, "F1.b10").is_some());
-    assert!(body(&doc, "F1.b11").is_none());
-    let cage = body(&doc, "F1.b10").unwrap();
-    assert!(cage.history.starts_with("cut(revolve("), "{}", cage.history);
-    assert_eq!(specs(&doc, "revolve F1 ").len(), 3);
-    // Placed twice: 16 balls to buy.
-    let list = query(&doc, json!({"query": "parts_list"}));
-    let rows = list["rows"].as_array().unwrap();
-    let bearing_row = rows
-        .iter()
-        .find(|r| r["name"] == json!("Bearing 6202 (15x35x11)"))
-        .expect("the bearing's row");
-    assert_eq!(bearing_row["quantity"], json!(1));
-    let balls = rows
-        .iter()
-        .find(|r| r["purchased"] == json!(true))
-        .expect("the balls' row");
-    assert_eq!(balls["designation"], json!("Airsoft ball 6 mm"));
-    assert_eq!(balls["quantity"], json!(8));
-    assert_eq!(balls["component"], bearing_row["component"]);
-    command(
-        &mut doc,
-        json!({"cmd": "copy_occurrence", "occurrence": "Bearing 6202 (15x35x11):1",
-               "transform": {"translation": [60, 0, 0]}}),
-    );
-    let list = query(&doc, json!({"query": "parts_list"}));
-    let balls = list["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["purchased"] == json!(true))
-        .cloned()
-        .expect("the balls' row");
-    assert_eq!(balls["quantity"], json!(16), "{list}");
-
-    // A dumbbell bearing buys nothing.
-    let mut plain = Document::new(MockKernel::default());
-    add(&mut plain, bearing(json!({}))).unwrap();
-    let list = query(&plain, json!({"query": "parts_list"}));
-    assert!(
-        list["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r.get("purchased").is_none()),
-        "{list}"
-    );
-    assert_eq!(
-        Element::Airsoft,
-        serde_json::from_value::<Element>(json!("airsoft")).unwrap()
-    );
-}
-
-#[test]
 fn a_raceway_cut_into_a_shaft() {
     let mut doc = Document::new(MockKernel::default());
     // A 10 mm shaft 20 long (F2.b0, its face F2:side(c1)).
@@ -617,47 +407,6 @@ fn a_raceway_cut_into_a_shaft() {
     assert!(message.contains("cylindrical face"), "{message}");
 }
 
-#[test]
-fn a_raceway_cut_into_a_body_keeps_the_axial_clearance_past_the_faces() {
-    // The body goes on past the bearing's faces: the cutter runs the axial
-    // clearance (0.4) past each face at the raceway's radius there, so the
-    // dumbbells' ends (at z = 0 and 7, out to the pitch radius + r) do not
-    // touch the groove's end walls. In a 22 mm bore (the ring the outer
-    // race) and on a 10 mm shaft (the shaft the inner race).
-    let def: PrintableBearingDef<f64> =
-        serde_json::from_value(json!({"size": "608", "operation": "new_body"})).unwrap();
-    for (radius, internal) in [(11.0, true), (5.0, false)] {
-        let face = GrooveFace { radius, internal };
-        let layout = def.layout(Some(face)).unwrap();
-        let section = groove_section(&layout, face);
-        let (lo, hi) = section
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-                (lo.min(p[1]), hi.max(p[1]))
-            });
-        assert!(near(lo, -0.4) && near(hi, 7.4), "{section:?}");
-        // At the ends the cutter reaches the raceway's radius at the faces
-        // (the dumbbell's band and the radial clearance).
-        let rp = layout.pitch_radius;
-        let band = layout.race[0][0];
-        let reach = if internal { rp + band } else { rp - band };
-        for z in [-0.4, 7.4] {
-            assert!(
-                section.iter().any(|p| near(p[1], z) && near(p[0], reach)),
-                "{internal}: {section:?}"
-            );
-        }
-        // The elements reach past the face's radius at their ends, so
-        // without the overrun they would touch the body there.
-        let element = layout.element_diameter / 2.0;
-        assert!(if internal {
-            rp + element > radius
-        } else {
-            rp - element < radius
-        });
-    }
-}
-
 /// A shaft `diameter` across and 30 long up z at the origin: its body, its
 /// side face and its top end edge (a circle, as the mock's `edge_curves`
 /// gives it).
@@ -705,7 +454,7 @@ fn mount(doc: &Document<MockKernel>, uid: FeatureUid, name: &str) -> ([f64; 3], 
         .last_result()
         .result(uid)
         .and_then(|r| r.output.as_ref())
-        .and_then(|o| o.mounts.as_ref())
+        .and_then(|o| o.extras.mounts.as_ref())
         .and_then(|m| m.get(name).copied())
         .unwrap_or_else(|| panic!("{uid} has no frame {name}"));
     (

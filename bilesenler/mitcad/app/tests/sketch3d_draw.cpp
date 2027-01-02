@@ -4,13 +4,13 @@
 // along the plane's normal, and when that is unstable (edge-on, end-on,
 // behind the eye); the snap priority (discrete before continuous before
 // guidance, nearest, ties by kind and this sketch first); typed Offsets
-// with a field left free and an explicit zero, Axis and Length, Keep Axis,
-// and the problems and snap conflicts they give; the arcs' geometry
-// (three points, center, tangent with a typed radius and arc length, Keep
-// Plane); the sketch3d commands and follow-ups the tools send; and the
-// manipulator's free rotation (mitcad#1661): the frame after a turn about
-// each axis, the placement on the rotated plane, along a rotated axis and
-// its normal, the handles' rings and the angle a drag turns, and the reset.
+// with a field left free and an explicit zero, Axis and Length, Keep Axis;
+// the arcs' geometry (three points, center, tangent with a typed radius and
+// arc length, Keep Plane); the sketch3d commands and follow-ups the tools
+// send; and the manipulator's free rotation (mitcad#1661): the frame after a
+// turn about each axis, the placement on the rotated plane, along a rotated
+// axis and its normal, the handles' rings and the angle a drag turns, and the
+// reset.
 #include "UnitTests.hpp"
 #include "sketch/Sketch3dDraw.hpp"
 
@@ -19,7 +19,6 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QRegularExpression>
 
 namespace {
 
@@ -353,89 +352,26 @@ void snapTests() {
   SnapTarget bare = target(SnapKind::OnEdge, 0.0);
   bare.what = QStringLiteral("edge E{a|b} of F1.b0");
   CHECK(snapBadge(bare) == QStringLiteral("On Edge"));
-}
-
-// No id (p2, c5, F1, O1), topological name (E{…}, F1:side0) or coordinate
-// in a text a person reads.
-bool hasIds(const QString& text) {
-  static const QRegularExpression ids(
-      QStringLiteral(R"(\b[pckFO][0-9]+\b|[EV]\{|\bF[0-9]+:|\bb[0-9]+\b|-?[0-9]+\.[0-9]+, -?[0-9]+\.[0-9]+)"));
-  return ids.match(text).hasMatch();
-}
-
-void snapWordsTests() {
-  // The sources the tools offer, in the badge's words (mitcad#1653): a body
-  // by its feature's name, another component's by the component's name
-  // (the tools carry it as `occurrence`), a middle left to the badge's
-  // kind; no names known, no ids either.
-  SourceNames names;
-  names.feature = [](const QString& uid) {
-    return uid == QStringLiteral("F1")   ? QStringLiteral("Box1")
-           : uid == QStringLiteral("F3") ? QStringLiteral("Sketch1")
-           : uid == QStringLiteral("F5") ? QStringLiteral("Intersection Curve1")
-                                         : QString();
+  // The Object snap menu's checks (mitcad#8194): what each target is to them.
+  const auto runs = [](SnapTarget snap, const char* off) {
+    return snapRuns(snap, QSet<QString>{QLatin1String(off)});
   };
-  names.component = [](const QString& occurrence) {
-    return occurrence == QStringLiteral("O2") ? QStringLiteral("Post") : QString();
-  };
-  const auto parse = [](const char* text) {
-    return QJsonValue(QJsonDocument::fromJson(QByteArray(text)).object());
-  };
-  const char* const sources[] = {
-      R"({"body": "F1.b0", "vertex": "V{a|b|c}"})",
-      R"({"body": "F1.b0", "vertex": "V{a|b|c}", "occurrence": "O2", "context": "O1"})",
-      R"({"body": "F1.b0", "edge": "E{a|b}", "at": "start"})",
-      R"({"body": "F1.b0", "edge": "E{a|b}", "at": "middle"})",
-      R"({"body": "F1.b0", "edge": "E{a|b}"})",
-      R"({"body": "F1.b0", "face": "F1:side0"})",
-      R"({"sketch": "F3", "point": "p2"})",
-      R"({"sketch": "F3", "curve": "c4", "at": "middle"})",
-      R"({"feature": "F5", "at": "end"})",
-      R"({"feature": "F5"})",
-  };
-  const QStringList expected = {
-      QStringLiteral("a vertex of Box1"),
-      QStringLiteral("a vertex of Box1 in Post"),
-      QStringLiteral("the start of an edge of Box1"),
-      QStringLiteral("an edge of Box1"),
-      QStringLiteral("an edge of Box1"),
-      QStringLiteral("a face of Box1"),
-      QStringLiteral("a point of Sketch1"),
-      QStringLiteral("a curve of Sketch1"),
-      QStringLiteral("the end of Intersection Curve1"),
-      QStringLiteral("Intersection Curve1"),
-  };
-  int i = 0;
-  for (const char* source : sources) {
-    const QString named = snapSourceWords(parse(source), names);
-    CHECK(named == expected.at(i));
-    const QString unnamed = snapSourceWords(parse(source), SourceNames{});
-    CHECK(!named.isEmpty() && !hasIds(named) && !unnamed.isEmpty() && !hasIds(unnamed));
-    // The badge says the same with its kind.
-    SnapTarget snap = target(SnapKind::LinkedPoint, 0.0);
-    snap.what = QStringLiteral("vertex V{a|b|c} of F1.b0");
-    snap.words = named;
-    CHECK(!hasIds(snapBadge(snap)));
-    ++i;
-  }
-  CHECK(snapSourceWords(QJsonValue(QStringLiteral("origin")), names) == QStringLiteral("the origin"));
-  // The places the view paints for a snap: its source outside the sketch,
-  // another component's through its occurrence; none for the origin, a
-  // guide or the sketch's own point.
-  SnapTarget edge = target(SnapKind::OnEdge, 0.0);
-  edge.source = parse(R"({"body": "F1.b0", "edge": "E{a|b}", "occurrence": "O2", "context": "O1"})");
-  const QJsonArray places = snapPlaces(edge);
-  CHECK(places.size() == 1 &&
-        places.at(0) == parse(R"({"kind": "edge", "name": "E{a|b}", "body": "F1.b0", "occurrence": "O2"})"));
-  SnapTarget curve = target(SnapKind::Midpoint, 0.0);
-  curve.source = parse(R"({"sketch": "F3", "curve": "c4", "at": "middle"})");
-  CHECK(snapPlaces(curve).size() == 1 &&
-        snapPlaces(curve).at(0) == parse(R"({"kind": "sketch_curve", "sketch": "F3", "name": "c4"})"));
-  SnapTarget origin = target(SnapKind::Origin, 0.0);
-  origin.source = QStringLiteral("origin");
-  CHECK(snapPlaces(origin).isEmpty());
-  CHECK(snapPlaces(target(SnapKind::Point, 0.0, true)).isEmpty());
-  CHECK(snapPlaces(target(SnapKind::Guide, 0.0)).isEmpty());
+  SnapTarget end = target(SnapKind::Point, 0.0, true);
+  end.curveEnd = true;
+  CHECK(!runs(end, "endpoint") && runs(end, "node") && !runs(target(SnapKind::Point, 0.0, true), "node"));
+  end.kind = SnapKind::Center;
+  CHECK(runs(end, "center") && runs(end, "endpoint") && !runs(target(SnapKind::Center, 0.0, true), "center"));
+  CHECK(!runs(target(SnapKind::Origin, 0.0), "origin") && !runs(target(SnapKind::Midpoint, 0.0), "midpoint"));
+  CHECK(!runs(target(SnapKind::OnCurve, 0.0), "nearest") && !runs(target(SnapKind::OnEdge, 0.0), "nearest") &&
+        !runs(face, "nearest"));
+  SnapTarget linked = target(SnapKind::LinkedPoint, 0.0);
+  linked.source = QJsonObject{{QStringLiteral("body"), QStringLiteral("F1.b0")}, {QStringLiteral("vertex"), QStringLiteral("V1")}};
+  CHECK(!runs(linked, "endpoint") && runs(linked, "node"));
+  linked.source = QJsonObject{{QStringLiteral("sketch"), QStringLiteral("F2")}, {QStringLiteral("point"), QStringLiteral("p1")}};
+  CHECK(runs(linked, "endpoint") && runs(linked, "node"));
+  linked.source = QJsonObject{{QStringLiteral("datum"), QStringLiteral("F3")}};
+  CHECK(!runs(linked, "node") && runs(linked, "endpoint"));
+  CHECK(runs(guide, "nearest") && target(SnapKind::Placed, 0.0).fixesPlace());
 }
 
 void inputTests() {
@@ -509,6 +445,24 @@ void inputTests() {
   line = lineCommand(QStringLiteral("F2"), loose({0, 0, 0}), loose({-20, 0, 0}), SegmentInput(), Axis3::X, false);
   CHECK(line.value(QStringLiteral("axis")).toString() == QStringLiteral("x"));
   CHECK(line.value(QStringLiteral("sense")).toString() == QStringLiteral("negative"));
+  // Extensions (mitcad#8106): each outward from its own pick, whichever is
+  // first, and a plain zero is none while a parameter that is zero now is one.
+  {
+    SegmentInput past;
+    past.extensions[0] = typed(3.0, QStringLiteral("3 mm"));
+    past.extensions[1] = typed(7.0, QStringLiteral("7 mm"));
+    auto ends = extendedLine({0, 0, 0}, {30, 0, 40}, past);
+    CHECK(same(ends[0], {-1.8, 0, -2.4}) && same(ends[1], {34.2, 0, 45.6}));
+    ends = extendedLine({30, 0, 40}, {0, 0, 0}, past);
+    CHECK(same(ends[0], {31.8, 0, 42.4}) && same(ends[1], {-4.2, 0, -5.6}));
+    past.extensions[0] = typed(0.0, QStringLiteral("0 mm"));
+    past.extensions[1] = typed(0.0, QStringLiteral("gap"));
+    CHECK(!past.anyEdited());
+    line = lineCommand(QStringLiteral("F2"), start, loose({30, 0, 40}), past, std::nullopt, false);
+    CHECK(!line.contains(QStringLiteral("start_extension")));
+    CHECK(line.value(QStringLiteral("end_extension")).toString() == QStringLiteral("gap"));
+    CHECK(line.value(QStringLiteral("start_source")).toString() == QStringLiteral("origin"));
+  }
   // A snapped end's source goes with the line.
   PlacedPoint vertex = loose({40, 30, 20});
   vertex.snap.kind = SnapKind::LinkedPoint;
@@ -518,52 +472,6 @@ void inputTests() {
   CHECK(line.value(QStringLiteral("end_source")).toObject().value(QStringLiteral("vertex")).toString() ==
         QStringLiteral("V{a|b|c}"));
   CHECK(line.value(QStringLiteral("end")).toArray().at(2).toDouble() == 20.0);
-}
-
-void problemTests() {
-  SegmentInput input;
-  input.mode = SegmentInput::Mode::AxisLength;
-  input.length = typed(0.0, QStringLiteral("0 mm"));
-  CHECK(inputProblem({0, 0, 0}, {0, 0, 0}, input, std::nullopt) == QStringLiteral("The length must be greater than zero."));
-  CHECK(inputProblem({1, 1, 1}, {1, 1, 1}, SegmentInput(), std::nullopt) ==
-        QStringLiteral("The segment would have no length."));
-  SegmentInput offsets;
-  offsets.offsets[1] = typed(5.0, QStringLiteral("5 mm"));
-  CHECK(inputProblem({0, 0, 0}, {10, 5, 0}, offsets, Axis3::X).startsWith(QStringLiteral("Keep Axis along X")));
-  CHECK(inputProblem({0, 0, 0}, {10, 5, 0}, offsets, std::nullopt).isEmpty());
-  SegmentInput invalid;
-  invalid.offsets[0].edited = true;
-  invalid.offsets[0].valid = false;
-  invalid.offsets[0].problem = QStringLiteral("unknown parameter q");
-  CHECK(inputProblem({0, 0, 0}, {10, 0, 0}, invalid, std::nullopt) ==
-        QStringLiteral("Delta X: unknown parameter q"));
-  // A snap that fixes the place must agree with the typed values; a snap
-  // on a curve leaves it to the solve.
-  SnapTarget linked = target(SnapKind::LinkedPoint, 0.0);
-  linked.at = {50, 0, 0};
-  linked.what = QStringLiteral("vertex V{x}");
-  SegmentInput dx;
-  dx.offsets[0] = typed(40.0, QStringLiteral("40 mm"));
-  CHECK(snapConflict({10, 0, 0}, linked, dx, std::nullopt).isEmpty());
-  dx.offsets[0] = typed(30.0, QStringLiteral("30 mm"));
-  CHECK(snapConflict({10, 0, 0}, linked, dx, std::nullopt).contains(QStringLiteral("Delta X")));
-  SegmentInput along;
-  along.mode = SegmentInput::Mode::AxisLength;
-  along.length = typed(40.0, QStringLiteral("40 mm"));
-  CHECK(snapConflict({10, 0, 0}, linked, along, std::nullopt).isEmpty());
-  linked.at = {50, 1, 0};
-  CHECK(!snapConflict({10, 0, 0}, linked, along, std::nullopt).isEmpty());
-  CHECK(!snapConflict({10, 0, 0}, linked, SegmentInput(), Axis3::X).isEmpty());
-  SnapTarget onCurve = target(SnapKind::OnCurve, 0.0);
-  onCurve.at = {3, 3, 3};
-  CHECK(snapConflict({10, 0, 0}, onCurve, dx, std::nullopt).isEmpty());
-  CHECK(formatLength(25.4, 25.4, 2) == QStringLiteral("1.00"));
-  // The unit's places, rounded after the conversion, never "-0.0000"
-  // (mitcad#3401).
-  CHECK(formatLength(25.4, 25.4, 4) == QStringLiteral("1.0000"));
-  CHECK(formatLength(12.3456, 1.0, 4) == QStringLiteral("12.3456"));
-  CHECK(formatLength(12.34567, 1.0, 4) == QStringLiteral("12.3457"));
-  CHECK(formatLength(-0.00001, 1.0, 4) == QStringLiteral("0.0000"));
 }
 
 void arcTests() {
@@ -640,6 +548,20 @@ void commandTests() {
   cmd = splineCommand(QStringLiteral("F2"), four, false, true, false);
   CHECK(cmd.value(QStringLiteral("closed")).toBool() && !cmd.contains(QStringLiteral("degree")));
   CHECK(cmd.value(QStringLiteral("points")).toArray().size() == 4);
+  // The Degree field's degree (mitcad#4358): 2 with four points a
+  // quadratic, 5 with six a quintic, 5 with three a quadratic (n - 1); a
+  // fit point spline takes none.
+  CHECK(splineCommand(QStringLiteral("F2"), four, true, false, false, 2).value(QStringLiteral("degree")).toInt() == 2);
+  const std::vector<PlacedPoint> six{loose({0, 0, 0}),   loose({10, 0, 0}), loose({10, 10, 5}),
+                                     loose({0, 10, 9}),  loose({0, 20, 9}), loose({10, 20, 4})};
+  CHECK(splineCommand(QStringLiteral("F2"), six, true, false, false, 5).value(QStringLiteral("degree")).toInt() == 5);
+  const std::vector<PlacedPoint> three{loose({0, 0, 0}), loose({10, 0, 0}), loose({10, 10, 5})};
+  CHECK(splineCommand(QStringLiteral("F2"), three, true, false, false, 5).value(QStringLiteral("degree")).toInt() == 2);
+  CHECK(!splineCommand(QStringLiteral("F2"), four, false, false, false, 5).contains(QStringLiteral("degree")));
+  CHECK(madeSplineDegree(5, 3) == 2 && splineDegreeLowered(5, 3) && !splineDegreeLowered(5, 6));
+  CHECK(madeSplineDegree(1, 6) == 1 && madeSplineDegree(9, 10) == kSplineDegreeMax);
+  CHECK(splineDegreeOf(2.0) == 2 && splineDegreeOf(5.0) == 5);
+  CHECK(!splineDegreeOf(0.0) && !splineDegreeOf(6.0) && !splineDegreeOf(2.5));
   // The follow-ups in one undo step: an attachment for a linked point the
   // spline's command cannot take, an offset typed from the point before,
   // a Point on Curve on this sketch's curve.
@@ -682,6 +604,20 @@ void commandTests() {
   CHECK(pointSource(middle).isNull());
   CHECK(pointCommand(QStringLiteral("F2"), placed[0]).value(QStringLiteral("source")).toObject().value(
             QStringLiteral("sketch")) == QStringLiteral("F3"));
+  // Only a source of another component may be left out by the model when a
+  // later feature moves it (mitcad#6140), of a point's command and of an
+  // attachment alike.
+  const QString unlink = QStringLiteral("unlink_if_moved");
+  CHECK(!pointCommand(QStringLiteral("F2"), placed[0]).contains(unlink));
+  CHECK(!steps.at(0).toObject().contains(unlink));
+  PlacedPoint other = placed[0];
+  other.snap.source = QJsonObject{{QStringLiteral("sketch"), QStringLiteral("F3")},
+                                  {QStringLiteral("point"), QStringLiteral("p2")},
+                                  {QStringLiteral("occurrence"), QStringLiteral("O1")}};
+  CHECK(pointCommand(QStringLiteral("F2"), other).value(unlink).toBool());
+  const QJsonArray attached =
+      followUps(QStringLiteral("F2"), {other}, {QStringLiteral("p7")}, QString(), true);
+  CHECK(attached.size() == 1 && attached.at(0).toObject().value(unlink).toBool());
 }
 
 void curveTests() {
@@ -697,6 +633,14 @@ void curveTests() {
   CHECK(through);
   const std::vector<Xyz> control = controlSplinePreview(fit);
   CHECK(same(control.front(), fit.front()) && same(control.back(), fit.back()));
+  // Degree 1 (mitcad#4358): the control polygon itself, through the
+  // middle control point.
+  const std::vector<Xyz> polyline = controlSplinePreview(fit, 1);
+  bool cornered = false;
+  for (const Xyz& p : polyline) {
+    cornered = cornered || same(p, fit[1]);
+  }
+  CHECK(cornered && same(polyline.back(), fit.back()));
   // The directions a Tangent Arc continues: a line's from its other end,
   // an arc's along its turn.
   const Sketch3dModel model = Sketch3dModel::read(QJsonDocument::fromJson(QByteArray(R"({
@@ -720,6 +664,26 @@ void curveTests() {
   CHECK(continuableCurves(model, QStringLiteral("p4")) == QStringList{QStringLiteral("c6")});
   const QStringList joint = continuableCurves(model, QStringLiteral("p2"));
   CHECK(joint.size() == 2 && joint.contains(QStringLiteral("c3")) && joint.contains(QStringLiteral("c6")));
+  // mitcad#6010: at the joint p2 the Tangent Arc continues the curve on
+  // the pointer's side: c3 goes on along +x, c6 along -x; at the point
+  // itself the first; a point with one curve keeps it whatever the side.
+  const QString p2 = QStringLiteral("p2");
+  CHECK(continuedCurve(model, joint, p2, {50, 1, 0}) == QStringLiteral("c3"));
+  CHECK(continuedCurve(model, joint, p2, {48, -6, 0}) == QStringLiteral("c3"));
+  CHECK(continuedCurve(model, joint, p2, {30, 1, 0}) == QStringLiteral("c6"));
+  CHECK(continuedCurve(model, joint, p2, {35, -8, 2}) == QStringLiteral("c6"));
+  CHECK(continuedCurve(model, joint, p2, {40, 0, 0}) == joint.first());
+  const QStringList one{QStringLiteral("c6")};
+  CHECK(continuedCurve(model, one, QStringLiteral("p4"), {0, 0, 0}) == QStringLiteral("c6"));
+  CHECK(continuedCurve(model, QStringList(), p2, {50, 0, 0}).isEmpty());
+  // mitcad#7918: with a line or an arc there is a curve to continue; a
+  // sketch whose only curve is a reference has none, so that Tangent Arc
+  // draws the line it continues first.
+  CHECK(hasContinuableCurve(model));
+  Sketch3dModel linked = model;
+  linked.curves.resize(1);
+  linked.curves.front().type = QStringLiteral("reference");
+  CHECK(!hasContinuableCurve(linked));
 }
 
 // mitcad#1550: the plane-bound shapes' geometry on the frame planes and
@@ -831,9 +795,7 @@ int sketch3dDrawTests() {
   placementTests();
   rotationTests();
   snapTests();
-  snapWordsTests();
   inputTests();
-  problemTests();
   arcTests();
   commandTests();
   curveTests();

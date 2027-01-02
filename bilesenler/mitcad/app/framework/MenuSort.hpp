@@ -7,8 +7,11 @@
 // (Ribbon's GroupMenu, also where the » list of the groups that do not fit
 // opens them, mitcad#3498) and the view's, the browser's and the
 // timeline's context menus (execMenu with setMenuSortable) and the
-// navigation bar's Visual Style and View › Visual Style
-// (orderMenuWhenShown, mitcad#3635) list their entries from A to Z by
+// navigation bar's Visual Style (orderMenuWhenShown, mitcad#3635) and, on
+// Windows and Linux, the ☰ menu (MenuBarButton) with the menu bar's own
+// menus and their command submenus, also where File and ? open them
+// (orderMenuWhenShown, mitcad#7914; on macOS, whose system menu bar has
+// them, View › Visual Style alone) list their entries from A to Z by
 // their shown labels, in the interface language's collation. Repeat and
 // Recent Commands head a context menu above one separator where present.
 // Other separators are hidden. A widget or unlabeled entry stays where it
@@ -20,8 +23,8 @@
 // is off; the Preferences group of Export Settings); saveSortMenus tells
 // MenuSortNotifier, and every window's ribbon makes its menus again from
 // the layout (Ribbon::rebuild), so that turning it off brings the layout's
-// order back; the two Visual Style menus put their own order back as they
-// open (orderMenuWhenShown).
+// order back; the menus that are not made again put their own order back
+// as they open (orderMenuWhenShown).
 
 #include <vector>
 
@@ -65,7 +68,12 @@ struct MenuSortEntry {
 // The entries' indices in their sorted order: each run of entries between
 // fixed ones sorted by label (case-insensitive, numbers by their value, in
 // `locale`'s collation), entries with the same label in their order; the
-// fixed ones at their own indices.
+// fixed ones at their own indices. A number is a run of digits ("Item 2"
+// before "Item 10") with its fraction after a dot ("0.25 mm" before
+// "0.5 mm"); in a longer chain ("1.2.10") each part is a number of its
+// own. A minus sign is text, and "02" is the same as "2". The same on every
+// platform (mitcad#7322): the labels' numbers are written out for the
+// collation, not left to its numeric mode, which not every one has.
 std::vector<int> menuSortOrder(const std::vector<MenuSortEntry>& entries, const QLocale& locale);
 
 // The label an entry is sorted by: its text without the mnemonic's "&"
@@ -75,12 +83,18 @@ QString menuSortLabel(const QString& text);
 // Marks an entry that heads a sorted menu (the context menu's Repeat
 // above its separator).
 void pinMenuEntry(QAction* action);
+// Marks an entry of a list whose order has a meaning (the Window menu's
+// open designs, mitcad#7914): a sorted menu keeps the marked entries in
+// their order below its commands, under the separator above them.
+void listMenuEntry(QAction* action);
 // Whether an entry stays at its place: a separator, a pinned entry, a
 // widget (QWidgetAction) or one without a label.
 bool menuEntryFixed(const QAction* action);
 
 // The actions in the order a sorted menu shows them. The optional
 // headingAction heads this menu without changing the action in other menus.
+// A hidden entry without a label (a marker of the code's, View › Panels'
+// end) goes last instead of holding a place between the others.
 QList<QAction*> sortedMenuActions(const QList<QAction*>& actions, const QAction* headingAction = nullptr);
 
 // Sorts the menu's own entries where they are (not its submenus' entries):
@@ -101,19 +115,29 @@ bool sortMenuEntries(QMenu* menu);
 void sortMenuWhenShown(QMenu* menu, const QString& name);
 
 // For a menu that is not made again when the setting changes (the
-// navigation bar's Visual Style and View › Visual Style, mitcad#3635,
-// GitHub mitcad/Mitcad#1233): each time it is about to show, its entries
-// are put where they are in its configured order (the order they have when
-// this is called; an entry added later after them) while Sort menus is
-// off, and in that order sorted (sortedMenuActions) while it is on, so that
-// turning it off brings the configured order back on the next opening. The
-// same actions, moved with QWidget::insertAction (sortMenuEntries); the
-// omitted separators are hidden and restored in their configured places.
-// "Menu sorted <name>: <entries>" logged
-// when it became sorted, "Menu in configured order <name>: <entries>" when
-// it went back (menuSortLog). Connect it before the menu's other
-// aboutToShow connections. Once per menu (not with sortMenuWhenShown).
-void orderMenuWhenShown(QMenu* menu, const QString& name);
+// navigation bar's Visual Style, mitcad#3635, GitHub mitcad/Mitcad#1233;
+// the menu bar's menus and their submenus, mitcad#7914, GitHub
+// mitcad/Mitcad#2087): each time it is about to show, its entries are put
+// where they are in its configured order while Sort menus is off, and in
+// that order sorted (sortedMenuActions) while it is on, so that turning it
+// off brings the configured order back on the next opening. The configured
+// order is the one the entries would have had the menu never been sorted: it
+// follows every entry the code adds, inserts before another or takes out,
+// before the menu opens and while it is open (then sorted again from the
+// main loop), so the menu may be watched before it is filled and be
+// cleared and filled again. The same actions, moved with
+// QWidget::insertAction (sortMenuEntries); the omitted separators are
+// hidden and restored in their configured places. With a name, "Menu
+// sorted <name>: <entries>" logged when it became sorted, "Menu in
+// configured order <name>: <entries>" when it went back (menuSortLog);
+// without one nothing (the titles of designs and projects). Connect it
+// before the menu's other aboutToShow connections, but after one that
+// fills it. Once per menu (not with sortMenuWhenShown).
+void orderMenuWhenShown(QMenu* menu, const QString& name = QString());
+// The menu's entries in their configured order, whether it was sorted or
+// not: for code that reads such a menu for something other than showing it
+// (orderMenuWhenShown); any other menu's entries as they are.
+QList<QAction*> configuredMenuActions(const QMenu* menu);
 
 // Marks a menu that execMenu shows sorted while Sort menus is on (the
 // view's context menu; the browser's and the timeline's, mitcad#3498): it
@@ -131,7 +155,11 @@ bool menuSortable(const QMenu* menu);
 // itself as it opens (the browser's Material and its appearances) shows
 // what it got, sorted; a copy's aboutToHide, triggered and hovered are
 // also the source's (the browser's menu's "when it closes"). A submenu's
-// row keeps the source row's state, checked included.
+// row keeps the source row's state, checked included. A refill keeps the
+// copy of each submenu the source still has (never deleting one that is
+// open or opening, mitcad#5273), and a shown copy fills again from the
+// main loop when its source's entries change after it opened (a submenu
+// filled once the model can be read, fillMenuWhenShown).
 QMenu* sortedMenuCopy(QMenu* menu);
 
 // What execMenu shows for the menu: its sorted copy (sortedMenuCopy) while

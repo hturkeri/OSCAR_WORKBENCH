@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 #include <QSettings>
+
+#include "../framework/MenuSort.hpp"
 
 namespace mitcad::sketch {
 
@@ -123,7 +126,7 @@ PaletteToolPlan planPaletteTools(const QList<PaletteGroup>& groups, const QStrin
           }
         }
       } else if (marked) {
-        buttons.append(PaletteButtonPlan{QString(), entry.button, {}});
+        buttons.append({QString(), entry.button, {}});
         own.append(entry.button);
         for (const QString& id : std::as_const(ids)) {
           if (id != entry.button) {
@@ -157,7 +160,7 @@ PaletteToolPlan planPaletteTools(const QList<PaletteGroup>& groups, const QStrin
       for (const QString& id : entry.ids) {
         if (plan.quick.ids.contains(id) && !placed.contains(id)) {
           placed.append(id);
-          section.buttons.append(PaletteButtonPlan{QString(), id, {}});
+          section.buttons.append({QString(), id, {}});
         }
       }
     }
@@ -168,6 +171,35 @@ PaletteToolPlan planPaletteTools(const QList<PaletteGroup>& groups, const QStrin
     }
   }
   return plan;
+}
+
+PaletteGridCell paletteMoreCell(int buttons, int columns) {
+  const int width = std::max(1, columns);
+  // The last row's free last column, else (a full row) a new row's.
+  return {std::max(0, buttons) / width, width - 1};
+}
+
+QStringList paletteMoreCommands(const QList<PaletteMoreEntry>& group, const PaletteSectionPlan& section,
+                                const QLocale& locale) {
+  QStringList reached; // the buttons' commands and the shown families' variants
+  for (const PaletteButtonPlan& button : section.buttons) {
+    reached.append(button.id);
+    reached.append(button.variants);
+  }
+  QStringList taken;
+  std::vector<MenuSortEntry> labels;
+  for (const PaletteMoreEntry& entry : group) {
+    if (entry.id.isEmpty() || reached.contains(entry.id) || taken.contains(entry.id)) {
+      continue;
+    }
+    taken.append(entry.id);
+    labels.push_back({menuSortLabel(entry.label), false});
+  }
+  QStringList sorted;
+  for (const int index : menuSortOrder(labels, locale)) {
+    sorted.append(taken[index]);
+  }
+  return sorted;
 }
 
 } // namespace mitcad::sketch

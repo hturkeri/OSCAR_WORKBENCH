@@ -20,10 +20,30 @@ inline QString featurePresentation(const DocumentSnapshot::Feature& feature,
   // The key value's line (mitcad#1235), before the sizes; not counted in
   // their three places.
   QString key;
+  // A planar sketch is edited in sketch mode, not by a command's panel: no
+  // panel loads its values, and its whole definition (a dense drawing's
+  // 50 192 entities) is not read for its summary (mitcad#5910). Read again
+  // should a command come to edit sketches.
+  const bool noPanel =
+      feature.type == QLatin1String("sketch") &&
+      registry.editorOf(QJsonObject{{QStringLiteral("type"), feature.type}, {QStringLiteral("uid"), feature.uid}}) ==
+          nullptr;
   try {
-    QJsonObject definition = model.queryObject({{QStringLiteral("query"), QStringLiteral("feature")},
-                                                {QStringLiteral("uid"), feature.uid}})
-                                 .value(QStringLiteral("def")).toObject();
+    // A sketch has no editor here (mitcad#5910): nothing is read for it. Any other
+    // feature's definition is read, brief: a sketch that does have an editor
+    // without what it draws (mitcad#5495), which no editor here loads (a dense
+    // drawing's tens of thousands of items were written out and read again for
+    // each card and tooltip), and an imported body without its stored geometry
+    // (mitcad#8062).
+    QJsonObject definition = noPanel ? QJsonObject()
+                                     : model.queryObject({{QStringLiteral("query"), QStringLiteral("feature")},
+                                                          {QStringLiteral("uid"), feature.uid},
+                                                          {QStringLiteral("brief"), true}})
+                                           .value(QStringLiteral("def"))
+                                           .toObject();
+    // With its uid, for a command that edits the features it made
+    // (CommandDef::editsMade, mitcad#4533).
+    definition.insert(QStringLiteral("uid"), feature.uid);
     const CommandDef* editor = registry.editorOf(definition);
     if (editor != nullptr && editor->loadForHover) {
       kind = editor->name;
@@ -103,9 +123,11 @@ inline QString featurePresentation(const DocumentSnapshot::Feature& feature,
       // No count when the inputs cannot be read.
     }
   }
-  if (heading) *heading = QStringLiteral("%1: %2").arg(kind, feature.name);
+  // A mount frame's joint origin by the frame's name in words (mitcad#7050).
+  const QString name = feature.shownName();
+  if (heading) *heading = QStringLiteral("%1: %2").arg(kind, name);
   QString result = QStringLiteral("<b>%1: %2</b><br>%3")
-                       .arg(kind.toHtmlEscaped(), feature.name.toHtmlEscaped(),
+                       .arg(kind.toHtmlEscaped(), name.toHtmlEscaped(),
                             QObject::tr("Component: %1").arg(snapshot.componentName(feature.component)).toHtmlEscaped());
   if (!key.isEmpty()) result += QStringLiteral("<br>%1").arg(key.toHtmlEscaped());
   if (!dimensions.isEmpty()) result += QStringLiteral("<br>%1").arg(dimensions.join(QStringLiteral("; ")));

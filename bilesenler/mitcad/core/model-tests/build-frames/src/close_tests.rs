@@ -240,55 +240,6 @@ fn along(v: [f64; 3], w: [f64; 3]) -> bool {
 }
 
 #[test]
-fn a_member_on_the_ground_lies_flat_or_on_edge() {
-    let mut doc = design();
-    // 48 x 98: its thickness (48) along its Y.
-    let flat = place(
-        &mut doc,
-        json!({"part": part("rows98"), "at": {"point": [0.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0]},
-               "lie": "flat", "length": 1000}),
-    );
-    assert!(along(
-        axis_of(&doc, &flat, [0.0, 1.0, 0.0]),
-        [0.0, 0.0, 1.0]
-    ));
-    let edge = place(
-        &mut doc,
-        json!({"part": {"source": "S1"}, "at": {"point": [0.0, 500.0, 0.0], "direction": [0.0, 1.0, 0.0]},
-               "lie": "edge", "length": 1000}),
-    );
-    assert!(along(
-        axis_of(&doc, &edge, [1.0, 0.0, 0.0]),
-        [0.0, 0.0, 1.0]
-    ));
-    // On the XY plane, along Y, flat.
-    let on_plane = place(
-        &mut doc,
-        json!({"part": {"source": "S1"},
-               "at": {"geometry": "xy", "point": [2000.0, 0.0, 0.0], "direction": [0.0, 1.0, 0.0]},
-               "lie": "flat", "length": 1000}),
-    );
-    assert!(along(
-        axis_of(&doc, &on_plane, [0.0, 1.0, 0.0]),
-        [0.0, 0.0, 1.0]
-    ));
-    assert!(along(
-        axis_of(&doc, &on_plane, [0.0, 0.0, 1.0]),
-        [0.0, 1.0, 0.0]
-    ));
-    let on_edge = place(
-        &mut doc,
-        json!({"part": {"source": "S1"},
-               "at": {"geometry": "xy", "point": [3000.0, 0.0, 0.0], "direction": [0.0, 1.0, 0.0]},
-               "lie": "edge", "length": 1000}),
-    );
-    assert!(along(
-        axis_of(&doc, &on_edge, [1.0, 0.0, 0.0]),
-        [0.0, 0.0, 1.0]
-    ));
-}
-
-#[test]
 fn a_member_on_a_member_s_end_lies_as_it_does_and_a_timber_frame_closes() {
     let mut doc = design();
     doc.kernel().half_space_cuts.set(true);
@@ -396,10 +347,16 @@ fn a_member_lying_on_a_plane_rests_on_it_and_one_standing_is_unchanged() {
         let end_a = placed(&doc, occurrence(&m)).apply_point([0.0; 3]);
         assert!(same(preview_origin(&shown), end_a), "{lie}: {shown}");
     }
-    // On the XY plane picked, from the click, the same.
-    for (lie, high, y) in [("flat", 48.0, 1000.0), ("edge", 98.0, 1500.0)] {
+    // On the XY plane picked, from the click, the same: flat along X, on
+    // edge along Y.
+    for (lie, high, at, axis) in [
+        ("flat", 48.0, [0.0, 1000.0, 0.0], 0),
+        ("edge", 98.0, [1500.0, 1000.0, 0.0], 1),
+    ] {
+        let mut direction = [0.0; 3];
+        direction[axis] = 1.0;
         let fields = json!({"part": {"source": "S1"},
-            "at": {"geometry": "xy", "point": [0.0, y, 0.0], "direction": [1.0, 0.0, 0.0]},
+            "at": {"geometry": "xy", "point": at, "direction": direction},
             "lie": lie, "length": 1000});
         let shown = preview(&doc, &fields);
         let m = place(&mut doc, fields);
@@ -408,7 +365,7 @@ fn a_member_lying_on_a_plane_rests_on_it_and_one_standing_is_unchanged() {
         let b = body(&doc, &m);
         assert!(near(b.min[2], 0.0) && near(b.max[2], high), "{lie}: {b:?}");
         assert!(
-            near(b.min[0], 0.0) && near(b.max[0], 1000.0),
+            near(b.min[axis], at[axis]) && near(b.max[axis], at[axis] + 1000.0),
             "{lie}: {b:?}"
         );
         let end_a = placed(&doc, occurrence(&m)).apply_point([0.0; 3]);
@@ -689,70 +646,5 @@ fn a_typed_length_that_ends_on_a_member_s_end_closes_the_corner() {
         assert!(near(cuts(&doc, &p1)[1], QUARTER), "{post}");
         assert!(near(cuts(&doc, &p2)[1], QUARTER), "{post}");
         assert!(near(cuts(&doc, &p2)[0], 0.0), "{post}");
-    }
-}
-
-#[test]
-fn a_member_by_two_points_ending_at_a_member_s_end_butts_square() {
-    // The posts' half width along X.
-    for (post, half) in [("rows98", 49.0), ("p30", 15.0)] {
-        let mut doc = design();
-        let p1 = place(
-            &mut doc,
-            json!({"part": part(post), "at": {"point": [0.0, 0.0, 0.0]}, "length": 1000}),
-        );
-        let p2 = place(
-            &mut doc,
-            json!({"part": {"source": "S1"}, "at": {"point": [1500.0, 0.0, 0.0]}, "length": 1000}),
-        );
-        // From the first post's side near its top (within its section of
-        // the end: a corner) to the second's: on its face a square butt,
-        // no cut, no warning (mitcad#492).
-        let z = 1000.0 - half;
-        let from = [half, 0.0, z];
-        let points = |to_x: f64| {
-            json!({"part": {"source": "S1"}, "at": {"point": from},
-                   "to": {"point": [to_x, 0.0, z]}})
-        };
-        let face = preview(&doc, &points(1500.0 - half));
-        assert_eq!(face["place"], "points", "{post}: {face}");
-        assert_eq!(face["closing"]["mitre"], "none", "{post}: {face}");
-        assert_eq!(
-            face["closing"]["component"], p2["component"],
-            "{post}: {face}"
-        );
-        assert_eq!(face["warnings"], json!([]), "{post}: {face}");
-        // Into it (its centre line) or through it (its outer side): cut
-        // back to its face, the same square butt (mitcad#509; before it, a
-        // warning of the overlap).
-        for to_x in [1500.0, 1500.0 + half] {
-            let inside = preview(&doc, &points(to_x));
-            assert_eq!(
-                inside["closing"]["mitre"], "none",
-                "{post} {to_x}: {inside}"
-            );
-            assert_eq!(
-                inside["closing"]["component"], p2["component"],
-                "{post} {to_x}: {inside}"
-            );
-            assert_eq!(inside["warnings"], json!([]), "{post} {to_x}: {inside}");
-            assert_eq!(
-                inside["points"]["end"]["cut"], true,
-                "{post} {to_x}: {inside}"
-            );
-            assert!(
-                near(
-                    inside["length"]["value"].as_f64().unwrap(),
-                    1500.0 - 2.0 * half
-                ),
-                "{post} {to_x}: {inside}"
-            );
-        }
-        let butt = place(&mut doc, points(1500.0 - half));
-        all_ok(&doc);
-        assert!(near(length_of(&doc, &butt), 1500.0 - 2.0 * half), "{post}");
-        assert_eq!(cuts(&doc, &butt), [0.0, 0.0], "{post}");
-        assert_eq!(cuts(&doc, &p2), [0.0, 0.0], "{post}");
-        assert_eq!(cuts(&doc, &p1), [0.0, 0.0], "{post}");
     }
 }

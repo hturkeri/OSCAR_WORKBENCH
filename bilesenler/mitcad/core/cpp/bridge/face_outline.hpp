@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// C++ half of core/ffi/src/kernel/face_outline.rs (mitcad#1265).
+// C++ half of core/ffi-kernel/src/kernel/face_outline.rs (mitcad#1265).
 
 #include <array>
 
@@ -22,5 +22,15 @@ rust::Vec<OutlineCurve> face_outline(const geometry::Shape& shape, rust::Str fac
 // curved outline on a drawing's view).
 rust::Vec<OutlineCurve> face_silhouettes(const geometry::Shape& shape, rust::Str face,
                                          std::array<double, 3> direction);
+
+// The curves where the draft along `direction` is `angle` (radians) on the
+// faces the names resolve to, on every face for no names
+// (geometry::isoclines; mitcad#7003: Silhouette Curve).
+rust::Vec<OutlineCurve> isoclines(const geometry::Shape& shape, rust::Slice<const rust::String> faces,
+                                  std::array<double, 3> direction, double angle);
+
+// The outline of the whole body seen along `direction`
+// (geometry::body_outline; mitcad#8213: Project of a body).
+rust::Vec<OutlineCurve> body_outline(const geometry::Shape& shape, std::array<double, 3> direction);
 
 } // namespace mitcad::bridge

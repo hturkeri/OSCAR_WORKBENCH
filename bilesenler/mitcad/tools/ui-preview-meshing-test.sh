@@ -32,7 +32,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-preview-meshing.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-preview-meshing.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 R='r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}'
 export MITCAD_MESH_TRACE=1
@@ -133,4 +133,4 @@ grep -q "faces that could not be meshed" "$UI_LOG" && ui_fail "faces failed to m
 # The jobs' display meshings, for the record.
 grep -E "Display meshes of |Mesh trace " "$UI_LOG" | cut -c1-260
 ui_stop_app
-echo "PASS: preview meshing"
+ui_finish "preview meshing"

@@ -2,17 +2,16 @@
 // The Start page's projects grouped by where they live (mitcad#2336,
 // cloud/SpaceData.hpp, cloud/CloudSpaces.hpp): the groups by the account's
 // kind (free, Pro, an organization) and with the cloud off; the usage on a
-// header; one icon and text per project kind; against a stand-in for the
-// service's commands: the listing fetched, a folder filled when opened, a
-// folder made, a name already there asked again, a project moved and the
-// move undone, a rename and its undo, a delete, Make Private refused
-// without Pro and allowed with it, nothing sent while off; the search over
-// what was fetched; Move to MitCad Cloud split into a project per folder.
+// header; against a stand-in for the service's commands: the listing fetched,
+// a folder filled when opened, a folder made, a name already there asked
+// again, a project moved and the move undone, a rename and its undo, a
+// delete, Make Private refused without Pro and allowed with it, nothing sent
+// while off; the search over what was fetched; Move to MitCad Cloud split
+// into a project per folder.
 #include "UnitTests.hpp"
 #include "cloud/CloudSpaces.hpp"
 #include "cloud/SpaceData.hpp"
 #include "files/StartBrowser.hpp"
-#include "projects/ProjectRowText.hpp"
 #include "projects/ProjectsTree.hpp"
 
 #include <cstdio>
@@ -130,42 +129,6 @@ void groupTests() {
         QStringLiteral("Start page groups: Projects | My public projects"));
 }
 
-void iconTests() {
-  ProjectRow local;
-  local.kind = ProjectRow::Kind::Local;
-  CHECK(spaces::projectIcon(local, RowMarks()) == QLatin1String("folder"));
-  CHECK(spaces::kindText(local) == QStringLiteral("Only on this computer"));
-  // A git remote: its own icon, never the cloud's, and its host in words.
-  ProjectRow git;
-  git.kind = ProjectRow::Kind::Cloud;
-  git.remoteUrl = QStringLiteral("https://github.com/ada/robot-arm.git");
-  RowMarks marks;
-  marks.icon = QStringLiteral("cloud-synced");
-  marks.text = QString(QChar(0x2191)) + QStringLiteral("2");
-  CHECK(spaces::projectIcon(git, marks) == QLatin1String("git-remote"));
-  CHECK(spaces::kindText(git) == QStringLiteral("Versions also on github.com"));
-  CHECK(!spaces::kindText(git).contains(QLatin1String("loud")));
-  git.remoteUrl = QStringLiteral("git@gitlab.com:ada/robot-arm.git");
-  CHECK(spaces::remoteHost(git.remoteUrl) == QLatin1String("gitlab.com"));
-  git.remoteUrl = QStringLiteral("/srv/shared/robot-arm");
-  CHECK(spaces::remoteHost(git.remoteUrl).isEmpty());
-  // A Windows folder is no host "C".
-  CHECK(spaces::remoteHost(QStringLiteral("C:/srv/shared/robot-arm.git")).isEmpty());
-  CHECK(spaces::remoteHost(QStringLiteral("D:\\shared\\robot-arm")).isEmpty());
-  CHECK(spaces::remoteHost(QStringLiteral("./team:x/robot-arm")).isEmpty());
-  CHECK(spaces::kindText(git) == QStringLiteral("Versions also in a git remote"));
-  // A problem shows as one.
-  marks.icon = QStringLiteral("warning");
-  CHECK(spaces::projectIcon(git, marks) == QLatin1String("warning"));
-  // A MitCad Cloud working copy: its sync state's cloud icon.
-  ProjectRow cloud;
-  cloud.kind = ProjectRow::Kind::MitCadCloud;
-  CHECK(spaces::projectIcon(cloud, RowMarks()) == QLatin1String("cloud-synced"));
-  marks.icon = QStringLiteral("cloud-offline");
-  CHECK(spaces::projectIcon(cloud, marks) == QLatin1String("cloud-offline"));
-  CHECK(spaces::kindText(cloud) == QStringLiteral("MitCad Cloud"));
-}
-
 // A stand-in for the service's spaces, answering the core's commands as
 // they come: Ada's personal space with the folder Workshop (Roof trusses
 // in it), the empty folder Archive and the projects Terrace and Lamp
@@ -186,6 +149,8 @@ struct StandIn {
   // The tags kept on each resource (mitcad#2486: a moved project's).
   QHash<QString, QStringList> tags;
   QString plan = QStringLiteral("community");
+  // Each project made ends with saved versions that wait (mitcad#6491).
+  bool interrupted = false;
   QStringList sent; // the commands, in order
   QVector<QJsonObject> commands;
   int next = 100;
@@ -289,6 +254,10 @@ struct StandIn {
       out.insert(cmd == QLatin1String("folder_create") ? QStringLiteral("resource") : QStringLiteral("project"),
                  json(resources.value(made)));
       out.insert(QStringLiteral("root"), command.value(QStringLiteral("dir")).toString());
+      if (interrupted && cmd == QLatin1String("create_project")) {
+        const QString design = name + QStringLiteral(".mitcad");
+        out.insert(QStringLiteral("status"), QJsonObject{{QStringLiteral("history_waiting"), QJsonArray{design}}});
+      }
       return out;
     }
     if (cmd == QLatin1String("resource_rename")) {
@@ -499,13 +468,23 @@ void controllerTests() {
   CHECK(notices.last() == QStringLiteral("Moved 2 projects to Garden."));
   f.spaces.undo(done);
   CHECK(f.standIn.resources.value(QStringLiteral("t")).parent == QLatin1String("s1"));
-  // A folder never into itself or below itself: said before anything is sent.
+  // A folder onto itself, and a space (no project or folder): nothing to
+  // move, and nothing is sent.
   const int sent = static_cast<int>(f.standIn.sent.size());
   f.spaces.move({QStringLiteral("w")}, QStringLiteral("w"), done);
-  CHECK(error.isEmpty()); // already there: nothing to do
+  CHECK(error.isEmpty());
   f.spaces.fill(garden);
   f.spaces.move({QStringLiteral("s1")}, garden, done);
   CHECK(f.standIn.sent.size() == sent);
+  // A folder into one below it: refused before anything is sent.
+  QString beds;
+  f.spaces.newFolder(garden, QStringLiteral("Beds"), [&beds](const QString&, bool, const QString& id) { beds = id; });
+  CHECK(!beds.isEmpty());
+  const int beforeBelow = static_cast<int>(f.standIn.sent.size());
+  f.spaces.move({garden}, beds, done);
+  CHECK(error == QStringLiteral("Could not move Garden: a folder cannot go into itself."));
+  CHECK(f.standIn.sent.size() == beforeBelow);
+  CHECK(f.spaces.item(garden)->parentId == QLatin1String("s1"));
 
   // A rename and its undo.
   f.spaces.rename(QStringLiteral("t"), QStringLiteral("Terrace deck"), done);
@@ -707,6 +686,19 @@ void splitTests(const QString& base) {
   CHECK(partsSent == (QStringList{QStringLiteral("legs"), QStringLiteral("top"), QStringLiteral("/")}));
   CHECK(f.spaces.item(folder) != nullptr && f.spaces.item(folder)->name == QLatin1String("Workbench"));
   CHECK(f.opened.isEmpty()); // a split opens nothing
+  // Interrupted with all saved history (mitcad#6491): the designs whose
+  // versions wait are told together, of every part; still nothing to open.
+  Fixture waits;
+  waits.standIn.interrupted = true;
+  waits.spaces.load();
+  waits.spaces.moveLocal(root.path(), QStringLiteral("Workbench"), QStringLiteral("s1"), QStringLiteral("CC-BY-4.0"),
+                         true, parts, tags, moved);
+  CHECK(error.isEmpty() && made == 3);
+  CHECK(!answer.contains(QStringLiteral("root")));
+  const QJsonArray waiting =
+      answer.value(QStringLiteral("status")).toObject().value(QStringLiteral("history_waiting")).toArray();
+  CHECK(waiting == (QJsonArray{QStringLiteral("legs.mitcad"), QStringLiteral("top.mitcad"),
+                               QStringLiteral("Workbench.mitcad")}));
   // As one project: no part, its tags set once it exists; nothing opened
   // here (the caller opens the answer's working copy after its notice).
   Fixture one;
@@ -775,18 +767,52 @@ void targetTests() {
   CHECK(spaces::targetGroups({}).isEmpty());
 }
 
-void rowTests() {
-  // A cloud project that is not on this computer is remembered by its id,
-  // and falls back to Recent while the cloud is not shown.
-  start::Row cloud;
-  cloud.kind = start::Row::Kind::Cloud;
-  cloud.root = QStringLiteral("00000000-0000-4000-8000-000000000042");
-  start::saveRow(cloud);
-  CHECK(QSettings().value(start::rowKey()).toString() == QLatin1String("cloud"));
-  CHECK(start::loadRow() == cloud);
-  CHECK(start::shownRow(cloud, true) == cloud);
-  CHECK(start::shownRow(cloud, false) == start::Row());
-  start::saveRow(start::Row());
+// The Start page's name of a project made from a git remote (mitcad#5502):
+// a project whose name was never set is its folder's name, not the remote's
+// path the Projects panel's default name is; the remote is the tooltip's
+// line. The row is the one projectRows reads from the core's answer for a
+// project with a shared-folder remote and no display name (projectRows
+// itself is in ProjectsTree.cpp, which needs the core's bridge, so it is
+// not linked here): its name is the remote's path, as reported.
+void nameTests() {
+  const QString remote = QStringLiteral("/work/remotes/icons.git");
+  ProjectRow row;
+  row.kind = ProjectRow::Kind::Cloud;
+  row.root = QStringLiteral("/work/projects/Icons");
+  row.folderName = QStringLiteral("Icons");
+  row.known = true;
+  row.remoteUrl = remote;
+  row.name = QDir::toNativeSeparators(remote);
+  const QVector<ProjectRow> read{row};
+  const QVector<ProjectRow> named = spaces::withStartNames(read);
+  CHECK(named.size() == 1);
+  CHECK(named.value(0).name == QStringLiteral("Icons"));
+  CHECK(named.value(0).root == read.at(0).root);
+  CHECK(spaces::projectName(read.at(0)) == QStringLiteral("Icons"));
+  CHECK(start::projectsLine(named) == QStringLiteral("Start page projects: Icons (cloud)"));
+  CHECK(spaces::remoteText(read.at(0)) == QStringLiteral("Remote: ") + QDir::toNativeSeparators(remote));
+  // Without the folder's name read, the root's last folder.
+  ProjectRow bare = read.at(0);
+  bare.folderName.clear();
+  CHECK(spaces::projectName(bare) == QStringLiteral("Icons"));
+  // A display name set in Project Settings is the name.
+  ProjectRow set = read.at(0);
+  set.displayName = QStringLiteral("Icon set");
+  CHECK(spaces::projectName(set) == QStringLiteral("Icon set"));
+  // A remote on a server: the folder's name too; the address without the
+  // scheme and ".git" in the tooltip.
+  ProjectRow hosted = read.at(0);
+  hosted.remoteUrl = QStringLiteral("https://github.com/acme/gripper.git");
+  CHECK(spaces::projectName(hosted) == QStringLiteral("Icons"));
+  CHECK(spaces::remoteText(hosted) == QStringLiteral("Remote: github.com/acme/gripper"));
+  // A project only on this computer: its folder's name, no remote line.
+  ProjectRow local;
+  local.kind = ProjectRow::Kind::Local;
+  local.root = QStringLiteral("/work/projects/Shop");
+  local.folderName = QStringLiteral("Shop");
+  local.name = QStringLiteral("Shop");
+  CHECK(spaces::projectName(local) == QStringLiteral("Shop"));
+  CHECK(spaces::remoteText(local).isEmpty());
 }
 
 } // namespace
@@ -804,12 +830,11 @@ int startGroupsTests() {
   QSettings().clear();
 
   groupTests();
-  iconTests();
   controllerTests();
   targetTests();
   undoTests();
   splitTests(directory.path());
-  rowTests();
+  nameTests();
 
   QSettings().clear();
   QCoreApplication::setOrganizationName(organization);

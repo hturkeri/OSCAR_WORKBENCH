@@ -107,7 +107,104 @@ mod ffi {
             prerelease: bool,
             below: &str,
         ) -> Result<Vec<String>>;
+
+        /// The notes of the releases since the installed version
+        /// (mitcad#4362): fed the pages of GitHub's list of releases in
+        /// order, it gathers the releases above `installed` up to and
+        /// including `offered` on the channel.
+        type UpdateNotesRange;
+        /// A range for the running version `installed` and the offered
+        /// version; an error when either is no version.
+        fn update_notes_new(
+            installed: &str,
+            offered: &str,
+            prerelease: bool,
+        ) -> Result<Box<UpdateNotesRange>>;
+        /// Reads the next page of the list; true when the next page is
+        /// wanted (an error for a list that is not GitHub's).
+        fn read_page(self: &mut UpdateNotesRange, page: &[u8]) -> Result<bool>;
+        /// JSON {"releases": [{"version", "date", "page", "body"}], the
+        /// highest version first (at most 100), "more" (releases of the
+        /// range not shown), "reached" (the installed version was listed)}.
+        fn notes(self: &UpdateNotesRange) -> String;
+        /// The next page's HTTPS address from a reply's Link header, or "".
+        fn update_next_page_url(link: &str) -> String;
+
+        /// Trial versions (mitcad#5973): what a MitCad Cloud channel's
+        /// answer offers the running trial, its manifest verified with the
+        /// trial key; the JSON of `mitcad_update::trial_check`.
+        fn trial_check(
+            answer: &[u8],
+            keys: &str,
+            channel: &str,
+            current: &str,
+            platform: &str,
+            skipped: &str,
+        ) -> Result<String>;
+        /// Verifies a trial's manifest again, then its downloaded file.
+        fn trial_verify_download(
+            manifest: &[u8],
+            keys: &str,
+            channel: &str,
+            platform: &str,
+            path: &str,
+        ) -> Result<()>;
+        /// Whether the release has come out since the trial was made:
+        /// newer than `base` (the release the channel's newest build was
+        /// made from), or than the trial itself when `base` is "".
+        fn trial_release_since(release: &str, base: &str, current: &str) -> bool;
     }
+}
+
+fn trial_check(
+    answer: &[u8],
+    keys: &str,
+    channel: &str,
+    current: &str,
+    platform: &str,
+    skipped: &str,
+) -> Result<String, UpdateError> {
+    mitcad_update::trial_check(answer, keys, channel, current, platform, skipped)
+}
+
+fn trial_verify_download(
+    manifest: &[u8],
+    keys: &str,
+    channel: &str,
+    platform: &str,
+    path: &str,
+) -> Result<(), UpdateError> {
+    mitcad_update::verify_trial_download(manifest, keys, channel, platform, Path::new(path))
+}
+
+fn trial_release_since(release: &str, base: &str, current: &str) -> bool {
+    mitcad_update::release_since_trial(release, base, current).unwrap_or(false)
+}
+
+/// The bridge's handle of a [`mitcad_update::NotesRange`].
+pub struct UpdateNotesRange(mitcad_update::NotesRange);
+
+fn update_notes_new(
+    installed: &str,
+    offered: &str,
+    prerelease: bool,
+) -> Result<Box<UpdateNotesRange>, UpdateError> {
+    mitcad_update::NotesRange::new(installed, offered, channel(prerelease))
+        .map(|range| Box::new(UpdateNotesRange(range)))
+}
+
+impl UpdateNotesRange {
+    fn read_page(&mut self, page: &[u8]) -> Result<bool, UpdateError> {
+        self.0.read_page(page)
+    }
+
+    fn notes(&self) -> String {
+        self.0.to_json()
+    }
+}
+
+fn update_next_page_url(link: &str) -> String {
+    mitcad_update::next_page_url(link).unwrap_or_default()
 }
 
 fn channel(prerelease: bool) -> Channel {

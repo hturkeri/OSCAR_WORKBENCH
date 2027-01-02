@@ -6,7 +6,9 @@
 #include <cmath>
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
@@ -295,14 +297,19 @@ TopoDS_Vertex vertex_on(const TopoDS_Edge& edge, const TopoDS_Face& fa, const To
 }
 
 // Whether the split body is valid where it changed (the input's faces it
-// keeps as they were checked); else the checker's words in `fault`.
-bool valid_where_split(const Shape& input, const TopoDS_Shape& split, std::string& fault) {
+// keeps as they were are passed by); else the checker's words in `fault`.
+// `curves_before` holds the input's faces with their edges' curves on them
+// before the split: a face whose curves it wrote anew in place is checked
+// as a changed one (FaceCurves, mitcad#5052).
+bool valid_where_split(const FaceCurves& curves_before, const TopoDS_Shape& split, std::string& fault) {
   ShapeMap kept;
-  TopExp::MapShapes(input.occt(), TopAbs_FACE, kept);
+  curves_before.add_kept(kept);
   try {
     require_valid_where_changed(split, kept, "the split");
     return true;
   } catch (const Cancelled&) {
+    throw;
+  } catch (const std::bad_alloc&) {
     throw;
   } catch (const std::exception& error) {
     fault = error.what();
@@ -317,6 +324,7 @@ bool valid_where_split(const Shape& input, const TopoDS_Shape& split, std::strin
 // valid (why in `fault`).
 std::optional<SplitShape> split_by_pieces(const Shape& input, const std::map<int, std::vector<double>>& at,
                                           const Ancestors& edge_faces, std::string& fault) {
+  const FaceCurves curves_before(input.occt());
   BRep_Builder builder;
   const occ::handle<BRepTools_ReShape> reshape = new BRepTools_ReShape();
   SplitShape out;
@@ -366,7 +374,7 @@ std::optional<SplitShape> split_by_pieces(const Shape& input, const std::map<int
     fault = "the edges' replacement gives no shape";
     return std::nullopt;
   }
-  if (!valid_where_split(input, out.shape, fault)) {
+  if (!valid_where_split(curves_before, out.shape, fault)) {
     return std::nullopt;
   }
   for (int f = 0; f < input.face_count(); ++f) {
@@ -381,6 +389,7 @@ std::optional<SplitShape> split_by_pieces(const Shape& input, const std::map<int
 // result is not valid (why in `fault`).
 std::optional<SplitShape> split_by_kernel(const Shape& input, const std::map<int, std::vector<double>>& at,
                                           const Ancestors& edge_faces, std::string& fault) {
+  const FaceCurves curves_before(input.occt());
   NCollection_List<TopoDS_Shape> arguments;
   arguments.Append(input.occt());
   NCollection_List<TopoDS_Shape> tools;
@@ -432,7 +441,7 @@ std::optional<SplitShape> split_by_kernel(const Shape& input, const std::map<int
       out.piece_of[pieces[i].second.TShape().get()] = {e, static_cast<int>(i)};
     }
   }
-  if (!valid_where_split(input, out.shape, fault)) {
+  if (!valid_where_split(curves_before, out.shape, fault)) {
     return std::nullopt;
   }
   for (int f = 0; f < input.face_count(); ++f) {
@@ -540,6 +549,40 @@ std::vector<double> vanishing_parameters(const TopoDS_Edge& edge, const TopoDS_F
   return out;
 }
 
+ShapePtr with_edges_split(const Shape& input, const std::map<int, std::vector<double>>& at,
+                          std::vector<TopoDS_Shape>& faces, std::string* why) {
+  faces.clear();
+  if (at.empty()) {
+    return nullptr;
+  }
+  Ancestors edge_faces;
+  TopExp::MapShapesAndUniqueAncestors(input.occt(), TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  std::string kernel_fault;
+  std::string own_fault;
+  try {
+    OCC_CATCH_SIGNALS
+    std::optional<SplitShape> built = split_by_kernel(input, at, edge_faces, kernel_fault);
+    if (!built) {
+      built = split_by_pieces(input, at, edge_faces, own_fault);
+    }
+    if (built) {
+      std::vector<Shape::NamedFace> named;
+      for (int f = 0; f < input.face_count(); ++f) {
+        named.push_back({built->faces[static_cast<std::size_t>(f)], input.face_names(f)});
+      }
+      ShapePtr body = std::make_shared<Shape>(built->shape, named);
+      faces = std::move(built->faces);
+      return body;
+    }
+  } catch (const Standard_Failure& failure) {
+    own_fault = std::string("the split raised: ") + failure.what();
+  }
+  if (why != nullptr) {
+    *why = "split by the kernel's splitter: " + kernel_fault + "; by the edges' pieces: " + own_fault;
+  }
+  return nullptr;
+}
+
 std::optional<VanishingSplit> split_at_vanishing_points(const Shape& input, const std::vector<FilletSet>& sets,
                                                        std::string* why) {
   const auto refused = [why](const char* reason) {
@@ -569,6 +612,8 @@ std::optional<VanishingSplit> split_at_vanishing_points(const Shape& input, cons
     }
   } catch (const Cancelled&) {
     throw;
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (const std::exception&) {
     return refused("the selection does not resolve"); // the fillet names what is wrong
   }
@@ -591,6 +636,7 @@ std::optional<VanishingSplit> split_at_vanishing_points(const Shape& input, cons
     try {
       OCC_CATCH_SIGNALS
       BRepFilletAPI_MakeFillet maker(input.occt());
+      ride_as_asked(maker);
       maker.StopChainsAtTurns(selected);
       for (int e = 0; e < edges; ++e) {
         const int s = chosen[static_cast<std::size_t>(e)];

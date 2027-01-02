@@ -8,18 +8,23 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QPointer>
+#include <QSize>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 
 #include "../OcctViewer.hpp"
+#include "../browser/ComponentColors.hpp"
 #include "../framework/ChromeStyle.hpp"
 #include "../framework/Selection.hpp"
 #include "TurntableAnimation.hpp"
 
 class QAction;
 class QActionGroup;
+class QDialog;
 class QMenu;
 class QSettings;
 class QWidget;
@@ -31,6 +36,7 @@ class DocumentHost;
 class RenderEnvironmentDialog;
 class RenderImageDialog;
 class RenderMode;
+enum class CubeBodyResult; // view/CubeBodyChoice.hpp
 
 // The display settings of the view (U5), kept in the user's settings
 // (group "view").
@@ -58,6 +64,10 @@ struct ViewSettings {
     orthographicFaces = projection == CameraProjection::PerspectiveOrthographicFaces;
   }
   bool componentColors = false;
+  // Component Colors' grouping (mitcad#5523, `view/componentColorGrouping`
+  // by its id, saved with KeyComponentColors): For Each Component by
+  // default.
+  ComponentColorGrouping componentColorGrouping = ComponentColorGrouping::Component;
   // Follow System on every platform (mitcad#2145; macOS only before): a
   // dark window never sits over a light view by default, also after
   // Preferences › Restore Defaults.
@@ -72,6 +82,9 @@ struct ViewSettings {
   // Everything outside the active component drawn as ghosts (mitcad#420,
   // `view/ghostInactive`).
   bool ghostInactive = true;
+  // How opaque those ghosts are, in percent (mitcad#8085, Global opacity,
+  // `view/inactiveOpacity`; framework/InactiveOpacity.hpp).
+  int inactiveOpacity = InactiveOpacity::kDefault;
   // Picks take the active component's items first (mitcad#420,
   // `view/activePickPriority`).
   bool activePickPriority = true;
@@ -86,6 +99,13 @@ struct ViewSettings {
   // 150, the letters stretched vertically only; any other value reads as
   // 100.
   int cubeLabelHeight = 100;
+  // The orientation cube's style (mitcad#4774, `view/cubeStyle` by its id,
+  // "glass" or "plain"): Glass by default; any other value reads as Glass.
+  CubeStyle cubeStyle = CubeStyle::Glass;
+  // The orientation cube shown with its Home button, arrows, Pan and Zoom
+  // and handle (mitcad#5428, `view/orientationCube`): on by default; off,
+  // the corner is empty in every window (OcctViewer::setCubeShown).
+  bool orientationCube = true;
   // The navigation bar at the bottom of the view (mitcad#1086,
   // `view/navigationBar`): shown by default.
   bool navigationBar = true;
@@ -123,7 +143,46 @@ struct ViewSettings {
   // What load() gives with nothing saved: the platform's defaults
   // (Preferences › Restore Defaults, mitcad#1887).
   static ViewSettings defaults();
-  void save() const;
+  // The groups of keys save() writes (mitcad#4454, GitHub
+  // mitcad/Mitcad#1547). Each open design window keeps a copy of its own:
+  // a change saves only its own keys, so that the rest of an older copy
+  // (another window's, another MitCad's) is not written over what was
+  // saved since. The keys and their format are the same as before.
+  enum Key : unsigned {
+    KeyStyle = 1u << 0,
+    KeyProjection = 1u << 1, // perspective and orthographicFaces
+    KeyComponentColors = 1u << 2,
+    KeyBackground = 1u << 3, // the background and its Custom colours
+    KeyGrid = 1u << 4,       // the grid shown
+    KeyGridSpacing = 1u << 5,
+    KeySnapToGrid = 1u << 6,
+    // The whole navigation: the scheme, preset, bindings, speeds, zoom and
+    // orbit options, the 3D mouse's and the mouse gestures' settings.
+    KeyNavigation = 1u << 7,
+    KeySpaceMouse = 1u << 8, // only the 3D mouse's settings
+    KeyGhostInactive = 1u << 9,
+    KeyActivePickPriority = 1u << 10,
+    KeyCubeProjection = 1u << 11,
+    KeyCubeSize = 1u << 12,
+    KeyCubeLabelHeight = 1u << 13,
+    KeyNavigationBar = 1u << 14,
+    KeyAnaglyph = 1u << 15,
+    KeyStereo = 1u << 16,       // stereo depth and convergence
+    KeyFocalLengths = 1u << 17, // the perspective's and Anaglyph 3D's
+    KeySketchesThroughBodies = 1u << 18,
+    KeySelectionThroughBodies = 1u << 19,
+    KeyCubeStyle = 1u << 20, // mitcad#4774
+    KeyOrientationCube = 1u << 21, // mitcad#5428: the cube shown
+    KeyInactiveOpacity = 1u << 22, // mitcad#8085
+  };
+  using Keys = unsigned;
+  static constexpr Keys kAllKeys = (1u << 23) - 1u;
+  // Writes the keys of `keys` (every key by default) to the user's
+  // settings, or to `store`.
+  void save(Keys keys = kAllKeys) const;
+  void save(QSettings& store, Keys keys) const;
+  // Takes the fields of `keys` from `from` (another window's change).
+  void take(const ViewSettings& from, Keys keys);
   // The background's colours (a gradient from top to bottom, or `top`).
   void colors(QColor& top, QColor& bottom, bool& gradient) const;
   // Follow System's gradient for a dark or a light theme (mitcad#2145): the
@@ -189,6 +248,11 @@ public:
   std::function<QString()> cloudAccount;
   std::function<void()> cloudTurnOn;
   std::function<void()> cloudTurnOff;
+  // Preferences › Sync (mitcad#1959): the profiles' page in the browser.
+  std::function<void()> cloudManageSync;
+  // Component Colors' grouping changed (mitcad#5523): the window draws its
+  // bodies again with the new palette indices (MainWindow::showBodies).
+  std::function<void()> componentColorGroupingChanged;
   // The 3D mouse's settings changed outside Preferences (Lock Rotation, a
   // device's default button, mitcad#1910): saved, and the view and an open
   // Navigation page follow.
@@ -201,6 +265,9 @@ public:
 
   // A standard view: front, back, left, right, top, bottom, iso.
   void showStandardView(const QString& view);
+  // Multiple Viewports opened or closed, or another pane became the active
+  // one (mitcad#7663).
+  void viewPanesChanged();
   // Saves the camera as a named view (the next free NamedView<n> when the
   // name is empty) as an undo step; `replace` overwrites one of the name.
   bool saveNamedView(const QString& name, bool replace);
@@ -211,6 +278,24 @@ public:
   // The orientation cube's size in percent (mitcad#2071): applied to the
   // view and saved at once (the cube's menu, Preferences' Settings window).
   void setCubeSize(int percent);
+  // A body of the open design in the orientation cube's place (mitcad#5825,
+  // the cube's and the Home button's menu, OcctViewer::setCubeBody).
+  // chooseCubeBody asks which body in a small dialog (the bodies of the
+  // design by name, OK or Cancel; Cancel changes nothing). The choice is
+  // the application's (mitcad#6379, view/CubeBodyKeep.hpp): every design
+  // window shows the body, designs opened later and after a restart too,
+  // until restoreCubeBody gives the standard cube back in all of them.
+  // followCubeBody, after each change of the model and a save, draws the
+  // body as it is now in the design that holds it and keeps that copy; a
+  // body no longer in it, or one with nothing to draw, leaves the last
+  // copy, without a message. A chosen body that is refused leaves the
+  // corner as it is and is told as an error with its reason (mitcad#6510,
+  // cubeBodyNotice), a design still computing before the dialog opens too
+  // (mitcad#6611). Log "Orientation cube body chosen: <name>", "Orientation cube
+  // body choice canceled", "Orientation cube restored (from the menu)".
+  void chooseCubeBody();
+  void restoreCubeBody();
+  void followCubeBody();
   void showShortcutOverview();
   // Preferences on a page (`general`, `navigation`, `display`, `cache`,
   // `cloud`, `updates`, `print`); the last one shown when empty. `query`
@@ -223,6 +308,21 @@ public:
   void showPreferences(const QString& page = QString(), const QString& query = QString(),
                        const QString& setting = QString());
   void showGridSettings();
+  // View › Zoom to Scale… (mitcad#5164, view/ZoomToScale.cpp): the scale
+  // asked (1:1 at first, then the last one chosen in this window), the view
+  // zoomed so that the design shows at it on the physical screen, logged
+  // "Zoom to scale <scale>: <px per mm> px/mm (calibrated|system), view <W>
+  // x <H> mm, …".
+  void showZoomToScale();
+  // Settings sync (mitcad#1959, cloud/SettingsSync.hpp): writes these
+  // settings (an invalid value: back to the default) and applies them to the
+  // open windows as Import Settings does; the settings groups they are of.
+  QStringList applySyncedSettings(const QMap<QString, QVariant>& values);
+  // Another window applied them: what this window keeps of those groups is
+  // read again (the shortcuts, the pins, autosave).
+  void followSyncedSettings(const QStringList& groups);
+  // The Settings window (macOS) is open.
+  bool settingsWindowShown() const;
   // The design's length unit (mitcad#1210), after each change of the
   // model: Grid Settings shows the fixed spacing in it, and the automatic
   // grid steps through its series (an inch series in a design in in or ft).
@@ -259,6 +359,17 @@ public:
   // size with the shown measurements once the model is idle, and writes
   // the image; logs "Snapshot saved <path>: <w> x <h>, …".
   void exportSnapshot();
+  // View › Quick Snapshot (mitcad#5432, view/ViewSnapshot.cpp): the view
+  // at its own size, opaque, with the annotations it shows (the open
+  // drawing's sheet as shown, shownSheet), saved without a dialog as the
+  // next `<design>_NNN.png` (or .jpg, Preferences › General) in the
+  // design's folder, else the remembered Export folder; with neither,
+  // Export Snapshot's dialog asks. Logs "Quick snapshot saved <path>: <w> x
+  // <h>, <what>".
+  void quickSnapshot();
+  // The open drawing's sheet as shown (null while no drawing is open):
+  // Quick Snapshot takes its picture instead of the 3D view's.
+  std::function<QWidget*()> shownSheet;
   // File › Export Turntable (mitcad#2523, view/TurntableExport.cpp): asks
   // for the file, the axis, the turn, the frames and the style
   // (TurntableDialog), then writes the frames through the turned camera
@@ -321,9 +432,25 @@ private:
   // light.
   void applyShadedBrightness();
   void applyShadedBrightness(int darkLevel);
+  // Preferences' Light sources to the view (mitcad#4698): the saved ones, or
+  // `lighting` while Preferences shows others.
+  void applyLighting();
+  void applyLighting(const ViewLighting& lighting);
+  // Display's Light sources section (mitcad#4698, view/ViewLighting.hpp):
+  // the lights' controls and their Preview, the view lit with each change
+  // (put back on Cancel). Without a `dialog` (the Settings window) each
+  // change is saved as it is made and `saved` called; with one its OK saves
+  // the lighting shown. `darkBrightnessShown` is set to a function that
+  // takes the Brightness in Dark Preferences shows, for the Preview. Logs
+  // "Preferences: light sources <describe>" when saved.
+  QWidget* lightSourcesSection(QWidget* host, QDialog* dialog, const std::function<void()>& saved,
+                               std::function<void(int)>& darkBrightnessShown);
   void setBackground(ViewSettings::Background background);
   void setGridShown(bool shown);
   void syncChecks();
+  // The projection the checks show: the preference, or the active pane's of
+  // Multiple Viewports (mitcad#7663).
+  CameraProjection shownProjection() const;
   // Asks once whether to restart now for the preferences read only at a
   // start that Preferences saved other than this run's (the Layout,
   // mitcad#419; with the Language and the sizes, mitcad#3008); Restart Now
@@ -348,10 +475,21 @@ private:
   void importSettings(QWidget* parent);
   // What the open windows had before an import (PreferencesTransfer.cpp).
   struct SettingsBeforeImport;
-  // The imported groups applied as a change in Preferences applies.
-  void applyImportedSettings(const SettingsBeforeImport& before, const QStringList& groups);
+  SettingsBeforeImport settingsBefore(const QStringList& touched) const;
+  // The imported groups applied as a change in Preferences applies. Returns
+  // what the import's message says besides (own design presets renamed).
+  QStringList applyImportedSettings(const SettingsBeforeImport& before, const QStringList& groups);
+  // A preference saved in this window (mitcad#4454): every other open
+  // window's controller takes the fields of `keys` from this one's settings
+  // and applies them to its view (follow), so that a navigation chosen in
+  // Preferences works in every window and no window keeps an older copy.
+  // The View menu's own choices (the visual style, the grid) stay the
+  // window's and are not shared.
+  void share(ViewSettings::Keys keys);
+  void follow(const ViewSettings& from, ViewSettings::Keys keys);
 
   OcctViewer& m_viewer;
+  bool m_projectionDeferred = false; // chosen in another window while in panes
   CommandRegistry& m_registry;
   DocumentHost& m_host;
   std::function<void()> m_lookAt;
@@ -366,12 +504,30 @@ private:
   QString m_documentFolder;
   QString m_documentName;
   QString m_lengthUnit = QStringLiteral("mm"); // the design's (mitcad#1210)
+  // The kept body in the cube's place, or the cube (mitcad#6379).
+  void showKeptCubeBody();
+  // Whether the kept body is one of the design open here: this run's design,
+  // or the file it was saved in.
+  bool holdsKeptCubeBody() const;
+  // Draws a body of the design as it is now in the cube's place and keeps
+  // that copy; else why not (view/CubeBodyChoice.hpp), with the corner as it
+  // was.
+  CubeBodyResult drawCubeBody(const QString& uid);
   void setRendered(bool on);
+  // View › Component Colors' groupings (mitcad#5523): sets the grouping,
+  // turns Component Colors on when it is off, saves and logs both
+  // ("Component colors on (by occurrence)").
+  void setComponentColorGrouping(ComponentColorGrouping grouping);
   QString m_preferencesPage = QStringLiteral("general"); // the page Preferences opens on
+  // The size the dialog opens again at after Restore Defaults, Export or
+  // Import Settings (mitcad#8166); invalid: its pages' own.
+  QSize m_preferencesSize;
   // Show Build Volume (mitcad#640): on or off for the window's session.
   void setBuildVolumeShown(bool shown);
   bool m_buildVolume = false;
   QString m_loggedBuildVolume;
+  // The scale Zoom to Scale… last zoomed to in this window (mitcad#5164).
+  QString m_zoomScale = QStringLiteral("1:1");
 };
 
 // The visual styles by command id and name, in menu order.

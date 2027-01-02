@@ -748,11 +748,11 @@ fn no_group_is_empty_and_the_rows_are_in_display_order() {
             pair[1].key
         );
     }
-    // The common keys of the proposal's map: printer 5, process 60,
-    // filament 25; and the purge multiplier and a filament's two purge
-    // volumes (mitcad#705).
+    // The common keys of the proposal's map: printer 5 and the bed
+    // surface (mitcad#5785), process 60, filament 25; and the purge
+    // multiplier and a filament's two purge volumes (mitcad#705).
     let common = |set: PrintSet| keys_in(set).filter(|k| !k.advanced).count();
-    assert_eq!(common(PrintSet::Printer), 5);
+    assert_eq!(common(PrintSet::Printer), 6);
     assert_eq!(common(PrintSet::Process), 61);
     assert_eq!(common(PrintSet::Filament), 27);
     assert_eq!(def("purge_into").group, Group::Purge);
@@ -880,4 +880,75 @@ fn limits_keep_what_a_slicer_takes() {
     // Not a number: no range.
     assert_eq!(def("seam_position").limits(), None);
     assert_eq!(def("bed_shape").limits(), None);
+}
+
+/// mitcad#5785: the bed surface is a printer setting, by its meaning:
+/// the Bambu family's `curr_bed_type` by the surface's name there; a
+/// surface a dialect does not have is refused, not guessed.
+#[test]
+fn the_bed_surface_is_the_bambu_family_s_bed_type() {
+    assert_eq!(def("bed_type").set, PrintSet::Printer);
+    assert_eq!(def("bed_type").group, Group::PrintableSpace);
+    for dialect in [BambuStudio, OrcaSlicer, QidiStudio] {
+        assert_eq!(written_key("bed_type", dialect), "curr_bed_type");
+    }
+    assert!(def("bed_type").dialect(PrusaSlicer).is_none());
+    assert!(def("bed_type").dialect(Cura).is_none());
+    let adhesive = read_with("bed_type", BambuStudio, "Supertack Plate", &[]);
+    assert_eq!(adhesive, Value::Text("adhesive_cool".into()));
+    assert_eq!(
+        write_with("bed_type", OrcaSlicer, &adhesive, &[]),
+        "Supertack Plate"
+    );
+    let textured = Value::Text("textured".into());
+    assert_eq!(
+        write_with("bed_type", BambuStudio, &textured, &[]),
+        "Textured PEI Plate"
+    );
+    assert_eq!(
+        write_with("bed_type", QidiStudio, &textured, &[]),
+        "Textured PEI Plate"
+    );
+    assert!(write(def("bed_type"), QidiStudio, &adhesive, &no_context).is_err());
+    assert!(read_text(def("bed_type"), BambuStudio, "Default Plate", &no_context).is_err());
+}
+
+/// mitcad#7719: at 100 % sparse infill a pattern that lays top surfaces
+/// works and no other, and every slicer but Cura is held to it. Each that
+/// works can be written to every slicer held to the rule.
+#[test]
+fn full_infill_takes_the_top_surface_patterns() {
+    let works = [
+        "rectilinear",
+        "alignedrectilinear",
+        "concentric",
+        "hilbertcurve",
+        "archimedeanchords",
+        "octagramspiral",
+    ];
+    let limited: Vec<Dialect> = Dialect::ALL
+        .into_iter()
+        .filter(|d| full_infill::limits(*d))
+        .collect();
+    assert_eq!(limited, [BambuStudio, OrcaSlicer, QidiStudio, PrusaSlicer]);
+    let pattern = def(full_infill::PATTERN);
+    let mut found = 0;
+    for choice in pattern.kind.choice_values() {
+        let expected = works.contains(&choice);
+        assert_eq!(full_infill::works(choice), expected, "{choice}");
+        if !expected {
+            continue;
+        }
+        found += 1;
+        for dialect in &limited {
+            let written = write(pattern, *dialect, &Value::Text(choice.into()), &no_context);
+            assert!(written.is_ok(), "{choice} to {dialect}");
+        }
+    }
+    assert_eq!(found, works.len());
+    assert!(full_infill::works(full_infill::STAND_IN));
+    let density = read_with(full_infill::DENSITY, PrusaSlicer, "100%", &[]);
+    assert!(full_infill::is_full_value(&density));
+    let density = read_with(full_infill::DENSITY, PrusaSlicer, "99%", &[]);
+    assert!(!full_infill::is_full_value(&density));
 }

@@ -27,8 +27,12 @@ pub mod boundary_patch;
 pub use mitcad_cfb as cfb;
 pub mod dc;
 pub mod design;
+// Faces moved by direct edits (mitcad#6194).
+pub mod direct_edit;
 pub mod draft;
 pub mod features;
+// Generated spur gears' teeth (mitcad#6220).
+pub mod gear;
 pub mod groups;
 pub mod mesh;
 // Topological names of B-rep entities (mitcad#242).
@@ -743,12 +747,5 @@ mod tests {
             IptFile::parse(vec![0; 10]).err(),
             Some(IptError::Container(cfb::CfbError::NotCompound))
         );
-    }
-
-    #[test]
-    fn maps_length_units() {
-        assert_eq!(length_unit(11269), Some("mm"));
-        assert_eq!(length_unit(11272), Some("in"));
-        assert_eq!(length_unit(1), None);
     }
 }

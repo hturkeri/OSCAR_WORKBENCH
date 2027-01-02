@@ -1,0 +1,323 @@
+# SPDX-License-Identifier: MIT
+# Preferences › Apply (mitcad#7750, MitCad Cloud feedback report 2681) on a
+# new design, MitCad started with appearance/theme=light and
+# appearance/textSize=130:
+#   1. The dialog with OK, Cancel and Apply within a 1366 x 768 screen at the
+#      larger text; Space and Return on Apply apply and leave it open. On a
+#      low screen the page scrolls and the buttons stay in sight. Made as
+#      narrow as it goes, the window keeps its size on every page and no row
+#      is cut (mitcad#8166).
+#   2. Theme and Show the orientation cube, on two pages, applied together
+#      with the dialog open on its page and the keyboard where it was; Apply
+#      once more changes nothing; Escape keeps both, shown when Preferences
+#      opens again; OK saves a later change and closes.
+#   3. The cube's size and a light: Escape without Apply puts the size back;
+#      applied, the light's intensity only typed, then others previewed,
+#      Escape goes back to the applied ones.
+#   4. Interface size, read at a start: applied and applied back, nothing is
+#      asked; applied and another one cancelled, one question once
+#      Preferences has closed.
+# Run by tools/ui-preferences-apply-test.sh (Linux) and
+# tools/ui-windows-preferences-apply-test.ps1, Floating and Docked.
+expect-ever 'View area' 30
+wait-idle
+
+# 1. The buttons and the keyboard.
+mark
+command tools.preferences.general
+focus-dialog '^Preferences$'
+expect-dialog-fits 1366 690
+expect-widget-whole preferencesApply
+focus-widget preferencesApply
+key Space
+wait-log '^Preferences applied$' 10
+mark
+focus-widget preferencesApply
+key Return
+wait-log '^Preferences applied$' 10
+key Escape
+expect-dialog-gone '^Preferences$'
+focus-main
+
+# The same on a low screen with a taskbar (mitcad#8157, GitHub #2163): opened
+# on Navigation, then switched to it from a shorter page, the frame stays on
+# the screen and its page scrolls to its last line. Made lower by hand it
+# still does, with every button in sight.
+screen-room 1600 600
+mark
+command tools.preferences.navigation
+focus-dialog '^Preferences$'
+wait-idle
+expect-dialog-fits
+dialog-reveal-widget navigationGuideExplanation
+expect-widget-whole navigationGuideExplanation
+key Escape
+expect-dialog-gone '^Preferences$'
+focus-main
+mark
+command tools.preferences.suppliers
+focus-dialog '^Preferences$'
+wait-idle
+expect-dialog-fits
+focus-widget preferencesPages
+key Down
+wait-log '^Preferences page: Navigation, minimum ' 10
+wait-idle
+expect-dialog-fits
+dialog-resize 1000 360
+expect-dialog-fits 1366 400
+expect-dialog-fits
+dialog-reveal-widget navigationGuideExplanation
+expect-widget-whole navigationGuideExplanation
+expect-widget-whole preferencesRestoreDefaults
+expect-widget-whole preferencesExportSettings
+expect-widget-whole preferencesImportSettings
+button '^Apply$' preferencesApply
+wait-log '^Preferences applied$' 10
+key Escape
+expect-dialog-gone '^Preferences$'
+focus-main
+screen-room off
+
+# One size for every page (mitcad#8166, GitHub #2163): the window made as
+# narrow as it goes and lower keeps that size from page to page and for a
+# search, with every row of each page whole; the buttons stay in sight.
+mark
+command tools.preferences.appearance
+focus-dialog '^Preferences$'
+# It opens wider than the 1150 below, at this larger text.
+wait-log '^Preferences opened: Appearance, (1(1[5-9]|[2-9][0-9])[0-9]|[2-9][0-9][0-9][0-9]) x ' 10
+wait-idle
+dialog-resize 300 400
+wait-idle
+# Narrower than it opens.
+expect-dialog-fits 1150 440
+focus-widget preferencesPages
+expect-widget-property preferencesPages currentRow 1
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+mark
+key Down
+wait-log '^Preferences page fits: .*, as before, every row whole$' 10
+expect-widget-property preferencesPageTitle text Diagnostics
+mark
+key Home
+wait-log '^Preferences page fits: Appearance, .*, as before, every row whole$' 10
+mark
+invoke-widget preferencesSearch setText slicer
+wait-log '^Preferences page fits: 3D Print, .*, as before, every row whole$' 10
+mark
+invoke-widget preferencesSearch setText orbit
+wait-log '^Preferences page fits: Navigation, .*, as before, every row whole$' 10
+dialog-reveal-widget navigationGuideExplanation
+expect-widget-whole navigationGuideExplanation
+invoke-widget preferencesSearch setText ''
+expect-dialog-fits 1150 440
+expect-widget-whole preferencesRestoreDefaults
+expect-widget-whole preferencesExportSettings
+expect-widget-whole preferencesImportSettings
+expect-widget-whole preferencesApply
+expect-widget-whole preferencesOk
+expect-widget-whole preferencesCancel
+focus-widget preferencesRestoreDefaults
+focus-widget preferencesImportSettings
+focus-widget preferencesExportSettings
+focus-widget preferencesApply
+focus-widget preferencesOk
+focus-widget preferencesCancel
+key Escape
+expect-dialog-gone '^Preferences$'
+focus-main
+
+# 2. Two pages in one Apply.
+mark
+command tools.preferences.appearance
+focus-dialog '^Preferences$'
+qt-choice preferencesTheme 'Dark'
+click-row preferencesPages 2
+focus-widget preferencesOrientationCube
+expect-widget-property preferencesOrientationCube checked true
+key Space
+button '^Apply$' preferencesApply
+wait-log '^Preferences applied$' 10
+wait-log '^Preferences: orientation cube hidden$'
+wait-log '^Preferences: theme dark$'
+wait-log '^Theme: dark [(]preference' 10
+expect-cube-shown false
+expect-widget-theme browserDock dark
+expect-setting view/orientationCube false
+expect-setting appearance/theme dark
+expect-widget-property preferencesPages currentRow 2
+mark
+button '^Apply$' preferencesApply
+wait-log '^Preferences applied$' 10
+expect-no-log '^Preferences: (orientation cube|theme|light sources) '
+key Escape
+expect-dialog-gone '^Preferences$'
+focus-main
+wait-idle
+expect-cube-shown false
+expect-widget-theme browserDock dark
+mark
+command tools.preferences.appearance
+focus-dialog '^Preferences$'
+expect-widget-property preferencesTheme currentText Dark
+click-row preferencesPages 2
+expect-widget-property preferencesOrientationCube checked false
+focus-widget preferencesOrientationCube
+button '^Apply$' preferencesApply
+wait-log '^Preferences applied$' 10
+# The keyboard is still on the check box.
+key Space
+expect-widget-property preferencesOrientationCube checked true
+key Return
+expect-dialog-gone '^Preferences$'
+focus-main
+wait-log '^Preferences: orientation cube shown$'
+expect-setting view/orientationCube true
+
+# 3. What Cancel goes back to.
+mark
+command tools.preferences.view3d
+focus-dialog '^Preferences$'
+expect-widget-property preferencesCubeSize currentIndex 1
+qt-choice preferencesCubeSize '150 %'
+wait-log '^Orientation cube size 150 %$'
+key Escape
+wait-log '^Orientation cube size 100 %$'
+focus-main
+expect-no-log '^Preferences: orientation cube size '
+mark
+command tools.preferences.view3d
+focus-dialog '^Preferences$'
+expect-widget-property preferencesCubeSize currentIndex 1
+qt-choice preferencesCubeSize '75 %'
+focus-widget light_main_intensity
+key ctrl+a
+type 70
+# Typed only: the number is taken by Apply.
+expect-no-log '^View lighting: main on .* 70%, back '
+button '^Apply$' preferencesApply
+wait-log '^Preferences applied$' 10
+wait-log '^Preferences: orientation cube size 75 %$'
+wait-log '^Preferences: light sources main on .* 70%, back '
+mark
+qt-choice preferencesCubeSize '150 %'
+wait-log '^Orientation cube size 150 %$'
+focus-widget light_main_intensity
+key ctrl+a
+type 90
+key Tab
+wait-log '^View lighting: main on .* 90%, back '
+mark
+key Escape
+wait-log '^Orientation cube size 75 %$'
+wait-log '^View lighting: main on .* 70%, back '
+focus-main
+expect-setting view/cubeSize 75
+mark
+command tools.preferences.view3d
+focus-dialog '^Preferences$'
+expect-widget-property preferencesCubeSize currentIndex 0
+expect-widget-property light_main_intensity value 70
+
+# 4. A setting read at a start.
+click-row preferencesPages 1
+qt-choice preferencesInterfaceSize '150%'
+button '^Apply$' preferencesApply
+wait-log '^Preferences: interface size 150% [(]at the next start[)]$' 10
+qt-choice preferencesInterfaceSize '100%'
+button '^Apply$' preferencesApply
+wait-log '^Preferences: interface size 100% [(]at the next start[)]$' 10
+key Escape
+expect-dialog-gone '^Preferences$'
+focus-main
+wait-idle
+sleep 500
+expect-no-log '^Startup restart: '
+mark
+command tools.preferences.appearance
+focus-dialog '^Preferences$'
+qt-choice preferencesInterfaceSize '150%'
+button '^Apply$' preferencesApply
+wait-log '^Preferences applied$' 10
+sleep 500
+expect-no-log '^Startup restart: '
+qt-choice preferencesInterfaceSize '200%'
+key Escape
+expect-dialog-gone '^Preferences$'
+focus-dialog '^Restart MitCad$'
+wait-log '^Startup restart: asked for interface size$' 10
+key Escape
+wait-log '^Startup restart: later [(]interface size at the next start[)]$' 10
+expect-dialog-gone '^Restart MitCad$'
+focus-main
+expect-setting appearance/interfaceSize 150
+expect-never 'TestDriver: FAIL'

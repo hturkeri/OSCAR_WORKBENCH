@@ -26,7 +26,7 @@ CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 command -v curl > /dev/null || { echo "curl is required (apt-get install curl)" >&2; exit 2; }
 command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2; exit 2; }
 mkdir -p "$root/build"
-WORK=$(mktemp -d "$root/build/ui-start-groups.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$root/build}/ui-start-groups.XXXXXX") || exit 2
 SERVER=""
 stop_server() {
   [ -n "$SERVER" ] && kill "$SERVER" 2> /dev/null
@@ -71,7 +71,7 @@ unset MITCAD_TEST_CLOUD_ENABLED
 export MITCAD_CLOUD_AVAILABLE=1 # MitCad Cloud available for the run whatever this computer's preference says (mitcad#2988)
 
 ui_start_display
-MITCAD_TEST_INPUT=$here/ui-scripts/start-groups.mitcad-ui MITCAD_TEST_STEP_MS=100 \
+MITCAD_TEST_INPUT=$here/ui-scripts/start-groups.mitcad-ui \
   ui_start_app --ui=qt --no-mcp
 for _ in $(seq 1 1000); do
   kill -0 "$UI_RUNNER" 2> /dev/null || break

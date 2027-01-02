@@ -38,6 +38,7 @@
 #include "SaveAsMesh.hpp"
 #include "mitcad/geometry/import.hpp"
 #include "mitcad/geometry/shape.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -169,11 +170,16 @@ std::optional<SaveMeshOptions> askOptions(QWidget* parent, const MeshPlan& plan)
   });
   showRows();
   format->setFocus();
-  qDebug().noquote() << QStringLiteral("Save As Mesh dialog opened: bodies %1%2; print bed face %3")
+  // The surface and empty bodies left out, then those left out as hidden
+  // in a component picked (mitcad#5366).
+  qDebug().noquote() << QStringLiteral("Save As Mesh dialog opened: bodies %1%2%3; print bed face %4")
                             .arg(plan.names.join(QStringLiteral(", ")),
                                  plan.skipped.isEmpty()
                                      ? QString()
                                      : QStringLiteral("; left out %1").arg(plan.skipped.join(QStringLiteral(", "))),
+                                 plan.hidden.isEmpty()
+                                     ? QString()
+                                     : QStringLiteral("; left out as hidden %1").arg(plan.hidden.join(QStringLiteral(", "))),
                                  plan.bedBlocked.isEmpty() ? QStringLiteral("available")
                                                            : QStringLiteral("unavailable (%1)").arg(plan.bedBlocked));
 
@@ -236,6 +242,28 @@ QStringList MainWindow::exportBodies(const Selection& items) const {
                     .toArray();
   }
   return meshItemsBodies(chosen, instances);
+}
+
+QJsonObject MainWindow::selectionExportOccurrences(const Selection& items) const {
+  const QVector<MeshItem> chosen = meshItems(items);
+  QJsonArray instances;
+  if (std::any_of(chosen.begin(), chosen.end(),
+                  [](const MeshItem& item) { return item.kind == MeshItem::Kind::Component; })) {
+    instances = query({{QStringLiteral("query"), QStringLiteral("instances")}, {QStringLiteral("hidden"), true}})
+                    .toArray();
+  }
+  return meshItemsOccurrences(chosen, instances);
+}
+
+QStringList MainWindow::selectionLeftOut(const Selection& items) const {
+  const QVector<MeshItem> chosen = meshItems(items);
+  if (std::none_of(chosen.begin(), chosen.end(),
+                   [](const MeshItem& item) { return item.kind == MeshItem::Kind::Component; })) {
+    return QStringList();
+  }
+  const QJsonArray instances =
+      query({{QStringLiteral("query"), QStringLiteral("instances")}, {QStringLiteral("hidden"), true}}).toArray();
+  return meshItemsReferences(chosen, instances);
 }
 
 MeshPlan MainWindow::saveAsMeshPlan(const Selection& items) const {
@@ -321,7 +349,10 @@ void MainWindow::saveAsMesh(const Selection& items) {
 
   // The colours the view shows (3MF, OBJ).
   const QJsonObject colors = options->format == QStringLiteral("stl") ? QJsonObject() : appearanceColors(plan.bodies);
-  QStringList warnings;
+  QStringList warnings = plan.references;
+  for (const QString& reference : plan.references) {
+    qInfo().noquote() << QStringLiteral("Save As Mesh: %1").arg(reference);
+  }
   {
     const WaitCursor wait(QStringLiteral("Save As Mesh"));
     for (int i = 0; i < paths.size(); ++i) {
@@ -339,7 +370,7 @@ void MainWindow::saveAsMesh(const Selection& items) {
       if (options->onBed) {
         // How the bodies lie on the print bed (mitcad#731).
         qInfo().noquote() << QStringLiteral("Save As Mesh bed %1: %2")
-                                 .arg(QFileInfo(paths[i]).fileName(),
+                                 .arg(logname::file(QFileInfo(paths[i]).fileName()),
                                       printBedLog(result.value(QStringLiteral("bed")).toObject()));
       }
       for (const QJsonValue& warning : result.value(QStringLiteral("warnings")).toArray()) {

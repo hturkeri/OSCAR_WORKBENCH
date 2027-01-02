@@ -6,7 +6,7 @@
 # (mitcad#2079), through the real UI, on a 20 mm cube mitcad-cli makes.
 # Since mitcad#2082 the Docked layout of Linux has the Floating layout's
 # toolbar panel: its tab row has the shown workspace's tabs (Design's:
-# Solid, Surface, Sheet Parts, Assembly, Build and Manage), Start is the top bar's
+# Solid, Surface, Mesh, Sheet Parts, Assembly, Build and Manage), Start is the top bar's
 # Home and Render the workspace selector's. (The pill tabs that fold into a
 # », with Boost development compact first, are the macOS Docked toolbar's,
 # docs/ui-conventions.md 13.) Checked:
@@ -25,7 +25,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-docked-tabs-narrow.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-docked-tabs-narrow.XXXXXX") || exit 2
 FILE=$WORK/cube.mitcad
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 
@@ -41,7 +41,7 @@ cat > "$WORK/cube.json" << 'JSON'
 JSON
 "$CLI" run "$WORK/cube.json" --save "$FILE" > "$WORK/cli.log" 2>&1 || { cat "$WORK/cli.log"; ui_fail "mitcad-cli"; }
 
-DESIGN_TABS=(SOLID SURFACE "SHEET PARTS" ASSEMBLY BUILD MANAGE)
+DESIGN_TABS=(SOLID SURFACE MESH "SHEET PARTS" ASSEMBLY BUILD MANAGE)
 
 # expect_row description shown: each Design tab's last logged place is in
 # sight inside the window, left to right, before the + of the tabs' menu.
@@ -89,8 +89,6 @@ for tab in "${DESIGN_TABS[@]:1}" SOLID; do
   ui_expect_new "Ribbon tab shown: $tab" "$tab shown"
   ui_wait_idle
   ui_sync
-  sleep 0.3
-  ui_sync
   expect_row "1024 px, $tab chosen" "$tab"
 done
 
@@ -107,8 +105,6 @@ for tab in MANAGE SOLID; do
   ui_step "choose $tab"                   ui_click_tab "$tab"
   ui_expect_new "Ribbon tab shown: $tab" "$tab shown"
   ui_wait_idle
-  ui_sync
-  sleep 0.3
   ui_sync
   expect_row "900 px, $tab chosen" "$tab"
 done

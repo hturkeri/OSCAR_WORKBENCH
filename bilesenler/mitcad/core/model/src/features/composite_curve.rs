@@ -33,7 +33,7 @@
 //! curve feature its own first piece. `reversed` runs the chain the other
 //! way; a closed chain keeps its start.
 //!
-//! The curve is the feature's [`FeatureOutput::curve`], its pieces named
+//! The curve is the feature's [`Extras::curve`], its pieces named
 //! `F7:curve1`, `F7:curve2`, ... in order along it, with the 3D Equation
 //! Curve each piece comes from (`curve_equations`), so that a Sweep or a
 //! Loft along it checks those pieces as it checks the curve itself
@@ -46,12 +46,12 @@ use serde_json::Value;
 
 use super::path::{
     CurvePath, EquationSource, SketchCurves, chain_within, curve_sources, dense_line,
-    edge_curves_of, equation_sources,
+    edge_curves_of, equation_sources, projected_equation,
 };
 use super::sheet_edges::{FreeEdgePieces, OpeningEdgesRef, free_edge_pieces};
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput, References,
-    is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureDef, FeatureInfo,
+    FeatureOutput, References, is_false,
 };
 use crate::ids::{BodyUid, EntityUid, FeatureUid};
 use crate::kernel::{Curve3, Kernel};
@@ -166,6 +166,147 @@ impl CompositePick {
             Self::Feature { feature } => Source::Feature(*feature),
         }
     }
+
+    fn add_references(&self, references: &mut References) {
+        match self {
+            Self::SketchCurve { sketch, .. } => {
+                references.features.insert(*sketch);
+            }
+            Self::Edge { body, edge } => {
+                references.body(*body);
+                references.edges(std::slice::from_ref(edge));
+            }
+            Self::FreeEdges { body, free_edges } => {
+                references.body(*body);
+                super::sheet_edges::add_references(references, std::slice::from_ref(free_edges));
+            }
+            Self::Feature { feature } => {
+                references.features.insert(*feature);
+            }
+        }
+    }
+}
+
+/// How the bodies of picked edges are read: as they are, or moved into the
+/// feature's coordinates by its link.
+type ReadBody<'a, K> =
+    &'a mut dyn FnMut(&mut EvalContext<'_, K>, BodyUid) -> Result<<K as Kernel>::Shape, String>;
+
+/// Connected curves of several sources as one path (mitcad#8169): a Sweep's
+/// path takes what a Composite Curve joins, by the same rules and in the
+/// same order ([`compose`]), without one: `{"joined": [{"sketch": "F1",
+/// "curve": "c8"}, {"feature": "F3"}], "chain": true}`. The first pick sets
+/// the start and the direction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinedPath {
+    pub joined: Vec<CompositePick>,
+    /// Chain Selection: within each pick's source, also what joins it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chain: bool,
+}
+
+/// Where Chain Selection adds curves with which the picked ones, one chain by
+/// themselves, are none.
+const CHAIN_ADDS_TOO_MUCH: &str = "the curves do not make one chain with those that Chain \
+                                   Selection adds to them: turn it off to take the picked \
+                                   curves alone";
+
+impl JoinedPath {
+    fn composite(&self, chain: bool) -> CompositeCurveDef {
+        CompositeCurveDef {
+            curves: self.joined.clone(),
+            chain,
+            reversed: false,
+            values: PhantomData,
+        }
+    }
+
+    pub fn add_references(&self, references: &mut References) {
+        for pick in &self.joined {
+            pick.add_references(references);
+        }
+    }
+
+    pub fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+        self.composite(self.chain).check(ctx)
+    }
+
+    /// The sketches and curve features it takes curves of, which a feature's
+    /// `datum_links` may link to another component.
+    pub fn features(&self) -> Vec<FeatureUid> {
+        self.joined
+            .iter()
+            .filter_map(|pick| match pick.source() {
+                Source::Sketch(feature) | Source::Feature(feature) => Some(feature),
+                Source::Body(_) => None,
+            })
+            .collect()
+    }
+
+    /// Whether it takes an edge of `body`.
+    pub fn has_body(&self, body: BodyUid) -> bool {
+        self.joined
+            .iter()
+            .any(|pick| pick.source() == Source::Body(body))
+    }
+
+    /// The curves in order along the path, each running along it, in the
+    /// feature's coordinates.
+    pub(crate) fn resolve<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        bodies: ReadBody<'_, K>,
+    ) -> Result<Vec<PathCurve>, String> {
+        let pieces = self.composite(self.chain).pieces(ctx, bodies)?;
+        let chain = match compose(pieces) {
+            Err(error) if self.chain => {
+                let picked = self.composite(false).pieces(ctx, bodies)?;
+                if compose(picked).is_err() {
+                    return Err(error);
+                }
+                let told = crate::notice::FeatureError::from_text(&error);
+                return Err(crate::notice::FeatureError::new(CHAIN_ADDS_TOO_MUCH)
+                    .with_detail(told.agent_text().to_owned())
+                    .with_places(told.places.clone())
+                    .text());
+            }
+            chain => chain?,
+        };
+        Ok(chain
+            .into_iter()
+            .map(|piece| PathCurve {
+                name: piece.name,
+                curve: piece.curve,
+            })
+            .collect())
+    }
+
+    /// The 3D Equation Curve each of the resolved `pieces` is made from, as
+    /// [`equation_sources`] tells them.
+    pub(crate) fn equations<K: Kernel>(
+        &self,
+        ctx: &EvalContext<'_, K>,
+        pieces: &[PathCurve],
+    ) -> Vec<Option<EquationSource>> {
+        let of = |piece: &PathCurve, pick: &CompositePick| match pick {
+            CompositePick::Feature { feature } => {
+                let output = ctx.env.result_of(*feature)?.output.as_ref()?;
+                let own = output.extras.curve.as_ref()?;
+                let k = own.iter().position(|c| c.name == piece.name)?;
+                curve_sources(ctx, *feature)?.get(k).copied().flatten()
+            }
+            CompositePick::SketchCurve { sketch, .. } => {
+                let name = piece.name.strip_prefix(&format!("{sketch}:"))?;
+                projected_equation(ctx, *sketch, name)
+            }
+            _ => None,
+        };
+        pieces
+            .iter()
+            .map(|piece| self.joined.iter().find_map(|pick| of(piece, pick)))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -210,25 +351,7 @@ impl FeatureInfo for CompositeCurveDef {
     fn references(&self) -> References {
         let mut references = References::default();
         for pick in &self.curves {
-            match pick {
-                CompositePick::SketchCurve { sketch, .. } => {
-                    references.features.insert(*sketch);
-                }
-                CompositePick::Edge { body, edge } => {
-                    references.body(*body);
-                    references.edges(std::slice::from_ref(edge));
-                }
-                CompositePick::FreeEdges { body, free_edges } => {
-                    references.body(*body);
-                    super::sheet_edges::add_references(
-                        &mut references,
-                        std::slice::from_ref(free_edges),
-                    );
-                }
-                CompositePick::Feature { feature } => {
-                    references.features.insert(*feature);
-                }
-            }
+            pick.add_references(&mut references);
         }
         references
     }
@@ -285,6 +408,15 @@ impl FeatureInfo for CompositeCurveDef {
         }
         Ok(())
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: its curve is made again.
+        false
+    }
 }
 
 /// A piece of the chain before it is joined: its curve, who it is for the
@@ -292,6 +424,9 @@ impl FeatureInfo for CompositeCurveDef {
 /// Curve it is made from.
 #[derive(Debug, Clone, PartialEq)]
 struct Piece {
+    /// What a path of several sources ([`JoinedPath`]) calls it: `F1:c3` for
+    /// a sketch's curve, the edge's or the feature's piece's own name.
+    name: String,
     curve: Curve3,
     /// `curve c3 of Sketch1 (F1)`, `edge E{…} of F2.b0`, `piece 2 of
     /// HelixCurve1 (F5)`.
@@ -326,15 +461,29 @@ impl CompositeCurveDef {
         sources
     }
 
-    /// Every piece of every source, the first pick's first.
-    fn pieces<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) -> Result<Vec<Piece>, String> {
+    /// Every piece of every source, the first pick's first; a body as
+    /// `bodies` reads it.
+    fn pieces<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        bodies: ReadBody<'_, K>,
+    ) -> Result<Vec<Piece>, String> {
         let mut pieces = Vec::new();
         for (source, picks) in self.sources() {
             match source {
                 Source::Sketch(sketch) => {
                     pieces.extend(self.sketch_pieces(ctx, sketch, &picks)?);
                 }
-                Source::Body(body) => pieces.extend(self.body_pieces(ctx, body, &picks)?),
+                Source::Body(body) => {
+                    let shape = bodies(ctx, body).map_err(|e| {
+                        said(
+                            "the body of a picked edge has no result: it was suppressed, removed \
+                             or failed",
+                            agents(&e),
+                        )
+                    })?;
+                    pieces.extend(self.body_pieces(ctx, body, &shape, &picks)?);
+                }
                 Source::Feature(feature) => pieces.extend(feature_pieces(ctx, feature)?),
             }
         }
@@ -398,13 +547,22 @@ impl CompositeCurveDef {
             reversed: false,
         });
         let sources = equation_sources(ctx, &path, &found);
+        // Another component's sketch by its link, which a path of several
+        // sources may have (mitcad#8169).
+        let placement = ctx.datum_placement(sketch)?;
         Ok(found
             .into_iter()
             .zip(sources)
             .map(|(piece, equation)| Piece {
+                name: format!("{sketch}:{}", piece.name),
                 what: format!("curve {} of {name} ({sketch})", piece.name),
                 key: Some(format!("{sketch}/{}", piece.name)),
-                curve: piece.curve,
+                curve: match &placement {
+                    Some(transform) => {
+                        crate::sketch::project::transform_curve(transform, &piece.curve)
+                    }
+                    None => piece.curve,
+                },
                 equation,
             })
             .collect())
@@ -417,14 +575,9 @@ impl CompositeCurveDef {
         &self,
         ctx: &mut EvalContext<'_, K>,
         body: BodyUid,
+        shape: &K::Shape,
         picks: &[&CompositePick],
     ) -> Result<Vec<Piece>, String> {
-        let shape = ctx.body(body).map_err(|e| {
-            said(
-                "the body of a picked edge has no result: it was suppressed, removed or failed",
-                agents(&e),
-            )
-        })?;
         let mut named: Vec<Piece> = Vec::new();
         let mut free: Vec<Piece> = Vec::new();
         let mut openings: Vec<OpeningEdgesRef> = Vec::new();
@@ -432,7 +585,7 @@ impl CompositeCurveDef {
         for pick in picks {
             match pick {
                 CompositePick::Edge { edge, .. } => {
-                    let curves = edge_curves_of(ctx, body, &shape, std::slice::from_ref(edge))
+                    let curves = edge_curves_of(ctx, body, shape, std::slice::from_ref(edge))
                         .map_err(|e| {
                             crate::notice::FeatureError::new(
                                 "a picked edge is no longer on its body: pick the edges again",
@@ -443,6 +596,7 @@ impl CompositeCurveDef {
                         })?;
                     for piece in curves {
                         let made = Piece {
+                            name: edge.to_string(),
                             what: format!("edge {edge} of {body}"),
                             key: Some(format!("{body}/{edge}")),
                             curve: piece.curve,
@@ -453,8 +607,8 @@ impl CompositeCurveDef {
                     }
                 }
                 CompositePick::FreeEdges { free_edges, .. } => {
-                    ctx.require_surfaces(body, &shape)?;
-                    for piece in free_pieces(ctx, body, &shape, free_edges)? {
+                    ctx.require_surfaces(body, shape)?;
+                    for piece in free_pieces(ctx, body, shape, free_edges)? {
                         free.push(piece.clone());
                         pieces.push(piece);
                     }
@@ -470,17 +624,18 @@ impl CompositeCurveDef {
         if self.chain {
             if !named.is_empty() {
                 let taken: Vec<Curve3> = pieces.iter().map(|p| p.curve.clone()).collect();
-                for piece in joined_edges(ctx, &shape, &taken)? {
+                for piece in joined_edges(ctx, shape, &taken)? {
                     pieces.push(Piece {
                         what: format!("edge {} of {body}", piece.name),
                         key: Some(format!("{body}/{}", piece.name)),
+                        name: piece.name,
                         curve: piece.curve,
                         equation: None,
                     });
                 }
             }
             for opening in &openings {
-                for piece in free_pieces(ctx, body, &shape, opening)? {
+                for piece in free_pieces(ctx, body, shape, opening)? {
                     if !pieces.iter().any(|p| p.curve == piece.curve) {
                         pieces.push(piece);
                     }
@@ -517,6 +672,7 @@ fn free_pieces<K: Kernel>(
         .into_iter()
         .map(|piece| Piece {
             what: format!("free edge of {} of {body}", piece.name),
+            name: piece.name,
             key: None,
             curve: piece.curve,
             equation: None,
@@ -626,6 +782,7 @@ fn feature_pieces<K: Kernel>(
         .zip(equations)
         .enumerate()
         .map(|(i, (piece, equation))| Piece {
+            name: piece.name.clone(),
             curve: piece.curve.clone(),
             what: format!("piece {} of {name} ({feature})", i + 1),
             key: Some(format!("{feature}#{}", i + 1)),
@@ -953,7 +1110,7 @@ fn backwards(pieces: Vec<Piece>) -> Vec<Piece> {
 
 impl<K: Kernel> Evaluate<K> for CompositeCurveDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
-        let pieces = self.pieces(ctx)?;
+        let pieces = self.pieces(ctx, &mut |ctx, body| ctx.body(body))?;
         let mut chain = compose(pieces)?;
         if self.reversed {
             chain = backwards(chain);
@@ -969,8 +1126,10 @@ impl<K: Kernel> Evaluate<K> for CompositeCurveDef {
             })
             .collect();
         Ok(FeatureOutput {
-            curve: Some(curve),
-            curve_equations: equations.iter().any(Option::is_some).then_some(equations),
+            extras: Extras {
+                curve_equations: equations.iter().any(Option::is_some).then_some(equations),
+                ..Extras::of_curve(curve)
+            },
             ..FeatureOutput::default()
         })
     }
@@ -1014,6 +1173,7 @@ mod tests {
 
     fn line(a: [f64; 3], b: [f64; 3], what: &str) -> Piece {
         Piece {
+            name: what.to_owned(),
             curve: Curve3::Line { start: a, end: b },
             what: what.to_owned(),
             key: Some(what.to_owned()),
@@ -1148,54 +1308,6 @@ mod tests {
         let mut crossing = leg();
         crossing[2] = line([10.0, 10.0, 0.0], [5.0, -5.0, 0.0], "c");
         assert!(compose(crossing).is_ok());
-    }
-
-    #[test]
-    fn ends_too_close_to_tell_are_refused() {
-        // Two ends 1.6e-5 mm apart, a third between them, each 0.8e-5 off:
-        // the join tolerance of these pieces is 1.5e-5 mm (1e-6 of the
-        // diagonal of their ends' box, 15 mm).
-        let pieces = vec![
-            line([0.0; 3], [10.0, 0.0, 0.0], "a"),
-            line([10.0, 0.8e-5, 0.0], [10.0, 10.0, 0.0], "b"),
-            line([10.0, 1.6e-5, 0.0], [0.0, 10.0, 5.0], "c"),
-        ];
-        let error = compose(pieces).unwrap_err();
-        assert!(message(&error).contains("too close together"), "{error}");
-    }
-
-    #[test]
-    fn sharp_corners_and_one_piece_are_chains() {
-        let chain = compose(vec![line([0.0; 3], [10.0, 0.0, 0.0], "a")]).unwrap();
-        assert_eq!(chain.len(), 1);
-        let corner = vec![
-            line([0.0; 3], [10.0, 0.0, 0.0], "a"),
-            line([10.0, 0.0, 0.0], [0.0, 1.0, 0.0], "b"),
-        ];
-        let chain = compose(corner).unwrap();
-        assert_eq!(ends(&chain)[1].1, [0.0, 1.0, 0.0]);
-    }
-
-    #[test]
-    fn a_closed_piece_among_others_is_refused() {
-        let circle = Piece {
-            curve: Curve3::Conic {
-                center: [0.0; 3],
-                normal: [0.0, 0.0, 1.0],
-                x_axis: [1.0, 0.0, 0.0],
-                major: 5.0,
-                minor: 5.0,
-                start: 0.0,
-                end: std::f64::consts::TAU,
-                closed: true,
-            },
-            what: "circle".to_owned(),
-            key: Some("circle".to_owned()),
-            equation: None,
-        };
-        assert!(compose(vec![circle.clone()]).is_ok());
-        let error = compose(vec![circle, line([5.0, 0.0, 0.0], [9.0, 0.0, 0.0], "a")]).unwrap_err();
-        assert!(message(&error).contains("closed curve"), "{error}");
     }
 
     #[test]

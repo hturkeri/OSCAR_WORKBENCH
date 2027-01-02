@@ -6,8 +6,7 @@
 # parameter-grouping-second.mitcad-ui), its view
 # ${MITCAD_TEST_GROUPED} ("model location (all parameters)", "parameter
 # name (user parameters)"). Run by tools/ui-parameter-grouping-test.sh
-# (Linux), tools/ui-windows-parameter-grouping-test.ps1 (Windows) and
-# tools/ui-macos-parameter-grouping-test.sh (macOS) once per design.
+# (Linux) once per design.
 expect-ever 'View area'
 wait-idle
 set-setting parameters/sort none
@@ -16,12 +15,12 @@ mark
 command solid.parameters
 wait-log '^Parameters dialog opened$'
 wait-log '^Parameters grouping of the design: ${MITCAD_TEST_GROUPING:re}$'
-focus-dialog '^Parameters$'
+focus-dialog '^Parameters( |$)'
 wait-log '^Parameters grouped by ${MITCAD_TEST_GROUPED:re}: [^;]*\bwidth\b'
 wait-idle
 expect-widget-property parametersGroupScope enabled true
 expect-widget-property parametersNewGroup enabled false
 button '^OK$'
 focus-main
-expect-dialog-gone '^Parameters$'
+expect-dialog-gone '^Parameters( |$)'
 expect-never 'TestDriver: FAIL'

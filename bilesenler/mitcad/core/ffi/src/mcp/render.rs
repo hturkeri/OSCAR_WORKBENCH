@@ -18,8 +18,7 @@ use mitcad_model::preview::{Inline, LineArt, Preview, RenderArgs, views};
 use serde_json::{Value, json};
 
 use super::{path_text, save_bytes};
-
-type Model = mitcad_model::Document<crate::kernel::OcctKernel>;
+use crate::Model;
 
 /// The most bytes of SVG text a result holds, and the default budget: the
 /// answer carries the text twice (its JSON text and structuredContent),
@@ -342,6 +341,10 @@ fn line_fields(value: &mut Value, args: &RenderArgs, art: &LineArt, started: Ins
         "hidden": art.hidden,
         "highlight": art.highlighted,
     });
+    // The image references' outlines (mitcad#7204), when there are any.
+    if art.images > 0 {
+        value["paths"]["images"] = json!(art.images);
+    }
     value["polygonal"] = json!(art.polygonal);
     value["timing_ms"] = json!({
         "project": art.project_ms,

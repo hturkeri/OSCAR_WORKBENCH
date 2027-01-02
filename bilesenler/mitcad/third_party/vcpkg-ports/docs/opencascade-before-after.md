@@ -1,14 +1,15 @@
 <!-- SPDX-License-Identifier: MIT -->
 # The port patches' tests with and without each patch
 
-Made 2026-12-07 by `tools/occt-port-proof.py` (mitcad#1986): OCCT 8.0.1 with every
+Made 2026-12-19 by `tools/occt-port-proof.py` (mitcad#1986): OCCT 8.0.1 with every
 port patch (*with*), then with one patch reverted at the port's tip
 (*without*). A patch that does not revert alone is reverted together
 with the later patches that change the same lines, named in the second
 column; an `#include` it added that later patches rely on is kept
 (*kept*). Only the changed OCCT libraries, and the MitCad tests that
 include a changed OCCT header, are rebuilt; the ctests the patch's
-`Test:` paragraph in [opencascade-patch-tests.md](opencascade-patch-tests.md)
+`Test:` paragraph, on its page in `patches/` or in its section of
+[opencascade-patch-tests.md](opencascade-patch-tests.md),
 names run against them. A failure counts for the
 patch when it lies in a test function the paragraph names (run alone
 where the output does not place it); with more than 5 later patches
@@ -44,11 +45,11 @@ there, so the patch's ctest is still to be run with and without it. A
 run of this tool on the patch replaces such a row's columns (at the tip
 the tip's, in the chain the chain's).
 
-Verdicts: Test: none: 41; fails with several later patches reverted too: 21; fails without the patch: 145; fails without the patch (the test does not build): 6; not shown: 57; not shown at the tip: 4; passes without the patch: 1.
+Verdicts: Test: none: 44; fails with several later patches reverted too: 21; fails without the patch: 148; fails without the patch (the test does not build): 7; not shown: 57; not shown at the tip: 4; passes without the patch: 1.
 
 In-chain verdicts: fails without the patch at its place: 69; fails without the patch at its place (OCCT lab): 1; fails without the patch at its place (the test does not build without it): 2; fails without the patch at its place (the test needs the API it adds): 1; not shown: 11.
 
-Shown to fail without the patch at the tip or at its place in the chain: 223 of the 234 patches with a test (the others: 0058, 0071, 0072, 0170, 0171, 0180, 2418, 2582, 2713, 2715, 2768).
+Shown to fail without the patch at the tip or at its place in the chain: 227 of the 238 patches with a test (the others: 0058, 0071, 0072, 0170, 0171, 0180, 2418, 2582, 2713, 2715, 2768).
 
 | Patch | Reverted | Test | With | Without | Verdict | In chain | Before / with it | In-chain verdict |
 |---|---|---|---|---|---|---|---|---|
@@ -374,5 +375,16 @@ Shown to fail without the patch at the tip or at its place in the chain: 223 of 
 | 2768 | - | `geometry.port.2768` | - | - | not shown at the tip: later patches change its lines | after 2751; carried 2459, 2972, 3038; before it, its own declarations | - | not shown: the later patch 2972, whose API the MitCad code needs, builds on this patch's lines, so it cannot be carried without it |
 |  |  | `cli.fillet_exact_reported` | - | - |  |  | - |  |
 | 2800 | with 3576, 3442 | `geometry.port.2800` | passed | failed in test_rib_side_past_the_seam (geometry/tests/port/p2800-overlapping-pieces-of-a-periodic-crease-merged.cpp:197: check failed: port::valid(result)) | fails without the patch | - | - | - |
+| 2850 | alone | `geometry.port.2850` | passed | failed in test_equal_cylinders_joined_rounded_inside, test_equal_cylinders_seams_through_touching_points_rounded_inside, test_smaller_branch_joined_rounded_inside (equal radii: the thick solid not done: error 1) | fails without the patch | - | - | - |
+|  |  | `geometry.shell_equal_pipes_joined` | passed | failed in test_equal_pipes_shelled_rounded_inside, test_smaller_branch_shelled_rounded_inside (equal sizes, rounded: the shell failed: shell failed; the offset faces do not close up (a face narrower or more tightly curved than the wall may vanish at this ) |  |  | - |  |
+|  |  | `cli.shell_reported` | passed | failed (alone: test_equal_cylinders_joined_rounded_inside, test_equal_cylinders_seams_through_touching_points_rounded_inside, test_equal_pipes_shelled_rounded_inside, test_smaller_branch_joined_rounded_inside, test_smaller_branch_shelled_rounded_inside fails) (shell_reported466.json failed (No such file or directory):) |  |  | - |  |
 | 3578 | alone | `geometry.port.3578` | passed | failed (geometry/tests/port/p3578-full-round-of-closed-chains.cpp:129: check failed: port::valid(result)) | fails without the patch | - | - | - |
 |  |  | `geometry.fillet_full_round_closed_chain` | passed | timeout (timeout) |  |  | - |  |
+| 3798 | alone | `geometry.port.3798` | passed | does not build (src/dressup.cpp) | fails without the patch (the test does not build) | - | - | - |
+|  |  | `geometry.fillet_variable_zero_end` | passed | does not build (src/dressup.cpp) |  |  | - |  |
+| 4024 | - | `-` | - | - | Test: none (its section says why) | - | - | - |
+| 4265 | alone | `geometry.fillet_keyhole_junction_end` | passed | failed (geometry/tests/test_fillet_keyhole_junction_end.cpp:313: check failed: lowest_z(result) > -1e-6) | fails without the patch | - | - | - |
+| 4570 | - | `-` | - | - | Test: none (its section says why) | - | - | - |
+| 5172 | - | `-` | - | - | Test: none (its section says why) | - | - | - |
+| 7905 | - | `-` | - | - | Test: none (its section says why) | - | - | - |
+| 5289 | alone | `cli.f3d_pattern_fin_rounding` | passed | failed (f3d pattern fin rounding: FAIL: the copies' rounding (F145) does not build every group at its exact size) | fails without the patch | - | - | - |

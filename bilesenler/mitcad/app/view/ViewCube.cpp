@@ -5,15 +5,21 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <cstddef>
+#include <limits>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <QColor>
+#include <QContextMenuEvent>
 #include <QDebug>
 #include <QEnterEvent>
 #include <QImage>
+#include <QKeyEvent>
 #include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
@@ -21,6 +27,7 @@
 #include <QPixmap>
 #include <QRectF>
 #include <QString>
+#include <QTimer>
 #include <QtGlobal>
 
 #include <Font_FontAspect.hxx>
@@ -39,13 +46,17 @@
 #include <Prs3d_Drawer.hxx>
 #include <Prs3d_Presentation.hxx>
 #include <Prs3d_ShadingAspect.hxx>
-#include <Prs3d_Text.hxx>
 #include <Prs3d_TextAspect.hxx>
 #include <Prs3d_ToolSphere.hxx>
 #include <PrsMgr_PresentationManager.hxx>
 #include <Quantity_ColorRGBA.hxx>
+#include <Select3D_SensitivePrimitiveArray.hxx>
+#include <SelectBasics_PickResult.hxx>
+#include <SelectBasics_SelectingVolumeManager.hxx>
+#include <SelectMgr_EntityOwner.hxx>
 #include <SelectMgr_Selection.hxx>
-#include <TCollection_ExtendedString.hxx>
+#include <SelectMgr_SelectionType.hxx>
+#include <TopLoc_Location.hxx>
 #include <V3d.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
@@ -55,7 +66,9 @@
 #include <gp_Vec.hxx>
 
 #include "../framework/Theme.hpp"
+#include "AxisLetters.hpp"
 #include "ViewCubeLabel.hpp"
+#include "ViewLighting.hpp"
 
 namespace mitcad {
 
@@ -82,6 +95,10 @@ constexpr int kTexture = 512;
 // interpolated linearly across each triangle as drawn).
 constexpr double kTanHalfFieldOfView = 0.41421356237309503;
 constexpr int kPerspectiveCells = 8;
+// The faces' lit white material that their texture multiplies: its ambient
+// and diffuse shares (the Plain style's bevels take the same, mitcad#4774).
+constexpr double kFaceAmbient = 0.95;
+constexpr double kFaceDiffuse = 0.72;
 
 Quantity_Color occtColor(const QColor& color) {
   return Quantity_Color(color.redF(), color.greenF(), color.blueF(), Quantity_TOC_sRGB);
@@ -109,7 +126,18 @@ const Glass kLightGlass{QColor(0xfa, 0xfb, 0xfd), QColor(0xe4, 0xe8, 0xee), 225,
 
 const Glass& glassFor(bool dark) { return dark ? kDarkGlass : kLightGlass; }
 
+// The Plain style's one colour of the faces and bevels (mitcad#4774),
+// opaque: over a light background the light glass's lower grey, over a
+// dark one the dark glass's upper grey, neutral and near what the glass
+// shows. Its lines along the faces' edges are in the glass's bevel colour.
+const QColor& plainFill(bool dark) { return dark ? kDarkGlass.top : kLightGlass.bottom; }
+
 // A lit, one-coloured fill (Phong), culled from behind as the cube's own.
+// `ambient` is the share of the ambient light it reflects; the view gives
+// that light 1 / kAmbientReflectance times its intensity for OCCT's own
+// materials (mitcad#4698), so the cube's share is scaled back by it. The
+// cube's lights are its own, always the default ones (its layer's,
+// OcctViewer::applyLights, mitcad#5368), whatever Light sources holds.
 occ::handle<Graphic3d_AspectFillArea3d> litAspect(const Quantity_Color& color, double ambient, double diffuse,
                                                   double transparency) {
   Graphic3d_MaterialAspect material(Graphic3d_NameOfMaterial_UserDefined);
@@ -117,7 +145,7 @@ occ::handle<Graphic3d_AspectFillArea3d> litAspect(const Quantity_Color& color, d
   const auto scaled = [&color](double factor) {
     return Quantity_Color(color.Red() * factor, color.Green() * factor, color.Blue() * factor, Quantity_TOC_RGB);
   };
-  material.SetAmbientColor(scaled(ambient));
+  material.SetAmbientColor(scaled(ambient * kAmbientReflectance));
   material.SetDiffuseColor(scaled(diffuse));
   material.SetSpecularColor(Quantity_Color(Quantity_NOC_BLACK));
   material.SetEmissiveColor(Quantity_Color(Quantity_NOC_BLACK));
@@ -189,12 +217,17 @@ void paintOver(QImage& image, const std::vector<float>& plane, const QColor& col
 // A face: the glass darker (or greyer) towards the bottom, a soft sheen on
 // its upper left, a light line along its edge, and its name in bold with a
 // soft halo, one size for every face (smaller only where a name is wider),
-// stretched vertically to the label height in percent (mitcad#3131).
-QImage faceImage(const QString& label, const Glass& glass, int labelHeight) {
+// stretched vertically to the label height in percent (mitcad#3131). In
+// the Plain style (mitcad#4774) one opaque colour with lines along its
+// edges instead of the glass, the name as on the glass.
+QImage faceImage(const QString& label, bool dark, CubeStyle style, int labelHeight) {
+  const Glass& glass = glassFor(dark);
   const int n = kTexture;
   QImage image(n, n, QImage::Format_ARGB32_Premultiplied);
   image.fill(Qt::transparent);
-  {
+  if (style == CubeStyle::Plain) {
+    image = plainCubeFace(n, plainFill(dark), glass.bevel);
+  } else {
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
     QColor top = glass.top;
@@ -260,6 +293,21 @@ occ::handle<Graphic3d_Texture2D> textureOf(const QImage& image) {
   return texture;
 }
 
+// The axes' geometry as computeAxes draws them (AIS_ViewCube::Compute's):
+// their common origin by the cube's corner (-1, -1, -1), `origin` from the
+// middle along each axis; each axis `length` long, its arrowhead's cone the
+// last `arrow` of it; its letter's point `arrow` past the arrowhead's tip.
+struct AxesGeometry {
+  double origin;
+  double length;
+  double arrow;
+};
+
+AxesGeometry axesGeometry(const AIS_ViewCube& cube) {
+  const double length = cube.Size() + 2.0 * cube.BoxFacetExtension() + cube.AxesPadding();
+  return {cube.Size() * 0.5 + cube.BoxFacetExtension() + cube.AxesPadding(), length, 0.2 * length};
+}
+
 // The face's "up" as AIS_ViewCube writes its labels (Z up).
 gp_Dir sideUp(V3d_TypeOfOrientation side) {
   if (side == V3d_Zpos) {
@@ -271,9 +319,48 @@ gp_Dir sideUp(V3d_TypeOfOrientation side) {
   return gp::DZ();
 }
 
+// A part of a body that stands for the cube, for its picking (mitcad#5825):
+// AIS_ViewCubeSensitive without its test of the view's ray against the
+// part's direction, which would leave a part of the body that faces
+// sideways unpicked and pick the part behind it through it. A point's pick
+// only, as the cube's own parts.
+class CubeBodySensitive : public Select3D_SensitivePrimitiveArray {
+public:
+  CubeBodySensitive(const occ::handle<SelectMgr_EntityOwner>& owner,
+                    const occ::handle<Graphic3d_ArrayOfTriangles>& triangles)
+      : Select3D_SensitivePrimitiveArray(owner) {
+    InitTriangulation(triangles->Attributes(), triangles->Indices(), TopLoc_Location());
+  }
+
+  bool Matches(SelectBasics_SelectingVolumeManager& manager, SelectBasics_PickResult& result) override {
+    return manager.GetActiveSelectionType() == SelectMgr_SelectionType_Point &&
+           Select3D_SensitivePrimitiveArray::Matches(manager, result);
+  }
+};
+
 class GlassViewCube : public AIS_ViewCube {
 public:
   GlassViewCube() { setGlass(); }
+
+  // The body that stands for the cube (setViewCubeBody, mitcad#5825); null
+  // or empty: the cube. True when it changed.
+  // Its triangles are grouped by the colour each is drawn in (mitcad#6379).
+  bool setBody(std::shared_ptr<const CubeBodyMesh> body, const CubeBodyColors& colors) {
+    if (body && body->empty()) {
+      body.reset();
+    }
+    if (body == m_body && (!body || colors == m_bodyColors)) {
+      return false;
+    }
+    m_body = std::move(body);
+    m_bodyColors = m_body ? colors : CubeBodyColors();
+    m_bodyGroups = m_body ? cubeBodyColorGroups(*m_body, m_bodyColors) : std::vector<CubeBodyColorGroup>();
+    SetToUpdate();
+    return true;
+  }
+
+  bool showsBody() const { return m_body != nullptr; }
+  int bodyColorCount() const { return static_cast<int>(m_bodyGroups.size()); }
 
   void setDark(bool dark) {
     if (dark != m_dark) {
@@ -297,6 +384,17 @@ public:
   // What frames a click's turn (setViewCubeFit, mitcad#2684).
   void setFit(ViewCubeFit fit) { m_fit = std::move(fit); }
 
+  // The style (mitcad#4774): Glass or Plain; true when it changed.
+  bool setStyle(CubeStyle style) {
+    if (style == m_style) {
+      return false;
+    }
+    m_style = style;
+    setGlass();
+    SetToUpdate();
+    return true;
+  }
+
   // The faces' names' height in percent (mitcad#3131); true when it
   // changed.
   bool setLabelHeight(int percent) {
@@ -307,6 +405,16 @@ public:
       return false;
     }
     m_labelHeight = percent;
+    SetToUpdate();
+    return true;
+  }
+
+  // The axes' letters as pictures (mitcad#7300); true when it changed.
+  bool setAxisPictures(bool pictures) {
+    if (pictures == m_axisPictures) {
+      return false;
+    }
+    m_axisPictures = pictures;
     SetToUpdate();
     return true;
   }
@@ -356,6 +464,25 @@ public:
   // AIS_ViewCube's picking, in the cube's own perspective on the parts as
   // they are drawn.
   void ComputeSelection(const occ::handle<SelectMgr_Selection>& selection, const int mode) override {
+    if (m_body) {
+      // A body in the cube's place (mitcad#5825): each part's triangles.
+      if (mode != 0) {
+        return;
+      }
+      const occ::handle<AIS_ViewCube> self(this);
+      for (int part = V3d_Xpos; part <= int(V3d_XnegYnegZneg); ++part) {
+        const auto orientation = static_cast<V3d_TypeOfOrientation>(part);
+        const occ::handle<Graphic3d_ArrayOfTriangles> triangles = bodyTriangles(orientation, 0.0);
+        if (triangles.IsNull()) {
+          continue;
+        }
+        const occ::handle<AIS_ViewCubeOwner> owner = new AIS_ViewCubeOwner(self, orientation);
+        const occ::handle<CubeBodySensitive> sensitive = new CubeBodySensitive(owner, triangles);
+        sensitive->SetSensitivityFactor(2);
+        selection->Add(sensitive);
+      }
+      return;
+    }
     if (!m_perspective) {
       AIS_ViewCube::ComputeSelection(selection, mode);
       return;
@@ -384,8 +511,20 @@ public:
     if (mode != 0) {
       return;
     }
+    followHover();
     if (myToDisplayAxes) {
       computeAxes(prs);
+    }
+    if (m_body) {
+      // The body instead of the faces and bevels (mitcad#5825), a group for
+      // each of its colours (mitcad#6379).
+      for (const CubeBodyColorGroup& colored : m_bodyGroups) {
+        occ::handle<Graphic3d_Group> group = prs->NewGroup();
+        group->SetGroupPrimitivesAspect(colored.color.isValid() ? bodyAspect(occtColor(colored.color))
+                                                                : m_bodyAspect);
+        group->AddPrimitiveArray(bodyTriangles(colored));
+      }
+      return;
     }
     for (int part = V3d_Xpos; part <= int(V3d_Zneg); ++part) {
       const auto side = static_cast<V3d_TypeOfOrientation>(part);
@@ -402,37 +541,105 @@ public:
 
   // A face's hover a little above the face, AIS_ViewCube's (the part's
   // triangles) for the bevels, both in the cube's own perspective if any.
+  // The context asks for it only when it picks again, not while the camera
+  // is navigated: the cube drawn anew takes its hover along (followHover).
   void HilightOwnerWithColor(const occ::handle<PrsMgr_PresentationManager>& manager,
                              const occ::handle<Prs3d_Drawer>& style,
                              const occ::handle<SelectMgr_EntityOwner>& owner) override {
     const auto* cubeOwner = dynamic_cast<const AIS_ViewCubeOwner*>(owner.get());
-    if (cubeOwner == nullptr || (!IsBoxSide(cubeOwner->MainOrientation()) && !m_perspective)) {
+    if (cubeOwner == nullptr) {
       AIS_ViewCube::HilightOwnerWithColor(manager, style, owner);
       return;
     }
     if (!manager->IsImmediateModeOn()) {
       return;
     }
-    const Graphic3d_ZLayerId layer =
-        style->ZLayer() != Graphic3d_ZLayerId_UNKNOWN ? style->ZLayer() : myDrawer->ZLayer();
-    occ::handle<Prs3d_Presentation> prs = GetHilightPresentation(manager);
-    prs->Clear();
-    prs->CStructure()->ViewAffinity = myViewAffinity;
-    prs->SetTransformPersistence(TransformPersistence());
-    prs->SetZLayer(layer);
-    occ::handle<Graphic3d_Group> group = prs->NewGroup();
-    group->SetGroupPrimitivesAspect(style->ShadingAspect()->Aspect());
-    const V3d_TypeOfOrientation part = cubeOwner->MainOrientation();
-    const occ::handle<Graphic3d_ArrayOfTriangles> triangles =
-        IsBoxSide(part) ? face(part, 0.6, false) : partTriangles(part);
-    if (!triangles.IsNull()) {
-      group->AddPrimitiveArray(triangles);
-    }
+    m_hoverPart = cubeOwner->MainOrientation();
+    m_hoverAspect = style->ShadingAspect()->Aspect();
+    m_hoverLayer = style->ZLayer() != Graphic3d_ZLayerId_UNKNOWN ? style->ZLayer() : myDrawer->ZLayer();
+    const occ::handle<Prs3d_Presentation> prs = GetHilightPresentation(manager);
+    fillHover(prs);
     manager->AddToImmediateList(prs);
   }
 
+  // The hover as drawn (viewCubeHover, mitcad#6567); none while no part of
+  // the cube is lit.
+  std::optional<ViewCubeHover> hover() const {
+    if (myHilightPrs.IsNull() || !myHilightPrs->IsDisplayed() || m_hoverTriangles.IsNull()) {
+      return std::nullopt;
+    }
+    ViewCubeHover out;
+    out.part = m_hoverPart;
+    out.triangles = m_hoverTriangles;
+    const occ::handle<Graphic3d_ArrayOfTriangles> now = hoverTriangles(m_hoverPart);
+    if (now.IsNull() || now->VertexNumber() != m_hoverTriangles->VertexNumber()) {
+      out.gap = std::numeric_limits<double>::infinity();
+      return out;
+    }
+    for (int i = 1; i <= now->VertexNumber(); ++i) {
+      out.gap = std::max(out.gap, now->Vertice(i).Distance(m_hoverTriangles->Vertice(i)));
+    }
+    return out;
+  }
+
 private:
+  // The triangles that light a part, as the cube is drawn now; null for
+  // none. A body's part (mitcad#5825) lies a little above the body, as a
+  // face's above the face.
+  occ::handle<Graphic3d_ArrayOfTriangles> hoverTriangles(V3d_TypeOfOrientation part) const {
+    if (m_body) {
+      return bodyTriangles(part, 0.6);
+    }
+    return IsBoxSide(part) ? face(part, 0.6, false) : partTriangles(part);
+  }
+
+  // The hovered part into the hover's presentation.
+  void fillHover(const occ::handle<Prs3d_Presentation>& prs) {
+    prs->Clear();
+    prs->CStructure()->ViewAffinity = myViewAffinity;
+    prs->SetTransformPersistence(TransformPersistence());
+    prs->SetZLayer(m_hoverLayer);
+    const occ::handle<Graphic3d_Group> group = prs->NewGroup();
+    group->SetGroupPrimitivesAspect(m_hoverAspect);
+    m_hoverTriangles = hoverTriangles(m_hoverPart);
+    if (!m_hoverTriangles.IsNull()) {
+      group->AddPrimitiveArray(m_hoverTriangles);
+    }
+  }
+
+  // The hover in sight made again with the cube (mitcad#6567, GitHub
+  // mitcad/Mitcad#1909): in the cube's own perspective its points depend on
+  // the camera's direction, as the faces' do, and one made for an earlier
+  // direction would slide off its part as the camera turns. Taken out and
+  // shown again, so that its extent is the new one's.
+  void followHover() {
+    if (myHilightPrs.IsNull() || !myHilightPrs->IsDisplayed()) {
+      return;
+    }
+    myHilightPrs->Erase();
+    fillHover(myHilightPrs);
+    myHilightPrs->Display();
+  }
+
+  // A body in the cube's place (mitcad#5825): opaque, lit as the faces; both
+  // sides drawn, so that a surface body shows from behind too.
+  static occ::handle<Graphic3d_AspectFillArea3d> bodyAspect(const Quantity_Color& color) {
+    occ::handle<Graphic3d_AspectFillArea3d> aspect = litAspect(color, kFaceAmbient, kFaceDiffuse, 0.0);
+    aspect->SetFaceCulling(Graphic3d_TypeOfBackfacingModel_DoubleSided);
+    return aspect;
+  }
+
   void setGlass() {
+    // A body without an appearance: the glass's bevel colour, which stands
+    // apart from the background in both styles.
+    m_bodyAspect = bodyAspect(occtColor(glassFor(m_dark).bevel));
+    if (m_style == CubeStyle::Plain) {
+      // The faces' colour, opaque, lit as the faces' white material times
+      // their texture (faceAspect), so that a bevel and a face facing the
+      // same way look the same (mitcad#4774).
+      m_bevelAspect = litAspect(occtColor(plainFill(m_dark)), kFaceAmbient, kFaceDiffuse, 0.0);
+      return;
+    }
     const Glass& glass = glassFor(m_dark);
     m_bevelAspect = litAspect(occtColor(glass.bevel), 0.6, 0.8, glass.bevelTransparency);
   }
@@ -504,6 +711,47 @@ private:
     }
   }
 
+  // A triangle of the body (mitcad#5825), scaled into the sphere inside the
+  // cube's box, `lift` outwards along its normal, in the cube's own
+  // perspective if any.
+  void addBodyTriangle(Graphic3d_ArrayOfTriangles& out, const CubeBodyTriangle& triangle, double lift) const {
+    const double scale = mySize * 0.5 + myBoxFacetExtension;
+    const gp_Dir normal(triangle.normal);
+    for (const gp_XYZ& corner : triangle.corners) {
+      out.AddVertex(gp_Pnt(warped(corner * scale + triangle.normal * lift)), normal);
+    }
+    const int first = out.VertexNumber() - 2;
+    out.AddEdges(first, first + 1, first + 2);
+  }
+
+  // The body's triangles of one part of the cube; null for none.
+  occ::handle<Graphic3d_ArrayOfTriangles> bodyTriangles(V3d_TypeOfOrientation part, double lift) const {
+    const std::size_t count = m_body ? m_body->trianglesOf(part) : 0;
+    if (count == 0) {
+      return occ::handle<Graphic3d_ArrayOfTriangles>();
+    }
+    const int vertices = static_cast<int>(3 * count);
+    occ::handle<Graphic3d_ArrayOfTriangles> out =
+        new Graphic3d_ArrayOfTriangles(vertices, vertices, Graphic3d_ArrayFlags_VertexNormal);
+    for (const CubeBodyTriangle& triangle : m_body->triangles) {
+      if (triangle.target == part) {
+        addBodyTriangle(*out, triangle, lift);
+      }
+    }
+    return out;
+  }
+
+  // The body's triangles of one colour (mitcad#6379).
+  occ::handle<Graphic3d_ArrayOfTriangles> bodyTriangles(const CubeBodyColorGroup& colored) const {
+    const int vertices = static_cast<int>(3 * colored.triangles.size());
+    occ::handle<Graphic3d_ArrayOfTriangles> out =
+        new Graphic3d_ArrayOfTriangles(vertices, vertices, Graphic3d_ArrayFlags_VertexNormal);
+    for (const std::size_t index : colored.triangles) {
+      addBodyTriangle(*out, m_body->triangles[index], 0.0);
+    }
+    return out;
+  }
+
   // AIS_ViewCube's flat bevels of the edges and corners, as it picks them.
   occ::handle<Graphic3d_ArrayOfTriangles> bevels() const {
     int nodes = 0;
@@ -523,23 +771,25 @@ private:
     return out;
   }
 
-  // The face's fill: its texture, lit (the faces turned away darker).
+  // The face's fill: its texture, lit (the faces turned away darker);
+  // blended for the glass, opaque in the Plain style (mitcad#4774).
   occ::handle<Graphic3d_AspectFillArea3d> faceAspect(V3d_TypeOfOrientation side) {
     const TCollection_AsciiString label = BoxSideLabel(side);
-    const std::string key =
-        std::string(m_dark ? "dark/" : "light/") + std::to_string(m_labelHeight) + "/" + label.ToCString();
+    const std::string key = std::string(m_dark ? "dark/" : "light/") +
+                            cubeStyleId(m_style).toStdString() + "/" + std::to_string(m_labelHeight) + "/" +
+                            label.ToCString();
     auto found = m_textures.find(key);
     if (found == m_textures.end()) {
       const QString name = QString::fromUtf8(label.ToCString());
-      const QImage image = faceImage(name, glassFor(m_dark), m_labelHeight);
+      const QImage image = faceImage(name, m_dark, m_style, m_labelHeight);
       found = m_textures.emplace(key, textureOf(image)).first;
       logFaceTexture(name);
     }
     occ::handle<Graphic3d_AspectFillArea3d> aspect =
-        litAspect(Quantity_Color(Quantity_NOC_WHITE), 0.95, 0.72, 0.0);
+        litAspect(Quantity_Color(Quantity_NOC_WHITE), kFaceAmbient, kFaceDiffuse, 0.0);
     aspect->SetTextureSet(new Graphic3d_TextureSet(found->second));
     aspect->SetTextureMapOn(true);
-    aspect->SetAlphaMode(Graphic3d_AlphaMode_Blend);
+    aspect->SetAlphaMode(m_style == CubeStyle::Plain ? Graphic3d_AlphaMode_Opaque : Graphic3d_AlphaMode_Blend);
     return aspect;
   }
 
@@ -567,8 +817,9 @@ private:
 
   // The axes as AIS_ViewCube draws them (AIS_ViewCube::Compute).
   void computeAxes(const occ::handle<Prs3d_Presentation>& prs) const {
-    const gp_Pnt location((mySize * 0.5 + myBoxFacetExtension + myAxesPadding) * gp_XYZ(-1.0, -1.0, -1.0));
-    const double length = mySize + 2.0 * myBoxFacetExtension + myAxesPadding;
+    const AxesGeometry axes = axesGeometry(*this);
+    const gp_Pnt location(axes.origin * gp_XYZ(-1.0, -1.0, -1.0));
+    const double length = axes.length;
     const occ::handle<Prs3d_DatumAspect>& datum = myDrawer->DatumAspect();
     for (const auto& [part, direction] : {std::pair{Prs3d_DatumParts_XAxis, gp::DX()},
                                           std::pair{Prs3d_DatumParts_YAxis, gp::DY()},
@@ -580,16 +831,15 @@ private:
       occ::handle<Graphic3d_Group> group = prs->NewGroup();
       group->SetClosed(true);
       group->SetGroupPrimitivesAspect(datum->ShadingAspect(part)->Aspect());
-      const double arrow = 0.2 * length;
+      const double arrow = axes.arrow;
       const occ::handle<Graphic3d_ArrayOfTriangles> shaft =
           Prs3d_Arrow::DrawShaded(axis, myAxesRadius, length, myAxesConeRadius, arrow, 20);
       warp(*shaft);
       group->AddPrimitiveArray(shaft);
       const TCollection_AsciiString label = AxisLabel(part);
       if (datum->ToDrawLabels() && !label.IsEmpty()) {
-        occ::handle<Graphic3d_Group> labelGroup = prs->NewGroup();
         const gp_Pnt origin(warped(location.Translated(gp_Vec(direction) * (length + arrow)).XYZ()));
-        Prs3d_Text::Draw(labelGroup, datum->TextAspect(part), TCollection_ExtendedString(label), origin);
+        addAxisLetter(prs, datum->TextAspect(part), QString::fromUtf8(label.ToCString()), origin, m_axisPictures);
       }
     }
     occ::handle<Graphic3d_Group> group = prs->NewGroup();
@@ -618,8 +868,19 @@ private:
   gp_Dir m_toEye = gp::DZ();  // from the cube towards the eye
   occ::handle<Graphic3d_AspectFillArea3d> m_bevelAspect;
   int m_labelHeight = 100; // the names' height in percent (mitcad#3131)
-  std::map<std::string, occ::handle<Graphic3d_Texture2D>> m_textures; // by glass, height and name
+  CubeStyle m_style = CubeStyle::Glass; // mitcad#4774
+  bool m_axisPictures = false; // the axes' letters (mitcad#7300)
+  std::map<std::string, occ::handle<Graphic3d_Texture2D>> m_textures; // by glass, style, height and name
   ViewCubeFit m_fit; // frames a click's turn (mitcad#2684)
+  std::shared_ptr<const CubeBodyMesh> m_body; // in the cube's place (mitcad#5825)
+  CubeBodyColors m_bodyColors;                  // its appearances' (mitcad#6379)
+  std::vector<CubeBodyColorGroup> m_bodyGroups; // its triangles by them
+  occ::handle<Graphic3d_AspectFillArea3d> m_bodyAspect; // of a body without an appearance
+  // The part lit last, its look and its triangles as drawn (mitcad#6567).
+  V3d_TypeOfOrientation m_hoverPart = V3d_Xpos;
+  occ::handle<Graphic3d_AspectFillArea3d> m_hoverAspect;
+  Graphic3d_ZLayerId m_hoverLayer = Graphic3d_ZLayerId_Default;
+  occ::handle<Graphic3d_ArrayOfTriangles> m_hoverTriangles;
 };
 
 } // namespace
@@ -715,10 +976,79 @@ bool setViewCubeLabelHeight(AIS_ViewCube& cube, int percent) {
   return glass != nullptr && glass->setLabelHeight(percent);
 }
 
+bool setViewCubeStyle(AIS_ViewCube& cube, CubeStyle style) {
+  auto* glass = dynamic_cast<GlassViewCube*>(&cube);
+  return glass != nullptr && glass->setStyle(style);
+}
+
+bool setViewCubeAxisPictures(AIS_ViewCube& cube, bool pictures) {
+  auto* glass = dynamic_cast<GlassViewCube*>(&cube);
+  return glass != nullptr && glass->setAxisPictures(pictures);
+}
+
 void setViewCubeFit(AIS_ViewCube& cube, ViewCubeFit fit) {
   if (auto* glass = dynamic_cast<GlassViewCube*>(&cube)) {
     glass->setFit(std::move(fit));
   }
+}
+
+bool setViewCubeBody(AIS_ViewCube& cube, std::shared_ptr<const CubeBodyMesh> body, const CubeBodyColors& colors) {
+  auto* glass = dynamic_cast<GlassViewCube*>(&cube);
+  return glass != nullptr && glass->setBody(std::move(body), colors);
+}
+
+int viewCubeBodyColorCount(const AIS_ViewCube& cube) {
+  const auto* glass = dynamic_cast<const GlassViewCube*>(&cube);
+  return glass != nullptr ? glass->bodyColorCount() : 0;
+}
+
+bool viewCubeShowsBody(const AIS_ViewCube& cube) {
+  const auto* glass = dynamic_cast<const GlassViewCube*>(&cube);
+  return glass != nullptr && glass->showsBody();
+}
+
+std::optional<ViewCubeHover> viewCubeHover(const AIS_ViewCube& cube) {
+  const auto* glass = dynamic_cast<const GlassViewCube*>(&cube);
+  return glass != nullptr ? glass->hover() : std::nullopt;
+}
+
+std::array<gp_XYZ, 3> viewCubeAxisLetters(const AIS_ViewCube& cube) {
+  const AxesGeometry axes = axesGeometry(cube);
+  const gp_XYZ origin = axes.origin * gp_XYZ(-1.0, -1.0, -1.0);
+  const double along = axes.length + axes.arrow;
+  return {viewCubePoint(cube, origin + gp_XYZ(along, 0.0, 0.0)),
+          viewCubePoint(cube, origin + gp_XYZ(0.0, along, 0.0)),
+          viewCubePoint(cube, origin + gp_XYZ(0.0, 0.0, along))};
+}
+
+double viewCubeAxisLetterHeight(const AIS_ViewCube& cube) {
+  const occ::handle<Prs3d_DatumAspect>& datum = cube.Attributes()->DatumAspect();
+  return datum.IsNull() ? 0.0 : datum->TextAspect(Prs3d_DatumParts_XAxis)->Height();
+}
+
+double viewCubeAxesReach(const AIS_ViewCube& cube) {
+  const AxesGeometry axes = axesGeometry(cube);
+  const double side = axes.origin * axes.origin;
+  // A letter's point, past its arrowhead (the farthest of the axes).
+  const double along = axes.length + axes.arrow - axes.origin;
+  const double letter = std::sqrt(along * along + 2.0 * side);
+  // The ball at the origin, and the rim of an arrowhead's cone at its base.
+  const double ball = std::sqrt(3.0 * side) + cube.AxesSphereRadius();
+  const double base = axes.length - axes.arrow - axes.origin;
+  const double rim = std::sqrt(base * base + 2.0 * side) + cube.AxesConeRadius();
+  const double reach = std::max({letter, ball, rim});
+  // The cube's own perspective (GlassViewCube::warped) keeps the plane of
+  // the front face at its size and draws what lies behind it smaller, in
+  // front of it larger: a point `reach` from the middle is drawn at most
+  // (eye - half) reach / sqrt(eye^2 - reach^2) from it, at a depth of
+  // reach^2 / eye towards the eye. The larger of the two, so that the reach
+  // stays when the projection changes.
+  const double half = cube.Size() * 0.5 + cube.BoxFacetExtension();
+  const double eye = 2.0 * half / kTanHalfFieldOfView;
+  if (reach >= 0.9 * eye) {
+    return reach; // not for the cube's proportions; no division by zero
+  }
+  return std::max(reach, (eye - half) * reach / std::sqrt(eye * eye - reach * reach));
 }
 
 // ---------------------------------------------------------------------------
@@ -757,6 +1087,81 @@ void ViewCubeHomeButton::mouseMoveEvent(QMouseEvent* event) {
     update();
   }
   QToolButton::mouseMoveEvent(event);
+}
+
+void ViewCubeHomeButton::setMenuRequest(MenuRequest request) {
+  m_menuRequest = std::move(request);
+}
+
+bool ViewCubeHomeButton::isMenuKey(const QKeyEvent* event) {
+  return event->key() == Qt::Key_Menu || (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier);
+}
+
+void ViewCubeHomeButton::requestMenu(const QPoint& global, bool keyboard) {
+  if (m_menuRequest) {
+    m_menuRequest(global, keyboard);
+  }
+}
+
+bool ViewCubeHomeButton::event(QEvent* event) {
+  // The menu's keys are the button's before any shortcut takes them.
+  if (m_menuRequest && event->type() == QEvent::ShortcutOverride && isMenuKey(static_cast<QKeyEvent*>(event))) {
+    event->accept();
+    return true;
+  }
+  return QToolButton::event(event);
+}
+
+void ViewCubeHomeButton::mousePressEvent(QMouseEvent* event) {
+  if (m_menuRequest && event->button() == Qt::RightButton) {
+    // Kept from the view beneath: its own right-click menu and its right
+    // button's drag (a QToolButton passes the right button on).
+    event->accept();
+    m_rightPressed = true;
+    return;
+  }
+  QToolButton::mousePressEvent(event);
+}
+
+void ViewCubeHomeButton::mouseReleaseEvent(QMouseEvent* event) {
+  if (m_menuRequest && event->button() == Qt::RightButton) {
+    event->accept();
+    const bool pressed = m_rightPressed;
+    m_rightPressed = false;
+    // A press elsewhere, or a release off the button, opens nothing.
+    if (pressed && rect().contains(event->position().toPoint())) {
+      requestMenu(event->globalPosition().toPoint(), false);
+    }
+    return;
+  }
+  QToolButton::mouseReleaseEvent(event);
+}
+
+void ViewCubeHomeButton::keyPressEvent(QKeyEvent* event) {
+  if (m_menuRequest && isMenuKey(event)) {
+    event->accept();
+    if (!event->isAutoRepeat()) {
+      m_keyMenu = true;
+      QTimer::singleShot(0, this, [this] { m_keyMenu = false; });
+      requestMenu(mapToGlobal(rect().bottomLeft()), true);
+    }
+    return;
+  }
+  QToolButton::keyPressEvent(event);
+}
+
+void ViewCubeHomeButton::contextMenuEvent(QContextMenuEvent* event) {
+  if (!m_menuRequest) {
+    QToolButton::contextMenuEvent(event); // on to the view, as before
+    return;
+  }
+  event->accept();
+  // The mouse's menu opens on the right button's release above (an
+  // accepted press and release make no context menu event of their own);
+  // a keyboard's opens here unless its key has opened it already.
+  if (event->reason() != QContextMenuEvent::Mouse && !m_keyMenu) {
+    requestMenu(mapToGlobal(rect().bottomLeft()), true);
+  }
 }
 
 void ViewCubeHomeButton::paintEvent(QPaintEvent* /*event*/) {

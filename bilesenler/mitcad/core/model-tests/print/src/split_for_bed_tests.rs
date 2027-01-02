@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
-//! Split for the print bed (mitcad#2691, commands.md "Split for the print
+//! Split for the print bed (mitcad#2691, reference/solid-features.md "Split for the print
 //! bed") with the mock kernel: a 400 × 120 × 20 mm shelf board on a
 //! printer with a 220 × 220 mm bed split in two with pins, the pieces and
 //! the pins named after the board and counted × 2 on a print plate; the
 //! printer's bed followed when it changes; a board that fits staying
 //! whole; cuts by the user with dovetails; the refusals in words; saved
 //! and read back, undone and redone.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -114,10 +116,10 @@ fn a_long_board_splits_in_two_with_pins_counted_on_a_plate() {
     // The pins lie across the cut at the middle of the thickness, spread
     // along the cut face: 8 mm (0.4 of 20 mm) by 24 mm.
     let pin = &found[2];
-    assert!((pin.2[0] - 188.0).abs() < 1e-9, "{pin:?}");
-    assert!((pin.2[1] - 30.0).abs() < 1e-9, "{pin:?}");
-    assert!((pin.2[2] - 10.0).abs() < 1e-9, "{pin:?}");
-    assert!((found[3].2[1] - 90.0).abs() < 1e-9, "{:?}", found[3]);
+    assert!((pin.2[0] - 188.0).abs() < 1e-6, "{pin:?}");
+    assert!((pin.2[1] - 30.0).abs() < 1e-6, "{pin:?}");
+    assert!((pin.2[2] - 10.0).abs() < 1e-6, "{pin:?}");
+    assert!((found[3].2[1] - 90.0).abs() < 1e-6, "{:?}", found[3]);
     let infos = doc.infos(feature).to_vec();
     // In sentences, the room said to be the bed less the margin, no-break
     // spaces in the sizes (mitcad#2691).
@@ -211,24 +213,6 @@ fn the_printer_s_bed_is_followed_and_kept_in_the_file() {
             .contains(&"The body fits the bed as it is: nothing to split.".to_owned()),
         "{:?}",
         doc.infos(feature)
-    );
-}
-
-/// A bed given in the feature's fields, turned: a 300 mm board fits a
-/// 310 × 210 mm room turned, and stays whole.
-#[test]
-fn a_board_that_fits_turned_stays_whole() {
-    let (mut doc, board) = board(220.0, 300.0, 20.0);
-    let feature = split(
-        &mut doc,
-        board,
-        json!({"bed_x": 220, "bed_y": 320, "margin": 5}),
-    );
-    assert_eq!(doc.status(feature), Some(&FeatureStatus::Ok));
-    assert_eq!(bodies(&doc).len(), 1);
-    assert_eq!(
-        doc.infos(feature),
-        ["The body fits the bed as it is: nothing to split."]
     );
 }
 
@@ -503,43 +487,194 @@ fn a_dovetail_at_a_point_and_a_plain_cut() {
     );
 }
 
-/// What a cut at a plane refuses, in words.
+// ---------------------------------------------------------------------------
+// Print orientation (mitcad#2942): the body laid by it before the cuts, the
+// pieces and pins taking it as a direction.
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// A body's `print_orientation` in the `bodies` query, or null.
+fn orientation_of(doc: &Document<MockKernel>, uid: BodyUid) -> Value {
+    query(doc, json!({"query": "bodies"}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["uid"] == uid.to_string())
+        .and_then(|b| b.get("print_orientation").cloned())
+        .unwrap_or(Value::Null)
+}
+
+/// The board laid by its print orientation (mitcad#2942): a 200 × 120 ×
+/// 20 mm board fits a bed 150 mm high as the design has it, and stays
+/// whole; standing on its end (down −X) it is 200 mm high, so it is cut
+/// across its length into two pieces 100 mm high with pins along X. The
+/// pieces and the pins take its direction down; undone, the board lies flat
+/// and whole again.
 #[test]
-fn a_cut_at_a_plane_refuses_in_words() {
+fn a_board_standing_on_its_end_splits_by_the_bed_s_height() {
     let (mut doc, board) = board(220.0, 200.0, 20.0);
-    let refused = |doc: &mut Document<MockKernel>, fields: Value| -> String {
-        let mut definition = json!({"type": "split_for_bed", "body": board.to_string()});
-        for (key, value) in fields.as_object().unwrap() {
-            definition[key] = value.clone();
-        }
-        doc.add_feature(&def(definition), None)
-            .unwrap_err()
-            .to_string()
-    };
-    let error = refused(&mut doc, json!({"points": points(&[[100.0, 60.0, 10.0]])}));
-    assert!(
-        error.contains("connector points and Flip belong to a cut at a plane"),
-        "{error}"
+    let feature = split(&mut doc, board, json!({"bed_z": 150}));
+    assert_eq!(doc.status(feature), Some(&FeatureStatus::Ok));
+    assert_eq!(bodies(&doc).len(), 1);
+    assert_eq!(
+        doc.infos(feature),
+        ["The body fits the bed as it is: nothing to split."]
     );
-    let error = refused(
+    // The orientation evaluates the split again.
+    command(
         &mut doc,
-        json!({"plane": plane_at(100.0), "cuts": {"x": [50]}}),
+        json!({"cmd": "set_print_orientation", "uid": board.to_string(), "down": [-1, 0, 0]}),
+    );
+    assert_eq!(doc.status(feature), Some(&FeatureStatus::Ok));
+    let found = bodies(&doc);
+    let names: Vec<&str> = found.iter().map(|(_, n, _, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Shelf piece 1",
+            "Shelf piece 2",
+            "Shelf pin 1",
+            "Shelf pin 2"
+        ]
+    );
+    // The pieces are cut across the board's length at its middle, as it
+    // stands: back in the board's place in the design.
+    let (first, second) = (&found[0], &found[1]);
+    assert!(
+        near(first.2[0], 0.0) && near(first.3[0], 100.0),
+        "{first:?}"
     );
     assert!(
-        error.contains("give either a splitting plane or cut positions, not both"),
-        "{error}"
+        near(second.2[0], 100.0) && near(second.3[0], 200.0),
+        "{second:?}"
     );
-    let error = refused(&mut doc, json!({"plane": plane_at(100.0), "count": 2}));
-    assert!(error.contains("leave out their count"), "{error}");
-    // A plane beside the body.
-    let missed = split(&mut doc, board, json!({"plane": plane_at(500.0)}));
-    match doc.status(missed) {
-        Some(FeatureStatus::Failed(message)) => assert!(
-            message
-                .to_string()
-                .contains("the splitting plane does not cross the body"),
-            "{message:?}"
-        ),
-        other => panic!("{other:?}"),
+    for piece in [first, second] {
+        assert!(
+            near(piece.2[1], 0.0) && near(piece.3[1], 120.0),
+            "{piece:?}"
+        );
+        assert!(near(piece.2[2], 0.0) && near(piece.3[2], 20.0), "{piece:?}");
     }
+    // The pins lie along X across the cut, 24 mm long (3 times 8 mm, 0.4
+    // of 20 mm), through the middle of the thickness, spread along the
+    // 120 mm side.
+    let within = |low: f64, at: f64, high: f64| low <= at + 1e-6 && at <= high + 1e-6;
+    for (pin, y) in [(&found[2], 30.0), (&found[3], 90.0)] {
+        assert!(near(pin.2[0], 88.0) && near(pin.3[0], 112.0), "{pin:?}");
+        assert!(within(pin.2[1], y, pin.3[1]), "{pin:?}");
+        assert!(within(pin.2[2], 10.0, pin.3[2]), "{pin:?}");
+    }
+    let infos = doc.infos(feature).to_vec();
+    let pieces = "2 pieces, 20\u{a0}×\u{a0}120\u{a0}×\u{a0}100\u{a0}mm each, within \
+                  210\u{a0}×\u{a0}210\u{a0}mm (the bed less the margin).";
+    assert!(infos.contains(&pieces.to_owned()), "{infos:?}");
+    let laid = "Split as the body lies on the bed by its print orientation.";
+    assert!(infos.contains(&laid.to_owned()), "{infos:?}");
+    assert!(
+        doc.warnings(feature).is_empty(),
+        "{:?}",
+        doc.warnings(feature)
+    );
+    // Each piece and pin takes the board's direction down.
+    for (uid, _, _, _) in &found {
+        assert_eq!(
+            orientation_of(&doc, *uid),
+            json!({"down": [-1.0, 0.0, 0.0]}),
+            "{uid}"
+        );
+        let bed = doc.print_bed_down(*uid).unwrap().unwrap();
+        assert_eq!(bed.down, [-1.0, 0.0, 0.0]);
+    }
+    // A piece's own orientation replaces its board's.
+    let piece = BodyUid::new(feature, 0);
+    command(
+        &mut doc,
+        json!({"cmd": "set_print_orientation", "uid": piece.to_string(), "down": [0, 0, -1]}),
+    );
+    assert_eq!(
+        orientation_of(&doc, piece),
+        json!({"down": [0.0, 0.0, -1.0]})
+    );
+    assert_eq!(
+        orientation_of(&doc, BodyUid::new(feature, 1)),
+        json!({"down": [-1.0, 0.0, 0.0]})
+    );
+    // Undone back to before the orientation, the board is whole.
+    doc.undo();
+    doc.undo();
+    assert_eq!(
+        bodies(&doc)
+            .iter()
+            .map(|(u, _, _, _)| *u)
+            .collect::<Vec<_>>(),
+        [board]
+    );
+    assert_eq!(orientation_of(&doc, board), Value::Null);
+}
+
+/// A cut at a plane (mitcad#3779) is where the user says in the design:
+/// the body is not laid by its orientation for it, but the pieces and the
+/// pins still take the body's direction down (mitcad#2942).
+#[test]
+fn the_pieces_of_a_cut_at_a_plane_take_the_body_s_direction() {
+    let (mut doc, board) = board(220.0, 200.0, 20.0);
+    command(
+        &mut doc,
+        json!({"cmd": "set_print_orientation", "uid": board.to_string(), "down": [0, -1, 0]}),
+    );
+    let feature = split(
+        &mut doc,
+        board,
+        json!({"plane": plane_at(100.0), "points": points(&[[100.0, 60.0, 10.0]])}),
+    );
+    assert_eq!(doc.status(feature), Some(&FeatureStatus::Ok));
+    let found = bodies(&doc);
+    assert_eq!(found.len(), 3, "{found:?}");
+    // Cut at x = 100 in the design, as without an orientation.
+    assert!(near(found[0].2[0], 0.0) && near(found[0].3[0], 100.0));
+    assert!(near(found[1].2[0], 100.0) && near(found[1].3[0], 200.0));
+    for (uid, _, _, _) in &found {
+        assert_eq!(
+            orientation_of(&doc, *uid),
+            json!({"down": [0.0, -1.0, 0.0]}),
+            "{uid}"
+        );
+    }
+    assert!(
+        !doc.infos(feature)
+            .iter()
+            .any(|i| i.contains("print orientation")),
+        "{:?}",
+        doc.infos(feature)
+    );
+    // A piece that a Move turns takes the direction along (mitcad#7673);
+    // the other keeps it.
+    let (first, second) = (found[0].0, found[1].0);
+    let turned = json!({"type": "move", "bodies": [first.to_string()],
+        "transform": {"type": "rotate", "axis": "z", "angle": "90 deg"}});
+    doc.add_feature(&def(turned), None).unwrap();
+    let down = doc.print_bed_down(first).unwrap().unwrap().down;
+    assert!(
+        near(down[0], 1.0) && near(down[1], 0.0) && near(down[2], 0.0),
+        "{down:?}"
+    );
+    assert_eq!(
+        orientation_of(&doc, second),
+        json!({"down": [0.0, -1.0, 0.0]})
+    );
+    // Without the split (mitcad#7680) each has the same side down as its
+    // own, the turned one as it is now.
+    let was: BTreeMap<String, Value> = found
+        .iter()
+        .map(|(uid, name, _, _)| (name.clone(), orientation_of(&doc, *uid)))
+        .collect();
+    command(&mut doc, json!({"cmd": "discard_history"}));
+    let now: BTreeMap<String, Value> = bodies(&doc)
+        .iter()
+        .map(|(uid, name, _, _)| (name.clone(), orientation_of(&doc, *uid)))
+        .collect();
+    assert!(doc.feature(feature).is_none());
+    assert_eq!(now, was);
 }

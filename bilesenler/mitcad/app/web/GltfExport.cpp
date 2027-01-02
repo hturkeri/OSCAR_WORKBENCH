@@ -20,6 +20,7 @@
 
 #include <Standard_Failure.hxx>
 
+#include "files/LeftOutWings.hpp"
 #include "framework/Command.hpp"
 #include "web/WebGlb.hpp"
 #include "web/WebPage.hpp"
@@ -92,16 +93,31 @@ GltfResult writeGltf(const CommandContext& context, const QString& path, const G
     meshing.linearDeflection = options.linearDeflection;
     meshing.angularDeflection = options.angularDeflection;
     meshing.designFolder = options.designFolder;
+    meshing.followIsolate = options.followIsolate;
+    meshing.whole = options.whole;
+    meshing.references = !options.bodies.isEmpty(); // named: written
     std::vector<PageBody> bodies = pageBodies(context, meshing, result.warnings);
     if (!options.bodies.isEmpty()) {
       const QSet<QString> chosen(options.bodies.cbegin(), options.bodies.cend());
       std::vector<PageBody> kept;
       for (PageBody& body : bodies) {
+        // Of a body with occurrences picked, their placements alone
+        // (mitcad#4107).
+        const auto picked = options.occurrences.constFind(body.uid);
+        if (picked != options.occurrences.constEnd() && !picked->contains(body.occurrence)) {
+          continue;
+        }
         if (chosen.contains(body.uid)) {
           kept.push_back(std::move(body));
         }
       }
       bodies = std::move(kept);
+    } else {
+      QJsonObject placed{{QStringLiteral("query"), QStringLiteral("instances")}};
+      if (options.followIsolate) {
+        placed.insert(QStringLiteral("shown"), true);
+      }
+      result.leftOut = leftOutWings(context.query(placed).toArray());
     }
     const QJsonObject components =
         context.queryObject({{QStringLiteral("query"), QStringLiteral("components")}});

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The command reference in parts (mitcad#714). The tool `model_reference`
-//! answers with the reference's contents and the names MCP permits, one
-//! section, the rows of a query or a command, a feature type's section or
-//! the lines that contain a text, each with at most [`LIMIT`] bytes of
-//! text, where the resource holds the whole reference (about 1 MB, more
+//! answers with the reference's contents (its topics with their sections,
+//! mitcad#7889) and the names MCP permits, one topic's contents with the
+//! subsections, one section, the rows of a query or a command, a feature
+//! type's section or the lines that contain a text, each with at most
+//! [`LIMIT`] bytes of text, where the resource holds the whole reference (about 1 MB, more
 //! than an agent's context). Errors give the permitted names, and a
 //! refused command that misses fields gets the reference of its feature
 //! type or command.
@@ -17,9 +18,13 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use mitcad_appinfo::unfinished;
 use serde_json::{Value, json};
 
-use crate::COMMANDS_REFERENCE;
+use crate::REFERENCE_FILES;
+
+#[path = "reference_names.rs"]
+mod names;
 
 /// The line under a heading of the reference that hides its section from
 /// agents (mitcad#1509): it is about how the code works inside, not the
@@ -28,6 +33,11 @@ pub const INTERNAL_MARKER: &str = "<!-- mcp: internal -->";
 
 /// The most text one answer holds, in bytes.
 pub const LIMIT: usize = 64 * 1024;
+/// The most of one answer with the contents or a topic's contents, in bytes
+/// of its JSON before its note (mitcad#7889): longer contents come in pages,
+/// so that no new heading or name makes an answer too long. The rest of
+/// [`LIMIT`] stays free: 8 kB, and 1 kB for the note.
+const CONTENTS_LIMIT: usize = LIMIT - 9 * 1024;
 /// The most text of a feature type's or a command's reference that a
 /// refused command's result holds.
 const ERROR_LIMIT: usize = 12 * 1024;
@@ -45,7 +55,7 @@ const ENTRY_WHOLE: usize = 16 * 1024;
 /// The most other sections an entry lists in `also_in`.
 const ALSO_IN: usize = 20;
 
-const USAGE: &str = "model_reference with section (a heading, or a name a heading lists), query, command, feature (a feature type) or search gives that part of the reference; a section or a feature type comes in brief (the example, the tables, each field's text, the subsections' headings), and extended: true gives its whole text; a query or a command gives its entry (its table rows, or the section that describes it in prose, with section and path) and a command its JSON Schema (schema) where one exists, and extended: true adds what other sections say of it; brief: true says an answer was shortened on purpose (extended: true gives the rest), truncated: true that it was cut for size (pass next_offset as offset); with guide, a guide on how to model well here (guides lists them, \"index\" says when to read each; \"bug-reporting\" when a result is unexpected); offset continues a truncated answer from its next_offset (for search: the hits to skip).";
+const USAGE: &str = "model_reference without arguments lists the topics with their sections; with topic (a topic's title) it lists that topic's sections with their subsections; with section (a heading, or a name a heading lists), query, command, feature (a feature type) or search gives that part of the reference; a section or a feature type comes in brief (the example, the tables, each field's text, the subsections' headings), and extended: true gives its whole text; a query or a command gives its entry (its table rows, or the section that describes it in prose, with section and path) and a command its JSON Schema (schema) where one exists, and extended: true adds what other sections say of it; brief: true says an answer was shortened on purpose (extended: true gives the rest), truncated: true that it was cut for size (pass next_offset as offset); with guide, a guide on how to model well here (guides lists them, \"index\" says when to read each; \"bug-reporting\" when a result is unexpected); offset continues a truncated answer from its next_offset (for search: the hits to skip).";
 
 /// The names MCP permits, which the backend supplies
 /// (`mitcad_model_api::classes`): the reference does not tell them.
@@ -75,16 +85,23 @@ impl Vocabulary {
     }
 }
 
-/// The error for a query the API does not have: the queries MCP permits.
-/// A query the API has but MCP refuses keeps its own error.
+/// The error for a query the API does not have: the permitted queries
+/// named most like it. A query the API has but MCP refuses keeps its own
+/// error.
 pub fn unknown_query(name: &str, vocabulary: &Vocabulary) -> String {
     unknown("query", "queries", name, &vocabulary.queries)
 }
 
-/// The error for a command the API does not have: the commands MCP
-/// permits.
+/// The error for a command the API does not have: the permitted commands
+/// named most like it.
 pub fn unknown_command(name: &str, vocabulary: &Vocabulary) -> String {
     unknown("command", "commands", name, &vocabulary.commands)
+}
+
+/// The error for a feature type the API does not have, in a definition
+/// (mitcad#7465): the types named most like it.
+pub fn unknown_feature_type(name: &str, vocabulary: &Vocabulary) -> String {
+    unknown("feature type", "feature types", name, &vocabulary.features)
 }
 
 /// The most characters of a client's own text that an error repeats
@@ -113,6 +130,7 @@ fn unknown(kind: &str, plural: &str, name: &str, names: &[String]) -> String {
         &format!("unknown {kind} {}", echoed(name)),
         kind,
         plural,
+        name,
         names,
     )
 }
@@ -124,18 +142,22 @@ fn unavailable(kind: &str, plural: &str, name: &str, names: &[String]) -> String
         &format!("the {kind} {} is not available through MCP", echoed(name)),
         kind,
         plural,
+        name,
         names,
     )
 }
 
-/// `found`, and the names to choose from instead.
-fn choices(found: &str, kind: &str, plural: &str, names: &[String]) -> String {
-    if names.is_empty() {
-        return format!("{found}; model_reference without arguments lists the {plural}");
-    }
+/// `found`, the permitted names most like it (mitcad#7465: at most five,
+/// not the whole list) and how to find the others.
+fn choices(found: &str, kind: &str, plural: &str, name: &str, names: &[String]) -> String {
+    let near = crate::nearest::nearest(name, names);
+    let near = if near.is_empty() {
+        String::new()
+    } else {
+        format!("the nearest {plural} MCP permits: {}. ", near.join(", "))
+    };
     format!(
-        "{found}; the {plural} MCP permits: {}. model_reference {{\"{}\": \"<name>\"}} gives one's fields",
-        names.join(", "),
+        "{found}; {near}model_reference without arguments lists the {plural}, {{\"search\": \"<text>\"}} finds a text in the reference, and {{\"{}\": \"<name>\"}} gives one's fields",
         kind.split(' ').next().unwrap_or(kind)
     )
 }
@@ -196,6 +218,8 @@ struct Heading {
     line: usize,
     /// The line after its section, subsections included.
     end: usize,
+    /// The topic file it is in (`core.md`, mitcad#5291).
+    file: &'static str,
 }
 
 struct Reference {
@@ -206,6 +230,9 @@ struct Reference {
     /// The paragraphs, list items, tables and code blocks, in order
     /// (mitcad#1897): what a command's or a query's entry is made of.
     blocks: Vec<Block>,
+    /// Where it names each query, command and feature type, read at the
+    /// first lookup (mitcad#7436).
+    names: OnceLock<names::Names>,
 }
 
 /// What a [`Block`] is.
@@ -324,10 +351,25 @@ struct ItemEntry {
     also_in: Vec<String>,
 }
 
-/// The whole reference, as the developers' document has it.
+/// The whole reference, as the developers' document has it, but for what it
+/// marks as an unfinished feature's (mitcad#7998): that is in it only where
+/// the program shows the feature.
 fn reference() -> &'static Reference {
     static PARSED: OnceLock<Reference> = OnceLock::new();
-    PARSED.get_or_init(|| Reference::parse(COMMANDS_REFERENCE))
+    static WITHOUT_HIDDEN: OnceLock<Reference> = OnceLock::new();
+    let hides = unfinished::hidden().next().is_some();
+    let parsed = if hides { &WITHOUT_HIDDEN } else { &PARSED };
+    parsed.get_or_init(|| {
+        let texts: Vec<(&'static str, String)> = REFERENCE_FILES
+            .iter()
+            .map(|&(file, text)| (file, unfinished::without_hidden_parts(text)))
+            .collect();
+        let files: Vec<(&'static str, &str)> = texts
+            .iter()
+            .map(|(file, text)| (*file, text.as_str()))
+            .collect();
+        Reference::parse(&files)
+    })
 }
 
 /// The reference as the agents of a vocabulary see it (mitcad#1509),
@@ -484,6 +526,14 @@ fn set_ends(headings: &mut [Heading], lines: usize) {
     }
 }
 
+/// How code defines a feature of a type, with and without a space.
+fn definition(name: &str) -> [String; 2] {
+    [
+        format!("\"type\": \"{name}\""),
+        format!("\"type\":\"{name}\""),
+    ]
+}
+
 /// Lower case, without backticks, single spaces.
 fn normal(text: &str) -> String {
     text.replace('`', "")
@@ -594,8 +644,18 @@ fn excerpt(line: &str, wanted: &str) -> String {
 }
 
 impl Reference {
-    fn parse(text: &str) -> Self {
-        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    /// The reference of files read one after another, each its name and
+    /// text (mitcad#5291).
+    fn parse(files: &[(&'static str, &str)]) -> Self {
+        let mut lines: Vec<String> = Vec::new();
+        // The file of each line.
+        let mut file_of: Vec<&'static str> = Vec::new();
+        for &(file, text) in files {
+            for line in text.lines() {
+                lines.push(line.to_owned());
+                file_of.push(file);
+            }
+        }
         let mut code = Vec::with_capacity(lines.len());
         let mut headings = Vec::new();
         let mut fenced = false;
@@ -618,6 +678,7 @@ impl Reference {
                     title,
                     line: i,
                     end: lines.len(),
+                    file: file_of[i],
                 });
             }
         }
@@ -628,6 +689,7 @@ impl Reference {
             code,
             headings,
             blocks,
+            names: OnceLock::new(),
         }
     }
 
@@ -694,6 +756,7 @@ impl Reference {
                         full: heading.full.clone(),
                         line: lines.len(),
                         end: 0,
+                        file: heading.file,
                     });
                     lines.push(format!("{} {title}", "#".repeat(heading.level)));
                     code.push(false);
@@ -715,6 +778,7 @@ impl Reference {
             code,
             headings,
             blocks,
+            names: OnceLock::new(),
         }
     }
 
@@ -779,11 +843,17 @@ impl Reference {
         types
     }
 
+    /// Where the reference names what.
+    fn names(&self) -> &names::Names {
+        self.names.get_or_init(|| names::Names::of(self))
+    }
+
     /// The sections whose headings list a name.
     fn listing(&self, name: &str) -> Vec<&Heading> {
-        let wanted = normal(name);
-        self.sections()
-            .filter(|heading| listed(&heading.title).contains(&wanted))
+        self.names()
+            .listing(&normal(name))
+            .iter()
+            .map(|&i| &self.headings[i])
             .collect()
     }
 
@@ -814,11 +884,81 @@ impl Reference {
         self.lines[heading.line..heading.end].join("\n")
     }
 
+    /// The topics: the topic files' titles, in order (mitcad#7889).
+    fn topics(&self) -> impl Iterator<Item = &Heading> {
+        self.headings.iter().filter(|heading| heading.level == 1)
+    }
+
+    /// The topic a name finds: its title, its file's name without `.md`, or
+    /// a part of its title, in that order (mitcad#7889).
+    fn find_topic(&self, name: &str) -> Option<&Heading> {
+        let wanted = normal(name.trim_start_matches('#'));
+        if wanted.is_empty() {
+            return None;
+        }
+        self.topics()
+            .find(|topic| normal(&topic.title) == wanted)
+            .or_else(|| {
+                self.topics()
+                    .find(|topic| topic.file.strip_suffix(".md") == Some(wanted.as_str()))
+            })
+            .or_else(|| {
+                self.topics()
+                    .find(|topic| normal(&topic.title).contains(&wanted))
+            })
+    }
+
+    /// A line's path with its topic's title before it, which tells the
+    /// sections of one path apart (`Solid features > Commands`).
+    fn path_in_topic(&self, line: usize) -> String {
+        let path = self.path(line);
+        self.topics()
+            .find(|topic| topic.line <= line && line < topic.end)
+            .map_or_else(|| path.clone(), |topic| format!("{} > {path}", topic.title))
+    }
+
+    /// The sections a path finds as a search gives it (mitcad#7465),
+    /// `BUILD: profile assemblies > Commands`, whole or its last parts:
+    /// each part a heading as shown or in full. The topic's title may be
+    /// its first part (mitcad#7889).
+    fn sections_at(&self, path: &str) -> Vec<&Heading> {
+        let wanted: Vec<String> = path.split('>').map(normal).collect();
+        if wanted.len() < 2 || wanted.iter().any(String::is_empty) {
+            return Vec::new();
+        }
+        self.sections()
+            .filter(|heading| {
+                let on_it: Vec<&Heading> = self
+                    .headings
+                    .iter()
+                    .filter(|outer| outer.line <= heading.line && heading.line < outer.end)
+                    .collect();
+                on_it.len() >= wanted.len()
+                    && on_it
+                        .iter()
+                        .rev()
+                        .zip(wanted.iter().rev())
+                        .all(|(section, part)| {
+                            normal(&section.title) == *part || normal(&section.full) == *part
+                        })
+            })
+            .collect()
+    }
+
     /// The sections a name finds, best first: the heading itself (as shown
-    /// or in full, with its issue numbers), then headings that list it,
-    /// then headings that contain it.
+    /// or in full, with its issue numbers), then the one at that path, then
+    /// headings that list it, then headings that contain it.
     fn find_sections(&self, name: &str) -> Vec<&Heading> {
         let wanted = normal(name);
+        if !self
+            .sections()
+            .any(|heading| normal(&heading.title) == wanted)
+        {
+            let at = self.sections_at(name);
+            if !at.is_empty() {
+                return at;
+            }
+        }
         let exact =
             |heading: &Heading| normal(&heading.title) == wanted || normal(&heading.full) == wanted;
         let lists = |heading: &Heading| listed(&heading.title).contains(&wanted);
@@ -835,32 +975,49 @@ impl Reference {
         Vec::new()
     }
 
-    /// The section of a feature type: the heading that lists it, else the
-    /// section of the first example definition of that type.
+    /// The section of a feature type: the heading that lists it (one under
+    /// `Feature definitions` first: the topic files keep that section's
+    /// subsections in their topics, which can come after another section
+    /// that lists the type, mitcad#5291), else the section of the first
+    /// example definition of that type.
     fn feature_section(&self, name: &str) -> Option<&Heading> {
-        let wanted = normal(name);
-        if let Some(heading) = self
-            .sections()
-            .find(|heading| listed(&heading.title).contains(&wanted))
+        let listing = self.listing(name);
+        let defined = |heading: &&Heading| {
+            self.path(heading.line)
+                .starts_with("Feature definitions > ")
+        };
+        if let Some(heading) = listing
+            .iter()
+            .copied()
+            .find(defined)
+            .or_else(|| listing.first().copied())
         {
             return Some(heading);
         }
-        let line = (0..self.lines.len()).find(|&i| self.code[i] && self.defines(i, name))?;
-        self.heading_of(line)
+        let line = if is_name(name) {
+            self.names().defined(name)
+        } else {
+            let definition = definition(name);
+            (0..self.lines.len()).find(|&i| self.code[i] && self.defines(i, &definition))
+        };
+        self.heading_of(line?)
     }
 
-    /// Whether a line of code is a definition of the feature type.
-    fn defines(&self, line: usize, name: &str) -> bool {
-        let text = &self.lines[line];
-        text.contains(&format!("\"type\": \"{name}\""))
-            || text.contains(&format!("\"type\":\"{name}\""))
+    /// Whether a line of code has the [`definition`] of a feature type.
+    fn defines(&self, line: usize, definition: &[String; 2]) -> bool {
+        definition
+            .iter()
+            .any(|text| self.lines[line].contains(text))
     }
 
     /// The first code block in a section with a definition of the feature
     /// type, without its fences.
     fn example(&self, heading: &Heading, name: &str) -> Option<String> {
+        let definition = definition(name);
         let line = (heading.line..heading.end).find(|&i| {
-            self.code[i] && !self.lines[i].trim_start().starts_with("```") && self.defines(i, name)
+            self.code[i]
+                && !self.lines[i].trim_start().starts_with("```")
+                && self.defines(i, &definition)
         })?;
         let fence = |i: &usize| self.lines[*i].trim_start().starts_with("```");
         let start = (heading.line..line)
@@ -899,6 +1056,35 @@ impl Reference {
     /// the kind (`Command`, `Query`), or in any table when its first cell
     /// is the kind and the name (`` command `set_table` ``, mitcad#1897).
     fn row_lines(&self, kind: &str, name: &str) -> Vec<(usize, Vec<usize>)> {
+        if is_name(name) {
+            self.names().rows(kind, name)
+        } else {
+            self.scan_rows(kind, name)
+        }
+    }
+
+    /// The tables: each from its header's line to the line after it.
+    fn tables(&self) -> Vec<Range<usize>> {
+        let mut tables = Vec::new();
+        let mut i = 0;
+        while i < self.lines.len() {
+            let start = i;
+            i += 1;
+            if self.code[start] || !self.lines[start].starts_with('|') {
+                continue;
+            }
+            while i < self.lines.len() && self.lines[i].starts_with('|') {
+                i += 1;
+            }
+            if start == 0 || !self.lines[start - 1].starts_with('|') {
+                tables.push(start..i);
+            }
+        }
+        tables
+    }
+
+    /// [`Self::row_lines`] read from every table, for any text.
+    fn scan_rows(&self, kind: &str, name: &str) -> Vec<(usize, Vec<usize>)> {
         let names = |cell: &str| {
             cell.split('`')
                 .skip(1)
@@ -908,22 +1094,10 @@ impl Reference {
         let labelled = format!("{kind} {name}");
         let labels = |cell: &str| normal(cell) == labelled;
         let mut tables = Vec::new();
-        let mut i = 0;
-        while i < self.lines.len() {
-            let starts = self.lines[i].starts_with('|')
-                && !self.code[i]
-                && (i == 0 || !self.lines[i - 1].starts_with('|'));
-            if !starts {
-                i += 1;
-                continue;
-            }
-            let header = i;
-            let mut end = i + 1;
-            while end < self.lines.len() && self.lines[end].starts_with('|') {
-                end += 1;
-            }
+        for table in self.tables() {
+            let header = table.start;
             let of_kind = normal(first_cell(&self.lines[header])).contains(kind);
-            let rows: Vec<usize> = (header + 2..end)
+            let rows: Vec<usize> = (header + 2..table.end)
                 .filter(|&row| {
                     let cell = first_cell(&self.lines[row]);
                     (of_kind && names(cell)) || labels(cell)
@@ -932,7 +1106,6 @@ impl Reference {
             if !rows.is_empty() {
                 tables.push((header, rows));
             }
-            i = end;
         }
         tables
     }
@@ -960,11 +1133,43 @@ impl Reference {
         }
     }
 
-    /// The blocks that name a query or a command, in order.
+    /// The blocks that name a query or a command, in order. One that no
+    /// block names in backticks or in a code example: the prose blocks
+    /// with an inline example of it (`` `{"query": "sketch_loop", …}` ``,
+    /// mitcad#5406).
     fn naming(&self, kind: &str, name: &str) -> Vec<usize> {
-        (0..self.blocks.len())
+        if is_name(name) {
+            self.names().naming(kind, name)
+        } else {
+            self.scan_naming(kind, name)
+        }
+    }
+
+    /// [`Self::naming`] read from every block, for any text.
+    fn scan_naming(&self, kind: &str, name: &str) -> Vec<usize> {
+        let named: Vec<usize> = (0..self.blocks.len())
             .filter(|&k| self.block_names(&self.blocks[k], kind, name))
+            .collect();
+        if !named.is_empty() {
+            return named;
+        }
+        (0..self.blocks.len())
+            .filter(|&k| self.block_shows(&self.blocks[k], kind, name))
             .collect()
+    }
+
+    /// Whether a prose block shows a query or a command in an inline
+    /// example, as its key's value (`"query": "sketch_loop"`).
+    fn block_shows(&self, block: &Block, kind: &str, name: &str) -> bool {
+        if block.kind == BlockKind::Code {
+            return false;
+        }
+        let key = Self::key(kind);
+        let spaced = format!("\"{key}\": \"{name}\"");
+        let tight = format!("\"{key}\":\"{name}\"");
+        self.lines[block.lines.clone()]
+            .iter()
+            .any(|line| line.contains(&spaced) || line.contains(&tight))
     }
 
     /// The innermost heading of a block, by its index.
@@ -1226,13 +1431,18 @@ impl Reference {
         Ok(answer)
     }
 
-    /// The headings one level below a section's.
+    /// The headings below a section's, of the highest level there is: `####`
+    /// ones right under a `##` one are left out of the contents, which makes
+    /// it the more important that the section names them.
     fn subsections(&self, heading: &Heading) -> Vec<&str> {
-        self.headings
-            .iter()
-            .filter(|sub| {
-                sub.line > heading.line && sub.line < heading.end && sub.level == heading.level + 1
-            })
+        let inside = || {
+            self.headings
+                .iter()
+                .filter(|sub| sub.line > heading.line && sub.line < heading.end)
+        };
+        let level = inside().map(|sub| sub.level).min();
+        inside()
+            .filter(|sub| Some(sub.level) == level)
             .map(|sub| sub.title.as_str())
             .collect()
     }
@@ -1373,7 +1583,7 @@ fn shorten(item: &str) -> String {
 
 /// Text without its parenthesized issue numbers: `(mitcad#714)`,
 /// `(mitcad#547; mitcad#539)`.
-fn without_issue_numbers(text: &str) -> String {
+pub(crate) fn without_issue_numbers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find('(') {
@@ -1416,6 +1626,16 @@ pub(crate) fn answer_in(
     vocabulary: &Vocabulary,
     live: bool,
 ) -> Result<Value, String> {
+    answer_from(&view(vocabulary), arguments, vocabulary, live)
+}
+
+/// [`answer_in`] from a reference as agents see it.
+fn answer_from(
+    reference: &Reference,
+    arguments: &Value,
+    vocabulary: &Vocabulary,
+    live: bool,
+) -> Result<Value, String> {
     let offset = arguments
         .get("offset")
         .and_then(Value::as_u64)
@@ -1425,10 +1645,12 @@ pub(crate) fn answer_in(
         .get("extended")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let given: Vec<&str> = ["section", "query", "command", "feature", "search", "guide"]
-        .into_iter()
-        .filter(|key| arguments.get(*key).is_some())
-        .collect();
+    let given: Vec<&str> = [
+        "topic", "section", "query", "command", "feature", "search", "guide",
+    ]
+    .into_iter()
+    .filter(|key| arguments.get(*key).is_some())
+    .collect();
     let text = |key: &str| {
         arguments[key]
             .as_str()
@@ -1436,10 +1658,9 @@ pub(crate) fn answer_in(
             .trim()
             .to_owned()
     };
-    let reference = view(vocabulary);
-    let reference: &Reference = &reference;
     match given.as_slice() {
         [] => contents(reference, vocabulary, offset),
+        ["topic"] => topic(reference, &text("topic"), offset),
         ["section"] => section(reference, &text("section"), offset, extended),
         ["query"] => item(
             reference,
@@ -1470,52 +1691,146 @@ pub(crate) fn answer_in(
         // How to model well rather than what exists (mitcad#1508).
         ["guide"] => crate::guide::answer(&text("guide"), offset),
         _ => Err(format!(
-            "give one of section, query, command, feature, search and guide, not {}",
+            "give one of topic, section, query, command, feature, search and guide, not {}",
             given.join(" and ")
         )),
     }
 }
 
+/// The part of an outline from `offset` on that fits `limit` bytes of JSON
+/// (a line end and a quote take two there), whole lines and at least one;
+/// the offset to continue from when more follow.
+fn outline_page(
+    outline: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<(String, Option<usize>), String> {
+    let (rest, _) = cut(outline, offset, usize::MAX)?;
+    let mut end = 0;
+    let mut size = 0;
+    for line in rest.split_inclusive('\n') {
+        size += json!(line).to_string().len() - 2;
+        if end > 0 && size > limit {
+            return Ok((rest[..end].to_owned(), Some(offset + end)));
+        }
+        end += line.len();
+    }
+    Ok((rest, None))
+}
+
+/// Puts an outline's page into `answer` as `contents`, as much as keeps the
+/// answer within [`CONTENTS_LIMIT`], and says in words how to get the rest
+/// (mitcad#7889).
+fn add_outline(
+    mut answer: Value,
+    outline: &str,
+    offset: usize,
+    note: &str,
+) -> Result<Value, String> {
+    let limit = CONTENTS_LIMIT.saturating_sub(answer.to_string().len());
+    let (text, next) = outline_page(outline, offset, limit)?;
+    answer["contents"] = json!(text);
+    answer["truncated"] = json!(next.is_some());
+    answer["note"] = json!(note);
+    if let Some(next) = next {
+        answer["next_offset"] = json!(next);
+        answer["note"] = json!(format!(
+            "more headings follow: call again with the same arguments and offset {next} for the next ones. {note}"
+        ));
+    }
+    Ok(answer)
+}
+
+/// The contents: the topics, each with its sections' headings, and the names
+/// MCP permits. The subsections' headings are a topic's own ([`topic`],
+/// mitcad#7889): with them the contents were too long for one answer. A later
+/// page holds only its headings.
 fn contents(
     reference: &Reference,
     vocabulary: &Vocabulary,
     offset: usize,
 ) -> Result<Value, String> {
     let outline: String = reference
+        .headings
+        .iter()
+        .filter(|heading| heading.level <= 2)
+        .map(|heading| {
+            let mark = if heading.level == 1 { "# " } else { "" };
+            format!("{mark}{}\n", heading.title)
+        })
+        .collect();
+    let answer = if offset == 0 {
+        let topics: Vec<&str> = reference
+            .topics()
+            .map(|topic| topic.title.as_str())
+            .collect();
+        // Nearly every permitted command has a JSON Schema (mitcad#1897), so
+        // those without are named: the ones a server adds to the model's own
+        // (the print imports, the print libraries' commands).
+        let schemas: std::collections::BTreeSet<&str> = crate::schemas::schema_commands(vocabulary)
+            .into_iter()
+            .collect();
+        let without_schema: Vec<&str> = vocabulary
+            .commands
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !schemas.contains(name))
+            .collect();
+        json!({
+            "topics": topics,
+            // The guides on how to model well (mitcad#1508).
+            "guides": crate::guide::guides(),
+            "queries": vocabulary.queries,
+            "commands": vocabulary.commands,
+            "features": vocabulary.features,
+            "commands_without_schema": without_schema,
+            "usage": USAGE,
+        })
+    } else {
+        json!({})
+    };
+    add_outline(
+        answer,
+        &outline,
+        offset,
+        "contents has each topic (a line that starts with #) and under it its sections' headings; {\"topic\": \"<title>\"} adds the headings of the subsections of one topic, and {\"section\": \"<heading>\"} gives a section or a subsection",
+    )
+}
+
+/// A topic's own contents: its sections' headings, each with those of its
+/// subsections (mitcad#7889).
+fn topic(reference: &Reference, name: &str, offset: usize) -> Result<Value, String> {
+    let Some(topic) = reference.find_topic(name) else {
+        let topics: Vec<&str> = reference
+            .topics()
+            .map(|topic| topic.title.as_str())
+            .collect();
+        return Err(format!(
+            "no topic {} in the reference; its topics: {}",
+            echoed(name),
+            topics.join("; ")
+        ));
+    };
+    topic_contents(reference, topic, offset)
+}
+
+fn topic_contents(reference: &Reference, topic: &Heading, offset: usize) -> Result<Value, String> {
+    let outline: String = reference
         .sections()
-        .filter(|heading| heading.level <= 3)
+        .filter(|heading| {
+            heading.level <= 3 && topic.line < heading.line && heading.line < topic.end
+        })
         .map(|heading| {
             let indent = if heading.level == 3 { "  " } else { "" };
             format!("{indent}{}\n", heading.title)
         })
         .collect();
-    // The guides on how to model well (mitcad#1508).
-    let guides = crate::guide::guides();
-    // The names and the guides count towards the limit too.
-    let names: usize = [
-        &vocabulary.queries,
-        &vocabulary.commands,
-        &vocabulary.features,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|name| name.len() + 3)
-    .sum();
-    // The commands with a JSON Schema (mitcad#1897): their names only.
-    let schemas = crate::schemas::schema_commands(vocabulary);
-    let others = names + guides.to_string().len() + schemas.len() * 24;
-    let (text, next) = cut(&outline, offset, LIMIT.saturating_sub(others).max(4096))?;
-    let mut answer = json!({
-        "contents": text,
-        "guides": guides,
-        "queries": vocabulary.queries,
-        "commands": vocabulary.commands,
-        "features": vocabulary.features,
-        "schemas": schemas,
-        "usage": USAGE,
-    });
-    mark_cut(&mut answer, next);
-    Ok(answer)
+    add_outline(
+        json!({"topic": topic.title}),
+        &outline,
+        offset,
+        "contents has the headings of the topic's sections and, indented, of their subsections; {\"section\": \"<heading>\"} gives one, and where several have the same heading, {\"section\": \"<topic> > <section> > <subsection>\"}",
+    )
 }
 
 fn section(
@@ -1526,16 +1841,38 @@ fn section(
 ) -> Result<Value, String> {
     let found = reference.find_sections(name);
     let Some(heading) = found.first() else {
+        // A topic's title, which the contents show too (mitcad#7889).
+        if let Some(topic) = reference
+            .topics()
+            .find(|topic| normal(&topic.title) == normal(name))
+        {
+            return topic_contents(reference, topic, offset);
+        }
         return Err(format!(
-            "no section {name} in the reference; model_reference without arguments lists the sections, and with search finds a text"
+            "no section {} in the reference; model_reference without arguments lists the topics with their sections, with topic a topic's subsections too, and with search finds a text",
+            echoed(name)
         ));
     };
     let mut answer = reference.section_answer(heading, offset, LIMIT, extended)?;
     if found.len() > 1 {
-        let others: Vec<&str> = found[1..]
+        // One of the same heading by its path, which section takes
+        // (mitcad#7465), with its topic when the paths are the same too
+        // (mitcad#7889).
+        let path = reference.path(heading.line);
+        let others: Vec<String> = found[1..]
             .iter()
             .take(20)
-            .map(|heading| heading.title.as_str())
+            .map(|other| {
+                if other.title != heading.title {
+                    return other.title.clone();
+                }
+                let own = reference.path(other.line);
+                if own == path {
+                    reference.path_in_topic(other.line)
+                } else {
+                    own
+                }
+            })
             .collect();
         answer["other_sections"] = json!(others);
     }
@@ -1616,6 +1953,13 @@ fn item(
         && let Some(purpose) = crate::query_purposes::query_purpose(name)
     {
         answer["purpose"] = json!(purpose);
+    }
+    // An example request where the topic file has none (mitcad#5594).
+    if kind == "query"
+        && let Some(example) = crate::query_examples::query_example(name)
+        && let Ok(example) = serde_json::from_str::<Value>(example)
+    {
+        answer["example"] = example;
     }
     if let Some((title, path)) = &entry.section {
         answer["section"] = json!(title);
@@ -1725,11 +2069,17 @@ fn search(reference: &Reference, text: &str, skip: usize) -> Result<Value, Strin
 }
 
 /// The name of a refused parameter that is a unit, a function or a
-/// constant, from the model's error (`Round is a unit, function or
-/// constant and cannot name a parameter`).
+/// constant, from the model's error (`Round is a function, not a parameter
+/// name`).
 fn reserved_parameter_name(error: &str) -> Option<&str> {
-    let (before, _) =
-        error.split_once(" is a unit, function or constant and cannot name a parameter")?;
+    let (before, _) = [
+        " is a unit, not a parameter name",
+        " is a function, not a parameter name",
+        " is a constant, not a parameter name",
+        " is a reserved word, not a parameter name",
+    ]
+    .iter()
+    .find_map(|refusal| error.split_once(refusal))?;
     let name = before
         .rsplit(|c: char| c.is_whitespace() || c == ':')
         .next()?;
@@ -1851,14 +2201,16 @@ pub(crate) fn explain_refusal(arguments: &Value, value: &mut Value, vocabulary: 
 
 /// A section: its level, its heading as shown and in full (with its issue
 /// numbers, which the reference's own links use), the path of the
-/// sections it is in (`Commands > Timeline and parameters`) and its own
-/// text, up to its first subsection.
+/// sections it is in (`Commands > Timeline and parameters`), its own
+/// text, up to its first subsection, and the topic file it is in
+/// (mitcad#5291).
 pub(crate) struct SectionSource {
     pub(crate) level: usize,
     pub(crate) title: String,
     pub(crate) full: String,
     pub(crate) path: String,
     pub(crate) own: String,
+    pub(crate) file: &'static str,
 }
 
 /// The sections in order, without the document's title.
@@ -1875,6 +2227,7 @@ pub(crate) fn section_sources(vocabulary: &Vocabulary) -> Vec<SectionSource> {
             full: heading.full.clone(),
             path: reference.path(heading.line),
             own: reference.lines[heading.line + 1..reference.own_end(i)].join("\n"),
+            file: heading.file,
         })
         .collect()
 }
@@ -1967,7 +2320,12 @@ pub(crate) fn item_examples(vocabulary: &Vocabulary, kind: &str, name: &str) -> 
     // The name in quotes, which every example of it has.
     let quoted = format!("\"{name}\"");
     let mut examples = Vec::new();
-    for block in &reference.blocks {
+    let blocks = if is_name(name) {
+        reference.names().examples(kind, name)
+    } else {
+        (0..reference.blocks.len()).collect()
+    };
+    for block in blocks.into_iter().map(|block| &reference.blocks[block]) {
         let lines = &reference.lines[block.lines.clone()];
         if block.kind == BlockKind::Code {
             if reference.block_names(block, kind, name) {
@@ -2015,3 +2373,15 @@ pub(crate) fn feature_source(vocabulary: &Vocabulary, name: &str) -> Option<Feat
         example: reference.example(heading, name),
     })
 }
+
+#[cfg(test)]
+#[path = "reference_entries_tests.rs"]
+mod entries_tests;
+
+#[cfg(test)]
+#[path = "reference_contents_tests.rs"]
+mod contents_tests;
+
+#[cfg(test)]
+#[path = "reference_tickets_tests.rs"]
+mod tickets_tests;

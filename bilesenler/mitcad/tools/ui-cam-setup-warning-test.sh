@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/cam/MainWindowCam.cpp app/MainWindow.cpp app/framework/Command.hpp
 # check-all sources: app/framework/CommandSession.cpp app/framework/CommandPanel.cpp app/framework/MessageBand.cpp
-# check-all sources: core/model/src/document/cam.rs core/model/src/document/cam tools/cli
+# check-all sources: core/model-cam/src/document/cam.rs core/model-cam/src/document/cam tools/cli
 # check-all sources: tools/ui-scripts/cam-setup-warning.mitcad-ui tools/ui-scripts/cam-turning.json
 # A CAM setup that cannot be machined says why (mitcad#2837, app/COMMANDS.md
 # "Turning in the CNC group"), the input script
@@ -21,10 +21,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-setup-warning.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-setup-warning.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-setup-warning.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-turning.json" --save "$WORK/cam-setup-warning.mitcad" > "$WORK/cli.log" 2>&1 ||

@@ -16,6 +16,8 @@
 #include <QPaintDevice>
 #include <QPainter>
 #include <QPixmap>
+#include <QPointF>
+#include <QRectF>
 #include <QRegularExpression>
 #include <QSize>
 #include <QStyle>
@@ -76,6 +78,9 @@ constexpr SourceColour kSourceColours[] = {
     {0xf3c48a, IconRole::ConstructionNear},
     {0xf6dcb6, IconRole::ConstructionFar},
     {0xd9801a, IconRole::ConstructionLine},
+    // The action's mark (a plus, an arrow, a turning arrow): orange in the
+    // sources (their colour from before the roles), drawn in the theme's action
+    // blue (mitcad#230; ui-conventions.md §11, mitcad#5605).
     {0xe07b1a, IconRole::Action},
     {0x1f5fc0, IconRole::Sketch},
     {0xf2c14e, IconRole::Pencil},
@@ -84,7 +89,9 @@ constexpr SourceColour kSourceColours[] = {
     // Status: errors and removal (the error's red), done and adding (the
     // success's green), a warning (the warning's yellow): the role table's,
     // mitcad#1041; a projection's blue
-    // and the swatches of Appearance keep their own.
+    // and the swatches of Appearance keep their own. No source keeps an
+    // orange of its own: the only warm colours drawn are the construction
+    // amber and the warning's yellow (mitcad#5605, icon_colours.cpp).
     {0xe03020, IconRole::Status, ColorRole::ErrorBorder},
     {0xe05a3a, IconRole::Status, ColorRole::ErrorBorder},
     {0xc02a1a, IconRole::Status, ColorRole::ErrorBorder},
@@ -151,7 +158,15 @@ Paint rolePaint(IconRole role, bool dark, bool stroke, QRgb source) {
   case IconRole::Outline:
     return {outline, 1.0};
   case IconRole::TopFace:
-    return dark ? Paint{0xf0f6ff, 0.46} : Paint{0xffffff, 1.0};
+    // The faces keep the light theme's order of contrast with the outline
+    // (mitcad#5604): the top face, white on light, is the face farthest
+    // from the outline on dark too, a faint tint of the backdrop (the hollow
+    // fill's, as the two are one white on light), so that
+    // the light outline and the marks drawn over it (the action's blue, a
+    // graph, a bubble's dots) stand out from it at 16 px. Flat shapes seen
+    // from the front (a screen, a window, a speech bubble) use this fill;
+    // at 0.46 they read as grey blocks without their marks.
+    return dark ? Paint{0xf0f6ff, 0.10} : Paint{0xffffff, 1.0};
   case IconRole::SideFace:
     return dark ? Paint{0xbcd0ee, 0.24} : Paint{0x34507a, 0.16};
   case IconRole::FarSide:
@@ -203,6 +218,72 @@ Paint disabledPaint(IconRole role, bool dark, bool stroke, QRgb source) {
     paint.rgb = rolePaint(IconRole::Outline, dark, stroke, source).rgb;
   }
   return paint;
+}
+
+// A selected row's icon (mitcad#6407): the ink for every role. Lines and
+// marks at least at 0.7, which keeps 3:1 of the ink's contrast on the
+// selection; faces no stronger than 0.24, so that the lines drawn over them
+// keep it too, in the order of the solids' light.
+Paint selectedPaint(IconRole role, bool stroke, QRgb ink) {
+  if (stroke) {
+    return {ink, role == IconRole::Muted ? 0.7 : 1.0};
+  }
+  switch (role) {
+  case IconRole::TopFace:
+  case IconRole::Hollow:
+    return {ink, 0.06};
+  case IconRole::PaleSurface:
+  case IconRole::ConstructionFar:
+    return {ink, 0.10};
+  case IconRole::SideFace:
+  case IconRole::ConstructionNear:
+    return {ink, 0.16};
+  case IconRole::FarSide:
+  case IconRole::Pencil:
+  case IconRole::SketchAccent:
+  case IconRole::Status: // a badge's circle, a swatch: its mark is drawn over it
+    return {ink, 0.24};
+  case IconRole::Muted:
+    return {ink, 0.7};
+  case IconRole::Outline:
+  case IconRole::ConstructionLine:
+  case IconRole::Action:
+  case IconRole::Sketch:
+    break;
+  }
+  return {ink, 1.0};
+}
+
+// An SVG source with each fill, stroke and gradient stop of the family's
+// colours as `paintOf(role, stroke, source colour)` gives it, the opacity as
+// an attribute of its own (the SVG renderer has no rgba()).
+template <class PaintOf> QByteArray recolouredSvg(const QString& text, const PaintOf& paintOf) {
+  static const QRegularExpression attribute(QStringLiteral("\\b(fill|stroke|stop-color)=\"(#[0-9a-fA-F]{6})\""));
+  QString result;
+  result.reserve(text.size() + text.size() / 4);
+  qsizetype from = 0;
+  QRegularExpressionMatchIterator matches = attribute.globalMatch(text);
+  while (matches.hasNext()) {
+    const QRegularExpressionMatch match = matches.next();
+    result += text.mid(from, match.capturedStart() - from);
+    from = match.capturedEnd();
+    const QString name = match.captured(1);
+    const QColor colour(match.captured(2));
+    const std::optional<IconRole> role = iconRole(colour);
+    if (!role) {
+      result += match.captured(0);
+      continue;
+    }
+    const Paint paint = paintOf(*role, name == QLatin1String("stroke"), colour.rgb() & 0xffffff);
+    result += QStringLiteral("%1=\"%2\"").arg(name, QColor::fromRgb(paint.rgb).name(QColor::HexRgb));
+    if (paint.opacity < 1.0) {
+      const QString opacity =
+          name == QLatin1String("stop-color") ? QStringLiteral("stop-opacity") : name + QStringLiteral("-opacity");
+      result += QStringLiteral(" %1=\"%2\"").arg(opacity, QString::number(paint.opacity, 'g', 3));
+    }
+  }
+  result += text.mid(from);
+  return result.toUtf8();
 }
 
 // An icon of one SVG drawing, rendered when it is asked for, at the size and
@@ -490,35 +571,63 @@ QColor iconRoleColour(IconRole role, bool dark, bool stroke, const QColor& sourc
 }
 
 QByteArray themedIconSvg(const QByteArray& source, bool dark, bool disabled, double outlineWeight) {
-  static const QRegularExpression attribute(QStringLiteral("\\b(fill|stroke|stop-color)=\"(#[0-9a-fA-F]{6})\""));
   const QString text = QString::fromUtf8(outlineWeight == 1.0 ? source : weightOutline(source, outlineWeight));
-  QString result;
-  result.reserve(text.size() + text.size() / 4);
-  qsizetype from = 0;
-  QRegularExpressionMatchIterator matches = attribute.globalMatch(text);
-  while (matches.hasNext()) {
-    const QRegularExpressionMatch match = matches.next();
-    result += text.mid(from, match.capturedStart() - from);
-    from = match.capturedEnd();
-    const QString name = match.captured(1);
-    const QColor colour(match.captured(2));
-    const std::optional<IconRole> role = iconRole(colour);
-    if (!role) {
-      result += match.captured(0);
-      continue;
+  return recolouredSvg(text, [dark, disabled](IconRole role, bool stroke, QRgb rgb) {
+    return disabled ? disabledPaint(role, dark, stroke, rgb) : rolePaint(role, dark, stroke, rgb);
+  });
+}
+
+QByteArray selectedIconSvg(const QByteArray& source, const QColor& ink) {
+  const QRgb rgb = ink.rgb() & 0xffffff;
+  return recolouredSvg(QString::fromUtf8(source),
+                       [rgb](IconRole role, bool stroke, QRgb) { return selectedPaint(role, stroke, rgb); });
+}
+
+QPixmap selectedIconPixmap(const QIcon& icon, const QSize& size, qreal ratio, const QColor& ink) {
+  if (icon.isNull() || size.isEmpty()) {
+    return QPixmap();
+  }
+  const auto origin = iconOrigins().constFind(icon.cacheKey());
+  if (origin != iconOrigins().cend()) {
+    static QHash<QString, QPixmap> cache;
+    const QSize device(qRound(size.width() * ratio), qRound(size.height() * ratio));
+    const QString key = QStringLiteral("%1:%2x%3:%4:%5")
+                            .arg(origin->name)
+                            .arg(device.width())
+                            .arg(device.height())
+                            .arg(ratio)
+                            .arg(ink.name());
+    const auto cached = cache.constFind(key);
+    if (cached != cache.cend()) {
+      return cached.value();
     }
-    const bool stroke = name == QLatin1String("stroke");
-    const QRgb rgb = colour.rgb() & 0xffffff;
-    const Paint paint = disabled ? disabledPaint(*role, dark, stroke, rgb) : rolePaint(*role, dark, stroke, rgb);
-    result += QStringLiteral("%1=\"%2\"").arg(name, QColor::fromRgb(paint.rgb).name(QColor::HexRgb));
-    if (paint.opacity < 1.0) {
-      const QString opacity =
-          name == QLatin1String("stop-color") ? QStringLiteral("stop-opacity") : name + QStringLiteral("-opacity");
-      result += QStringLiteral(" %1=\"%2\"").arg(opacity, QString::number(paint.opacity, 'g', 3));
+    QFile file(QStringLiteral(":/icons/%1.svg").arg(origin->name));
+    if (!device.isEmpty() && file.open(QIODevice::ReadOnly)) {
+      QSvgRenderer renderer(selectedIconSvg(file.readAll(), ink));
+      renderer.setAspectRatioMode(Qt::KeepAspectRatio);
+      QPixmap pixmap(device);
+      pixmap.fill(Qt::transparent);
+      {
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        renderer.render(&painter);
+      }
+      pixmap.setDevicePixelRatio(ratio);
+      if (cache.size() > 128) {
+        cache.clear();
+      }
+      cache.insert(key, pixmap);
+      return pixmap;
     }
   }
-  result += text.mid(from);
-  return result.toUtf8();
+  // A picture whose parts are not known: its coverage in the ink.
+  QPixmap mark = icon.pixmap(size, ratio, QIcon::Normal);
+  if (!mark.isNull()) {
+    QPainter painter(&mark);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    painter.fillRect(QRectF(QPointF(0, 0), mark.deviceIndependentSize()), ink);
+  }
+  return mark;
 }
 
 QIcon themeIcon(const QString& name, IconBackdrop backdrop, double outlineWeight) {
@@ -561,6 +670,12 @@ QColor maskIconInk(QIcon::Mode mode, const QPalette& palette) {
 
 QIcon maskIcon(const QImage& mask) {
   return mask.isNull() ? QIcon() : QIcon(new MaskIconEngine(mask));
+}
+
+QIcon blankIcon(const QSize& size) {
+  QPixmap pixmap(size);
+  pixmap.fill(Qt::transparent);
+  return QIcon(pixmap);
 }
 
 QIcon swatchIcon(const QColor& color) {

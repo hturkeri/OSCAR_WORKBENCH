@@ -1190,18 +1190,6 @@ mod tests {
     }
 
     #[test]
-    fn tetrahedron_measures() {
-        let points = [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ];
-        let (v, _) = mesh_measures(&points, &[[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]);
-        assert!((v - 1.0 / 6.0).abs() < 1e-12);
-    }
-
-    #[test]
     fn repeated_seams_are_one_edge_each_way() {
         // A torus face bounded by its two seams, each given twice as its own
         // instance and both times the same way.

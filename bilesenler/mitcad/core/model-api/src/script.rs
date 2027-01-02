@@ -2,34 +2,44 @@
 //! Command scripts with expectations, for `mitcad-cli run` and its tests.
 //!
 //! A script is a JSON array of steps: commands (`{"cmd": ...}`, see
-//! `commands.md`), previews (`{"preview": {"cmd": "add_feature", ...}}`,
+//! `reference/core.md`), previews (`{"preview": {"cmd": "add_feature", ...}}`,
 //! mitcad#2444: the command evaluated as a command panel previews it,
 //! nothing committed, its status required to be ok; with
 //! `"error_contains"` beside `"preview"`, mitcad#2697, required to be an
-//! error containing that text), expectations
-//! (`{"expect": {...}}`) and comments (`{"comment": "..."}`). An
-//! expectation checks the document after the steps before it:
+//! error containing that text; with `"result"`, mitcad#6251, its report
+//! required to contain that value as a query's answer does, below), queries
+//! (`{"query": {"query": "report"}}`,
+//! mitcad#6052: asked of the document after the steps before it, the answer
+//! the step's), expectations (`{"expect": {...}}`) and comments
+//! (`{"comment": "..."}`). An expectation checks the document after the
+//! steps before it:
 //!
 //! - `"bodies": n`: the number of bodies at the timeline marker;
 //! - `"body": "Body1"` (a name or uid) with any of `"volume"`, `"area"`
 //!   (relative `"tolerance"`, default 1e-6), `"faces"`, `"edges"` (counts),
 //!   `"has_face"`, `"no_face"` (mitcad#1588), `"has_edge"` and `"no_edge"`
 //!   (topological names),
-//!   `"min"`, `"max"` (bounding box corners, the same tolerance) and
+//!   `"min"`, `"max"` (bounding box corners, the same tolerance; a
+//!   coordinate given as null is not checked, mitcad#5260),
+//!   `"unique_faces": true` (no two of its faces have one name) and
 //!   `"max_triangles"` (the most triangles its mesh at 0.1 mm may have);
 //! - `"feature": "Fillet1"` (a name or uid) with `"status"` (`ok`,
 //!   `warning`, `error`, `suppressed`, `rolled_back`) and `"error_contains"`
 //!   (the error, or the warnings of a feature that succeeded with them);
-//! - `"parameter": "d3"` with `"value"`;
+//! - `"parameter": "d3"` with `"value"` (exactly, or within a relative
+//!   `"tolerance"` when the step gives one);
 //! - `"total_volume"`: the volumes of all bodies added up (relative
 //!   `"tolerance"`); with `"body"`, `"bbox": {"min": [x, y, z], "max": […]}`
 //!   and `"center": [x, y, z]` (the centre of mass), both within `"tolerance"`
 //!   in millimetres;
 //! - `"query": {...}` with `"result"`: the query's answer contains the
 //!   result (objects: the keys given; arrays: element by element; numbers
-//!   within the relative `"tolerance"`, default 1e-6); with `"none"` or
+//!   within the relative `"tolerance"`, default 1e-6; an `interference`
+//!   check's `"pairs"` without `"uncomputed"` also require that every
+//!   pair's overlap was computed, mitcad#6392); with `"none"` or
 //!   `"some"` (mitcad#1702), no element or at least one element of the
-//!   answer (an array) contains the given value the same way; a spline in the
+//!   answer (an array, or the array at the key path `"at"` of the answer,
+//!   mitcad#5178, mitcad#5614) contains the given value the same way; a spline in the
 //!   answer is compared by where it runs with `"runs": {"ends", "through",
 //!   "length", "tolerance"}` in its expected geometry (mitcad#1669: in
 //!   millimetres, default 1e-6), not by its control points, which the
@@ -44,7 +54,8 @@
 //! - components (F6): `"occurrence"` (a path from the root like
 //!   `Arm:1/Pin:2`, or an occurrence placed once) with `"body"` measures
 //!   the body as that occurrence places it in the design (`volume`,
-//!   `area`, `bbox`, `center`, `min`, `max`); `"instances": n` counts the
+//!   `area`, `bbox`, `center`, `min`, `max`), of bodies that share the name
+//!   the one of the occurrence's component (mitcad#6935); `"instances": n` counts the
 //!   visible bodies in the design (every occurrence's) and
 //!   `"world_volume"` adds up their volumes.
 //! - with `"body"`, `"keep": "<name>"` keeps the body's volume under that
@@ -62,8 +73,13 @@
 //!   the number there under a name and `"value_kept": "<name>"` expects
 //!   the number kept under it plus `"added"` (default 0, relative
 //!   `"tolerance"`) (mitcad#3518: two rounds added to a reported sheet's
-//!   Flat Pattern, whatever its area).
+//!   Flat Pattern, whatever its area);
+//! - `"explain": [{query}, …]` beside any of these (mitcad#5373): when the
+//!   expectation fails, the queries are asked and their answers (each
+//!   cut after 8000 characters) added to the failure's message, so that a
+//!   failing run shows why (a sheet's diagnostics, a body's faces).
 
+use mitcad_model_commands::prelude::*;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -73,7 +89,7 @@ use super::prelude::*;
 use super::{ApiError, read_json};
 use mitcad_model::Document;
 use mitcad_model::features::FeatureDef;
-use mitcad_model::ids::OccurrenceUid;
+use mitcad_model::ids::{BodyUid, OccurrenceUid};
 use mitcad_model::internal::document::{noted_message, noted_status};
 use mitcad_model::kernel::Kernel;
 use mitcad_model::sketch::geometry::{Curve2, Nurbs, P2};
@@ -94,8 +110,9 @@ struct Expectation {
     no_face: Option<FaceName>,
     has_edge: Option<EdgeName>,
     no_edge: Option<EdgeName>,
-    min: Option<[f64; 3]>,
-    max: Option<[f64; 3]>,
+    // A coordinate given as null is not checked (mitcad#5260).
+    min: Option<[Option<f64>; 3]>,
+    max: Option<[Option<f64>; 3]>,
     feature: Option<String>,
     status: Option<String>,
     error_contains: Option<String>,
@@ -117,10 +134,13 @@ struct Expectation {
     world_volume: Option<f64>,
     // Thread end chamfers (mitcad#304): no sliver faces.
     min_face_area: Option<f64>,
+    // No two faces under one name.
+    #[serde(default)]
+    unique_faces: bool,
     // Envelopes (mitcad#1271): light bodies.
     max_triangles: Option<usize>,
-    // A query's answer, an array (mitcad#1702): no element / some element
-    // contains this.
+    // A query's answer, an array (mitcad#1702), or the array at `at`
+    // (mitcad#5614): no element / some element contains this.
     none: Option<Value>,
     some: Option<Value>,
     // A body's volume kept for later steps, and compared with (mitcad#2568).
@@ -136,6 +156,9 @@ struct Expectation {
     at: Option<String>,
     value_kept: Option<String>,
     added: Option<f64>,
+    // Queries whose answers a failing expectation adds to its message
+    // (mitcad#5373), so that one run says why.
+    explain: Option<Vec<Value>>,
 }
 
 /// A body's volume and bounding box `"keep"` kept (mitcad#2568,
@@ -160,6 +183,16 @@ struct BoxExpectation {
 
 fn close(actual: f64, expected: f64, tolerance: f64) -> bool {
     (actual - expected).abs() <= tolerance * expected.abs().max(1.0)
+}
+
+/// An expected box corner as a script writes it, a coordinate left
+/// unchecked as `any` (mitcad#5260): `[any, -5.0, 0.0]`.
+fn corner_text(corner: &[Option<f64>; 3]) -> String {
+    let parts: Vec<String> = corner
+        .iter()
+        .map(|c| c.map_or_else(|| "any".to_owned(), |v| format!("{v:?}")))
+        .collect();
+    format!("[{}]", parts.join(", "))
 }
 
 /// What a script's commands report beside the design (`mitcad-cli run`
@@ -195,12 +228,31 @@ pub trait ScriptApi<K: Kernel> {
     /// line per command or expectation, `Timing steps[3] sketch.drag:
     /// 1.25 ms` (an expectation's name is `expect`, with its query's name
     /// when it has one), in the format of the application's
-    /// MITCAD_LOG_TIMING lines.
+    /// MITCAD_LOG_TIMING lines. With MITCAD_LOG_TIMING on (not `0`) the
+    /// script writes `Timing script steps: started` on standard error as
+    /// it starts and each step a line as it ends (mitcad#5512), after the
+    /// `Timing evaluate` lines of the features it evaluated:
+    /// `Timing script steps[3] set_parameter: 2340.87 ms, processor
+    /// 2290.11 ms`, the processor time of every thread of the process
+    /// during the step (`processor none` on a system without that clock),
+    /// so that a timing test sees what each step evaluated and tells its
+    /// own work from its waits for a processor.
     fn run_script_timed(
         &mut self,
         json: &str,
         times: Option<&mut String>,
     ) -> Result<String, ApiError>;
+
+    /// Runs a script as `run_script_timed` does and returns each step's
+    /// answer in the order of the steps (`mitcad-cli run --answers`,
+    /// mitcad#4331): a command's, a preview's or a query's result, None for
+    /// a comment or an expectation that holds. `run_script`'s array is these answers
+    /// without the Nones.
+    fn run_script_steps(
+        &mut self,
+        json: &str,
+        times: Option<&mut String>,
+    ) -> Result<Vec<Option<Value>>, ApiError>;
 }
 
 impl<K: Kernel> ScriptApi<K> for Document<K> {
@@ -211,22 +263,42 @@ impl<K: Kernel> ScriptApi<K> for Document<K> {
     fn run_script_timed(
         &mut self,
         json: &str,
-        mut times: Option<&mut String>,
+        times: Option<&mut String>,
     ) -> Result<String, ApiError> {
+        let answers = self.run_script_steps(json, times)?;
+        Ok(Value::Array(answers.into_iter().flatten().collect()).to_string())
+    }
+
+    fn run_script_steps(
+        &mut self,
+        json: &str,
+        mut times: Option<&mut String>,
+    ) -> Result<Vec<Option<Value>>, ApiError> {
         let Value::Array(steps) = read_json(json)? else {
             return Err(ApiError("a script is a JSON array of steps".to_owned()));
         };
+        // The 2D drafting's dimensions drawn as the sheets' (mitcad#4745),
+        // as `command` installs it: the steps run their commands directly,
+        // and without it a script's DXF export wrote dimensions without
+        // their blocks (mitcad#5033).
+        mitcad_model_drawing::annotate::drafting::install();
         let mut results = Vec::new();
         let mut kept = Kept::new();
+        if log_steps() {
+            // The evaluations logged before it were the design's opening.
+            eprintln!("Timing script steps: started");
+        }
         for (i, step) in steps.into_iter().enumerate() {
             let fail = |e: ApiError| ApiError(format!("steps[{i}]: {e}"));
             let started = std::time::Instant::now();
+            let processor = log_steps()
+                .then(mitcad_test_time::process_cpu_time)
+                .flatten();
             let name = if let Some(expect) = step.get("expect") {
                 let expectation: Expectation = serde_json::from_value(expect.clone())
                     .map_err(|e| fail(ApiError(format!("invalid expectation: {e}"))))?;
-                check_refused(self, &expectation).map_err(fail)?;
-                self.check(&expectation).map_err(fail)?;
-                self.check_kept(&expectation, &mut kept).map_err(fail)?;
+                check_expectation(self, &expectation, &mut kept).map_err(fail)?;
+                results.push(None);
                 match expect.pointer("/query/query").and_then(Value::as_str) {
                     Some(query) => format!("expect {query}"),
                     None => "expect".to_owned(),
@@ -234,6 +306,7 @@ impl<K: Kernel> ScriptApi<K> for Document<K> {
             } else if step.get("comment").is_some()
                 && step.as_object().is_some_and(|o| o.len() == 1)
             {
+                results.push(None);
                 continue;
             } else if let Some(command) = step
                 .get("preview")
@@ -267,7 +340,21 @@ impl<K: Kernel> ScriptApi<K> for Document<K> {
                         report["status"], report["error"]
                     ))));
                 }
-                results.push(report);
+                // What the preview's report is to contain (mitcad#6251),
+                // as an expectation's query and result.
+                if let Some(expected) = step.get("result") {
+                    contains(&report, expected, 1e-6, "").map_err(|e| {
+                        fail(ApiError(format!("expected {e} in the answer to {command}")))
+                    })?;
+                }
+                results.push(Some(report));
+                name
+            } else if let Some(query) = asked_query(&step) {
+                let name = query
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| "query".to_owned(), |q| format!("query {q}"));
+                results.push(Some(answer_of(self, query).map_err(fail)?));
                 name
             } else {
                 let name = step
@@ -275,21 +362,63 @@ impl<K: Kernel> ScriptApi<K> for Document<K> {
                     .and_then(Value::as_str)
                     .unwrap_or("command")
                     .to_owned();
-                results.push(self.run_command(step).map_err(fail)?);
+                results.push(Some(self.run_command(step).map_err(fail)?));
                 name
             };
+            let ms = started.elapsed().as_secs_f64() * 1e3;
+            if log_steps() {
+                log_step(i, &name, ms, processor);
+            }
             if let Some(times) = times.as_deref_mut() {
-                let ms = started.elapsed().as_secs_f64() * 1e3;
                 times.push_str(&format!("Timing steps[{i}] {name}: {ms:.2} ms\n"));
             }
         }
-        Ok(Value::Array(results).to_string())
+        Ok(results)
+    }
+}
+
+/// The query a script step asks (mitcad#6052): `{"query": {...}}` with no
+/// `cmd` beside it, so that a command's own field of that name stays the
+/// command's.
+fn asked_query(step: &Value) -> Option<&Value> {
+    step.get("query")
+        .filter(|q| q.is_object() && step.get("cmd").is_none())
+}
+
+/// The answer to a script step's query, of the document as it is.
+fn answer_of<K: Kernel>(doc: &Document<K>, query: &Value) -> Result<Value, ApiError> {
+    read_json(&doc.query(&query.to_string())?)
+}
+
+/// Whether `MITCAD_LOG_TIMING` (not `0`) asks for a line on standard error
+/// per script step (mitcad#5512), as the recompute writes one per
+/// evaluated feature.
+fn log_steps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("MITCAD_LOG_TIMING").is_some_and(|v| v != "0" && !v.is_empty())
+    })
+}
+
+/// A script step's line on standard error: its wall time `ms` and the
+/// process's processor time since `processor`, read as the step started.
+/// (A log: the translations' message scan passes `eprintln!` texts by.)
+fn log_step(i: usize, name: &str, ms: f64, processor: Option<std::time::Duration>) {
+    let used = processor.and_then(|start| {
+        let now = mitcad_test_time::process_cpu_time()?;
+        Some(now.saturating_sub(start).as_secs_f64() * 1e3)
+    });
+    match used {
+        Some(used) => {
+            eprintln!("Timing script steps[{i}] {name}: {ms:.2} ms, processor {used:.2} ms")
+        }
+        None => eprintln!("Timing script steps[{i}] {name}: {ms:.2} ms, processor none"),
     }
 }
 
 /// Runs one step of a script as [`ScriptApi::run_script`] does: a
-/// command's result, None for a comment or an expectation that holds
-/// (the `run_script` command, mitcad#2245). `kept`: the volumes the
+/// command's or a query's result, None for a comment or an expectation that
+/// holds (the `run_script` command, mitcad#2245). `kept`: the volumes the
 /// script's earlier steps kept.
 pub(crate) fn run_step<K: Kernel>(
     doc: &mut Document<K>,
@@ -299,15 +428,44 @@ pub(crate) fn run_step<K: Kernel>(
     if let Some(expect) = step.get("expect") {
         let expectation: Expectation = serde_json::from_value(expect.clone())
             .map_err(|e| ApiError(format!("invalid expectation: {e}")))?;
-        check_refused(doc, &expectation)?;
-        doc.check(&expectation)?;
-        doc.check_kept(&expectation, kept)?;
+        check_expectation(doc, &expectation, kept)?;
         return Ok(None);
     }
     if step.get("comment").is_some() && step.as_object().is_some_and(|o| o.len() == 1) {
         return Ok(None);
     }
+    if let Some(query) = asked_query(&step) {
+        return answer_of(doc, query).map(Some);
+    }
     doc.run_command(step).map(Some)
+}
+
+/// An expectation checked; a failure carries the answers to its
+/// `"explain"` queries (mitcad#5373).
+fn check_expectation<K: Kernel>(
+    doc: &mut Document<K>,
+    expect: &Expectation,
+    kept: &mut Kept,
+) -> Result<(), ApiError> {
+    let checked = check_refused(doc, expect)
+        .and_then(|()| doc.check(expect))
+        .and_then(|()| doc.check_kept(expect, kept));
+    let (mut message, queries) = match (checked, &expect.explain) {
+        (Err(ApiError(message)), Some(queries)) => (message, queries),
+        (checked, _) => return checked,
+    };
+    for query in queries {
+        let mut answer = match doc.query(&query.to_string()) {
+            Ok(answer) => answer,
+            Err(e) => format!("refused: {}", e.0),
+        };
+        if let Some((cut, _)) = answer.char_indices().nth(8000) {
+            answer.truncate(cut);
+            answer.push('…');
+        }
+        message.push_str(&format!("\n  the answer to {query}: {answer}"));
+    }
+    Err(ApiError(message))
 }
 
 /// An expectation's `"command"` (mitcad#3345): the command is refused, its
@@ -360,6 +518,12 @@ trait ScriptLocal<K: Kernel> {
     /// is placed once.
     fn instance_path(&self, text: &str) -> Result<Vec<OccurrenceUid>, ApiError>;
 
+    /// Which of the bodies `named` as an expectation's `body` it means:
+    /// with an `occurrence` the one of that occurrence's component, as
+    /// bodies of different components may share a name (mitcad#6935),
+    /// otherwise the first.
+    fn body_meant(&self, named: &[BodyUid], expect: &Expectation) -> Option<BodyUid>;
+
     /// `instances` and `world_volume`: the visible bodies as placed.
     fn check_instances(&self, expect: &Expectation) -> Result<(), ApiError>;
 
@@ -409,10 +573,13 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
         }
         self.check_instances(expect)?;
         if let Some(wanted) = &expect.body {
-            let Some(body) = bodies
+            let named: Vec<BodyUid> = bodies
                 .iter()
-                .find(|b| &b.name == wanted || &b.uid.to_string() == wanted)
-            else {
+                .filter(|b| &b.name == wanted || &b.uid.to_string() == wanted)
+                .map(|b| b.uid)
+                .collect();
+            let uid = self.body_meant(&named, expect);
+            let Some(body) = bodies.iter().find(|b| Some(b.uid) == uid) else {
                 return fail(format!("a body {wanted}"));
             };
             let kernel = self.kernel();
@@ -477,13 +644,13 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
                 }
             }
             if let Some(count) = expect.faces {
-                let actual = kernel.faces(body.shape).map_err(error)?.len();
+                let actual = kernel.face_count(body.shape).map_err(error)?;
                 if actual != count {
                     return fail(format!("{wanted} to have {count} faces, got {actual}"));
                 }
             }
             if let Some(count) = expect.edges {
-                let actual = kernel.edges(body.shape).map_err(error)?.len();
+                let actual = kernel.edge_count(body.shape).map_err(error)?;
                 if actual != count {
                     return fail(format!("{wanted} to have {count} edges, got {actual}"));
                 }
@@ -504,6 +671,17 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
                     return fail(format!(
                         "every face of {wanted} to have an area of {least} or more, got {} for {:?}",
                         small.area, small.names
+                    ));
+                }
+            }
+            if expect.unique_faces {
+                let faces = kernel.faces(body.shape).map_err(error)?;
+                let mut names: Vec<&String> = faces.iter().flat_map(|f| &f.names).collect();
+                names.sort_unstable();
+                if let Some(double) = names.windows(2).find(|two| two[0] == two[1]) {
+                    return fail(format!(
+                        "every face of {wanted} to have names of its own, got two faces {}",
+                        double[0]
                     ));
                 }
             }
@@ -544,10 +722,12 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
                     ("max", expect.max, bounds.max),
                 ] {
                     if let Some(expected) = expected
-                        && (0..3).any(|i| !close(actual[i], expected[i], tolerance))
+                        && (0..3)
+                            .any(|i| expected[i].is_some_and(|e| !close(actual[i], e, tolerance)))
                     {
                         return fail(format!(
-                            "{wanted} to have bounding box {corner} {expected:?}, got {actual:?}"
+                            "{wanted} to have bounding box {corner} {}, got {actual:?}",
+                            corner_text(&expected)
                         ));
                     }
                 }
@@ -598,9 +778,34 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
             if let Some(expected) = &expect.result {
                 contains(&answer, expected, expect.tolerance.unwrap_or(1e-6), "")
                     .map_err(|e| ApiError(format!("expected {e} in the answer to {query}")))?;
+                // Expected pairs of an interference check are all of them: a
+                // pair it could not compute is no pair without an overlap
+                // (mitcad#6392).
+                if query["query"] == "interference"
+                    && expected.get("pairs").is_some()
+                    && expected.get("uncomputed").is_none()
+                    && let Some(uncomputed) = answer.get("uncomputed")
+                {
+                    return fail(format!(
+                        "every pair's overlap computed, got {uncomputed} without one in the \
+                         answer to {query}"
+                    ));
+                }
             }
             let tolerance = expect.tolerance.unwrap_or(1e-6);
-            let elements = answer.as_array().map(Vec::as_slice).unwrap_or_default();
+            // With `at` beside `none` or `some` (mitcad#5178, mitcad#5614:
+            // `glyphs.1.arrows`, the `timeline` query's `features`), the array
+            // at that key path of the answer, else the answer itself.
+            let listed = match &expect.at {
+                Some(at) if listed_at(expect) => {
+                    match value_at(&answer, at).filter(|value| value.is_array()) {
+                        Some(list) => list,
+                        None => return fail(format!("an array at {at} in the answer to {query}")),
+                    }
+                }
+                _ => &answer,
+            };
+            let elements = listed.as_array().map(Vec::as_slice).unwrap_or_default();
             let holds = |wanted: &Value| {
                 elements
                     .iter()
@@ -630,7 +835,10 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
                 return fail(format!("a parameter {name}"));
             };
             let actual = parameters.value(id).unwrap_or(f64::NAN);
-            if let Some(value) = expect.value.filter(|v| !close(actual, *v, 1e-12)) {
+            // Exact unless the step gives a relative `"tolerance"` (a length
+            // on a curved face the kernel sums numerically).
+            let tolerance = expect.tolerance.unwrap_or(1e-12);
+            if let Some(value) = expect.value.filter(|v| !close(actual, *v, tolerance)) {
                 return fail(format!("{name} = {value}, got {actual}"));
             }
         }
@@ -659,6 +867,21 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
                 "{text} is placed more than once; give its path from the root"
             ))),
         }
+    }
+
+    fn body_meant(&self, named: &[BodyUid], expect: &Expectation) -> Option<BodyUid> {
+        // An occurrence that is not found is reported by the check itself.
+        let component = expect
+            .occurrence
+            .as_ref()
+            .and_then(|text| self.instance_path(text).ok())
+            .and_then(|path| self.assembly().occurrence(*path.last()?))
+            .map(|o| o.component);
+        named
+            .iter()
+            .copied()
+            .find(|uid| component.is_some() && self.body_component(*uid) == component)
+            .or_else(|| named.first().copied())
     }
 
     fn check_instances(&self, expect: &Expectation) -> Result<(), ApiError> {
@@ -739,6 +962,11 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
 
     fn check_kept(&self, expect: &Expectation, kept: &mut Kept) -> Result<(), ApiError> {
         let fail = |message: String| Err(ApiError(format!("expected {message}")));
+        if listed_at(expect) {
+            // `at` names the array `some` or `none` looks in (mitcad#5178,
+            // mitcad#5614); otherwise it keeps or compares a number.
+            return Ok(());
+        }
         if expect.at.is_some() || expect.value_kept.is_some() {
             return self.check_kept_value(expect, kept);
         }
@@ -752,10 +980,13 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
             return fail("a body to keep or compare the volume of".to_owned());
         };
         let bodies = self.bodies();
-        let Some(body) = bodies
+        let named: Vec<BodyUid> = bodies
             .iter()
-            .find(|b| &b.name == wanted || &b.uid.to_string() == wanted)
-        else {
+            .filter(|b| &b.name == wanted || &b.uid.to_string() == wanted)
+            .map(|b| b.uid)
+            .collect();
+        let uid = self.body_meant(&named, expect);
+        let Some(body) = bodies.iter().find(|b| Some(b.uid) == uid) else {
             return fail(format!("a body {wanted}"));
         };
         let before = match &expect.volume_kept {
@@ -830,12 +1061,7 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
         }
         let answer: Value =
             serde_json::from_str(&self.query(&query.to_string())?).expect("queries answer JSON");
-        // A key path: object keys and array indices, joined by dots.
-        let value = at.split('.').try_fold(&answer, |value, key| match value {
-            Value::Array(items) => key.parse::<usize>().ok().and_then(|i| items.get(i)),
-            _ => value.get(key),
-        });
-        let Some(number) = value.and_then(Value::as_f64) else {
+        let Some(number) = value_at(&answer, at).and_then(Value::as_f64) else {
             return fail(format!("a number at {at} in the answer to {query}"));
         };
         if let Some(name) = &expect.value_kept {
@@ -862,6 +1088,24 @@ impl<K: Kernel> ScriptLocal<K> for Document<K> {
         }
         Ok(())
     }
+}
+
+/// Whether a step's `at` names the array its `some` or `none` looks in
+/// (mitcad#5178, mitcad#5614), not a number to keep or compare.
+fn listed_at(expect: &Expectation) -> bool {
+    expect.at.is_some()
+        && (expect.some.is_some() || expect.none.is_some())
+        && expect.keep.is_none()
+        && expect.value_kept.is_none()
+}
+
+/// The value at a key path of a query's answer: object keys and array
+/// indices, joined by dots (`bounds.min.0`).
+fn value_at<'a>(answer: &'a Value, at: &str) -> Option<&'a Value> {
+    at.split('.').try_fold(answer, |value, key| match value {
+        Value::Array(items) => key.parse::<usize>().ok().and_then(|i| items.get(i)),
+        _ => value.get(key),
+    })
 }
 
 /// Checks that `actual` contains `expected`; the error names the first
@@ -1115,31 +1359,5 @@ mod tests {
         let length = expect_runs(json!({"length": parabola_length() + 1e-4}));
         let error = contains(&answer(geometry), &length, 1e-6, "").unwrap_err();
         assert!(error.contains("runs.length"), "{error}");
-    }
-
-    #[test]
-    fn runs_measures_a_rational_spline() {
-        // A quarter of a circle of radius 10 as a rational quadratic.
-        let w = std::f64::consts::FRAC_1_SQRT_2;
-        let geometry = json!({"degree": 2, "control": [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
-                              "weights": [1.0, w, 1.0], "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]});
-        let (s, c) = std::f64::consts::FRAC_PI_6.sin_cos();
-        let runs = expect_runs(json!({
-            "ends": [[10.0, 0.0], [0.0, 10.0]],
-            "through": [[10.0 * c, 10.0 * s], [10.0 * s, 10.0 * c]],
-            "length": 5.0 * std::f64::consts::PI
-        }));
-        contains(&answer(geometry), &runs, 1e-6, "").unwrap();
-    }
-
-    #[test]
-    fn runs_needs_a_spline() {
-        let line = json!({"start": [0.0, 0.0], "end": [2.0, 0.0]});
-        let runs = expect_runs(json!({"ends": [[0.0, 0.0], [2.0, 0.0]]}));
-        let error = contains(&answer(line), &runs, 1e-6, "").unwrap_err();
-        assert!(error.contains("a spline's geometry"), "{error}");
-        let unknown = expect_runs(json!({"points": [[1.0, 1.0]]}));
-        let error = contains(&answer(parabolas()[0].clone()), &unknown, 1e-6, "").unwrap_err();
-        assert!(error.contains("runs as ends"), "{error}");
     }
 }

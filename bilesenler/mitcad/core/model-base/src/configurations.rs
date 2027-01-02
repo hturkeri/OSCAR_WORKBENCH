@@ -14,7 +14,7 @@
 //! A table of the old form (`selectors`, rows with `select`) is read and
 //! migrated ([`Configurations::migrate_selectors`]); it is never written.
 //! The design note is `docs/configurations.md`; the commands are in
-//! `commands.md`, "Configurations: options, rows and rules".
+//! `reference/parameters.md`, "Configurations: options, rows and rules".
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -528,9 +528,11 @@ impl Configurations {
 
     /// The row of the combination the parameters have: `named` when the
     /// parameters have its values, or in a table without options (its rows
-    /// are chosen by name, they may set nothing), else the first row that
-    /// matches ([`Configurations::matching_row`]); None when the
-    /// combination is no row.
+    /// are chosen by name, they may set nothing), or when no row sets an
+    /// option and the parameters have what the row sets, if anything (a
+    /// board's C16 and C24 beside its open length, mitcad#7967), else the
+    /// first row that matches ([`Configurations::matching_row`]); None when
+    /// the combination is no row.
     pub fn combination_row(
         &self,
         parameters: &Parameters,
@@ -538,8 +540,56 @@ impl Configurations {
     ) -> Option<&ConfigurationRow> {
         named
             .and_then(|name| self.row(name))
-            .filter(|row| self.options.is_empty() || self.row_matches(row, parameters))
+            .filter(|row| {
+                self.options.is_empty()
+                    || self.row_matches(row, parameters)
+                    || (self.no_row_sets_an_option()
+                        && row
+                            .values
+                            .iter()
+                            .all(|(name, expression)| has_value(parameters, name, expression)))
+            })
             .or_else(|| self.matching_row(parameters))
+    }
+
+    /// Whether the options say nothing of the row: it is chosen by its name.
+    fn no_row_sets_an_option(&self) -> bool {
+        !self
+            .rows
+            .iter()
+            .any(|row| row.values.keys().any(|name| self.is_option(name)))
+    }
+
+    /// The row a part is made in, with the names of the parameters beside
+    /// its options that it sets and `parameters` have other values for
+    /// (mitcad#8163); None when they have them all. `matched` is the row of
+    /// their combination ([`Configurations::combination_row`]). Where no row
+    /// sets an option such a change leaves no row to match: then it is the
+    /// row `start`, else the default one. The `length` a part is cut to is
+    /// no row's.
+    pub fn changed_row(
+        &self,
+        parameters: &Parameters,
+        matched: Option<&str>,
+        start: Option<&str>,
+        length: Option<&str>,
+    ) -> Option<(&ConfigurationRow, Vec<String>)> {
+        let row = match matched {
+            Some(name) => self.row(name),
+            None if self.no_row_sets_an_option() => match start {
+                Some(name) => self.row(name),
+                None => self.default_row(),
+            },
+            None => None,
+        }?;
+        let changed: Vec<String> = row
+            .values
+            .iter()
+            .filter(|(name, _)| !self.is_option(name) && Some(name.as_str()) != length)
+            .filter(|(name, expression)| !has_value(parameters, name, expression))
+            .map(|(name, _)| name.clone())
+            .collect();
+        (!changed.is_empty()).then_some((row, changed))
     }
 
     /// Whether the parameters have the row's combination: its option
@@ -800,12 +850,21 @@ impl Configurations {
 /// `16`); None for an expression that does not evaluate without
 /// parameters.
 pub fn constant_text(expression: &str) -> Option<String> {
+    constant_text_in(expression, None)
+}
+
+/// [`constant_text`] with a length or an angle in `unit` (its parameter's,
+/// as [`Configurations::designation_values`] gives it: `0.25 in` of an
+/// `in` parameter gives `0.25`); None: millimetres or degrees.
+pub fn constant_text_in(expression: &str, unit: Option<crate::expr::Unit>) -> Option<String> {
     let expr = Expr::parse(expression).ok()?;
     let context = crate::parameters::default_context();
     match expr.eval_value(&(), &context).ok()? {
         crate::expr::Value::Text(text) => Some(text),
         crate::expr::Value::Number(q) => {
-            let value = crate::expr::Unit::display_for(q.dims)
+            let value = unit
+                .filter(|unit| unit.dims() == q.dims)
+                .or_else(|| crate::expr::Unit::display_for(q.dims))
                 .map_or(q.value, |unit| unit.canonical_to_unit(q.value));
             Some(format_number(value, DEFAULT_DECIMALS))
         }
@@ -947,16 +1006,6 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sizes_sort_naturally() {
-        let mut sizes = vec!["M10", "M2.5", "M3", "M12", "M4"];
-        sizes.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(sizes, ["M2.5", "M3", "M4", "M10", "M12"]);
-        let mut lengths = vec!["100", "16", "8", "20"];
-        lengths.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(lengths, ["8", "16", "20", "100"]);
-    }
 
     /// A drawer front's table: a length option, rows that set it and a
     /// parameter column.

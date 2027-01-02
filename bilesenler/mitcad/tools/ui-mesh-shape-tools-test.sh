@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/MeshShapeCommands.cpp app/commands/MeshToolsSupport.hpp
-# check-all sources: app/commands/ModifyCommands.cpp core/model/src/mesh_tools
+# check-all sources: app/commands/ModifyCommands.cpp core/model-leaves/src/mesh_tools
 # check-all sources: core/model/src/features/mesh_shape_tools.rs core/model-api/src/mesh_tools.rs
 # check-all sources: tools/ui-scripts/mesh-shape-tools.mitcad-ui tools/ui-scripts/mesh-shape-tools.json
 # Mesh tools that change a mesh's shape (mitcad#2515) through the real UI,
@@ -21,9 +21,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-mesh-shape-tools.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-mesh-shape-tools.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/mesh-shape-tools.mitcad-ui
 (cd "$work" && "$cli" run "$here/ui-scripts/mesh-shape-tools.json" --save "$work/mesh-shape-tools.mitcad") || exit 1
 ui_start_display

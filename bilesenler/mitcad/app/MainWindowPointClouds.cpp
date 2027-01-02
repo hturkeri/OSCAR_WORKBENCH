@@ -42,6 +42,7 @@
 #include "framework/Json.hpp"
 #include "sketch/Sketch3dController.hpp"
 #include "view/PointClouds.hpp"
+#include "mcp/LogNames.hpp"
 
 // The labels of this file's fixed choices for the catalogues: the panel
 // looks them up in the context Choice (mitcad#2737).
@@ -103,7 +104,8 @@ void MainWindow::registerPointCloudCommands() {
                      QStringLiteral("insert point cloud")};
   insert.modelCommand = true;
   insert.inputs = {
-      textInput(QStringLiteral("file"), tr("File")),
+      textInput(QStringLiteral("file"), tr("File"))
+          .withTooltip(tr("The point cloud file's path: PLY, XYZ, PTS, CSV or TXT")),
       noteInput(
           QStringLiteral("choose"),
           [](const CommandState&) { return InputNote{QString(), {tr("Choose File…")}, {}}; },
@@ -113,7 +115,8 @@ void MainWindow::registerPointCloudCommands() {
                 tr("Point clouds (*.ply *.xyz *.pts *.csv *.txt);;All files (*)"));
             if (!path.isEmpty()) {
               rememberDialogFolder(DialogGroup::Import, path);
-              qDebug().noquote() << QStringLiteral("Point Cloud file chosen: %1").arg(QFileInfo(path).fileName());
+              qDebug().noquote() << QStringLiteral("Point Cloud file chosen: %1")
+                                        .arg(logname::file(QFileInfo(path).fileName()));
               // Into File as if typed (mitcad#2474): the panel is evaluated
               // again at once, its message and OK follow the file.
               if (!chooseInCommand(kInsertCloudId, QStringLiteral("file"), QDir::toNativeSeparators(path))) {
@@ -172,11 +175,17 @@ void MainWindow::registerPointCloudCommands() {
   move.modelCommand = true;
   move.editedKind = QStringLiteral("point cloud");
   move.inputs = {
-      choiceInput(QStringLiteral("cloud"), tr("Point Cloud"), {}, QString()).withChoices(cloudChoices),
-      valueInput(QStringLiteral("angle"), tr("Turn About Z"), ValueKind::Angle, QStringLiteral("0 deg")),
-      valueInput(QStringLiteral("dx"), tr("X Distance"), ValueKind::Length, QStringLiteral("0 mm")),
-      valueInput(QStringLiteral("dy"), tr("Y Distance"), ValueKind::Length, QStringLiteral("0 mm")),
-      valueInput(QStringLiteral("dz"), tr("Z Distance"), ValueKind::Length, QStringLiteral("0 mm")),
+      choiceInput(QStringLiteral("cloud"), tr("Point Cloud"), {}, QString())
+          .withChoices(cloudChoices)
+          .withTooltip(tr("The point cloud that moves, of those inserted in the design")),
+      valueInput(QStringLiteral("angle"), tr("Turn About Z"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(tr("Turns the cloud about the Z axis through its component's origin, before the move")),
+      valueInput(QStringLiteral("dx"), tr("X Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(tr("How far the cloud moves along X, after the turn")),
+      valueInput(QStringLiteral("dy"), tr("Y Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(tr("How far the cloud moves along Y, after the turn")),
+      valueInput(QStringLiteral("dz"), tr("Z Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(tr("How far the cloud moves along Z, after the turn")),
   };
   move.preselect = [](const Selection&, CommandState& state, const CommandContext& context) {
     keepNames(state, context);
@@ -279,7 +288,8 @@ void MainWindow::followPointClouds() {
                                {QStringLiteral("name"), name}})));
       keys.insert(name, key);
     } catch (const std::exception& e) {
-      qWarning().noquote() << QStringLiteral("Point cloud %1 not read: %2").arg(name, errorText(e));
+      qWarning().noquote() << QStringLiteral("Point cloud %1 not read: %2")
+                                  .arg(logname::file(name), logname::text(errorText(e)));
     }
   }
   m_pointCloudPoints = points;

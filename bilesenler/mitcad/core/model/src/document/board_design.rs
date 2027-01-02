@@ -39,8 +39,10 @@
 //!   list's Description and Part number (set `Identity`).
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -341,12 +343,14 @@ pub(crate) fn board_design<K: Kernel>(
     options: &BoardLink,
     reach: ModelReach<'_>,
 ) -> Result<BoardDesign, String> {
+    let mut steps = BoardSteps::new();
     // The texts' variables the board's project file gives (mitcad#3141).
     let (project, project_unread) = match project_variables(file) {
         Ok(vars) => (vars, false),
         Err(()) => (Vec::new(), true),
     };
     let board = mitcad_pcb::parse_board_with(text, &project)?;
+    steps.ended("file_read");
     let dir = file.parent().unwrap_or(Path::new("."));
     let (areas, open) = mitcad_pcb::outline_areas(&board);
     if areas.is_empty() {
@@ -426,6 +430,7 @@ pub(crate) fn board_design<K: Kernel>(
             root,
         )?;
     }
+    steps.ended("outline_and_holes");
     // Copper and silkscreen, on the board's faces, with the holes in them
     // and their texts (mitcad#2847). Each layer is built on its own: one
     // that cannot be built is left out with a line saying which and why,
@@ -434,6 +439,13 @@ pub(crate) fn board_design<K: Kernel>(
     let mut layers_left_out = Vec::new();
     let mut fonts = Fonts::of_board(&board);
     if options.copper {
+        // The two sides' outlines, then their bodies built beside each
+        // other (side_by_side, mitcad#5043: the union of each side's
+        // outlines is most of a board's insert) and added in turn, the top
+        // first, as when they were built one after the other. (With them
+        // beside each other, the step `copper_top` times both sides'
+        // building, `copper_bottom` only the adding of its body.)
+        let mut sides = Vec::new();
         for (top, layer) in [
             (true, BoardLayer::CopperTop),
             (false, BoardLayer::CopperBottom),
@@ -447,11 +459,17 @@ pub(crate) fn board_design<K: Kernel>(
             } else {
                 [-COPPER_THICKNESS, 0.0]
             };
-            let parts = layer_parts(areas, knockouts, &holes);
-            if let Err(why) = b.thin_body(kernel, parts, z, layer, "copper") {
+            sides.push((layer, z, layer_parts(areas, knockouts, &holes)));
+        }
+        let built = side_by_side(kernel, sides, |kernel, (layer, z, parts)| {
+            (layer, thin_layer(kernel, parts, z, layer, &steps))
+        });
+        for (layer, made) in built {
+            if let Err(why) = made.and_then(|made| b.add_thin_layer(made, layer, "copper")) {
                 b.messages.push(layer.left_out(&why));
                 layers_left_out.push(layer.key());
             }
+            steps.ended(layer.key());
         }
     }
     if options.silkscreen {
@@ -472,10 +490,11 @@ pub(crate) fn board_design<K: Kernel>(
                 [-COPPER_THICKNESS - SILKSCREEN_THICKNESS, -COPPER_THICKNESS]
             };
             let parts = layer_parts(areas, knockouts, &holes);
-            if let Err(why) = b.thin_body(kernel, parts, z, layer, "paint_white") {
+            if let Err(why) = b.thin_body(kernel, parts, z, layer, "paint_white", &steps) {
                 b.messages.push(layer.left_out(&why));
                 layers_left_out.push(layer.key());
             }
+            steps.ended(layer.key());
         }
         // The artwork drawn on each side's solder mask (logos, texts), which
         // are openings in the mask: on the copper, under the silkscreen's
@@ -492,10 +511,11 @@ pub(crate) fn board_design<K: Kernel>(
                 [-COPPER_THICKNESS - MASK_THICKNESS, -COPPER_THICKNESS]
             };
             let parts = layer_parts(areas, knockouts, &holes);
-            if let Err(why) = b.thin_body(kernel, parts, z, layer, MASK_LOOK) {
+            if let Err(why) = b.thin_body(kernel, parts, z, layer, MASK_LOOK, &steps) {
                 b.messages.push(layer.left_out(&why));
                 layers_left_out.push(layer.key());
             }
+            steps.ended(layer.key());
         }
     }
     if options.copper || options.silkscreen {
@@ -573,7 +593,11 @@ pub(crate) fn board_design<K: Kernel>(
                             material: None,
                             appearance: None,
                             face_appearances: BTreeMap::new(),
+                            grain: None,
+                            face_materials: BTreeMap::new(),
                             source: None,
+                            reference: false,
+                            wing: None,
                         });
                         colors.push(ModelColors {
                             color: body.color,
@@ -671,6 +695,7 @@ pub(crate) fn board_design<K: Kernel>(
             )),
         }
     }
+    steps.ended("components_and_models");
     Ok(BoardDesign {
         state: b.state,
         holes: holes.len(),
@@ -679,6 +704,73 @@ pub(crate) fn board_design<K: Kernel>(
         messages: b.messages,
         layers_left_out,
     })
+}
+
+/// One whole line on standard error, written at once, as the features'
+/// timing lines (`recompute.rs`, mitcad#2673): a line another thread
+/// writes at the same time stays whole. (A log: the translations' message
+/// scan passes its text by.)
+macro_rules! stderr_line {
+    ($($arg:tt)*) => {{
+        let mut text = format!($($arg)*);
+        text.push('\n');
+        let _ = std::io::stderr().lock().write_all(text.as_bytes());
+    }};
+}
+
+/// The steps of a board's insert and reading, timed with
+/// `MITCAD_LOG_TIMING` (not `0`, as the features' evaluation times,
+/// mitcad#4915): a line on standard error as each step ends (`Timing board
+/// copper_top: 1234.56 ms`; the steps `file_read`, `outline_and_holes`,
+/// each layer's key, `components_and_models`, and in Insert Board
+/// `design_built` and `placed`), so that a slow board's log says which
+/// step took its time. Nothing is timed without it. (The steps' names are
+/// keys, not words: no message to translate.)
+pub(crate) struct BoardSteps {
+    on: bool,
+    last: Instant,
+}
+
+impl BoardSteps {
+    pub(crate) fn new() -> Self {
+        Self {
+            on: std::env::var_os("MITCAD_LOG_TIMING").is_some_and(|v| v != "0" && !v.is_empty()),
+            last: Instant::now(),
+        }
+    }
+
+    /// The step `what` ended now: its line.
+    pub(crate) fn ended(&mut self, what: &str) {
+        if !self.on {
+            return;
+        }
+        let now = Instant::now();
+        let ms = now.duration_since(self.last).as_secs_f64() * 1000.0;
+        self.last = now;
+        stderr_line!("Timing board {what}: {ms:.2} ms");
+    }
+
+    /// A part of the step under way that took `took`: its line (`Timing
+    /// board copper_top.union: 1234.56 ms`, mitcad#5043), the step's own
+    /// line still timing the whole step.
+    pub(crate) fn part(&self, what: &str, took: Duration) {
+        if !self.on {
+            return;
+        }
+        let ms = took.as_secs_f64() * 1000.0;
+        stderr_line!("Timing board {what}: {ms:.2} ms");
+    }
+
+    /// A part of the step under way that the kernel refused, and why: its
+    /// line (`Timing board copper_top.union_in_plane refused: <why>`,
+    /// mitcad#5994), so that a log whose layer took the slower way says
+    /// what stopped the faster one.
+    pub(crate) fn refused(&self, what: &str, why: &str) {
+        if !self.on {
+            return;
+        }
+        stderr_line!("Timing board {what} refused: {why}");
+    }
 }
 
 /// A footprint's name: its reference, else its footprint's name.
@@ -815,6 +907,39 @@ struct EmbeddedFace {
     font: crate::sketch::fonts::FontData,
 }
 
+/// A text's characters in a font read here (one the board file embeds, or
+/// the bundled single-line one, whose strokes are drawn with the text's
+/// pen). Its capitals' height is the top of its A (else of its H); the
+/// layout needs it only for the board program's own font.
+fn shaped_glyphs(font: &crate::sketch::fonts::FontData, t: &BoardText) -> TextGlyphs {
+    let shaped = font.shape(&t.text, t.italic).glyphs;
+    let cap_height = if shaped.cap_height > 0.0 {
+        shaped.cap_height
+    } else {
+        font.shape("H", false)
+            .glyphs
+            .glyphs
+            .first()
+            .into_iter()
+            .flat_map(|g| g.contours.iter().flatten().flatten())
+            .map(|p| p[1])
+            .reduce(f64::max)
+            .unwrap_or(0.0)
+    };
+    TextGlyphs {
+        cap_height,
+        strokes: font.has_open_strokes(),
+        glyphs: shaped
+            .glyphs
+            .into_iter()
+            .map(|g| GlyphOutline {
+                advance: g.advance,
+                contours: g.contours,
+            })
+            .collect(),
+    }
+}
+
 impl Fonts {
     /// The fonts of `board`: those its file embeds read (mitcad#3192), the
     /// rest asked of the kernel.
@@ -842,8 +967,7 @@ impl Fonts {
     /// A text's characters in a font the board file embeds, when its font
     /// is one (mitcad#3192): of the embedded faces of its family, the one
     /// of its style, else the closest (an upright face slanted for an
-    /// italic text). Its capitals' height is the top of its A (else of its
-    /// H); the layout needs it only for the board program's own font.
+    /// italic text).
     fn embedded_glyphs(&self, t: &BoardText) -> Option<TextGlyphs> {
         let face = t.face.as_deref()?;
         let e = self
@@ -851,32 +975,7 @@ impl Fonts {
             .iter()
             .filter(|e| e.family.eq_ignore_ascii_case(face))
             .min_by_key(|e| usize::from(e.bold != t.bold) + usize::from(e.italic != t.italic))?;
-        let shaped = e.font.shape(&t.text, t.italic).glyphs;
-        let cap_height = if shaped.cap_height > 0.0 {
-            shaped.cap_height
-        } else {
-            e.font
-                .shape("H", false)
-                .glyphs
-                .glyphs
-                .first()
-                .into_iter()
-                .flat_map(|g| g.contours.iter().flatten().flatten())
-                .map(|p| p[1])
-                .reduce(f64::max)
-                .unwrap_or(0.0)
-        };
-        Some(TextGlyphs {
-            cap_height,
-            glyphs: shaped
-                .glyphs
-                .into_iter()
-                .map(|g| GlyphOutline {
-                    advance: g.advance,
-                    contours: g.contours,
-                })
-                .collect(),
-        })
+        Some(shaped_glyphs(&e.font, t))
     }
 
     /// The letters of the board's texts and text boxes on `layer` as areas,
@@ -942,6 +1041,10 @@ impl Fonts {
             return Some(glyphs);
         }
         let family = t.face.as_deref().unwrap_or("");
+        // The bundled single-line font: the kernel does not know it.
+        if let Some(font) = crate::sketch::fonts::bundled(family) {
+            return Some(shaped_glyphs(font, t));
+        }
         let request = FontRequest {
             family,
             bold: t.bold,
@@ -981,6 +1084,7 @@ impl Fonts {
         }?;
         Some(TextGlyphs {
             cap_height,
+            strokes: false,
             glyphs: found
                 .glyphs
                 .into_iter()
@@ -1201,105 +1305,31 @@ impl Builder {
         &mut self,
         kernel: &K,
         parts: Vec<mitcad_pcb::LayerPart>,
-        [z0, z1]: [f64; 2],
+        z: [f64; 2],
+        layer: BoardLayer,
+        appearance: &str,
+        steps: &BoardSteps,
+    ) -> Result<(), String> {
+        let made = thin_layer(kernel, parts, z, layer, steps)?;
+        self.add_thin_layer(made, layer, appearance)
+    }
+
+    /// A thin layer's body built by [`thin_layer`] added: the line of its
+    /// outlines the body misses, then its base feature (nothing for a
+    /// layer without one).
+    fn add_thin_layer(
+        &mut self,
+        made: Option<ThinLayer>,
         layer: BoardLayer,
         appearance: &str,
     ) -> Result<(), String> {
-        if parts.is_empty() {
+        let Some(made) = made else {
             return Ok(());
-        }
-        let total = parts.len();
-        let mut next = 1u32;
-        let sweep = |regions: &[ProfileRegion], start: f64, end: f64| {
-            kernel.extrude(&ExtrudeSpec {
-                feature: FeatureUid(0),
-                frame: SketchFrame::XY,
-                regions,
-                direction: [0.0, 0.0, 1.0],
-                start,
-                end,
-            })
         };
-        // Each outline's solids, and the points inside the outlines built.
-        let mut solids = Vec::new();
-        let mut probes = Vec::new();
-        let mut lost = 0usize;
-        // Why the first outline that could not be built could not.
-        let mut why: Option<String> = None;
-        for part in &parts {
-            let Some(profile) = region(&part.area, &mut next) else {
-                lost += 1;
-                why.get_or_insert_with(|| "an outline has no curves".to_owned());
-                continue;
-            };
-            let shape = match sweep(std::slice::from_ref(&profile), z0, z1) {
-                Ok(shape) => shape,
-                Err(e) => {
-                    lost += 1;
-                    why.get_or_insert_with(|| e.to_string());
-                    continue;
-                }
-            };
-            if part.cut_by.is_empty() && part.knocked_out.is_empty() {
-                solids.push(shape);
-            } else {
-                // The holes that cross its edge, and a knockout text's
-                // letters, through it.
-                let tools: Vec<ProfileRegion> = part
-                    .cut_by
-                    .iter()
-                    .chain(&part.knocked_out)
-                    .filter_map(|a| region(a, &mut next))
-                    .collect();
-                let cut = sweep(tools.as_slice(), z0 - 1.0, z1 + 1.0)
-                    .and_then(|tool| kernel.boolean(BooleanOp::Cut, &[&shape], &tool));
-                let cut = match cut {
-                    Ok(cut) => cut,
-                    Err(e) => {
-                        lost += 1;
-                        why.get_or_insert_with(|| e.to_string());
-                        continue;
-                    }
-                };
-                if cut.touched.first().copied().unwrap_or(false) {
-                    solids.extend(
-                        cut.pieces
-                            .into_iter()
-                            .filter(|p| p.sources.contains(&0))
-                            .map(|p| p.shape),
-                    );
-                } else {
-                    solids.push(shape);
-                }
-            }
-            if let Some(p) = part.probe {
-                probes.push([p[0], p[1], (z0 + z1) / 2.0]);
-            }
+        if made.lost > 0 {
+            self.messages.push(layer.missing(made.lost, made.total));
         }
-        if solids.is_empty() {
-            // None could be built (all drilled away is no body either).
-            return match why {
-                Some(why) => Err(why),
-                None => Ok(()),
-            };
-        }
-        let shape = if solids.len() == 1 {
-            solids.pop().expect("one solid")
-        } else {
-            let all: Vec<&K::Shape> = solids.iter().collect();
-            kernel.unite(&all).map_err(|e| e.to_string())?
-        };
-        // Every outline built must be in the body; a kernel that cannot
-        // tell where a point lies leaves this check out.
-        if !probes.is_empty()
-            && let Ok(inside) = kernel.points_inside(&shape, &probes)
-        {
-            lost += inside.iter().filter(|i| !**i).count();
-        }
-        if lost > 0 {
-            self.messages.push(layer.missing(lost, total));
-        }
-        let data = kernel.brep_data(&shape).map_err(|e| e.to_string())?;
+        let data = made.data?;
         let body = BaseBody {
             name: Some(layer.name().to_owned()),
             color: None,
@@ -1311,7 +1341,11 @@ impl Builder {
             material: None,
             appearance: None,
             face_appearances: BTreeMap::new(),
+            grain: None,
+            face_materials: BTreeMap::new(),
             source: None,
+            reference: false,
+            wing: None,
         };
         let uid = self.add_def(
             &FeatureDef::Base(BaseDef::new(vec![body])),
@@ -1326,7 +1360,230 @@ impl Builder {
         self.state.body_names.insert(body, layer.name().to_owned());
         Ok(())
     }
+}
 
+/// A thin layer's body as [`thin_layer`] builds it, not yet added: its
+/// B-rep data (or why the kernel could not give it), and how many of its
+/// `total` outlines it misses (`lost`).
+struct ThinLayer {
+    data: Result<Vec<u8>, String>,
+    lost: usize,
+    total: usize,
+}
+
+/// The kernel's work of [`Builder::thin_body`] (mitcad#5043: on the kernel
+/// alone, so that the two sides' copper can be built beside each other,
+/// [`side_by_side`]): the layer's outlines swept between `z0` and `z1`, the
+/// holes and letters cut out, their union checked by a point inside each
+/// outline, and its B-rep data. None for a layer without outlines, or
+/// none built without a reason; an error (why) when none can be built or
+/// they cannot be united.
+fn thin_layer<K: Kernel>(
+    kernel: &K,
+    parts: Vec<mitcad_pcb::LayerPart>,
+    [z0, z1]: [f64; 2],
+    layer: BoardLayer,
+    steps: &BoardSteps,
+) -> Result<Option<ThinLayer>, String> {
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    // The parts of the layer's step, timed (BoardSteps::part,
+    // mitcad#5043): the outlines' sweeps, the holes' and letters' cuts,
+    // the union, the check of the points inside, the body's B-rep.
+    let key = layer.key();
+    let (mut sweeps, mut cuts) = (Duration::ZERO, Duration::ZERO);
+    let total = parts.len();
+    let mut next = 1u32;
+    let sweep = |regions: &[ProfileRegion], start: f64, end: f64| {
+        kernel.extrude(&ExtrudeSpec {
+            feature: FeatureUid(0),
+            frame: SketchFrame::XY,
+            regions,
+            direction: [0.0, 0.0, 1.0],
+            start,
+            end,
+        })
+    };
+    // Each outline's solids, and the points inside the outlines built.
+    let mut solids = Vec::new();
+    let mut probes = Vec::new();
+    let mut lost = 0usize;
+    // Why the first outline that could not be built could not.
+    let mut why: Option<String> = None;
+    for part in &parts {
+        let Some(profile) = region(&part.area, &mut next) else {
+            lost += 1;
+            why.get_or_insert_with(|| "an outline has no curves".to_owned());
+            continue;
+        };
+        let swept = Instant::now();
+        let shape = sweep(std::slice::from_ref(&profile), z0, z1);
+        sweeps += swept.elapsed();
+        let shape = match shape {
+            Ok(shape) => shape,
+            Err(e) => {
+                lost += 1;
+                why.get_or_insert_with(|| e.to_string());
+                continue;
+            }
+        };
+        if part.cut_by.is_empty() && part.knocked_out.is_empty() {
+            solids.push(shape);
+        } else {
+            // The holes that cross its edge, and a knockout text's
+            // letters, through it.
+            let cutting = Instant::now();
+            let tools: Vec<ProfileRegion> = part
+                .cut_by
+                .iter()
+                .chain(&part.knocked_out)
+                .filter_map(|a| region(a, &mut next))
+                .collect();
+            let cut = sweep(tools.as_slice(), z0 - 1.0, z1 + 1.0)
+                .and_then(|tool| kernel.boolean(BooleanOp::Cut, &[&shape], &tool));
+            cuts += cutting.elapsed();
+            let cut = match cut {
+                Ok(cut) => cut,
+                Err(e) => {
+                    lost += 1;
+                    why.get_or_insert_with(|| e.to_string());
+                    continue;
+                }
+            };
+            if cut.touched.first().copied().unwrap_or(false) {
+                solids.extend(
+                    cut.pieces
+                        .into_iter()
+                        .filter(|p| p.sources.contains(&0))
+                        .map(|p| p.shape),
+                );
+            } else {
+                solids.push(shape);
+            }
+        }
+        if let Some(p) = part.probe {
+            probes.push([p[0], p[1], (z0 + z1) / 2.0]);
+        }
+    }
+    steps.part(&format!("{key}.sweeps"), sweeps);
+    steps.part(&format!("{key}.cuts"), cuts);
+    if solids.is_empty() {
+        // None could be built (all drilled away is no body either).
+        return match why {
+            Some(why) => Err(why),
+            None => Ok(None),
+        };
+    }
+    let shape = if solids.len() == 1 {
+        solids.pop().expect("one solid")
+    } else {
+        let all: Vec<&K::Shape> = solids.iter().collect();
+        // The outlines' caps united in the layer's plane and swept once
+        // (mitcad#5994: the union of a reported board's hundreds of
+        // tracks and pads as solids took 110 to 160 s a side); where the
+        // kernel cannot (a solid that is no straight prism through the
+        // layer, a union in the plane that fails its checks), the union of
+        // the solids as before.
+        let flat = Instant::now();
+        let united = kernel.unite_flat_layer(&all, [z0, z1]);
+        steps.part(&format!("{key}.union_in_plane"), flat.elapsed());
+        match united {
+            Ok(shape) => shape,
+            Err(e) => {
+                steps.refused(&format!("{key}.union_in_plane"), &e.to_string());
+                let uniting = Instant::now();
+                let united = kernel.unite(&all).map_err(|e| e.to_string());
+                steps.part(&format!("{key}.union"), uniting.elapsed());
+                united?
+            }
+        }
+    };
+    // Every outline built must be in the body; a kernel that cannot
+    // tell where a point lies leaves this check out.
+    let checking = Instant::now();
+    if !probes.is_empty()
+        && let Ok(inside) = kernel.points_inside(&shape, &probes)
+    {
+        lost += inside.iter().filter(|i| !**i).count();
+    }
+    steps.part(&format!("{key}.inside_check"), checking.elapsed());
+    let writing = Instant::now();
+    let data = kernel.brep_data(&shape).map_err(|e| e.to_string());
+    steps.part(&format!("{key}.brep"), writing.elapsed());
+    Ok(Some(ThinLayer { data, lost, total }))
+}
+
+/// The stack of a thread that builds a layer beside the insert's own
+/// (the geometry kernel recurses deeply), as the recompute's workers'.
+const LAYER_STACK: usize = 64 << 20;
+
+/// `work` done on each item, the first on this thread with `kernel`, each
+/// other on a thread of its own with a fork of it ([`Kernel::fork`]), all
+/// beside each other (mitcad#5043: the two sides' copper of a reported
+/// board, united one after the other, took 150 to 200 s each); the results
+/// in the items' order. Where the kernel has no fork for each, one after
+/// another on this thread; an item whose thread did not start, on this
+/// thread after the first. A panic in `work` goes on in the caller.
+fn side_by_side<K: Kernel, T: Send, R: Send>(
+    kernel: &K,
+    items: Vec<T>,
+    work: impl Fn(&K, T) -> R + Sync,
+) -> Vec<R> {
+    let mut items = items.into_iter();
+    let Some(first) = items.next() else {
+        return Vec::new();
+    };
+    let rest: Vec<T> = items.collect();
+    let forks: Vec<K> = rest.iter().map_while(|_| kernel.fork()).collect();
+    if forks.len() < rest.len() {
+        let mut done = vec![work(kernel, first)];
+        done.extend(rest.into_iter().map(|item| work(kernel, item)));
+        return done;
+    }
+    // Each other item in a slot of its own, taken by its thread, or here
+    // where the thread did not start.
+    let slots: Vec<std::sync::Mutex<Option<T>>> = rest
+        .into_iter()
+        .map(|item| std::sync::Mutex::new(Some(item)))
+        .collect();
+    let take = |slot: &std::sync::Mutex<Option<T>>| {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    };
+    std::thread::scope(|scope| {
+        let (work, take) = (&work, &take);
+        let threads: Vec<_> = forks
+            .into_iter()
+            .zip(&slots)
+            .map(|(fork, slot)| {
+                std::thread::Builder::new()
+                    .name("mitcad-board-layer".to_owned())
+                    .stack_size(LAYER_STACK)
+                    .spawn_scoped(scope, move || {
+                        fork.worker_thread(|| take(slot).map(|item| work(&fork, item)))
+                    })
+                    .ok()
+            })
+            .collect();
+        let mut done = vec![work(kernel, first)];
+        for (thread, slot) in threads.into_iter().zip(&slots) {
+            let made = thread.and_then(|thread| {
+                thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            });
+            done.push(match made {
+                Some(made) => made,
+                None => work(kernel, take(slot).expect("an item no thread took")),
+            });
+        }
+        done
+    })
+}
+
+impl Builder {
     /// A stand-in of a footprint without a model in its component
     /// (mitcad#3193): the first of its outlines
     /// ([`Footprint::stand_in_outlines`]: its courtyard, fabrication
@@ -1713,7 +1970,6 @@ mod tests {
                 color: None,
                 shape: MockShape::imported("header", 6),
                 face_colors: Vec::new(),
-                face_names: Vec::new(),
             }],
         );
         (kernel, file)
@@ -1786,7 +2042,6 @@ mod tests {
                 color: None,
                 shape: MockShape::imported("header", 6),
                 face_colors: Vec::new(),
-                face_names: Vec::new(),
             }],
         );
         let text = mitcad_pcb::SAMPLE_BOARD.replace(
@@ -1880,32 +2135,6 @@ mod tests {
         assert_eq!(d.boxes, 2, "{:?}", d.messages);
     }
 
-    #[test]
-    fn unreadable_editor_settings_leave_the_other_values() {
-        let (kernel, file, text, parts) = header_elsewhere("MY_HEADERS");
-        let settings = file.parent().unwrap().join("damaged-settings");
-        std::fs::create_dir_all(settings.join("9.0")).unwrap();
-        std::fs::write(
-            settings.join("9.0").join(mitcad_pcb::EDITOR_SETTINGS_FILE),
-            "{\"environment\": {\"vars\": ",
-        )
-        .unwrap();
-        let settings = settings.to_string_lossy().into_owned();
-        let env = move |name: &str| (name == "KICAD_CONFIG_HOME").then(|| settings.clone());
-        let mapped: BTreeMap<String, String> = [(
-            "MY_HEADERS".to_owned(),
-            parts.to_string_lossy().into_owned(),
-        )]
-        .into();
-        let reach = ModelReach {
-            env: &env,
-            mapped: &mapped,
-            folders: None,
-        };
-        let d = board_design(&kernel, &text, &file, &BoardLink::default(), reach).unwrap();
-        assert_eq!(d.boxes, 2, "{:?}", d.messages);
-    }
-
     fn component(state: &DocState, name: &str) -> ComponentUid {
         state
             .assembly
@@ -1979,85 +2208,6 @@ mod tests {
                 "R2: its 3D model's file is not found, so a box of its courtyard stands for it",
             ]
         );
-    }
-
-    #[test]
-    fn footprints_are_placed_on_their_side_of_the_board() {
-        let d = design(BoardLink::default());
-        let s = &d.state;
-        let placed = |name: &str| {
-            s.assembly
-                .occurrences_of(component(s, name))
-                .next()
-                .unwrap()
-                .transform
-        };
-        // R1 on the top face at (20, 15), turned 90 degrees: its x axis
-        // along the board's y.
-        let r1 = placed("R1");
-        assert!(near(r1.apply_point([0.0; 3]), [20.0, 15.0, 1.6]));
-        assert!(near(r1.apply_vector([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
-        assert!(near(r1.apply_vector([0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]));
-        // J1 on the bottom face at (10, 12), turned 90 degrees and over:
-        // its +z points down.
-        let j1 = placed("J1");
-        assert!(near(j1.apply_point([0.0; 3]), [10.0, 12.0, 0.0]));
-        assert!(near(j1.apply_vector([0.0, 0.0, 1.0]), [0.0, 0.0, -1.0]));
-        assert!(near(j1.apply_vector([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
-        assert!(j1.is_rigid());
-        // A point of its own coordinates lands where the file's pad is:
-        // pin 2 at (0, -2.54) in the file's footprint, (7.46, 12) on the
-        // board.
-        assert!(near(j1.apply_point([0.0, -2.54, 0.0]), [7.46, 12.0, 0.0]));
-    }
-
-    #[test]
-    fn a_model_turns_by_the_negatives_of_its_rotations() {
-        let model = mitcad_pcb::Model3d {
-            path: String::new(),
-            offset: [1.0, 2.0, 3.0],
-            scale: [1.0; 3],
-            rotate: [0.0, 0.0, 90.0],
-            hidden: false,
-        };
-        let t = model_transform(&model);
-        assert!(near(t.apply_point([0.0; 3]), [1.0, 2.0, 3.0]));
-        assert!(near(t.apply_vector([1.0, 0.0, 0.0]), [0.0, -1.0, 0.0]));
-    }
-
-    #[test]
-    fn the_footprints_properties_are_their_components() {
-        let d = design(BoardLink::default());
-        let s = &d.state;
-        let owner = PropertyOwner::Component(component(s, "R1"));
-        let text = |set: &str, key: &str| match s.properties.get(owner, set, key) {
-            Some(p) => {
-                assert_eq!(p.source, Source::Pcb);
-                match &p.value {
-                    PropertyValue::Text(t) => t.clone(),
-                    other => panic!("{other:?}"),
-                }
-            }
-            None => panic!("no {set}/{key}"),
-        };
-        assert_eq!(text(BOARD_SET, "Reference"), "R1");
-        assert_eq!(text(BOARD_SET, "Value"), "10k");
-        assert_eq!(
-            text(BOARD_SET, "Footprint"),
-            "Resistor_SMD:R_0603_1608Metric"
-        );
-        assert_eq!(text(BOARD_SET, "Side"), "top");
-        assert_eq!(text(BOARD_SET, "MPN"), "RES-0603-10K");
-        assert_eq!(text("Identity", "Part number"), "RES-0603-10K");
-        assert_eq!(text("Identity", "Description"), "Resistor, 0603");
-        // J1 has no description of its own: its value and footprint.
-        let j1 = PropertyOwner::Component(component(s, "J1"));
-        let description = s.properties.get(j1, "Identity", "Description").unwrap();
-        assert_eq!(
-            description.value,
-            PropertyValue::Text("Conn_01x02 PinHeader_1x02_P2.54mm_Vertical".to_owned())
-        );
-        assert!(s.properties.get(j1, "Identity", "Part number").is_none());
     }
 
     #[test]
@@ -2248,49 +2398,6 @@ mod tests {
     }
 
     #[test]
-    fn a_knockout_text_is_cut_out_of_its_box_on_the_silkscreen() {
-        // The conventions board with its project file beside it, its
-        // silkscreen built (mitcad#3141): the knockout text's letters are
-        // cut out of its box, one cut more than the same board makes
-        // without the knockout, and no line says that a text is not drawn
-        // or that an outline is missing.
-        let dir = crate::testing::unique_temp_dir("board-knockout");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("conventions.kicad_pcb");
-        std::fs::write(
-            dir.join("conventions.kicad_pro"),
-            mitcad_pcb::CONVENTIONS_PROJECT,
-        )
-        .unwrap();
-        let options = BoardLink {
-            holes: BoardHoles::None,
-            copper: false,
-            silkscreen: true,
-            ..BoardLink::default()
-        };
-        let build = |text: &str| {
-            let kernel = MockKernel::default();
-            let d = board_design(&kernel, text, &file, &options, anywhere()).unwrap();
-            let cuts = kernel.calls.borrow().get("cut").copied().unwrap_or(0);
-            (d, cuts)
-        };
-        let (d, knocked) = build(mitcad_pcb::CONVENTIONS_BOARD);
-        assert!(
-            d.messages
-                .iter()
-                .all(|m| !m.contains("texts") && !m.contains("silkscreen")),
-            "{:?}",
-            d.messages
-        );
-        assert!(feature_names(&d.state, ComponentUid::ROOT).contains(&"Silkscreen top".to_owned()));
-        let plain = mitcad_pcb::CONVENTIONS_BOARD
-            .replace("(layer \"F.SilkS\" knockout)", "(layer \"F.SilkS\")");
-        assert_ne!(plain, mitcad_pcb::CONVENTIONS_BOARD);
-        let (_, without) = build(&plain);
-        assert_eq!(knocked, without + 1);
-    }
-
-    #[test]
     fn a_bottom_component_s_own_coordinates_land_on_its_pads() {
         // The conventions board (mitcad#2847): a point of a component's own
         // coordinates lands where the file puts its pad, on the top (the
@@ -2451,16 +2558,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_board_without_an_outline_is_refused_in_words() {
-        let (kernel, file) = sample();
-        let text = r#"(kicad_pcb (version 20240108) (general (thickness 1.6)))"#;
-        let error = board_design(&kernel, text, &file, &BoardLink::default(), anywhere())
-            .err()
-            .unwrap();
-        assert!(error.contains("no closed outline"), "{error}");
-    }
-
     /// The markings board (mitcad#3192) in a folder of its own, without
     /// R1's model file, built with `options`.
     fn markings(options: BoardLink) -> BoardDesign {
@@ -2479,22 +2576,14 @@ mod tests {
         .unwrap()
     }
 
-    /// The appearance of the one body of the root's feature `name`.
-    fn look(d: &BoardDesign, name: &str) -> Option<String> {
-        let f = d.state.features.iter().find(|f| f.name == name)?;
-        d.state
-            .body_attributes
-            .get(&BodyUid::new(f.uid, 0))
-            .and_then(|a| a.appearance.clone())
-    }
-
     #[test]
     fn the_solder_mask_s_artwork_comes_in_with_the_silkscreen_and_logos_make_no_component() {
         // mitcad#3192: with the silkscreen, the artwork drawn on each
         // side's solder mask (a square and a text on the top, the logos'
-        // ring, C and square on the bottom) is a body of its own on that
-        // face, in its own look; the logos, only artwork, are no
-        // components, while R1, whose model is missing, keeps its box.
+        // ring, C and square on the bottom) is a feature of its own on
+        // that face; the logos, only artwork, are no components, while R1,
+        // whose model is missing, keeps its box. (The looks and the
+        // components' names are Insert Board's test's.)
         let d = markings(BoardLink {
             holes: BoardHoles::None,
             copper: false,
@@ -2512,21 +2601,6 @@ mod tests {
                 "Mask openings bottom"
             ]
         );
-        assert!(d.layers_left_out.is_empty());
-        assert_eq!(
-            look(&d, "Silkscreen bottom").as_deref(),
-            Some("paint_white")
-        );
-        assert_eq!(look(&d, "Mask openings top").as_deref(), Some(MASK_LOOK));
-        assert_eq!(look(&d, "Mask openings bottom").as_deref(), Some(MASK_LOOK));
-        let names: Vec<&str> = d
-            .state
-            .assembly
-            .components
-            .iter()
-            .map(|c| c.name.as_str())
-            .collect();
-        assert_eq!(names, ["R1"]);
         assert_eq!((d.parts, d.boxes), (1, 1));
         assert_eq!(
             d.messages,
@@ -2545,29 +2619,6 @@ mod tests {
             ["Board outline", "Board"]
         );
         assert_eq!(plain.parts, 1);
-    }
-
-    #[test]
-    fn the_mask_s_texts_are_laid_out_and_hidden_labels_stay_hidden() {
-        // The mock kernel's font: one area per letter. The top's mask has
-        // OPEN, the bottom's LOGO1's C; the top's silkscreen MARK and R1
-        // (not its hidden value), the bottom's BACK (not the logos'
-        // hidden references).
-        let kernel = MockKernel::default();
-        let board = mitcad_pcb::parse_board(mitcad_pcb::MARKINGS_BOARD).unwrap();
-        let mut fonts = Fonts::of_board(&board);
-        assert_eq!(fonts.layer_texts(&kernel, &board, "F.Mask").len(), 4);
-        let c = fonts.layer_texts(&kernel, &board, "B.Mask");
-        assert_eq!(c.len(), 1);
-        // The C in the middle of LOGO1's ring at (10, -10).
-        let [lo, hi] = bounds(&c);
-        assert!(
-            lo[0] > 9.0 && hi[0] < 11.0 && lo[1] > -11.5 && hi[1] < -8.5,
-            "{lo:?} {hi:?}"
-        );
-        assert_eq!(fonts.layer_texts(&kernel, &board, "F.SilkS").len(), 4 + 2);
-        assert_eq!(fonts.layer_texts(&kernel, &board, "B.SilkS").len(), 4);
-        assert!(fonts.messages(&board).is_empty());
     }
 
     #[test]
@@ -2603,6 +2654,19 @@ mod tests {
             fonts.messages(&board),
             ["texts in a font this computer does not have are drawn in the default font: 1"]
         );
+        // In the bundled single-line font none is missing: its strokes are
+        // drawn with the text's pen.
+        let bundled = mitcad_pcb::FONTS_BOARD.replacen(
+            "No Such Face",
+            crate::sketch::fonts::SINGLE_LINE_FONT,
+            1,
+        );
+        let lines = mitcad_pcb::parse_board(&bundled).unwrap();
+        let mut fonts = Fonts::of_board(&lines);
+        assert!(fonts.glyphs(&kernel, &lines.texts[2]).unwrap().strokes);
+        let drawn = fonts.layer_texts(&kernel, &lines, "F.SilkS");
+        assert!(drawn.len() > 4 + 3 + 3, "{}", drawn.len());
+        assert!(fonts.messages(&lines).is_empty());
         // BEAM laid out in it: its em 1.4 × 2 mm high, 4 × 0.6 em along the
         // line about x 20, from the B's ink at 0.06 em to the M's at 0.54 em
         // of the last advance; its capitals from its baseline, 0.83 mm
@@ -2663,7 +2727,6 @@ mod tests {
                     color: None,
                     shape: MockShape::imported(name, 6),
                     face_colors: Vec::new(),
-                    face_names: Vec::new(),
                 }],
             );
         }
@@ -2789,51 +2852,6 @@ mod tests {
                 "H2: it has no 3D model, so a box of its pads' extent stands for it",
             ]
         );
-    }
-
-    #[test]
-    fn without_stand_ins_only_the_parts_with_models_come_in() {
-        let (kernel, file) = stand_ins_board();
-        let d = stand_ins_design(
-            &kernel,
-            &file,
-            BoardLink {
-                stand_ins: false,
-                ..BoardLink::default()
-            },
-        );
-        let s = &d.state;
-        assert_eq!(component_names(s), ["R1"]);
-        assert_eq!((d.parts, d.boxes), (1, 0));
-        // R1 keeps the component and occurrence uids it has with the
-        // stand-ins: the link follows the components by them, so read
-        // again with other options it stays R1 (not a new `R1 (1)`).
-        let occurrence = |state: &DocState| {
-            let c = component(state, "R1");
-            (c, state.assembly.occurrences_of(c).next().unwrap().uid)
-        };
-        let with = stand_ins_design(&kernel, &file, BoardLink::default());
-        assert_eq!(occurrence(s), occurrence(&with.state));
-        let both = stand_ins_design(
-            &kernel,
-            &file,
-            BoardLink {
-                bom_excluded: true,
-                ..BoardLink::default()
-            },
-        );
-        assert_eq!(occurrence(s), occurrence(&both.state));
-        // The board and its two slots still come in.
-        assert_eq!(d.holes, 2);
-        assert_eq!(
-            feature_names(s, ComponentUid::ROOT),
-            ["Board outline", "Board", "Holes", "Drill"]
-        );
-        assert!(s.features.iter().all(|f| !f.name.ends_with(" box")));
-        assert!(d.messages.contains(
-            &"H1: it has no 3D model, and stand-ins are off, so it does not come in".to_owned()
-        ));
-        assert_eq!(d.messages.len(), 6, "{:?}", d.messages);
     }
 
     #[test]

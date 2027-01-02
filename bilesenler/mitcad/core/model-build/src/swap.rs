@@ -1,25 +1,27 @@
 // SPDX-License-Identifier: MIT
-//! Fasteners swapped in place (mitcad#497; `commands.md`, "BUILD:
+//! Fasteners swapped in place (mitcad#497; `reference/build.md`, "BUILD:
 //! choosing and swapping fasteners"): the fasteners of a design made from
 //! another fastener, each component keeping its place, its joint and its
 //! junction, in one undo step. A wood screw or nail becomes another wood
 //! fastener, sized from the members it joins unless a row is named, with
 //! the warnings `build_connect` gives; a connector's nut or screw becomes
-//! another fastener of its kind.
+//! another fastener of its kind, moved along its elongated hole where it
+//! would touch another (`clearance.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
 use crate::connect::evaluated;
-use crate::parts::{as_input, designation, inherit_appearance};
+use crate::parts::{as_input, chosen_standard, designation, inherit_appearance};
 use crate::place::{PartInput, SourceUse, edit_part, own_frame, refuse};
 use crate::prelude::*;
-use crate::wood::{Fastening, WoodSize, axis_frame};
+use crate::wood::{Fastening, Members, WoodSize, axis_frame};
 use crate::{BuildRole, SourceId};
 use mitcad_model::features::{FeatureDef, FrameOverride, GeomRef};
 use mitcad_model::ids::{ComponentUid, FeatureUid};
 use mitcad_model::kernel::Kernel;
+use mitcad_model::standards_region::ChosenStandard;
 use mitcad_model::{DocState, Document, ModelError};
 
 /// The fields of `build_swap_fasteners`.
@@ -58,6 +60,8 @@ struct Swap {
     own: Option<String>,
     own_override: Option<FrameOverride>,
     name: String,
+    /// The standard it is named by (mitcad#7938).
+    standard: Option<ChosenStandard>,
 }
 
 /// The document's BUILD methods of this block, as an extension trait
@@ -71,6 +75,13 @@ pub trait SwapBuild<K: Kernel> {
     /// BUILD host: its joint's frame on that member (`build_connect`'s
     /// `frame_override`).
     fn entry_point(&self, joint: FeatureUid) -> Option<crate::geometry::V3>;
+
+    /// [`SwapBuild::entry_point`] with the member looked up in `known`.
+    fn entry_point_in(
+        &self,
+        known: &Members<'_, K>,
+        joint: FeatureUid,
+    ) -> Option<crate::geometry::V3>;
 }
 
 impl<K: Kernel> SwapBuild<K> for Document<K> {
@@ -84,11 +95,8 @@ impl<K: Kernel> SwapBuild<K> for Document<K> {
             return Err(refuse(format!("{label} is no fastener")));
         }
         let wood = source.meta.wood.is_some();
-        let kind = source
-            .meta
-            .wood
-            .as_ref()
-            .map_or("screw", |w| if w.kind == "nail" { "nail" } else { "screw" });
+        // A nail or a screw, for its warnings' whole messages (mitcad#4616).
+        let nail = source.meta.wood.as_ref().is_some_and(|w| w.kind == "nail");
         // The new part's frames, for a nut's or a screw's own frame.
         let mounts = if wood {
             BTreeMap::new()
@@ -195,7 +203,7 @@ impl<K: Kernel> SwapBuild<K> for Document<K> {
                     used.config = size.config.clone();
                     let mut driven = size.clone();
                     driven.length += self.wood_seat(&used)?.2;
-                    self.fastener_warnings(fastening, &driven, i, point, kind, &mut warnings);
+                    self.fastener_warnings(fastening, &driven, i, point, nail, &mut warnings);
                 }
                 (size.config.clone(), Some(size))
             } else {
@@ -215,8 +223,26 @@ impl<K: Kernel> SwapBuild<K> for Document<K> {
                 };
                 (own.clone(), kept)
             };
-            let shown = designation(&source.def, config.as_deref(), &BTreeMap::new());
+            // The same component in another size keeps its own standard,
+            // another one takes that of the region given (mitcad#7938).
+            let same = info.source.as_ref().is_some_and(|s| {
+                s.library.library == source.def.library.library
+                    && s.library.component == source.def.library.component
+            });
+            let standard = if same {
+                info.record.standard.clone()
+            } else {
+                let region = source.region;
+                chosen_standard(&source.def, config.as_deref(), &BTreeMap::new(), region)
+            };
+            let shown = designation(
+                &source.def,
+                config.as_deref(),
+                &BTreeMap::new(),
+                standard.as_ref(),
+            );
             swaps.push(Swap {
+                standard,
                 component,
                 part,
                 joint,
@@ -259,43 +285,67 @@ impl<K: Kernel> SwapBuild<K> for Document<K> {
             warnings,
             designation: shown,
         };
-        self.apply(|state| {
-            let id = source_id(state, &source);
-            for swap in &swaps {
-                edit_part(state, swap.part, |def| {
-                    def.source = id;
-                    def.config = swap.config.clone();
-                    def.parameters.clear();
-                })?;
-                inherit_appearance(state, swap.part, &source.def);
-                hold_by(
-                    state,
-                    swap.joint,
-                    swap.part,
-                    swap.own.as_deref(),
-                    swap.own_override,
-                )?;
-                if let Some(c) = state.assembly.component_mut(swap.component)
-                    && let Some(record) = c.build.as_mut()
-                {
-                    record.source = Some(id);
+        let depth = self.undo_depth();
+        // Nothing of the swap stays when the fasteners cannot be moved clear
+        // of each other (mitcad#6784).
+        self.taken_back_if_failed(|doc| {
+            let out = doc.apply(|state| {
+                let id = source_id(state, &source);
+                // The rows' standards, for a source saved without them.
+                if !source.new && swaps.iter().any(|s| s.standard.is_some()) {
+                    state.library_sources.keep(&source.def);
                 }
-                if state.assembly.name(swap.component) != swap.name {
-                    let name = state.free_component_name(&swap.name);
-                    if let Some(c) = state.assembly.component_mut(swap.component) {
-                        c.name = name;
-                        // An automatic name from now on (mitcad#2030).
-                        if let Some(record) = c.build.as_mut() {
-                            record.named_after = Some(swap.name.clone());
+                for swap in &swaps {
+                    edit_part(state, swap.part, |def| {
+                        def.source = id;
+                        def.config = swap.config.clone();
+                        def.parameters.clear();
+                    })?;
+                    inherit_appearance(state, swap.part, &source.def);
+                    hold_by(
+                        state,
+                        swap.joint,
+                        swap.part,
+                        swap.own.as_deref(),
+                        swap.own_override,
+                    )?;
+                    if let Some(c) = state.assembly.component_mut(swap.component)
+                        && let Some(record) = c.build.as_mut()
+                    {
+                        record.source = Some(id);
+                        record.standard = swap.standard.clone();
+                    }
+                    if state.assembly.name(swap.component) != swap.name {
+                        let name = state.free_component_name(&swap.name);
+                        if let Some(c) = state.assembly.component_mut(swap.component) {
+                            c.name = name;
+                            // An automatic name from now on (mitcad#2030).
+                            if let Some(record) = c.build.as_mut() {
+                                record.named_after = Some(swap.name.clone());
+                            }
                         }
                     }
                 }
+                Ok((undo, out))
+            })?;
+            // A connector's fasteners keep clear of each other in their new
+            // size (mitcad#6316), in the same undo step.
+            if !wood {
+                crate::clearance::clear_placed(doc, &out.components, depth)?;
             }
-            Ok((undo, out))
+            Ok(out)
         })
     }
 
     fn entry_point(&self, joint: FeatureUid) -> Option<crate::geometry::V3> {
+        self.entry_point_in(&Members::new(self), joint)
+    }
+
+    fn entry_point_in(
+        &self,
+        known: &Members<'_, K>,
+        joint: FeatureUid,
+    ) -> Option<crate::geometry::V3> {
         let entry = self.feature(joint)?;
         let FeatureDef::Joint(j) = &entry.def else {
             return None;
@@ -307,7 +357,7 @@ impl<K: Kernel> SwapBuild<K> for Document<K> {
             &j.b.occurrence.0,
         )
         .ok()?;
-        Some(self.member(through)?.placement.apply_point(origin))
+        Some(known.get(through)?.placement.apply_point(origin))
     }
 }
 
@@ -340,6 +390,8 @@ impl<K: Kernel> SwapCrateOps<K> for Document<K> {
             config: part.config.clone(),
             source: None,
             parameters: part.parameters.clone(),
+            section: None,
+            standards_region: part.standards_region,
         }
     }
 
@@ -358,9 +410,18 @@ impl<K: Kernel> SwapCrateOps<K> for Document<K> {
 }
 
 /// The design's source of `source`: added the first time.
-fn source_id(state: &mut DocState, source: &SourceUse) -> SourceId {
+pub(crate) fn source_id(state: &mut DocState, source: &SourceUse) -> SourceId {
     if !source.new {
         return source.def.id;
+    }
+    // A sketch's section (mitcad#5762): the design's source of that region.
+    if let Some(section) = &source.def.section
+        && let Some(kept) = state
+            .library_sources
+            .iter()
+            .find(|s| s.section.as_ref() == Some(section))
+    {
+        return kept.id;
     }
     let library = &source.def.library;
     if let Some(id) = state

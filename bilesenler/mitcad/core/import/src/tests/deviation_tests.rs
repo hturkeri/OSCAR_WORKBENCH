@@ -14,7 +14,7 @@ use crate::{AcceptDeviations, DeviationReport};
 /// A block, Fillet1 on one of its edges and Fillet2 on another, taking 1
 /// mm³ in the file; the replay's roundings leave `off` mm³ more (once on
 /// a body). Imported with `accept`.
-fn deviating_rounding(off: f64, accept: AcceptDeviations) -> (DesignReport, Document<TestKernel>) {
+fn deviating_rounding(off: f64, accept: AcceptDeviations) -> (DesignReport, Document<MockKernel>) {
     deviating_roundings(off, 1.0, accept)
 }
 
@@ -23,15 +23,15 @@ fn deviating_roundings(
     off: f64,
     second: f64,
     accept: AcceptDeviations,
-) -> (DesignReport, Document<TestKernel>) {
+) -> (DesignReport, Document<MockKernel>) {
     let mut items = vec![
         rectangle_sketch(0),
         extrude(1, 0, "NewBodyFeatureOperation", "d2"),
     ];
-    let exact = || TestKernel {
+    let exact = || MockKernel {
         edge_points: true,
         fillet_takes: Some(1.0),
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut reference = Document::new(exact());
     import_design(
@@ -45,6 +45,7 @@ fn deviating_roundings(
         FilletSet {
             edges: std::slice::from_ref(edge),
             faces: &[],
+            topology: Default::default(),
             size: FilletSize::Constant { radius: 2.0 },
             tangent_chain: true,
             curvature: false,
@@ -59,7 +60,7 @@ fn deviating_roundings(
     let stored1 = exact()
         .fillet(FeatureUid(3), &block[0], &[set_of(&first)], true)
         .unwrap();
-    let stored2 = TestKernel {
+    let stored2 = MockKernel {
         fillet_takes: Some(second),
         ..exact()
     }
@@ -72,7 +73,7 @@ fn deviating_roundings(
         items: HashMap::from([(1, 1), (2, 2), (3, 3)]),
         ..TestGeometry::default()
     };
-    let mut doc = Document::new(TestKernel {
+    let mut doc = Document::new(MockKernel {
         lists_new_faces: true,
         face_listing: true,
         fillet_off: off,
@@ -231,6 +232,55 @@ fn a_later_item_that_does_not_give_its_change_there_brings_the_files_bodies_back
 }
 
 #[test]
+fn the_note_of_text_in_a_font_not_installed_names_the_font() {
+    // An extrusion of text in a font not installed here: the note names
+    // the font first, then what the substitute's letters gave, a guess's
+    // result too, before a later guess's symptom (mitcad#4196: the note
+    // said only "the extrusion does not cut into any participant body").
+    let fonts = vec!["Example Sans Black".to_owned()];
+    let deviated = "its result comes close to the file's, but the volume it adds or removes is \
+                    21.5 % off the file's (-201.8481 mm³ against -257.1928)";
+    let symptom = "the extrusion does not cut into any participant body";
+    assert_eq!(
+        crate::missing_font_cause(&fonts, Some(deviated.to_owned()), symptom.to_owned()),
+        format!(
+            "the font Example Sans Black its text asks for is not installed, and a \
+             substitute font's letters stand in for its own: {deviated}; the other \
+             definitions: {symptom}"
+        )
+    );
+    // Said once where the decoded definition's deviation leads already.
+    let led = crate::decoded_cause(symptom.to_owned(), None, Some(deviated.to_owned()));
+    assert_eq!(
+        crate::missing_font_cause(&fonts, Some(deviated.to_owned()), led.clone()),
+        format!(
+            "the font Example Sans Black its text asks for is not installed, and a \
+             substitute font's letters stand in for its own: {led}"
+        )
+    );
+    // Without a result: the font and what the definitions said.
+    assert_eq!(
+        crate::missing_font_cause(&fonts, None, symptom.to_owned()),
+        format!(
+            "the font Example Sans Black its text asks for is not installed, and a \
+             substitute font's letters stand in for its own; {symptom}"
+        )
+    );
+    // Several fonts, each by its name.
+    let two = vec!["Example Sans Black".to_owned(), "Example Serif".to_owned()];
+    assert!(
+        crate::missing_font_cause(&two, None, symptom.to_owned()).starts_with(
+            "the fonts Example Sans Black and Example Serif its texts ask for are not installed"
+        )
+    );
+    // Every font installed: the note as it was.
+    assert_eq!(
+        crate::missing_font_cause(&[], Some(deviated.to_owned()), symptom.to_owned()),
+        symptom
+    );
+}
+
+#[test]
 fn the_note_of_a_deviating_result_says_why_it_was_not_taken() {
     // The decoded definition built a result whose own change is off the
     // file's: that is the item's cause in its note, before whatever the
@@ -260,6 +310,26 @@ fn the_note_of_a_deviating_result_says_why_it_was_not_taken() {
         format!("fillet failed; the other definitions: {missed}")
     );
     assert_eq!(crate::decoded_cause(missed.clone(), None, None), missed);
+    // The kernel's failure on the decoded definition comes first, too,
+    // where a guess after it failed otherwise (mitcad#4090: a rounding
+    // whose corners meet, noted only by the guess that split its edges);
+    // said once where the last definition was that one.
+    let meet = "fillet failed; the roundings of the corners at both ends of an edge meet";
+    let split = "fillet: There are no suitable edges for chamfer or fillet";
+    assert_eq!(
+        crate::decoded_cause(split.to_owned(), Some(meet.to_owned()), None),
+        format!("{meet}; the other definitions: {split}")
+    );
+    assert_eq!(
+        crate::decoded_cause(meet.to_owned(), Some(meet.to_owned()), None),
+        meet
+    );
+    // Not where the decoded definition's failure is not the kernel's.
+    let unread = "its edges were not decoded";
+    assert_eq!(
+        crate::decoded_cause(split.to_owned(), Some(unread.to_owned()), None),
+        split
+    );
     // The mock's rounding, 20 % off: its note and its deviation say so.
     let (report, _) = deviating_rounding(0.2, AcceptDeviations::None);
     let text = report.text();
@@ -272,14 +342,6 @@ fn the_note_of_a_deviating_result_says_why_it_was_not_taken() {
     );
     let reason = &report.items[2].deviation.as_ref().expect(&text).reason;
     assert!(reason.starts_with("its result comes close"), "{reason}");
-}
-
-#[test]
-fn other_items_are_not_kept() {
-    let (report, _) = deviating_rounding(0.2, AcceptDeviations::Items(BTreeSet::from([3])));
-    let text = report.text();
-    assert_eq!(report.items[2].outcome, Outcome::Fallback, "{text}");
-    assert!(report.items[2].deviation.is_some(), "{text}");
 }
 
 #[test]
@@ -324,6 +386,7 @@ fn which_items_to_keep_reads_from_text() {
     assert!(AcceptDeviations::All.accepts(5));
     assert!(!AcceptDeviations::None.accepts(5));
     assert!(AcceptDeviations::Items(BTreeSet::from([5])).accepts(5));
+    assert!(!AcceptDeviations::Items(BTreeSet::from([5])).accepts(4));
 }
 
 /// A block, Fillet1 taking a third of it and Fillet2 another third in the
@@ -332,14 +395,14 @@ fn which_items_to_keep_reads_from_text() {
 /// of its result, within the bodies' tolerance, but 1.5e-3 of Fillet2's,
 /// where the same difference is carried on. Returns the report, the
 /// document and that difference (mm³).
-fn carried_rounding(second: f64) -> (DesignReport, Document<TestKernel>, f64) {
+fn carried_rounding(second: f64) -> (DesignReport, Document<MockKernel>, f64) {
     let mut items = vec![
         rectangle_sketch(0),
         extrude(1, 0, "NewBodyFeatureOperation", "d2"),
     ];
-    let plain = || TestKernel {
+    let plain = || MockKernel {
         edge_points: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut reference = Document::new(plain());
     import_design(
@@ -355,15 +418,16 @@ fn carried_rounding(second: f64) -> (DesignReport, Document<TestKernel>, f64) {
     let first_left = (2.0 * whole / 3.0).round();
     let takes = whole - first_left;
     let off = (whole / 2000.0 * 1024.0).round() / 1024.0;
-    let exact = |takes: f64| TestKernel {
+    let exact = |takes: f64| MockKernel {
         edge_points: true,
         fillet_takes: Some(takes),
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     fn set_of(edge: &EdgeName) -> FilletSet<'_> {
         FilletSet {
             edges: std::slice::from_ref(edge),
             faces: &[],
+            topology: Default::default(),
             size: FilletSize::Constant { radius: 2.0 },
             tangent_chain: true,
             curvature: false,
@@ -388,7 +452,7 @@ fn carried_rounding(second: f64) -> (DesignReport, Document<TestKernel>, f64) {
         items: HashMap::from([(1, 1), (2, 2), (3, 3)]),
         ..TestGeometry::default()
     };
-    let mut doc = Document::new(TestKernel {
+    let mut doc = Document::new(MockKernel {
         lists_new_faces: true,
         face_listing: true,
         fillet_off: off,

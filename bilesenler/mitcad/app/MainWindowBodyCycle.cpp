@@ -85,7 +85,7 @@ void MainWindow::registerBodyCycle() {
   const QString tips[] = {
       tr("Cycle Bodies selects each body in turn and changes no look"),
       tr("Cycle Bodies draws the body in turn see-through"),
-      tr("Cycle Bodies draws every other shown body see-through and the body in turn opaque")};
+      tr("Cycle Bodies draws every other shown body see-through, the body in turn opaque")};
   for (int i = 0; i < 3; ++i) {
     CommandDef choice;
     choice.id = QString::fromLatin1(kStepCommands[i].id);
@@ -207,24 +207,24 @@ void MainWindow::focusCyclePlace(int at, int shown) {
   if (m_controller != nullptr && m_controller->browser() != nullptr) {
     BrowserPanel* browser = m_controller->browser();
     const QStringList above = browser->keysAbove(item);
-    QStringList kept;
-    QStringList fold;
-    for (const QString& key : std::as_const(m_cycleOpened)) {
-      (above.contains(key) ? kept : fold) << key;
+    QVector<BrowserPanel::OpenedRow> kept;
+    QVector<BrowserPanel::OpenedRow> fold;
+    for (const BrowserPanel::OpenedRow& row : std::as_const(m_cycleOpened)) {
+      (above.contains(row.key) ? kept : fold).append(row);
     }
     if (!fold.isEmpty()) {
       QStringList paths;
-      for (const QString& key : std::as_const(fold)) {
-        paths << browser->rowPathOf(key);
+      for (const BrowserPanel::OpenedRow& row : std::as_const(fold)) {
+        paths << browser->rowPathOf(row.key);
       }
       browser->foldRowKeys(fold);
       qDebug().noquote() << QStringLiteral("Cycle Bodies folded: %1").arg(paths.join(QStringLiteral(", ")));
     }
-    const QStringList opened = browser->openAbove(item);
+    const QVector<BrowserPanel::OpenedRow> opened = browser->openAbove(item);
     if (!opened.isEmpty()) {
       QStringList paths;
-      for (const QString& key : opened) {
-        paths << browser->rowPathOf(key);
+      for (const BrowserPanel::OpenedRow& row : opened) {
+        paths << browser->rowPathOf(row.key);
       }
       qDebug().noquote() << QStringLiteral("Cycle Bodies opened: %1").arg(paths.join(QStringLiteral(", ")));
     }
@@ -263,8 +263,8 @@ void MainWindow::finishBodyCycle(const CyclePlace& last, bool redraw, const QStr
   if (m_controller != nullptr && m_controller->browser() != nullptr && !m_cycleOpened.isEmpty()) {
     BrowserPanel* browser = m_controller->browser();
     QStringList paths;
-    for (const QString& key : std::as_const(m_cycleOpened)) {
-      paths << browser->rowPathOf(key);
+    for (const BrowserPanel::OpenedRow& row : std::as_const(m_cycleOpened)) {
+      paths << browser->rowPathOf(row.key);
     }
     browser->foldRowKeys(m_cycleOpened);
     qDebug().noquote() << QStringLiteral("Cycle Bodies folded: %1").arg(paths.join(QStringLiteral(", ")));

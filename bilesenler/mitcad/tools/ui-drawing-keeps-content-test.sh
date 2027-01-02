@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/drawings app/browser app/MainWindow.cpp core/model/src/drawing core/model/src/document/drawings.rs
+# check-all sources: app/drawings app/browser app/MainWindow.cpp core/model/src/drawing core/model-leaves/src/drawing core/model/src/document/drawings.rs
 # check-all sources: core/model-api/src/drawings.rs core/model-api/src/drawing.rs core/model-api/src/lib.rs tools/cli
 # A drawing keeps what was put into it (mitcad#1293, GitHub #144) through
 # the real UI, on Plate (a 40 x 30 x 5 body, F2.b0) placed twice, Plate:1
-# (O1) and Plate:2 (O2) 50 mm apart, that mitcad-cli makes (as
-# tools/ui-windows-drawing-keeps-content-test.ps1 does on Windows):
+# (O1) and Plate:2 (O2) 50 mm apart, that mitcad-cli makes:
 #   - Create Drawing and a base view of the design: it draws both plates
 #     (its projection logged with 2 bodies).
 #   - Close Drawing, Plate:2 hidden in the browser (its light bulb), the
@@ -69,19 +68,7 @@ json.dump(doc, open(sys.argv[2], "w"))
 ' "$WORK/recorded.mitcad" "$OLDER" || ui_fail "the older file not made"
 echo "ok   an older design file made: its view without a subject"
 
-# sheet_at x y: the screen position of a sheet point (mm), from the logged
-# "Drawing sheet view x0,y0 x1,y1 x2,y2" (tools/ui-drawings-test.sh).
-sheet_at() {
-  local view
-  view=$(grep -o "Drawing sheet view [-0-9,]* [-0-9,]* [-0-9,]*" "$UI_LOG" | tail -1)
-  [ -n "$view" ] || ui_fail "the app did not log the drawing's sheet"
-  awk -v view="$view" -v x="$1" -v y="$2" -v wx="$X" -v wy="$Y" -v s="$UI_SCALE" 'BEGIN {
-    split(view, part, " "); split(part[4], o, ","); split(part[5], a, ","); split(part[6], b, ",")
-    px = o[1] + (a[1] - o[1]) * x / 100 + (b[1] - o[1]) * y / 100
-    py = o[2] + (a[2] - o[2]) * x / 100 + (b[2] - o[2]) * y / 100
-    printf "%d %d\n", wx + px * s + 0.5, wy + py * s + 0.5 }'
-}
-sheet_click() { ui_sync; xdotool mousemove $(sheet_at "$1" "$2") click 1; ui_sync; }
+sheet_click() { ui_sync; xdotool mousemove $(ui_sheet_at "$1" "$2") click 1; ui_sync; }
 
 # settled "logged place": waits until the place logged last for it stays
 # the same over a sync and a short wait.

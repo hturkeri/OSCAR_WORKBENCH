@@ -3,7 +3,7 @@
 The `.solidcraft` import (mitcad#450): a design read by
 [`mitcad-solidcraft`](../solidcraft/README.md) and built again as MitCad
 features through the model's commands, generic over the model's `Kernel`
-(`mitcad-ffi` runs it with OCCT: `core/ffi/src/solidcraft_import.rs`).
+(`mitcad-ffi` runs it with OCCT: `core/ffi-imports/src/solidcraft_import.rs`).
 The file keeps no bodies to check against, so every feature is evaluated
 by MitCad. The crate docs (`src/lib.rs`) describe what comes in how;
 [docs/solidcraft.md](docs/solidcraft.md) holds the notes.
@@ -19,9 +19,14 @@ key in it; any other is refused with "Not a SolidCraft design: …"
 (`mitcad_solidcraft::check_design`, re-exported here with `check_file`
 and `has_design_extension`).
 
+With `preserve_history` (*Preserve parametric history*, mitcad#7372,
+`preserve.rs`) a feature that is translated but does not build stays
+active with its definition and its error, and so do those that use it; it
+is mapped a second time for that, with picks nothing lies at as names of
+their own. Without it such a feature is a suppressed placeholder.
+
 Tests: `cargo test -p mitcad-import-solidcraft` (ctest
 `core.import-solidcraft`), on the reader's test designs
-(`core/solidcraft/tests/designs`) with the mock kernel; `tests/import/sc_extension.rs`
-imports them copied to `.sc`. The corpus
+(`core/solidcraft/tests/designs`) with the mock kernel. The corpus
 (`MITCAD_SOLIDCRAFT_CORPUS`) runs through `mitcad-cli`
 (`solidcraft.corpus`).

@@ -5,7 +5,7 @@
 //! hole tables and parts lists, a frame and a title block from a sheet
 //! template on a sheet, written as PDF, SVG, DXF or DWG (the
 //! `export_drawing` command and the drawings kept in the design,
-//! `model-api/src/drawing.rs` and `drawings.rs`, commands.md).
+//! `model-api/src/drawing.rs` and `drawings.rs`, reference/drawing-views.md).
 //!
 //! The kernel projects the views (`Kernel::project_view`) and finds the
 //! round holes (`Kernel::round_holes`); this crate lays them out on the
@@ -78,6 +78,101 @@ mod hangul_ks_tests;
 // layout writes (mitcad#4118).
 #[cfg(test)]
 mod decimal_separator_4118_tests;
+// A Korean note's text style in the DXF and DWG files names a font with
+// Hangul (mitcad#4020); test-only by its own `#![cfg(test)]`.
+mod hangul_export_tests;
+// A cylindrical or conical face laid flat as Export Face as DXF writes it
+// (mitcad#4131).
+pub mod developed_face;
+// Snap to Grid (mitcad#4137).
+pub mod grid;
+// A drawing's Extension Line Gap and extension lines from a marked hole
+// centre (mitcad#4359).
+#[cfg(test)]
+mod extension_gap_4359_tests;
+// An angle dimension's sector chosen by its placing click and Flip to
+// Supplementary Angle (mitcad#4500).
+#[cfg(test)]
+mod angle_sector_4500_tests;
+// An angle on a circle seen edge on, the straight line the view draws
+// (mitcad#6126).
+#[cfg(test)]
+mod angle_edge_on_6126_tests;
+// A shaded view's faces painted so that the nearest face shows at each
+// point (mitcad#5141).
+pub mod shade_order;
+#[cfg(test)]
+mod shade_order_5141_tests;
+// A planar face's own outline as Export Face as DXF's This face only
+// writes it (mitcad#5281).
+pub mod face_outline;
+// A tangent edge through a point where another ends on it drawn whole
+// (mitcad#5396).
+#[cfg(test)]
+mod tangent_run_on_5396_tests;
+// Bold, Italic and Underline of drawn texts, and custom tables filled by
+// hand on a sheet (mitcad#5430).
+pub mod custom_table;
+// A page of the Notebook on a sheet (mitcad#8137).
+pub mod notebook_page;
+#[cfg(test)]
+mod text_style_5430_tests;
+
+// A linear dimension parallel or perpendicular to a reference edge
+// (mitcad#5429).
+#[cfg(test)]
+mod edge_direction_5429_tests;
+// A sheet's 2D drafting as plotted, its viewports through the drafting
+// renderer with the sheet's plot settings, for the PDF and SVG writers
+// (mitcad#4749).
+pub mod plot;
+#[cfg(test)]
+mod plot_tests;
+// A hatch's gradient plotted as the Model tab paints it, for the PDF and
+// SVG writers (mitcad#5034).
+pub mod plot_gradient;
+#[cfg(test)]
+mod plot_gradient_tests;
+// A 2D drafting image plotted in PDF and SVG (mitcad#5219).
+pub mod plot_image;
+#[cfg(test)]
+mod plot_image_tests;
+// BMP, GIF and TIFF images decoded for PDF plots (mitcad#5318).
+#[cfg(test)]
+mod plot_image_5318_tests;
+mod raster_files;
+// Fax-coded TIFF images in several strips or tiles decoded, JPEG-coded
+// TIFF images in strips joined into one JPEG stream, for PDF plots
+// (mitcad#5332).
+#[cfg(test)]
+mod plot_image_5332_tests;
+mod raster_fax;
+mod tiff_jpeg;
+// JPEG-coded TIFF images in tiles (or in strips that cannot be joined) as
+// a tile's image object in its cell, CMYK ones as `/DeviceCMYK`, for PDF
+// plots (mitcad#5349).
+#[cfg(test)]
+mod plot_image_5349_tests;
+
+// A table docked to the sheet's frame or title block (mitcad#5473).
+pub mod table_dock;
+// A circle seen tilted: the ellipse the view draws (mitcad#6148).
+pub mod seen_ellipse;
+#[cfg(test)]
+mod seen_ellipse_6148_tests;
+// Inspection balloons, fiducials and the PDF's fillable inspection fields
+// (mitcad#6963).
+pub mod inspection;
+#[cfg(test)]
+mod inspection_6963_tests;
+mod pdf_form;
+// A hole callout's pitch circle and the placeholders of its Replace Value
+// (mitcad#6706).
+pub mod hole_words;
+// Parts on sheets cut from edge to edge, for a table or panel saw.
+pub mod straight_cuts;
+// A saw plan's sheets as pages with their cuts in words.
+pub mod saw_pages;
 
 use std::sync::Arc;
 
@@ -134,6 +229,10 @@ pub struct ProjectionCache {
     /// A body's volume, by body and shape version (a title block's mass,
     /// mitcad#707 phase 4).
     volumes: Entries<f64>,
+    /// How large a nest's copy is on its sheet (mitcad#7222): length, width
+    /// and thickness, by body, shape version and placement there; what
+    /// tells whether the nest is out of date.
+    copy_sizes: Entries<[f64; 3]>,
     /// What one body shows on a section, a detail or a broken view, by
     /// body, shape version, placement, view spec, circle and breaks
     /// (mitcad#722).
@@ -155,10 +254,45 @@ pub struct ProjectionCache {
     /// working out a linked design is slow, so a sheet drawn again, or a
     /// linked view moved, reads it only after the file changed.
     linked: Entries<LinkedDrawn>,
+    /// What a view's picks are found among (mitcad#4888: its bodies'
+    /// edges, round faces and silhouettes as it sees them), by the view's
+    /// projection, its bodies' shape versions and placements and its spec:
+    /// worked out once per view rather than on every pick of an annotation
+    /// tool's hover and click. Of the api's own type, which this crate
+    /// does not know.
+    picks: Entries<PickData>,
+    /// The hidden and tangent lines of the bodies a view shows near a pick
+    /// (mitcad#4888, `drawing_pick`'s hidden and tangent lines of
+    /// mitcad#3499), by those bodies' shape versions and placements and the
+    /// view's spec: apart from the views' projections, which they would
+    /// push out. With the grid they are found on by where they lie
+    /// (mitcad#5041), of the api's own type.
+    near_lines: Entries<PickData>,
+    /// Why a projection failed (mitcad#4888), by the key it would have been
+    /// kept by: a projection that fails is not asked of the kernel again
+    /// until what it shows changes. A cancelled one is not kept.
+    failed: Entries<String>,
+    /// A view's picks as far as a cancel let their build go (mitcad#5041:
+    /// the job preparing them gives way to a click), by the view's picks'
+    /// key: the next build goes on from there. Of the api's own type.
+    partial_picks: Entries<PickData>,
 }
 
 /// How many linked drawing views [`ProjectionCache`] keeps.
 const CACHED_LINKED: usize = 64;
+/// How many views' picks [`ProjectionCache`] keeps (mitcad#4888).
+const CACHED_PICKS: usize = 16;
+/// How many projections of bodies near a pick it keeps (mitcad#4888).
+const CACHED_NEAR_LINES: usize = 256;
+/// How many failed projections it remembers (mitcad#4888).
+const CACHED_FAILED: usize = 256;
+/// How many views' picks stopped by a cancel it keeps (mitcad#5041).
+const CACHED_PARTIAL_PICKS: usize = 4;
+
+/// A view's picks as the api works them out (mitcad#4888), kept by
+/// [`ProjectionCache`] without this crate knowing their type.
+#[doc(hidden)]
+pub type PickData = dyn std::any::Any + Send + Sync;
 
 /// A linked drawing view drawn in its own design (mitcad#3661): its
 /// groups (its lines, label, dimensions and annotations) with its anchor at
@@ -174,12 +308,24 @@ pub struct LinkedDrawn {
     /// The view's kind (`base`, `section`, …) and its label, if any.
     pub kind: String,
     pub label: Option<String>,
+    /// A model space view's number (mitcad#5591, mitcad#6105): a `base` view
+    /// of its drawing's 2D model space, named Model Space View N; None for
+    /// the other views.
+    pub model_space: Option<u32>,
     /// The index of the sheet of its drawing that holds it.
     pub sheet: usize,
     /// The scale it was drawn at.
     pub scale: f64,
+    /// That scale as an architectural scale (mitcad#5188), `5/8" =
+    /// 1'-0"`: the one chosen for it on the sheet that shows it, else its
+    /// view's own in its drawing; None for a ratio.
+    pub scale_notation: Option<String>,
     /// Its sheet's warnings about this view, as its design gives them.
     pub warnings: Vec<String>,
+    /// The model strokes its design leaves off `groups` where the view is
+    /// shaded with Edges off (mitcad#4720, [`compose::Composed::kept_strokes`]),
+    /// for the line work of the DXF and the DWG of the sheet that shows it.
+    pub kept_strokes: Vec<compose::KeptStrokes>,
 }
 
 /// What one body shows on a section, a detail or a broken view, from its
@@ -209,7 +355,7 @@ pub type Silhouettes = Vec<(
 /// A placed body's round holes.
 pub(crate) type Holes = Vec<compose::HoleInput>;
 
-fn cached<T>(entries: &Entries<T>, key: u128) -> Option<std::sync::Arc<T>> {
+fn cached<T: ?Sized>(entries: &Entries<T>, key: u128) -> Option<std::sync::Arc<T>> {
     // Least recently used first: a hit moves to the back.
     let mut entries = entries.lock().ok()?;
     let i = entries.iter().position(|(k, _)| *k == key)?;
@@ -219,7 +365,7 @@ fn cached<T>(entries: &Entries<T>, key: u128) -> Option<std::sync::Arc<T>> {
     Some(value)
 }
 
-fn keep<T>(entries: &Entries<T>, key: u128, value: std::sync::Arc<T>, limit: usize) {
+fn keep<T: ?Sized>(entries: &Entries<T>, key: u128, value: std::sync::Arc<T>, limit: usize) {
     if let Ok(mut entries) = entries.lock() {
         entries.retain(|(k, _)| *k != key);
         entries.push_back((key, value));
@@ -307,6 +453,19 @@ impl ProjectionCache {
         );
     }
 
+    pub fn copy_size(&self, key: u128) -> Option<[f64; 3]> {
+        cached(&self.copy_sizes, key).map(|s| *s)
+    }
+
+    pub fn keep_copy_size(&self, key: u128, size: [f64; 3]) {
+        keep(
+            &self.copy_sizes,
+            key,
+            std::sync::Arc::new(size),
+            CACHED_GEOMETRIES,
+        );
+    }
+
     pub fn body_view(&self, key: u128) -> Option<std::sync::Arc<BodyInView>> {
         cached(&self.body_views, key)
     }
@@ -343,6 +502,48 @@ impl ProjectionCache {
         if let Ok(mut kept) = self.threads.lock() {
             *kept = Some((recompute, value));
         }
+    }
+
+    /// A view's picks worked out before (mitcad#4888).
+    pub fn pick_data(&self, key: u128) -> Option<std::sync::Arc<PickData>> {
+        cached(&self.picks, key)
+    }
+
+    pub fn keep_pick_data(&self, key: u128, value: std::sync::Arc<PickData>) {
+        keep(&self.picks, key, value, CACHED_PICKS);
+    }
+
+    /// How many views' picks it keeps.
+    pub fn pick_views(&self) -> usize {
+        self.picks.lock().map_or(0, |e| e.len())
+    }
+
+    /// A view's picks as far as a cancel let their build go (mitcad#5041).
+    pub fn partial_picks(&self, key: u128) -> Option<std::sync::Arc<PickData>> {
+        cached(&self.partial_picks, key)
+    }
+
+    pub fn keep_partial_picks(&self, key: u128, value: std::sync::Arc<PickData>) {
+        keep(&self.partial_picks, key, value, CACHED_PARTIAL_PICKS);
+    }
+
+    /// The hidden and tangent lines of bodies near a pick (mitcad#4888),
+    /// as the api keeps them (mitcad#5041: with their grid).
+    pub fn near_lines(&self, key: u128) -> Option<std::sync::Arc<PickData>> {
+        cached(&self.near_lines, key)
+    }
+
+    pub fn keep_near_lines(&self, key: u128, value: std::sync::Arc<PickData>) {
+        keep(&self.near_lines, key, value, CACHED_NEAR_LINES);
+    }
+
+    /// Why the projection kept by `key` failed (mitcad#4888), when it did.
+    pub fn failed_projection(&self, key: u128) -> Option<String> {
+        cached(&self.failed, key).map(|why| why.as_ref().clone())
+    }
+
+    pub fn keep_failed_projection(&self, key: u128, why: String) {
+        keep(&self.failed, key, std::sync::Arc::new(why), CACHED_FAILED);
     }
 
     /// How many views' projections it keeps.

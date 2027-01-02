@@ -17,7 +17,9 @@
 #include <gp_Vec.hxx>
 
 #include "../commands/CommandSupport.hpp"
+#include "../framework/Language.hpp"
 #include "../framework/ModelShapes.hpp"
+#include "DesignRead.hpp"
 
 namespace mitcad::build {
 namespace {
@@ -34,43 +36,6 @@ std::optional<gp_Dir> directionFrom(const QJsonValue& value) {
     return std::nullopt;
   }
   return gp_Dir(vector);
-}
-
-// A rotation about a part's axis (radians, as the replies give angles) in
-// quarter turns, 0 to 3.
-int quarterTurns(const QJsonValue& value) {
-  const double radians = value.toDouble();
-  if (!value.isDouble() || !std::isfinite(radians)) {
-    return 0;
-  }
-  const long turns = std::lround(radians / (3.14159265358979323846 / 2.0));
-  return static_cast<int>(((turns % 4) + 4) % 4);
-}
-
-BuildPart buildPartOf(const QJsonObject& entry) {
-  BuildPart part;
-  part.raw = entry;
-  part.component = str(entry, "component");
-  part.name = str(entry, "name");
-  part.role = str(entry, "role");
-  part.source = str(entry, "source");
-  part.designation = str(entry, "designation");
-  part.supplier = str(entry, "supplier");
-  part.partNumber = str(entry, "part_number");
-  part.config = str(entry, "config");
-  part.addedBy = str(entry, "added_by");
-  part.length = lengthOf(entry.value(QStringLiteral("length")));
-  part.ends = entry.value(QStringLiteral("ends")).toObject();
-  part.bound = entry.value(QStringLiteral("bound")).toObject();
-  part.adds = entry.value(QStringLiteral("adds")).toArray();
-  part.machining = entry.value(QStringLiteral("machining")).toArray();
-  part.flip = entry.value(QStringLiteral("flip")).toBool();
-  part.rotate = quarterTurns(entry.value(QStringLiteral("rotate"))) * 90;
-  part.kind = str(entry, "kind");
-  part.grade = str(entry, "grade");
-  part.set = str(entry, "set");
-  part.spacing = entry.value(QStringLiteral("spacing")).toObject();
-  return part;
 }
 
 } // namespace
@@ -314,6 +279,28 @@ std::optional<QJsonObject> atOf(const QString& key, const CommandState& state, c
   return at;
 }
 
+std::optional<QJsonObject> faceTargetOf(const SelectionItem& item, const CommandContext& context, QString& problem) {
+  if (const std::optional<QString> path = pathFromHost(item, context)) {
+    QJsonObject face{{QStringLiteral("geometry"), item.reference()}};
+    if (!path->isEmpty()) {
+      face.insert(QStringLiteral("occurrence"), *path);
+    }
+    return face;
+  }
+  if (const std::optional<gp_Ax3> plane = planeOf(item, context)) {
+    gp_Dir normal = plane->Direction();
+    if (const std::optional<gp_Trsf> host = worldOf(buildHost(context).path, context)) {
+      normal.Transform(host->Inverted());
+    }
+    const QJsonObject fixed{{QStringLiteral("origin"), pointJson(inHost(plane->Location(), context))},
+                            {QStringLiteral("normal"), QJsonArray{normal.X(), normal.Y(), normal.Z()}}};
+    return QJsonObject{{QStringLiteral("geometry"), fixed}};
+  }
+  problem = QObject::tr("The face is not in %1, where the Build tab places components.")
+                .arg(buildHost(context).name);
+  return std::nullopt;
+}
+
 std::optional<gp_Ax3> planeOf(const SelectionItem& item, const CommandContext& context) {
   if (item.kind != SelectKind::Plane) {
     return std::nullopt;
@@ -350,65 +337,6 @@ std::optional<SelectionItem> itemOfTarget(const QJsonObject& target, const Comma
   return SelectionItem{SelectKind::Body, body, QString(), QString(), occurrence};
 }
 
-QVector<BuildPart> buildParts(const CommandContext& context) {
-  QVector<BuildPart> parts;
-  try {
-    const QJsonObject answer = context.queryObject({{QStringLiteral("query"), QStringLiteral("build_parts")}});
-    for (const QJsonValue& value : answer.value(QStringLiteral("parts")).toArray()) {
-      parts.append(buildPartOf(value.toObject()));
-    }
-  } catch (const std::exception&) {
-    // None the model can tell.
-  }
-  return parts;
-}
-
-bool hasBuildParts(const CommandContext& context) { return !buildParts(context).isEmpty(); }
-
-std::optional<BuildPart> partOf(const SelectionItem& item, const CommandContext& context) {
-  // The innermost BUILD component on the item's path: a part's own
-  // features may put its bodies in it, never deeper.
-  QStringList steps = item.kind == SelectKind::Component && !item.owner.isEmpty() && item.occurrence.isEmpty()
-                          ? QStringList()
-                          : item.occurrence.split(QLatin1Char('/'), Qt::SkipEmptyParts);
-  const QVector<BuildPart> parts = buildParts(context);
-  while (!steps.isEmpty()) {
-    const QString component = componentAt(steps.join(QLatin1Char('/')), context);
-    for (const BuildPart& part : parts) {
-      if (part.component == component) {
-        return part;
-      }
-    }
-    steps.removeLast();
-  }
-  if (item.kind == SelectKind::Component) {
-    for (const BuildPart& part : parts) {
-      if (part.component == item.owner) {
-        return part;
-      }
-    }
-  }
-  return std::nullopt;
-}
-
-QVector<BuildPart> partsOf(const Selection& items, const CommandContext& context) {
-  QVector<BuildPart> parts;
-  for (const SelectionItem& item : items) {
-    const std::optional<BuildPart> part = partOf(item, context);
-    if (!part) {
-      continue;
-    }
-    bool known = false;
-    for (const BuildPart& other : parts) {
-      known = known || other.component == part->component;
-    }
-    if (!known) {
-      parts.append(*part);
-    }
-  }
-  return parts;
-}
-
 QJsonArray junctions(const CommandContext& context) {
   try {
     return context.queryObject({{QStringLiteral("query"), QStringLiteral("build_junctions")}})
@@ -435,20 +363,15 @@ std::optional<gp_Pnt> junctionPoint(const QJsonObject& junction) {
 }
 
 QString junctionText(const QJsonObject& junction, const CommandContext& context) {
-  const auto partName = [&context](const QJsonObject& side) {
-    return cmd::componentName(str(side, "component"), context);
-  };
-  QString shown = QObject::tr("%1 junction of %2 and %3")
-                      .arg(str(junction, "kind"), partName(junction.value(QStringLiteral("a")).toObject()),
-                           partName(junction.value(QStringLiteral("b")).toObject()));
-  if (!junction.value(QStringLiteral("connectors")).toArray().isEmpty()) {
-    shown += QObject::tr(", connected");
+  try {
+    return junctionText(junction, componentNames(cmd::componentsOf(context)));
+  } catch (const std::exception&) {
+    return junctionText(junction, QHash<QString, QString>());
   }
-  return shown;
 }
 
 Frame frameOf(const QJsonValue& value) {
-  // {"origin", "x_axis", "z_axis"} in the design (commands.md, "BUILD").
+  // {"origin", "x_axis", "z_axis"} in the design (reference/linked-designs.md, "BUILD").
   Frame frame;
   const QJsonObject object = value.toObject();
   const std::optional<gp_Pnt> origin = pointFrom(object.value(QStringLiteral("origin")));
@@ -466,15 +389,6 @@ Frame frameOf(const QJsonValue& value) {
   }
   frame.valid = true;
   return frame;
-}
-
-double lengthOf(const QJsonValue& value) {
-  // Millimetres: a number, or build_preview's {"value", "target", "mode"}.
-  if (value.isDouble()) {
-    return value.toDouble();
-  }
-  const QJsonValue number = value.toObject().value(QStringLiteral("value"));
-  return number.isDouble() ? number.toDouble() : std::numeric_limits<double>::quiet_NaN();
 }
 
 TopoDS_Shape boxAlong(const Frame& frame, double width, double height, double length) {
@@ -518,5 +432,21 @@ TopoDS_Shape arrowAlong(const gp_Pnt& from, const gp_Dir& direction, double leng
 }
 
 QJsonArray pointJson(const gp_Pnt& point) { return QJsonArray{point.X(), point.Y(), point.Z()}; }
+
+QString endLabel(const QString& end) {
+  // The From and End choices' own labels (translated in the context Choice).
+  return choiceText(end == QStringLiteral("b") ? QStringLiteral("End B") : QStringLiteral("End A"));
+}
+
+QJsonArray fromEndMarkers(const QJsonValue& fromEnds) {
+  QJsonArray markers;
+  const QJsonObject ends = fromEnds.toObject();
+  for (const QString& end : {QStringLiteral("a"), QStringLiteral("b")}) {
+    if (const std::optional<gp_Pnt> point = pointFrom(ends.value(end))) {
+      markers.append(QJsonObject{{QStringLiteral("label"), endLabel(end)}, {QStringLiteral("point"), pointJson(*point)}});
+    }
+  }
+  return markers;
+}
 
 } // namespace mitcad::build

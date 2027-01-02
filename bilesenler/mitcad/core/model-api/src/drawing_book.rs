@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The drawing book (mitcad#2448, `mitcad_model::DrawingBook`; see
-//! `commands.md`, "The drawing book"): the command `set_drawing_book`, the
+//! `reference/drawing-views.md`, "The drawing book"): the command `set_drawing_book`, the
 //! query `drawing_book` (the book checked against what the design and its
 //! linked designs hold now, and what can go into it) and the query
 //! `drawing_book_sheets` (every sheet of the book's drawings written as SVG
@@ -19,8 +19,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::ApiError;
 use super::dispatch::named_enum;
-use super::{ApiError, DocumentApi};
+use super::drawing::{DrawingOps, ExportDrawingCommand};
 use mitcad_model::drawing::def::DrawingUid;
 use mitcad_model::kernel::Kernel;
 use mitcad_model::{BookDrawing, BookEntry, BookSource, Document};
@@ -271,15 +272,17 @@ pub(crate) fn sheets_json<K: Kernel>(
             None => query.title.clone(),
         };
         let path = folder.join(format!("book-{}.svg", i + 1));
-        let mut export = json!({"cmd": "export_drawing", "drawing": entry.drawing.drawing,
+        // The export's own function, not the command: a query runs no
+        // command (mitcad#6633, `tools/light-checks/query-commands.py`).
+        let mut export = json!({"drawing": entry.drawing.drawing,
                                 "path": path.to_string_lossy()});
         if let Some(title) = title.filter(|t| !t.is_empty()) {
             export["title"] = json!(title);
         }
-        let answer = design
-            .command(&export.to_string())
+        let export: ExportDrawingCommand = serde_json::from_value(export)
             .map_err(|e| ApiError(format!("cannot draw {}: {e}", entry.name)))?;
-        let answer: Value = serde_json::from_str(&answer)
+        let answer = design
+            .export_drawing_command(export)
             .map_err(|e| ApiError(format!("cannot draw {}: {e}", entry.name)))?;
         let written: Vec<String> = answer["files"]
             .as_array()
@@ -313,33 +316,4 @@ pub(crate) fn sheets_json<K: Kernel>(
         "drawings": drawings,
         "files": files,
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_command_reads_its_fields_and_refuses_others() {
-        let command: DrawingBookCommand = serde_json::from_value(json!({
-            "cmd": "set_drawing_book", "title": "Project", "cover": true,
-            "drawings": [{"source": "part.mitcad", "drawing": "D2", "name": "Drawing1"}, {"drawing": "D1"}]
-        }))
-        .unwrap();
-        let DrawingBookCommand::Set {
-            title,
-            cover,
-            drawings,
-        } = command;
-        assert_eq!(title.as_deref(), Some("Project"));
-        assert_eq!(cover, Some(true));
-        assert_eq!(drawings.map(|d| d.len()), Some(2));
-        let error = serde_json::from_value::<DrawingBookCommand>(json!({
-            "cmd": "set_drawing_book", "pages": 2
-        }))
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("unknown field `pages`"), "{error}");
-        assert_eq!(DrawingBookCommand::NAMES.to_vec(), vec!["set_drawing_book"]);
-    }
 }

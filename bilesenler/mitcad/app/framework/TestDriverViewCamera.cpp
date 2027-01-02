@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <Poly_Polygon3D.hxx>
 #include <TopExp.hxx>
@@ -143,7 +144,28 @@ const TestDriver::StepSpec kStepSpecs[] = {
     // Wheel events sent back to back in one action, before any frame
     // (mitcad#3367: the notches of one smooth zoom glide).
     {"wheel-notches", 3, -1, TestDriver::kInputOfMain},
+    // The 3DxWare runtime's stand-in on Windows (MITCAD_TEST_3DXWARE=1):
+    // its driver stopped, its device closed or gone, or back (mitcad#5138).
+    {"space-mouse-test-driver", 1, 1, TestDriver::kPlain},
+    // The view zoomed to a scale, mm per device pixel (mitcad#5232), and
+    // centred on a model point (mitcad#5393).
+    {"view-scale", 1, 2, TestDriver::kIdle},
+    // The view fitted to a box between two model points, beside the cards
+    // (mitcad#6351).
+    {"view-frame-box", 2, 2, TestDriver::kIdle},
+    // The view turned at once to look along a direction (mitcad#7104).
+    {"view-look", 1, 1, TestDriver::kIdle},
+    // The view for a component's mount face (mitcad#7326): the angle between
+    // a direction of the design (a face's normal) and the one to the camera,
+    // and the share of the free part of the view the shown bodies' box fills
+    // in the direction with the least room, both read from the camera at rest.
+    {"expect-view-angle", 3, 3, TestDriver::kIdle},
+    {"expect-view-fill", 2, 2, TestDriver::kIdle},
 };
+
+// The least time a framed view is given to draw its frame, which starts the
+// timers its places wait for.
+constexpr qint64 kFramedRestMs = 100;
 
 } // namespace
 
@@ -160,6 +182,10 @@ void TestDriver::runViewCameraStep(const QString& name, const QStringList& a, in
     auto* view = qobject_cast<OcctViewer*>(viewer());
     if (!view) { fail(line, QStringLiteral("camera orientation requires an initialized OCCT view")); return; }
     if (name == QLatin1String("capture-view-orientation")) {
+      // The view's orientation at rest: a glide still on its way (a sketch's
+      // view, mitcad#4293) ends where it was going first, so that the
+      // capture is not a frame in the middle of it.
+      view->settleCamera();
       QStringList values;
       for (double value : orientation(view->camera())) values.append(QString::number(value, 'g', 17));
       m_vars[a.at(0)] = values.join(QLatin1Char(','));
@@ -260,6 +286,7 @@ void TestDriver::runViewCameraStep(const QString& name, const QStringList& a, in
       fail(line, QStringLiteral("capture-view-height requires an initialized OCCT camera"));
       return;
     }
+    view->settleCamera(); // at rest, as capture-view-orientation (mitcad#7005)
     m_vars[a.at(0)] = QString::number(view->camera().height, 'g', 17);
   } else if (name == QLatin1String("expect-view-zoom")) {
     double before = 0;
@@ -443,6 +470,70 @@ void TestDriver::runViewCameraStep(const QString& name, const QStringList& a, in
     window->spaceMouse()->connection().button(number - 1, false);
 
     // --- The system
+  } else if (name == QLatin1String("expect-view-angle")) {
+    // expect-view-angle <x,y,z> <degrees> <tolerance>
+    const QStringList parts = a.at(0).split(QLatin1Char(','));
+    double x = 0;
+    double y = 0;
+    double z = 0;
+    double degrees = 0;
+    double tolerance = 0;
+    if (parts.size() != 3 || !toNumber(parts.at(0), x) || !toNumber(parts.at(1), y) || !toNumber(parts.at(2), z) ||
+        !toNumber(a.at(1), degrees) || !toNumber(a.at(2), tolerance) || std::hypot(std::hypot(x, y), z) < 1e-9) {
+      fail(line, QStringLiteral("expect-view-angle <x,y,z> <degrees> <tolerance>"));
+      return;
+    }
+    const gp_Vec normal(x, y, z);
+    whenReady([this, normal, degrees, tolerance] {
+      auto* view = qobject_cast<OcctViewer*>(viewer());
+      if (!view) return false;
+      const CameraState camera = view->camera();
+      const double angle = gp_Vec(camera.target, camera.eye).Angle(normal) * 180.0 / 3.14159265358979323846;
+      m_waitDetail = QStringLiteral("the direction to the camera is %1 degrees from it%2")
+                         .arg(angle, 0, 'f', 2)
+                         .arg(view->isNavigating() ? QStringLiteral(", the view still moving") : QString());
+      return !view->isNavigating() && std::abs(angle - degrees) <= tolerance;
+    }, 6, QStringLiteral("the view is not %1 degrees from %2").arg(a.at(1), a.at(0)));
+  } else if (name == QLatin1String("expect-view-fill")) {
+    // expect-view-fill <least %> <most %>
+    double least = 0;
+    double most = 0;
+    if (!toNumber(a.at(0), least) || !toNumber(a.at(1), most) || most < least) {
+      fail(line, QStringLiteral("expect-view-fill <least %> <most %>"));
+      return;
+    }
+    whenReady([this, least, most] {
+      auto* view = qobject_cast<OcctViewer*>(viewer());
+      if (!view) return false;
+      const Bnd_Box box = view->bodiesBox();
+      const QRectF area = view->uncoveredArea();
+      if (box.IsVoid() || area.isEmpty()) {
+        m_waitDetail = QStringLiteral("no body shown or no free area");
+        return false;
+      }
+      double low[3] = {};
+      double high[3] = {};
+      box.Get(low[0], low[1], low[2], high[0], high[1], high[2]);
+      double left = 0;
+      double right = 0;
+      double top = 0;
+      double bottom = 0;
+      for (int corner = 0; corner < 8; ++corner) {
+        const QPointF at = view->toWidgetF(gp_Pnt((corner & 1) != 0 ? high[0] : low[0], (corner & 2) != 0 ? high[1] : low[1],
+                                                  (corner & 4) != 0 ? high[2] : low[2]));
+        left = corner == 0 ? at.x() : std::min(left, at.x());
+        right = corner == 0 ? at.x() : std::max(right, at.x());
+        top = corner == 0 ? at.y() : std::min(top, at.y());
+        bottom = corner == 0 ? at.y() : std::max(bottom, at.y());
+      }
+      const double share = 100.0 * std::max((right - left) / area.width(), (bottom - top) / area.height());
+      const bool inside = area.adjusted(-2.0, -2.0, 2.0, 2.0).contains(QRectF(QPointF(left, top), QPointF(right, bottom)));
+      m_waitDetail = QStringLiteral("the shown bodies fill %1 % of the free view%2%3")
+                         .arg(share, 0, 'f', 1)
+                         .arg(inside ? QString() : QStringLiteral(", outside it"),
+                              view->isNavigating() ? QStringLiteral(", the view still moving") : QString());
+      return !view->isNavigating() && inside && share >= least && share <= most;
+    }, 6, QStringLiteral("the shown bodies do not fill %1 to %2 % of the free view").arg(a.at(0), a.at(1)));
   } else if (name == QLatin1String("expect-view-framed-free")) {
     // mitcad#2684: the box a fit frames (the shown objects') lies inside
     // the part of the view the panels leave free (the Floating layout's
@@ -468,6 +559,133 @@ void TestDriver::runViewCameraStep(const QString& name, const QStringList& a, in
     }, 6, QStringLiteral("the fitted model is not centred inside the free part of the view"), [] {
       qInfo().noquote() << QStringLiteral("TestDriver: the model is framed in the free part of the view");
     });
+  } else if (name == QLatin1String("space-mouse-test-driver")) {
+    // The driver going away while MitCad is idle and coming back
+    // (mitcad#5138): the stand-in's sessions are lost, and it logs a call
+    // the backend makes on one after it was told.
+    if (!setSpaceMouseTestDriverState(a.at(0))) {
+      fail(line, QStringLiteral("space-mouse-test-driver driver-stopped|device-closed|device-gone|back needs the "
+                                "test 3DxWare runtime (MITCAD_TEST_3DXWARE=1, Windows)"));
+      return;
+    }
+  } else if (name == QLatin1String("view-scale")) {
+    // view-scale <mm> [x,y,z] (mitcad#5232): the camera as it is, zoomed at
+    // once so that a device pixel of the view covers <mm> at the camera's
+    // target; with a model point (mitcad#5393), the eye and the target moved
+    // first by the same step so that the point is the target, at the view's
+    // centre (the direction and the distance kept).
+    auto* view = qobject_cast<OcctViewer*>(viewer());
+    double millimetres = 0;
+    double centre[3] = {0.0, 0.0, 0.0};
+    const bool centred = a.size() > 1;
+    bool parsed = toNumber(a.at(0), millimetres) && millimetres > 0;
+    if (parsed && centred) {
+      const QStringList coordinates = a.at(1).split(QLatin1Char(','));
+      parsed = coordinates.size() == 3;
+      for (int i = 0; parsed && i < 3; ++i) {
+        parsed = toNumber(coordinates.at(i).trimmed(), centre[i]);
+      }
+    }
+    if (!parsed) {
+      fail(line, QStringLiteral("view-scale <mm per device pixel> [<x,y,z>]"));
+      return;
+    }
+    if (!view || view->height() <= 0) {
+      fail(line, QStringLiteral("view-scale requires an initialized OCCT view"));
+      return;
+    }
+    view->settleCamera();
+    CameraState camera = view->camera();
+    if (centred) {
+      const gp_Pnt point(centre[0], centre[1], centre[2]);
+      camera.eye.Translate(gp_Vec(camera.target, point));
+      camera.target = point;
+    }
+    camera.height = millimetres * view->height() * view->devicePixelRatioF();
+    view->setCamera(camera);
+    view->settleCamera();
+    qInfo().noquote() << QStringLiteral("TestDriver: view height %1 mm, %2 mm per device pixel%3")
+                             .arg(camera.height, 0, 'f', 1)
+                             .arg(millimetres, 0, 'g', 6)
+                             .arg(centred ? QStringLiteral(", centred on %1").arg(a.at(1)) : QString());
+  } else if (name == QLatin1String("view-frame-box")) {
+    // view-frame-box <x,y,z> <x,y,z> (mitcad#6351): the view fitted at once
+    // to the box between two model points in the part no card covers, as Fit
+    // frames the selection (OcctViewer::frameBox); the step ends when the
+    // view rests, its places logged where they are now.
+    Bnd_Box box;
+    for (const QString& corner : a) {
+      const QStringList coordinates = corner.split(QLatin1Char(','));
+      double at[3] = {0.0, 0.0, 0.0};
+      bool parsed = coordinates.size() == 3;
+      for (int i = 0; parsed && i < 3; ++i) {
+        parsed = toNumber(coordinates.at(i).trimmed(), at[i]);
+      }
+      if (!parsed) {
+        fail(line, QStringLiteral("view-frame-box <x,y,z> <x,y,z>"));
+        return;
+      }
+      box.Add(gp_Pnt(at[0], at[1], at[2]));
+    }
+    auto* view = qobject_cast<OcctViewer*>(viewer());
+    if (view == nullptr || view->height() <= 0) {
+      fail(line, QStringLiteral("view-frame-box requires an initialized OCCT view"));
+      return;
+    }
+    view->settleCamera();
+    view->frameBox(box);
+    view->settleCamera();
+    const auto since = std::make_shared<QElapsedTimer>();
+    since->start();
+    whenReady(
+        [this, since] {
+          // The frame drawn, the places' and the view's rest timers run out.
+          auto* now = qobject_cast<OcctViewer*>(viewer());
+          return now != nullptr && since->elapsed() >= kFramedRestMs &&
+                 ((!TestSync::settling() && !now->isNavigating()) || since->elapsed() >= kSettleLimitMs);
+        },
+        6, QStringLiteral("the view did not come to rest"), [this, corners = a.join(QStringLiteral(" to "))] {
+          if (auto* window = qobject_cast<MainWindow*>(m_main.data()); window != nullptr) {
+            window->logSketchEntityPlaces();
+          }
+          const auto* now = qobject_cast<OcctViewer*>(viewer());
+          const QRectF free = now != nullptr ? now->uncoveredArea() : QRectF();
+          qInfo().noquote() << QStringLiteral("TestDriver: the view frames %1 in the free area at %2,%3 to %4,%5")
+                                   .arg(corners)
+                                   .arg(qRound(free.left()))
+                                   .arg(qRound(free.top()))
+                                   .arg(qRound(free.right()))
+                                   .arg(qRound(free.bottom()));
+        });
+  } else if (name == QLatin1String("view-look")) {
+    // view-look <x,y,z> (mitcad#7104): the camera turned at once to look
+    // along the direction, Z up on the screen; its target, its distance and
+    // its height stay.
+    auto* view = qobject_cast<OcctViewer*>(viewer());
+    const QStringList coordinates = a.at(0).split(QLatin1Char(','));
+    double along[3] = {0.0, 0.0, 0.0};
+    bool parsed = coordinates.size() == 3;
+    for (int i = 0; parsed && i < 3; ++i) {
+      parsed = toNumber(coordinates.at(i).trimmed(), along[i]);
+    }
+    if (!parsed || std::hypot(along[0], along[1]) < 1e-6) {
+      fail(line, QStringLiteral("view-look <x,y,z>, not straight up or down"));
+      return;
+    }
+    if (!view || view->height() <= 0) {
+      fail(line, QStringLiteral("view-look requires an initialized OCCT view"));
+      return;
+    }
+    view->settleCamera();
+    CameraState camera = view->camera();
+    const gp_Dir direction(along[0], along[1], along[2]);
+    const gp_Dir right = direction.Crossed(gp_Dir(0.0, 0.0, 1.0));
+    const double distance = camera.eye.Distance(camera.target);
+    camera.eye = camera.target.Translated(gp_Vec(direction) * -distance);
+    camera.up = right.Crossed(direction);
+    view->setCamera(camera);
+    view->settleCamera();
+    qInfo().noquote() << QStringLiteral("TestDriver: the view looks along %1").arg(a.at(0));
   }
 }
 

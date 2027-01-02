@@ -12,12 +12,16 @@ import tempfile
 # path; ui_macos_lock lives beside it.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ui_macos_lock import run_gui
+from ui_design_locks import fresh_folder, leave_stopped_run_lock
+from ui_own_folders import own_folders
 
 
 def main():
     app, cli, directory = sys.argv[1:4]
-    out = Path(directory).resolve()
-    out.mkdir(parents=True, exist_ok=True)
+    # Every run is one after a run stopped while formula.mitcad was open:
+    # its lock is cleared before the design is opened (mitcad#6030).
+    leave_stopped_run_lock(Path(directory).resolve() / "formula.mitcad")
+    out = fresh_folder(Path(directory).resolve())
     environment = dict(os.environ)
     if len(sys.argv) > 4:
         environment["PATH"] = sys.argv[4] + os.pathsep + environment.get("PATH", "")
@@ -31,14 +35,13 @@ def main():
         subprocess.run([cli, "run", str(model), "--save", str(design)], env=environment,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=90)
     for chrome in ("floating", "docked"):
-        shots = out / chrome
-        shots.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=chrome + "-", dir=out) as temporary:
             env = dict(environment)
             for variable in ("SETTINGS", "AUTOSAVE", "PROJECTS", "THUMBNAIL", "CRASH"):
                 env["MITCAD_" + variable + "_DIR"] = str(Path(temporary) / variable.lower())
+            own_folders(env, temporary, out)
             env.update(MITCAD_TEST_INPUT=str(Path(__file__).with_name("ui-scripts") / "formula-builder.mitcad-ui"),
-                       MITCAD_TEST_SHOTS=str(shots), MITCAD_RESULT_STORE="off",
+                       MITCAD_RESULT_STORE="off",
                        MITCAD_START_PAGE="0", MITCAD_NEW_DESIGN_VIEW="0", MITCAD_LANGUAGE="en", MITCAD_NO_UPDATE_CHECK="1",
                        QT_FORCE_STDERR_LOGGING="1")
             log_path = out / (chrome + ".log")

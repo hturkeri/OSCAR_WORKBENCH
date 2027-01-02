@@ -7,11 +7,10 @@
 # check-all sources: tools/ui-scripts/docked-ribbon-library.json
 # The ribbon, the Browser and the navigation bar stay with the design in
 # front (mitcad#1451) through the real UI, the shared input script
-# tools/ui-scripts/docked-ribbon.mitcad-ui (also run by
-# tools/ui-windows-docked-ribbon-test.ps1), in the Docked layout and then
-# in the Floating one, with a library of one synthetic BUILD profile made
-# here (mitcad-cli: a 20 x 20 bar, tools/ui-scripts/docked-ribbon-bar.json;
-# no supplier's files), fetched from a local git repository:
+# tools/ui-scripts/docked-ribbon.mitcad-ui, in the Docked layout and then in
+# the Floating one, with a library of one synthetic BUILD profile made here
+# (mitcad-cli: a 20 x 20 bar, tools/ui-scripts/docked-ribbon-bar.json; no
+# supplier's files), fetched from a local git repository:
 #   - At the start, after a member placed with Build > Profile, in a second
 #     design and back in the first: the ribbon and the navigation bar are
 #     shown and the view's top is below the ribbon ("Design chrome: ...").
@@ -29,9 +28,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-docked-ribbon.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-docked-ribbon.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=${UI_DOCKED_RIBBON_SCRIPT:-$here/ui-scripts/docked-ribbon.mitcad-ui}
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-ribbon

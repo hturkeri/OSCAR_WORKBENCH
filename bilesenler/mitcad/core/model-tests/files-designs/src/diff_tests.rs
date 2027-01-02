@@ -8,27 +8,20 @@ use serde_json::{Value, json};
 
 use mitcad_model::Document;
 use mitcad_model::ids::FeatureUid;
-use mitcad_model::kernel::Kernel;
-use mitcad_model::testing::{MockKernel, MockShape};
-use mitcad_model::topo::{EdgeName, FaceName};
+use mitcad_model::testing::MockKernel;
 use mitcad_model::transform::Transform;
-use mitcad_model::{
-    BodyKind, BooleanOp, BooleanOutput, ExtrudeFeatureSpec, ExtrudeSpec, FilletSet, KernelError,
-    MassProperties,
-};
 use mitcad_model_api::DocumentApi;
-use mitcad_model_diff::internal::{longest_increasing, merged_order, slot_label};
 use mitcad_model_diff::*;
 
 const REGION: &str = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
 
-fn run<K: Kernel>(doc: &mut Document<K>, commands: Value) {
+fn run(doc: &mut Document<MockKernel>, commands: Value) {
     doc.command(&commands.to_string())
         .unwrap_or_else(|e| panic!("{commands}: {e}"));
 }
 
 /// Sketch1 with a 60 x 40 rectangle (d1, d2), extruded 20 mm (d3).
-fn block<K: Kernel>(kernel: K) -> Document<K> {
+fn block(kernel: MockKernel) -> Document<MockKernel> {
     let mut doc = Document::new(kernel);
     run(
         &mut doc,
@@ -53,18 +46,6 @@ fn changed(doc: &mut Document<MockKernel>, commands: Value) -> DesignDiff {
 
 fn texts<T>(items: &[T], text: impl Fn(&T) -> &str) -> Vec<&str> {
     items.iter().map(text).collect()
-}
-
-#[test]
-fn the_same_design_has_no_differences() {
-    let doc = block(MockKernel::default());
-    let diff = diff_documents(&doc, &doc);
-    assert!(diff.identical);
-    assert_eq!(diff.summary, "no changes");
-    assert_eq!(diff.to_text(), "No differences\n");
-    // A file read back is the same design.
-    let reread = diff_files(&doc.to_json(), &doc.to_json()).unwrap();
-    assert!(reread.identical, "{reread:?}");
 }
 
 #[test]
@@ -376,6 +357,12 @@ fn the_document_bodies_groups_and_views() {
     let mut doc = block(MockKernel::default());
     let diff = changed(
         &mut doc,
+        json!({"cmd": "group_features", "features": ["F1", "F2"]}),
+    );
+    assert_eq!(texts(&diff.groups, |g| &g.text), ["Group1: added"]);
+    assert_eq!(diff.summary, "+1 timeline group");
+    let diff = changed(
+        &mut doc,
         json!([
             {"cmd": "rename_body", "uid": "F2.b0", "name": "Plate"},
             {"cmd": "set_body_material", "uid": "F2.b0", "material": "aluminum",
@@ -402,10 +389,20 @@ fn the_document_bodies_groups_and_views() {
         ["Plate (F2.b0): material (none) -> aluminum; renamed from Body1"]
     );
     assert_eq!(texts(&diff.views, |v| &v.text), ["Front: added"]);
-    // The display state is not part of the design.
+    // What is hidden or shown, in one line (mitcad#7679); Isolate is each
+    // user's own.
     let diff = changed(
         &mut doc,
-        json!({"cmd": "set_origin_visible", "visible": true}),
+        json!([{"cmd": "set_origin_visible", "visible": true},
+               {"cmd": "set_folder_visible", "folder": "sketches", "visible": false}]),
+    );
+    assert_eq!(
+        texts(&diff.document, |c| &c.text),
+        ["display: the Origin folder, the folders' eyes"]
+    );
+    let diff = changed(
+        &mut doc,
+        json!({"cmd": "set_isolation", "items": [{"body": "F2.b0"}]}),
     );
     assert!(diff.identical, "{diff:?}");
 }
@@ -443,73 +440,16 @@ fn base_features_compare_their_data_by_sha256() {
 }
 
 /// The mock kernel with volumes and areas from the bounding boxes.
-#[derive(Default)]
-struct Measured(MockKernel);
-
-impl Kernel for Measured {
-    type Shape = MockShape;
-
-    fn extrude(&self, spec: &ExtrudeSpec<'_>) -> Result<MockShape, KernelError> {
-        self.0.extrude(spec)
-    }
-
-    fn extrude_feature(
-        &self,
-        spec: &ExtrudeFeatureSpec<'_, MockShape>,
-    ) -> Result<MockShape, KernelError> {
-        self.0.extrude_feature(spec)
-    }
-
-    fn solids(&self, shape: &MockShape) -> Result<Vec<MockShape>, KernelError> {
-        self.0.solids(shape)
-    }
-
-    fn boolean(
-        &self,
-        op: BooleanOp,
-        targets: &[&MockShape],
-        tool: &MockShape,
-    ) -> Result<BooleanOutput<MockShape>, KernelError> {
-        self.0.boolean(op, targets, tool)
-    }
-
-    fn fillet(
-        &self,
-        feature: FeatureUid,
-        body: &MockShape,
-        sets: &[FilletSet<'_>],
-        rolling: bool,
-    ) -> Result<MockShape, KernelError> {
-        self.0.fillet(feature, body, sets, rolling)
-    }
-
-    fn count_edges(&self, shape: &MockShape, edge: &EdgeName) -> usize {
-        self.0.count_edges(shape, edge)
-    }
-
-    fn count_faces(&self, shape: &MockShape, face: &FaceName) -> Result<usize, KernelError> {
-        self.0.count_faces(shape, face)
-    }
-
-    fn body_kind(&self, shape: &MockShape) -> Result<BodyKind, KernelError> {
-        self.0.body_kind(shape)
-    }
-
-    fn mass_properties(&self, shape: &MockShape) -> Result<MassProperties, KernelError> {
-        let bounds = shape.bounds.ok_or(KernelError::failed("no bounds"))?;
-        let [x, y, z] = [0, 1, 2].map(|i| bounds.max[i] - bounds.min[i]);
-        Ok(MassProperties {
-            volume: x * y * z,
-            area: 2.0 * (x * y + y * z + z * x),
-            center: [0.0; 3],
-        })
-    }
+fn measured() -> MockKernel {
+    let kernel = MockKernel::default();
+    kernel.measures.set(true);
+    kernel
 }
 
 #[test]
 fn geometry_compares_volumes_and_areas() {
-    let mut from = block(Measured::default());
-    let mut to = block(Measured::default());
+    let mut from = block(measured());
+    let mut to = block(measured());
     run(
         &mut to,
         json!([
@@ -573,26 +513,6 @@ fn geometry_compares_volumes_and_areas() {
 }
 
 #[test]
-fn moves_are_the_features_outside_a_longest_ordered_run() {
-    assert_eq!(longest_increasing(&[1, 2, 0, 3]), [0, 1, 3]);
-    assert_eq!(longest_increasing(&[3, 2, 1, 0]).len(), 1);
-    assert_eq!(longest_increasing(&[]), Vec::<usize>::new());
-    assert_eq!(slot_label("dimensions[k5].length"), "k5 length");
-    assert_eq!(slot_label("extent.distance"), "distance");
-    assert_eq!(slot_label("radius"), "radius");
-    // Items only in the first list come before the next one both have.
-    assert_eq!(
-        merged_order(&[Some(0), None, Some(1)], 3),
-        [
-            (Some(0), Some(0)),
-            (Some(1), None),
-            (Some(2), Some(1)),
-            (None, Some(2))
-        ]
-    );
-}
-
-#[test]
 fn flat_pattern_items_are_added_changed_and_deleted() {
     // Sheet rules (F1), Sketch (F2) and a sheet Face (F3.b0).
     let mut doc = Document::new(MockKernel::default());
@@ -640,6 +560,9 @@ fn flat_pattern_items_are_added_changed_and_deleted() {
     assert_eq!(fields, ["reference_side", "shown"], "{item:?}");
     assert_eq!(item.fields[0].from, json!("front"));
     assert_eq!(item.fields[0].to, json!("back"));
+    // The same design read back has no differences.
+    let text = doc.to_json();
+    assert!(diff_files(&text, &text).unwrap().identical);
     // A deleted item keeps the name it had.
     let diff = changed(
         &mut doc,
@@ -649,9 +572,6 @@ fn flat_pattern_items_are_added_changed_and_deleted() {
     assert_eq!(diff.flat_patterns.len(), 1);
     assert_eq!(diff.flat_patterns[0].kind, Kind::Deleted);
     assert_eq!(diff.flat_patterns[0].name, "Flat Pattern of Bracket");
-    // The same design read back has no differences.
-    let text = doc.to_json();
-    assert!(diff_files(&text, &text).unwrap().identical);
 }
 
 /// mitcad#1741: the text for a person (the Version History window) names

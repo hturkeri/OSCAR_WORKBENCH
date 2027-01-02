@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ParameterField.hpp"
+#include "Diagnostics.hpp"
 #include "ModelMessages.hpp"
 
 #include <algorithm>
@@ -60,11 +61,13 @@
 #include <QWidgetAction>
 #include <QtLogging>
 
+#include "../mcp/LogNames.hpp"
 #include "Dialogs.hpp"
 #include "ExpressionCheck.hpp"
 #include "FormulaEditor.hpp"
 #include "LengthUnits.hpp"
 #include "ParameterUnits.hpp"
+#include "PanelIcons.hpp"
 #include "PanelTree.hpp"
 #include "Theme.hpp"
 #include "ValueStep.hpp"
@@ -81,6 +84,9 @@ constexpr const char* kSourceProperty = "mitcadParameterSource";
 constexpr int kNameRole = Qt::UserRole;        // a parameter's name
 constexpr int kProblemRole = Qt::UserRole + 1; // why the field cannot take it
 constexpr int kActionRole = Qt::UserRole + 2;
+// A linked parameter's source shown beside its name (mitcad#5898): "from
+// Tube_Diameter"; SuggestionRowDelegate draws it.
+constexpr int kSourceRole = kSuggestionSourceRole;
 constexpr int kHeader = -1; // a group's title or a note: not chosen
 constexpr int kParameter = 0;
 constexpr int kCreate = 1;
@@ -119,8 +125,8 @@ public:
 // "fx" in the field's text colour, for the button in the field.
 QIcon fxIcon(const QWidget& field) {
   const qreal ratio = std::max<qreal>(1.0, field.devicePixelRatioF());
-  // An icon: at Icon size (mitcad#1556).
-  const int side = uiIconSize(16);
+  // An icon: at Icon size (mitcad#1556), in a command's panel at its own.
+  const int side = iconSizeIn(&field, 16);
   QPixmap pixmap(QSize(side, side) * ratio);
   pixmap.setDevicePixelRatio(ratio);
   pixmap.fill(Qt::transparent);
@@ -130,7 +136,7 @@ QIcon fxIcon(const QWidget& field) {
   QFont font = field.font();
   font.setItalic(true);
   font.setBold(true);
-  font.setPixelSize(uiIconSize(11));
+  font.setPixelSize(iconSizeIn(&field, 11));
   painter.setFont(font);
   QColor color = field.palette().color(QPalette::Text);
   color.setAlphaF(0.7f);
@@ -412,7 +418,6 @@ public:
     m_name->setObjectName(QStringLiteral("createParameterName"));
     m_expression = new QLineEdit;
     m_expression->setObjectName(QStringLiteral("createParameterExpression"));
-    m_expression->setPlaceholderText(tr("A value or an expression, such as 30 or d1 * 2"));
     m_unit = new QComboBox;
     m_unit->setObjectName(QStringLiteral("createParameterUnit"));
     QStringList units{QStringLiteral("mm"), QStringLiteral("cm"), QStringLiteral("m"), QStringLiteral("in"),
@@ -425,6 +430,7 @@ public:
     fillUnitBox(m_unit, units);
     m_unit->setToolTip(tr("Number for a number without a unit"));
     selectUnitInBox(m_unit, m_setup.unit);
+    showExample();
     m_comment = new QLineEdit;
     m_error = new QLabel;
     m_error->setWordWrap(true);
@@ -464,7 +470,10 @@ public:
     // The expression checked while it is typed and when the unit changes
     // (mitcad#2181): Create stays disabled while the design would refuse it.
     connect(m_expression, &QLineEdit::textChanged, this, [this] { checkExpression(); });
-    connect(m_unit, &QComboBox::currentTextChanged, this, [this] { checkExpression(); });
+    connect(m_unit, &QComboBox::currentTextChanged, this, [this] {
+      showExample();
+      checkExpression();
+    });
     // The expression's fx opens Edit Formula with the field's text, never
     // the list (mitcad#2179, mitcad#2290); typing a name lists the
     // parameters that match it. Its kind follows the unit.
@@ -485,6 +494,15 @@ public:
   QString unit() const { return unitOfBox(m_unit); }
 
 private:
+  // The empty Expression's example, and for Text how it is written
+  // (mitcad#7368), in the chosen unit.
+  void showExample() {
+    const bool text = isTextUnit(unitOfBox(m_unit));
+    m_expression->setPlaceholderText(text ? textExpressionExample()
+                                          : tr("A value or an expression, such as 30 or d1 * 2"));
+    m_expression->setToolTip(text ? textExpressionHelp() : QString());
+  }
+
   // The Expression field's suggestions and its fx (mitcad#2290), of the
   // kind the chosen unit gives; no Add User Parameter… inside this one.
   void attachFormula() {
@@ -579,7 +597,7 @@ private:
       problem = error.isEmpty() ? tr("The design did not take the parameter.") : error;
     }
     m_error->setText(problem);
-    qDebug().noquote() << QStringLiteral("Add User Parameter %1 refused: %2").arg(name, problem);
+    qDebug().noquote() << QStringLiteral("Add User Parameter %1 refused: %2").arg(name, logname::text(problem));
   }
 
   // The expression as the design would take it (mitcad#2181): what is
@@ -592,7 +610,7 @@ private:
         m_setup.source != nullptr ? m_setup.source->query : std::function<QJsonObject(const QJsonObject&)>();
     const ExpressionProblem problem =
         mitcad::checkExpression(query, typed, numberWithUnit(typed.trimmed(), unit), unit);
-    m_expressionProblem->setText(problem.message);
+    m_expressionProblem->setText(expressionProblemText(problem.message, unit, typed));
     m_expressionProblem->setVisible(!problem.isEmpty());
     markExpressionRange(m_expression, problem.start, problem.end);
     m_create->setEnabled(problem.isEmpty());
@@ -602,7 +620,7 @@ private:
     if (logged != m_loggedProblem) {
       m_loggedProblem = logged;
       qDebug().noquote() << QStringLiteral("Add User Parameter expression problem: %1; Create %2")
-                                .arg(logged, problem.isEmpty() ? QStringLiteral("enabled") : QStringLiteral("disabled"));
+                                .arg(logname::text(logged), problem.isEmpty() ? QStringLiteral("enabled") : QStringLiteral("disabled"));
     }
   }
 
@@ -626,35 +644,48 @@ private:
 // hovered row that is not selected HoverFill, both across the whole row, so
 // that the two differ; the style's own marks of them are left out (the
 // Windows 11 style paints both as the same faint grey). The style's own row
-// height stays: place() sizes the list from the font.
-class SuggestionRowDelegate : public QStyledItemDelegate {
+// height stays: place() sizes the list from the font. The plain lists'
+// delegate (WindowStyle's PanelListRowDelegate, shared with Measure's
+// History since mitcad#5668).
+//
+// A driven dimension of a linked projection (mitcad#5898): after its local
+// name, the linked design's parameter it measures (kSourceRole, "from
+// Tube_Diameter"), read-only, in TextSecondary, a gap of two spaces after
+// the name, cut with "…" where the cell ends and left out when the name
+// alone fills it (docs/ui-conventions.md, Lists and trees rule 7); whole in
+// the row's tooltip.
+class SuggestionRowDelegate : public PanelListRowDelegate {
 public:
-  using QStyledItemDelegate::QStyledItemDelegate;
+  using PanelListRowDelegate::PanelListRowDelegate;
 
   void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
-    if (index.column() == 0 && option.state.testFlag(QStyle::State_MouseOver) &&
-        !option.state.testFlag(QStyle::State_Selected)) {
-      int width = option.rect.right() + 1;
-      if (const auto* view = qobject_cast<const QAbstractItemView*>(option.widget)) {
-        width = view->viewport()->width();
-      }
-      // The band's place and shape, in the hovered row's colour.
-      const QRectF band(panel::kRowInset, option.rect.top() + 1, std::max(0, width - 2 * panel::kRowInset),
-                        option.rect.height() - 2);
-      painter->save();
-      painter->setRenderHint(QPainter::Antialiasing);
-      painter->setPen(Qt::NoPen);
-      painter->setBrush(themeColor(ColorRole::HoverFill));
-      painter->drawRoundedRect(band, panel::kRowRadius, panel::kRowRadius);
-      painter->restore();
+    PanelListRowDelegate::paint(painter, option, index);
+    const QString source = index.column() == 0 ? index.data(kSourceRole).toString() : QString();
+    if (source.isEmpty()) {
+      return;
     }
-    paintPanelRowBand(painter, option, index);
-    QStyleOptionViewItem cell = panelRowOption(option);
-    cell.state &= ~QStyle::State_MouseOver;
-    initStyleOption(&cell, index);
-    const QStyle* style = cell.widget != nullptr ? cell.widget->style() : QApplication::style();
-    style->drawControl(QStyle::CE_ItemViewItem, &cell, painter, cell.widget);
+    QStyleOptionViewItem item(option);
+    initStyleOption(&item, index);
+    const QWidget* widget = item.widget;
+    const QStyle* style = widget != nullptr ? widget->style() : QApplication::style();
+    const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &item, widget);
+    const int margin = style->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, widget) + 1;
+    const QFontMetrics metrics(item.font);
+    const int left = textRect.left() + margin + metrics.horizontalAdvance(item.text) + sourceGap(metrics);
+    const int right = textRect.right() - margin;
+    if (left >= right) {
+      return;
+    }
+    painter->save();
+    painter->setFont(item.font);
+    painter->setPen(themeColor(ColorRole::TextSecondary, option.palette));
+    painter->drawText(QRect(left, textRect.top(), right - left, textRect.height()), Qt::AlignLeft | Qt::AlignVCenter,
+                      metrics.elidedText(source, Qt::ElideRight, right - left));
+    painter->restore();
   }
+
+  // The gap between the name and its source: two spaces.
+  static int sourceGap(const QFontMetrics& metrics) { return 2 * metrics.horizontalAdvance(QLatin1Char(' ')); }
 };
 
 } // namespace
@@ -844,7 +875,7 @@ void ParameterField::fetch() {
   } catch (const std::exception& e) {
     // A job computes the model: the parameters read last.
     qDebug().noquote() << QStringLiteral("Parameter suggestions for %1: parameters not read now: %2")
-                              .arg(m_options.label, mitcad::modelMessage(e.what()));
+                              .arg(m_options.label, logname::text(mitcad::modelMessage(e.what())));
   }
 }
 
@@ -1075,11 +1106,18 @@ bool ParameterField::fill() {
     item->setData(0, kNameRole, p.name);
     item->setData(0, kProblemRole, choice.problem);
     item->setData(0, kActionRole, kParameter);
+    // The linked parameter it measures beside the local name, which alone
+    // is put in (mitcad#5898).
+    const QString linked = linkedSourceLabel(p);
+    item->setData(0, kSourceRole, linked);
     QString tip = QStringLiteral("%1 = %2").arg(p.name, p.expression);
     if (!p.text.isEmpty() && p.text != p.expression) {
       tip += QStringLiteral(" → %1").arg(p.text);
     }
     tip += QStringLiteral(" (%1)").arg(p.comment.isEmpty() ? parameterKindName(p.kind) : p.comment);
+    if (!linked.isEmpty()) {
+      tip += QLatin1Char('\n') + linkedSourceSentence(p);
+    }
     if (!choice.problem.isEmpty()) {
       tip += QLatin1Char('\n') + choice.problem;
       for (int column = 0; column < 3; ++column) {
@@ -1095,7 +1133,10 @@ bool ParameterField::fill() {
     if (firstAny == nullptr) {
       firstAny = item;
     }
-    logged << (choice.problem.isEmpty() ? p.name : QStringLiteral("%1 (%2)").arg(p.name, choice.problem));
+    // Logged in English, for the UI tests.
+    const QString shownName =
+        linked.isEmpty() ? p.name : QStringLiteral("%1 [from %2]").arg(p.name, linkedSourceName(p));
+    logged << (choice.problem.isEmpty() ? shownName : QStringLiteral("%1 (%2)").arg(shownName, choice.problem));
   }
   // The field's own parameter where a value that uses it keeps it as a user
   // parameter (mitcad#1535): offered after the others, so that it is chosen
@@ -1309,8 +1350,11 @@ void ParameterField::showProblem(QTreeWidgetItem* item) {
   }
   m_footer->setStyleSheet(QString());
   m_footer->setForegroundRole(QPalette::PlaceholderText);
-  QString hint = m_mode == Mode::Browsing ? tr("Type to search; Enter puts the name in; Esc closes the list.")
-                                          : tr("Enter puts the name in; Esc closes the list.");
+  //: %1 a key's name: "Esc closes the list."
+  QString hint = (m_mode == Mode::Browsing ? tr("Type to search; Enter puts the name in; %1 closes the list.")
+                                           //: %1 a key's name: "Esc closes the list."
+                                           : tr("Enter puts the name in; %1 closes the list."))
+                     .arg(QKeySequence(Qt::Key_Escape).toString(QKeySequence::NativeText));
   if (m_options.naming) {
     hint += QLatin1Char(' ') + tr("name = value names this field's own parameter.");
   }
@@ -1327,7 +1371,22 @@ void ParameterField::place() {
   m_list->setFixedHeight(rows * rowHeight + 2 * m_list->frameWidth() + 2);
   const int width = std::min(std::max(m_edit->width(), 420), std::max(200, window->width() - 8));
   m_popup->setFixedWidth(width);
-  m_list->setColumnWidth(0, width * 34 / 100);
+  // The names' column counts a linked parameter's source beside its name in
+  // (mitcad#5898; ui-conventions Lists and trees rule 7), up to its most:
+  // more than half of the list leaves the value and the comment their room.
+  int nameWidth = width * 34 / 100;
+  const QFontMetrics metrics(m_list->font());
+  for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
+    const QTreeWidgetItem* item = m_list->topLevelItem(i);
+    const QString linked = item->data(0, kSourceRole).toString();
+    if (!linked.isEmpty()) {
+      const int wanted = metrics.horizontalAdvance(item->text(0)) + SuggestionRowDelegate::sourceGap(metrics) +
+                         metrics.horizontalAdvance(linked) + 2 * m_list->style()->pixelMetric(QStyle::PM_FocusFrameHMargin) +
+                         12;
+      nameWidth = std::max(nameWidth, std::min(wanted, width * 55 / 100));
+    }
+  }
+  m_list->setColumnWidth(0, nameWidth);
   m_list->setColumnWidth(1, width * 26 / 100);
   m_popup->adjustSize();
   const int height = m_popup->sizeHint().height();
@@ -1342,6 +1401,9 @@ void ParameterField::place() {
 }
 
 void ParameterField::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isOpen()) {
     return;
   }
@@ -1375,6 +1437,9 @@ void ParameterField::logPlaces() {
 }
 
 void ParameterField::logFx() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!m_edit->isVisible()) {
     return;
   }
@@ -1432,7 +1497,7 @@ bool ParameterField::stepText(const QString& before, const ParameterFieldOptions
         bareUnit = lengthUnitSize(source->lengthUnit());
       } catch (const std::exception& error) {
         qDebug().noquote() << QStringLiteral("Value field %1: %2 not stepped: %3")
-                                  .arg(what, how, mitcad::modelMessage(error.what()));
+                                  .arg(what, how, logname::text(mitcad::modelMessage(error.what())));
         return false;
       }
     }
@@ -1455,8 +1520,8 @@ bool ParameterField::stepText(const QString& before, const ParameterFieldOptions
   return true;
 }
 
-QString ParameterField::stepTooltip(const QString& tooltip) {
-  const QString hint = valueStepHint(kMacKeys);
+QString ParameterField::stepTooltip(const QString& tooltip, const ValueStepLimit& limit) {
+  const QString hint = valueStepHint(kMacKeys, limit);
   return tooltip.isEmpty()              ? hint
          : Qt::mightBeRichText(tooltip) ? QStringLiteral("%1<br>%2").arg(tooltip, hint.toHtmlEscaped())
                                         : QStringLiteral("%1\n%2").arg(tooltip, hint);
@@ -1565,6 +1630,9 @@ void ParameterField::updateStepButtons() {
     m_stepsEnabled = -1;
     return;
   }
+  if (const QString tip = valueStepButtonHint(kMacKeys, m_options.stepLimit); m_stepWidget->toolTip() != tip) {
+    m_stepWidget->setToolTip(tip);
+  }
   // Enabled through the action, which sets its widget so (and would set it
   // back on its next change otherwise).
   const bool plain = valueSteppable(m_edit->text(), m_options.kind);
@@ -1584,6 +1652,9 @@ void ParameterField::updateStepButtons() {
 
 void ParameterField::logStepPlaces() {
   m_stepPlacesQueued = false;
+  if (!uiPlacesLogged()) {
+    return;
+  }
   const QWidget* buttons = stepButtons();
   if (buttons == nullptr || !buttons->isVisible()) {
     return;
@@ -1698,7 +1769,7 @@ void ParameterField::activate(QTreeWidgetItem* item) {
     // Said instead of putting in what the field cannot take.
     m_list->setCurrentItem(item);
     showProblem(item);
-    qDebug().noquote() << QStringLiteral("Parameter suggestion %1 refused: %2").arg(name, problem);
+    qDebug().noquote() << QStringLiteral("Parameter suggestion %1 refused: %2").arg(name, logname::text(problem));
     return;
   }
   const bool function = item->data(0,kActionRole).toInt()==kFunction;
@@ -1731,6 +1802,47 @@ void ParameterField::insert(const QString& name, const QString& how, const Ancho
   // preview, a sketch tool's value) through textEdited, as typing does.
 }
 
+QString ParameterField::insertFromParameterRow(const QString& name) {
+  // The design's parameters now, as the fx list reads them when it opens.
+  fetch();
+  // Where the field kept its caret and selection while the Parameters
+  // window had the keyboard (its list closed when the field lost it).
+  const Anchor where = anchor();
+  const SuggestContext suggest = context();
+  QString problem;
+  if (!suggest.own.isEmpty() && name == suggest.own) {
+    // Offered only where the field keeps its own parameter (mitcad#1535).
+    if (!suggest.keepOwn) {
+      problem = tr("This is the value's own parameter: a value cannot use itself.");
+    }
+  } else {
+    const auto inserted = [&where](const QString& candidate) {
+      return insertParameter(where.text, where.caret, where.selection, where.selectionLength, candidate).text;
+    };
+    const std::vector<ParameterChoice> choices = matchParameters(m_parameters, name, false, suggest, inserted);
+    const auto choice = std::find_if(choices.begin(), choices.end(), [&name](const ParameterChoice& c) {
+      return c.parameter != nullptr && c.parameter->name == name;
+    });
+    if (choice == choices.end()) {
+      problem = tr("The design has no such parameter now.");
+    } else {
+      problem = choice->problem;
+    }
+  }
+  if (!problem.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Parameter row %1 refused for %2: %3")
+                              .arg(name, m_options.label, logname::text(problem));
+    return problem;
+  }
+  insert(name, QStringLiteral("row"), where);
+  // Back to the field's window, which the Parameters window took the
+  // keyboard from: the field gets it again with its caret after the name.
+  if (QWidget* window = m_edit->window(); window != nullptr && !window->isActiveWindow()) {
+    window->activateWindow();
+  }
+  return QString();
+}
+
 void ParameterField::activateFx() {
   // Edit Formula through the field's owner (mitcad#2179), never the list
   // then (mitcad#2290); else the list.
@@ -1740,6 +1852,17 @@ void ParameterField::activateFx() {
     const std::function<void(const QString&)> formula = m_options.formula;
     formula(m_edit->text());
     return;
+  }
+  // A plain value (a new Extrude's "0 mm") is selected whole, so that the
+  // choice takes its place wherever the caret was left ("Stopkant", not
+  // "Stopkant0 mm", mitcad#7365); before openBrowser keeps the selection,
+  // which the list's checks and the choice both go by. A selection made by
+  // the user and an expression's caret stay, and so does a field that takes
+  // any kind (a condition, an option's binding).
+  if (m_popupEnabled && m_mode != Mode::Browsing && !m_options.anyKind && !m_edit->hasSelectedText()) {
+    if (const std::optional<PlainValueRange> value = plainValueRange(m_edit->text(), m_options.kind)) {
+      m_edit->setSelection(value->start, value->length);
+    }
   }
   openBrowser();
 }
@@ -1785,6 +1908,7 @@ void ParameterField::openCreateEditor() {
     setup.unit = QStringLiteral("deg");
     break;
   case ParameterKind::Unitless:
+  case ParameterKind::Ratio:
     break;
   case ParameterKind::Text:
     setup.unit = QStringLiteral("Text");
@@ -1896,7 +2020,9 @@ bool ParameterField::removeName() {
 }
 
 QString ParameterField::removeNameHint() {
-  return tr("Backspace on an empty value removes the name");
+  //: %1 a key's name: "Backspace on an empty value …".
+  return tr("%1 on an empty value removes the name")
+      .arg(QKeySequence(Qt::Key_Backspace).toString(QKeySequence::NativeText));
 }
 
 bool ParameterField::backspaceName(const QKeyEvent& key) {
@@ -1967,6 +2093,10 @@ void ParameterField::showMenu(const QPoint& at) {
   menu->addSeparator();
   QAction* whereUsed = menu->addAction(tr("Where Used…"));
   whereUsed->setEnabled(!used.isEmpty());
+  if (m_options.extendMenu) {
+    menu->addSeparator();
+    m_options.extendMenu(menu.get());
+  }
   const QPointer<ParameterField> alive(this);
   QAction* chosen = execMenu(menu.get(), m_edit->mapToGlobal(at));
   if (!alive || chosen == nullptr) {
@@ -2058,7 +2188,10 @@ void ParameterField::updateAssistance() {
     const QJsonObject result=source->query(query);
     const QString signature=formulaSignatureHtml(result.value(QStringLiteral("signature")).toObject());
     const QJsonObject part=result.value(QStringLiteral("selection")).toObject();
-    const QString shown=part.value(QStringLiteral("error")).toString(part.value(QStringLiteral("text")).toString());
+    QString shown=part.value(QStringLiteral("error")).toString(part.value(QStringLiteral("text")).toString());
+    // A selected reference of a linked parameter names it (mitcad#5898).
+    const QString linked=shown.isEmpty() ? QString() : inspectedSource(text,result);
+    if (!linked.isEmpty()) shown+=QLatin1Char('\n')+linked;
     m_edit->setProperty("formulaSignature",signature);
     m_edit->setProperty("formulaPartValue",shown);
     const QJsonObject error=result.value(QStringLiteral("error")).toObject();
@@ -2069,7 +2202,8 @@ void ParameterField::updateAssistance() {
     // control (ui-wrap's Flip, mitcad#700).
     const bool partSelected=m_edit->hasSelectedText() && m_edit->selectedText().trimmed()!=m_edit->text().trimmed();
     if (m_edit->hasFocus() && !isOpen() && (!signature.isEmpty() || partSelected)) {
-      const QString tip=signature+(partSelected && !shown.isEmpty() ? QStringLiteral("<br>%1").arg(shown.toHtmlEscaped()) : QString());
+      const QString tip=signature+(partSelected && !shown.isEmpty()
+          ? QStringLiteral("<br>%1").arg(shown.toHtmlEscaped().replace(QLatin1Char('\n'),QStringLiteral("<br>"))) : QString());
       if (!tip.isEmpty()) QToolTip::showText(m_edit->mapToGlobal(QPoint(0,m_edit->height())),tip,m_edit);
     }
     if (!signature.isEmpty()) qDebug().noquote() << QStringLiteral("Formula field signature: %1").arg(signature);
@@ -2078,6 +2212,22 @@ void ParameterField::updateAssistance() {
     m_edit->setProperty("formulaPartValue",QString());
     if (m_edit->hasFocus()) QToolTip::hideText();
   }
+}
+
+QString ParameterField::inspectedSource(const QString& expression, const QJsonObject& help) const {
+  const QString name = inspectedName(expression, help);
+  if (name.isEmpty()) {
+    return QString();
+  }
+  // The parameters as they are now, not as the list read them: Update Link
+  // may have renamed the source since (the list keeps its own).
+  const ParameterSource* source = parameterSourceOf(m_edit);
+  if (source == nullptr || !source->parameters) {
+    return QString();
+  }
+  const std::vector<SuggestedParameter> parameters = suggestedParameters(source->parameters());
+  const SuggestedParameter* parameter = parameterNamed(parameters, name);
+  return parameter != nullptr ? linkedSourceSentence(*parameter) : QString();
 }
 
 bool ParameterField::eventFilter(QObject* watched, QEvent* event) {
@@ -2106,8 +2256,12 @@ bool ParameterField::eventFilter(QObject* watched, QEvent* event) {
             {QStringLiteral("expression"),m_edit->text()}, {QStringLiteral("kind"),formulaKindName(m_options.kind)},
             {QStringLiteral("cursor"),int(m_edit->text().left(cursor).toUtf8().size())}});
         const QJsonObject part=result.value(QStringLiteral("selection")).toObject();
-        const QString shown=part.value(QStringLiteral("error")).toString(part.value(QStringLiteral("text")).toString());
+        QString shown=part.value(QStringLiteral("error")).toString(part.value(QStringLiteral("text")).toString());
         if (!shown.isEmpty()) {
+          // A reference of a linked parameter under the pointer names the
+          // linked parameter it measures (mitcad#5898), by the reference.
+          const QString linked=inspectedSource(m_edit->text(),result);
+          if (!linked.isEmpty()) shown+=QLatin1Char('\n')+linked;
           QToolTip::showText(help->globalPos(),withHint(shown),m_edit);
           return true;
         }
@@ -2118,7 +2272,7 @@ bool ParameterField::eventFilter(QObject* watched, QEvent* event) {
     // with a line on how its value steps (mitcad#1254). Added as it shows:
     // the field's owner sets its tooltip again as its parameter changes.
     if (m_options.steps) {
-      QToolTip::showText(help->globalPos(), withHint(stepTooltip(m_edit->toolTip())), m_edit);
+      QToolTip::showText(help->globalPos(), withHint(stepTooltip(m_edit->toolTip(), m_options.stepLimit)), m_edit);
       return true;
     }
     if (!nameHint.isEmpty()) {

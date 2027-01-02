@@ -26,7 +26,10 @@ body splits (an overhang that should print without supports, two
 materials), give `split_for_bed` a `plane`: it cuts there once, also a
 body that fits the bed, with a connector at each of `points` along the
 plane's normal (`flip` turns them round); a point without material is
-left out with a warning, never moved.
+left out with a warning, never moved. Set the body's print orientation
+(below) before the split: the automatic split lays the body so before it
+cuts, and the pieces and pins (of a cut at a plane too) take it as their
+direction down.
 
 In MitCad, assign the chosen planar face with `set_print_bed_face`.
 This records an export orientation; it does not rotate the design.
@@ -167,7 +170,16 @@ Distinguish modeled ears from a slicer's brim when estimating plate space.
 ## Functional details
 
 - For a cantilever clip, start with `snap_fit`; its length, thickness,
-  width and catch size are explicit. Orient the arm for its bending load.
+  width and catch size are explicit, and `mating_face` cuts the catch's
+  window into the other body. Orient the arm for its bending load.
+  A flat plate that should bend along a band takes one `living_hinge`
+  (staggered slits through the plate inside a sketched area that spans it
+  from edge to edge; `slit_length`, `gap`, `pitch`, `slit_width`,
+  `through_all`, `angle` along the bend line). For a 2 to 3 mm plate and a
+  0.4 mm nozzle start with 20, 3, 2 and 0.8 mm, as a laser's 0.2 mm slits
+  print shut; its remark gives the radius and angle at which the slits
+  close, not what the material survives. The model stays flat; `kerf_bend`
+  is for laser sheet shown bent.
   Other flexures can be sketched and extruded with root fillets. A
   `plastic_rule` keeps common design values but does not establish FDM
   strength or validate fatigue; check which feature fields actually use it.
@@ -244,6 +256,10 @@ them in this order:
    `copy`) are new bodies without one until it is assigned. Check each body's
    `print_bed_face` in `bodies`. A direction from `set_print_orientation`
    serves as well (`print_orientation` in `bodies`).
+   For a wood grain or another texture as real relief, give the body an
+   appearance with a `displacement` image and `set_print_appearance`, check
+   it with the `print_appearance` query, and export with
+   `"print_textures": true`; holes, threads and fits stay smooth.
 2. **Plates**: `add_print_plate`, then `place_on_plate` with the bodies
    or occurrences and their `count`. An item is on one plate at most, so
    a test plate (a fit coupon, a first piece to try) needs its own copy of
@@ -259,7 +275,10 @@ them in this order:
    printer and process read, and each filament becomes a material. Only
    headless `model_command` takes it, from a file in the workspace; in the
    live application ask the user to choose Import from Slicer… in Send to
-   Slicer.
+   Slicer. When its result has `nozzle_assignments` with `choose`, the
+   project's plates assign nozzles by hand and nothing took them yet: set
+   each on its plate with `edit_print_plate` and `nozzles`
+   (`print_plates` with `"filaments": true` shows what each filament has).
 4. **Materials**: `set_component_material` gives the component its
    filament's material, `set_body_material` a body that prints in
    another. `print_settings` shows what a body prints with.
@@ -276,5 +295,5 @@ The design rules are paraphrased and adapted to MitCad. No source images
 or direct quotations are reproduced.
 
 - Main reference: Rahix, [Design for 3D-Printing](https://blog.rahix.de/design-for-3d-printing/).
-- Complementary reference: Prusa Knowledge Base, [Modeling with 3D printing in mind](https://help.prusa3d.com/article/modeling-with-3d-printing-in-mind_164135).
-- Complementary reference: Protolabs Network (Hubs), [How to design parts for FDM 3D printing](https://www.hubs.com/knowledge-base/how-design-parts-fdm-3d-printing/).
+- Complementary references: general guides to modelling and designing
+  parts for FDM printing.

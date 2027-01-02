@@ -66,6 +66,21 @@ impl Transform {
         Self::about(center, linear)
     }
 
+    /// Scale about `center` by `factor` within the plane at right angles
+    /// to `normal`, lengths along `normal` kept (a Size per Step across
+    /// a pattern's directions only, mitcad#5710): `factor · I + (1 −
+    /// factor) n nᵀ`. None when `normal` has no length.
+    pub fn scale_in_plane(center: [f64; 3], normal: [f64; 3], factor: f64) -> Option<Self> {
+        let n = unit(normal)?;
+        let linear = std::array::from_fn(|r| {
+            std::array::from_fn(|c| {
+                let same = f64::from(u8::from(r == c));
+                factor * same + (1.0 - factor) * n[r] * n[c]
+            })
+        });
+        Some(Self::about(center, linear))
+    }
+
     /// The rigid motion that takes the frame `from` onto `to`: origin onto
     /// origin, axes onto axes. Both frames must be orthonormal.
     pub fn between_frames(from: &SketchFrame, to: &SketchFrame) -> Self {
@@ -122,6 +137,21 @@ impl Transform {
     /// True for rotations combined with translations.
     pub fn is_rigid(&self) -> bool {
         self.is_orthogonal() && self.determinant() > 0.0
+    }
+
+    /// The motion that undoes a rigid one. None for a map that is not
+    /// rigid (a mirror, a scale).
+    pub fn inverse_rigid(&self) -> Option<Transform> {
+        if !self.is_rigid() {
+            return None;
+        }
+        // A rotation's inverse is its transpose.
+        let mut back = Self {
+            linear: std::array::from_fn(|r| std::array::from_fn(|c| self.linear[c][r])),
+            translation: [0.0; 3],
+        };
+        back.translation = back.apply_vector(self.translation).map(|v| -v);
+        Some(back)
     }
 
     /// True for rigid motions and mirrors.
@@ -289,6 +319,16 @@ pub enum PrimitiveShape {
         top_radius: f64,
         height: f64,
     },
+    /// A tube (mitcad#5761): a cylinder of `outer_radius` less a coaxial
+    /// cylinder of `inner_radius`, the base centre on the frame and the
+    /// height along the normal; 0 < `inner_radius` < `outer_radius`, the
+    /// height greater than zero. Faces `bottom`, `top`, `side0` (the
+    /// outside) and `side1` (the bore).
+    Tube {
+        outer_radius: f64,
+        inner_radius: f64,
+        height: f64,
+    },
 }
 
 /// Input of `Kernel::primitive`; faces are named after `feature`.
@@ -350,17 +390,22 @@ mod tests {
     }
 
     #[test]
-    fn mirrors_and_scales() {
-        let mirror = Transform::mirror([30.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
+    fn a_scale_in_a_plane_keeps_lengths_along_its_normal() {
+        // In the plane of x and y about (10, 0, 5), by 0.5.
+        let flat = Transform::scale_in_plane([10.0, 0.0, 5.0], [0.0, 0.0, 2.0], 0.5).unwrap();
+        assert!(near(flat.apply_point([20.0, 4.0, 8.0]), [15.0, 2.0, 8.0]));
+        assert!((flat.determinant() - 0.25).abs() < 1e-12);
+        // A tilted plane: along its normal nothing changes, across it all
+        // lengths halve.
+        let n = [0.0, 0.6, 0.8];
+        let tilted = Transform::scale_in_plane([0.0; 3], n, 0.5).unwrap();
+        assert!(near(tilted.apply_vector(n), n));
+        assert!(near(tilted.apply_vector([1.0, 0.0, 0.0]), [0.5, 0.0, 0.0]));
         assert!(near(
-            mirror.apply_point([15.0, 20.0, 3.0]),
-            [45.0, 20.0, 3.0]
+            tilted.apply_vector([0.0, 0.8, -0.6]),
+            [0.0, 0.4, -0.3]
         ));
-        assert!(mirror.is_orthogonal() && !mirror.is_rigid());
-        assert!((mirror.determinant() + 1.0).abs() < 1e-12);
-        let scale = Transform::scale([1.0, 1.0, 1.0], [2.0, 1.0, 0.5]);
-        assert!(near(scale.apply_point([3.0, 3.0, 3.0]), [5.0, 3.0, 2.0]));
-        assert!(!scale.is_orthogonal());
+        assert!(Transform::scale_in_plane([0.0; 3], [0.0; 3], 0.5).is_none());
     }
 
     #[test]
@@ -387,21 +432,6 @@ mod tests {
         assert!(near(map.apply_point([1.0, 0.0, 0.0]), [1.0, 3.0, 3.0]));
         let moved = map.apply_frame(&SketchFrame::XY);
         assert!(near(moved.origin, to.origin) && near(moved.normal(), to.normal()));
-    }
-
-    #[test]
-    fn rotation_between_vectors() {
-        let r = rotation_between([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
-        assert!(near(r.apply_vector([0.0, 0.0, 1.0]), [1.0, 0.0, 0.0]));
-        let flip = rotation_between([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
-        assert!(near(flip.apply_vector([0.0, 0.0, 1.0]), [0.0, 0.0, -1.0]));
-        assert!(near(flip.apply_vector([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]));
-        assert!(
-            near(perpendicular([0.0, 0.0, 1.0]), [0.0, 1.0, 0.0]) || {
-                let p = perpendicular([0.0, 0.0, 1.0]);
-                dot(p, [0.0, 0.0, 1.0]).abs() < 1e-12 && (norm(p) - 1.0).abs() < 1e-12
-            }
-        );
     }
 
     #[test]
@@ -442,5 +472,24 @@ mod tests {
         ] {
             assert!(!is_copy_role(role), "{role}");
         }
+    }
+
+    #[test]
+    fn inverse_rigid_undoes_a_turn_and_a_shift() {
+        let turn = Transform::rotation([1.0, 2.0, 3.0], [0.0, 0.0, 1.0], 0.7).unwrap();
+        let motion = turn.after(&Transform::translation([4.0, -5.0, 6.0]));
+        let back = motion.inverse_rigid().unwrap();
+        for map in [back.after(&motion), motion.after(&back)] {
+            for r in 0..3 {
+                for c in 0..3 {
+                    let unit = f64::from(u8::from(r == c));
+                    assert!((map.linear[r][c] - unit).abs() <= 1e-12, "{map:?}");
+                }
+                assert!(map.translation[r].abs() <= 1e-12, "{map:?}");
+            }
+        }
+        assert_eq!(Transform::scale([0.0; 3], [2.0; 3]).inverse_rigid(), None);
+        let mirror = Transform::mirror([0.0; 3], [1.0, 0.0, 0.0]).unwrap();
+        assert_eq!(mirror.inverse_rigid(), None);
     }
 }

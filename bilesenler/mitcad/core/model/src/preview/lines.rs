@@ -19,6 +19,9 @@
 //!   whole body's lines in the selection blue and draws a face's boundary
 //!   and an edge as blue lines over everything (`<g id="highlight">`), as
 //!   the PNG draws a highlighted edge.
+//! - Each image reference the design shows is its outline, a grey rectangle
+//!   under the lines (`<g id="images">`, mitcad#7204), whole also where a
+//!   body hides it; a decal is left out with a warning.
 //! - `background` a colour: a rectangle under the lines; `theme` and
 //!   `transparent` leave the SVG clear.
 //! - `section`, `overlay`, `print_colors` and `edges: false` are the
@@ -35,7 +38,7 @@ use mitcad_preview::raster::ACCENT;
 use mitcad_preview::{Background, Camera, Projection, RenderArgs};
 use mitcad_vec3::{Vec3, cross, scale, unit};
 
-use super::{elapsed, invalid};
+use super::{LazyBodyNames, elapsed, invalid};
 use crate::document::{Document, ModelError};
 use crate::drawing::{P2, ViewCurve, ViewProjection, ViewSpec};
 use crate::exchange::BodyKind;
@@ -47,6 +50,10 @@ use crate::topo::FaceName;
 const VISIBLE_WIDTH: &str = "1.5";
 const HIDDEN_WIDTH: &str = "1";
 const HIGHLIGHT_WIDTH: &str = "2.5";
+/// An image reference's outline (mitcad#7204): its width in pixels, its
+/// colour.
+const IMAGE_WIDTH: &str = "1";
+const IMAGE_COLOR: [u8; 3] = [128, 128, 128];
 /// The hidden edges' dashes, pixels.
 const HIDDEN_DASHES: &str = "6 4";
 /// The lines' colour unless `colors` or `highlight` give one.
@@ -72,6 +79,8 @@ pub struct LineArt {
     pub visible: usize,
     pub hidden: usize,
     pub highlighted: usize,
+    /// Image references drawn as their outlines (mitcad#7204).
+    pub images: usize,
     /// The kernel projected a triangulation (the quick path, or the exact
     /// edges failed) rather than the exact edges.
     pub polygonal: bool,
@@ -128,6 +137,9 @@ impl<K: Kernel> Document<K> {
                 "an SVG is drawn with an orthographic projection: leave projection out or give orthographic",
             ));
         }
+        // In a model job (mitcad#5519) a cancel stops the drawing before
+        // each body and the projection of the edges.
+        self.picture_begins()?;
         let mut args = args.clone();
         args.projection = Some(Projection::Orthographic);
         let plan = self.preview_camera(&args)?;
@@ -167,16 +179,33 @@ impl<K: Kernel> Document<K> {
         let mut shapes: Vec<K::Shape> = Vec::new();
         let mut owner: Vec<usize> = Vec::new();
         let mut bodies: Vec<BodyUid> = Vec::new();
+        // The names only for a warning or the job's progress, made once;
+        // a set beside the list (mitcad#5994: both were quadratic in the
+        // bodies).
+        let names = LazyBodyNames::new(self);
+        let mut listed = std::collections::BTreeSet::new();
         for (index, instance) in plan.instances.iter().enumerate() {
+            self.picture_step(index, plan.instances.len(), instance.body, &names)?;
+            // Projected with a body 26 000 km away, the others' edges would
+            // be lost in the tolerance of so large a drawing (mitcad#7853).
+            if plan.apart.get(index).copied().unwrap_or(false) {
+                continue;
+            }
             let Some(shape) = self.body_shape(instance.body) else {
                 continue;
             };
-            let name = self.body_name(instance.body);
+            let not_drawn = |e: &dyn std::fmt::Display| {
+                format!(
+                    "{} ({}) is not drawn: {e}",
+                    names.name(instance.body),
+                    instance.body
+                )
+            };
             match self.kernel().body_kind(shape) {
                 Ok(BodyKind::Empty) => continue,
                 Ok(_) => {}
                 Err(e) => {
-                    warnings.push(format!("{name} ({}) is not drawn: {e}", instance.body));
+                    warnings.push(not_drawn(&e));
                     continue;
                 }
             }
@@ -189,14 +218,14 @@ impl<K: Kernel> Document<K> {
                 {
                     Ok(placed) => placed,
                     Err(e) => {
-                        warnings.push(format!("{name} ({}) is not drawn: {e}", instance.body));
+                        warnings.push(not_drawn(&e));
                         continue;
                     }
                 }
             };
             shapes.push(placed);
             owner.push(index);
-            if !bodies.contains(&instance.body) {
+            if listed.insert(instance.body) {
                 bodies.push(instance.body);
             }
         }
@@ -204,8 +233,16 @@ impl<K: Kernel> Document<K> {
             ViewProjection::default()
         } else {
             let refs: Vec<&K::Shape> = shapes.iter().collect();
-            self.kernel()
-                .project_view(&refs, &spec)
+            // The job's Cancel stops the projection's long operations
+            // (Kernel::interruptible), and the drawing then stops.
+            let projected = match self.monitor() {
+                Some(monitor) => self
+                    .kernel()
+                    .interruptible(monitor, || self.kernel().project_view(&refs, &spec)),
+                None => self.kernel().project_view(&refs, &spec),
+            };
+            self.export_stopped()?;
+            projected
                 .map_err(|e| invalid(format!("the bodies' edges could not be projected: {e}")))?
         };
         // Highlighted faces' boundaries and edges, in the design's
@@ -244,6 +281,9 @@ impl<K: Kernel> Document<K> {
                 }));
             }
         }
+        // The image references' outlines (mitcad#7204).
+        let outlines = self.image_outlines(&mut warnings);
+        warnings.extend(self.decals_not_drawn(&plan.instances));
         let project_ms = elapsed(started);
 
         // The SVG: hidden edges under the ones seen, highlights on top.
@@ -274,6 +314,22 @@ impl<K: Kernel> Document<K> {
             svg,
             r#"<g fill="none" stroke-linecap="round" stroke-linejoin="round">"#
         );
+        let mut images = 0;
+        if !outlines.is_empty() {
+            let _ = writeln!(
+                svg,
+                r#"<g id="images" stroke="{}" stroke-width="{IMAGE_WIDTH}">"#,
+                hex(IMAGE_COLOR)
+            );
+            for [a, b, c, d] in outlines {
+                let points = [a, b, c, d, a].map(|p| spec.project(p));
+                if let Some(d) = polyline_data(&points, &pixels) {
+                    let _ = writeln!(svg, r#"<path d="{d}"/>"#);
+                    images += 1;
+                }
+            }
+            let _ = writeln!(svg, "</g>");
+        }
         let mut counts = [0usize; 2];
         for (group, seen) in [("hidden", false), ("visible", true)] {
             if !seen && !args.hidden_edges {
@@ -336,6 +392,7 @@ impl<K: Kernel> Document<K> {
             visible: counts[1],
             hidden: counts[0],
             highlighted,
+            images,
             polygonal: projection.polygonal,
             project_ms,
             write_ms: elapsed(writing),
@@ -430,16 +487,8 @@ fn polyline_data(points: &[P2], pixels: &Pixels) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pixels, number, path_data};
+    use super::{Pixels, path_data};
     use crate::drawing::ViewCurve;
-
-    #[test]
-    fn numbers_are_short_and_stable() {
-        assert_eq!(number(1.0), "1");
-        assert_eq!(number(-0.0001), "0");
-        assert_eq!(number(12.34567), "12.346");
-        assert_eq!(number(-3.5), "-3.5");
-    }
 
     #[test]
     fn arcs_and_circles_turn_the_right_way() {

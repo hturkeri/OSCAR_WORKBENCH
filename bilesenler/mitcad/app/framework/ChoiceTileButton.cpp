@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "ChoiceTileButton.hpp"
 
+#include "KeyboardStop.hpp"
+#include "Theme.hpp"
+
 #include <QEvent>
+#include <QFocusEvent>
 #include <QFont>
 #include <QFontMetrics>
 #include <QHBoxLayout>
@@ -37,6 +41,7 @@ ChoiceTileButton::ChoiceTileButton(std::function<void()> activated, int imageSiz
   // it is not a tool button bezel (also distinguished by UI style audits).
   setProperty("commandChoiceTile", true);
   setFocusPolicy(Qt::TabFocus);
+  keyboardstop::watch(this);
   QSizePolicy policy(QSizePolicy::Expanding, QSizePolicy::Minimum);
   policy.setHeightForWidth(true);
   setSizePolicy(policy);
@@ -50,7 +55,10 @@ ChoiceTileButton::ChoiceTileButton(std::function<void()> activated, int imageSiz
   m_title->setWordWrap(true);
   m_detail = new QLabel;
   m_detail->setWordWrap(true);
+  // Quiet, also on a see-through card (mitcad#6416); the disabled text's
+  // colour on a tile that is off.
   m_detail->setForegroundRole(QPalette::PlaceholderText);
+  setRoleStyleSheet(m_detail, quietTextRole(), QStringLiteral("QLabel:enabled { color: %1; }"));
   followFont();
   for (QLabel* label : {m_image, m_title, m_detail}) {
     label->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -179,6 +187,16 @@ void ChoiceTileButton::keyPressEvent(QKeyEvent* event) {
     return;
   }
   QToolButton::keyPressEvent(event); // Space: pressed and released, a click
+}
+
+void ChoiceTileButton::focusInEvent(QFocusEvent* event) {
+  QToolButton::focusInEvent(event);
+  keyboardstop::focusIn(this, *event);
+}
+
+void ChoiceTileButton::focusOutEvent(QFocusEvent* event) {
+  keyboardstop::focusOut(this);
+  QToolButton::focusOutEvent(event);
 }
 
 void ChoiceTileButton::resizeEvent(QResizeEvent* event) {

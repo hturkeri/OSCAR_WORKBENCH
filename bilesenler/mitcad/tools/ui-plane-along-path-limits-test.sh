@@ -25,9 +25,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-plane-along-path-limits.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-plane-along-path-limits.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 design=$work/plane-along-path-limits.mitcad
 "$cli" run "$here/ui-scripts/plane-along-path-limits.json" --save "$design" || exit 1
 ui_start_display
@@ -48,7 +48,8 @@ ui_expect_log 'Handle pointed Plane Along Path distance' 'the Distance arrow tak
 ui_expect_log 'Arrow direction Plane Along Path distance.0: -1.000,0.000,0.000' \
   'Reverse Normal turned the Distance arrow over'
 ui_expect_log 'Handle drag Plane Along Path distance: color ' 'the Distance arrow dragged'
-ui_expect_log 'Arrow direction Plane Along Path length.0: -1.000,0.000,0.000' 'the arrow drags the Length'
+ui_expect_log 'Arrow direction Plane Along Path length.0: -1.000,0.000,0.000' 'Physical Distance turned the arrow into the Length'"'"'s'
+ui_expect_log 'Manipulator Plane Along Path length dragged to ' 'the arrow drags the Length'
 ui_expect_log 'Preview marker Plane Along Path Length 100 mm world ' 'Physical Distance marks the whole length'
 ui_expect_log 'Preview marker Plane Along Path Distance 0 and 1 world ' 'one mark at a closed path'"'"'s seam'
 ui_expect_log 'TestDriver: done' 'Plane Along Path limits'

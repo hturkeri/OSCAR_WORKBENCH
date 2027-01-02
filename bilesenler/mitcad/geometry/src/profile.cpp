@@ -2,15 +2,24 @@
 #include "mitcad/geometry/profile.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepCheck_Status.hxx>
+#include <BRepCheck_Wire.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools_ReShape.hxx>
 #include <BRepTools_WireExplorer.hxx>
@@ -19,16 +28,19 @@
 #include <BRep_Tool.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_Circle.hxx>
+#include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <NCollection_Array1.hxx>
 #include <Precision.hxx>
 #include <ShapeExtend_WireData.hxx>
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_Wire.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
+#include <gp.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Circ.hxx>
@@ -177,6 +189,93 @@ void require_loop_gap(const Frame& frame, const Loop& loop, double max_gap) {
   }
 }
 
+// Whether the import's trace is on (MITCAD_IMPORT_TRACE set): a profile
+// loop that does not close is traced on stderr (mitcad#5030).
+bool profile_traced() {
+  static const bool on = [] {
+#ifdef _MSC_VER
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, "MITCAD_IMPORT_TRACE") != 0 || value == nullptr) {
+      return false;
+    }
+    std::free(value);
+    return true;
+#else
+    return std::getenv("MITCAD_IMPORT_TRACE") != nullptr;
+#endif
+  }();
+  return on;
+}
+
+// At most this many profile loops that do not close are traced in one run:
+// an extrusion's guesses try the same regions hundreds of times.
+std::atomic<int> traced_loops{0};
+// And as many profiles whose healing fails as well.
+std::atomic<int> traced_heals{0};
+
+const char* kind_name(SegmentKind kind) {
+  switch (kind) {
+  case SegmentKind::Line:
+    return "line";
+  case SegmentKind::Arc:
+    return "arc";
+  case SegmentKind::Circle:
+    return "circle";
+  case SegmentKind::Ellipse:
+    return "ellipse";
+  case SegmentKind::EllipseArc:
+    return "elliptical arc";
+  case SegmentKind::BSpline:
+    return "B-spline";
+  }
+  return "curve";
+}
+
+std::string millimetres(double value) {
+  char text[32];
+  std::snprintf(text, sizeof text, "%.3e", value);
+  return text;
+}
+
+// Traces where a segment does not connect to the wire made of the segments
+// before it (mitcad#5030: the pieces of letters a profile circle crosses,
+// refused whether healed or not): how far each of its ends lies from the
+// nearest end of those segments (the wire takes it within the vertices'
+// tolerance), how far the segment before it ends from it, and their kinds
+// and sizes, so that a bundle check's trace tells a gap at a crossing from
+// a piece too short or a piece out of order.
+void trace_disconnected(const Loop& loop, std::size_t index, const TopoDS_Edge& edge,
+                        const std::vector<std::pair<gp_Pnt, gp_Pnt>>& before) {
+  if (!profile_traced() || traced_loops.fetch_add(1) >= 12) {
+    return;
+  }
+  const Segment& segment = loop.segments[index];
+  const BRepAdaptor_Curve curve(edge);
+  const gp_Pnt a = curve.Value(curve.FirstParameter());
+  const gp_Pnt b = curve.Value(curve.LastParameter());
+  const auto nearest = [&](const gp_Pnt& p) {
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto& [first, last] : before) {
+      best = std::min({best, p.Distance(first), p.Distance(last)});
+    }
+    return best;
+  };
+  std::string line = "geometry: profile loop of " + std::to_string(loop.segments.size()) +
+                     " segments: segment " + std::to_string(index) + " " + segment.name + " (" +
+                     kind_name(segment.kind) + ", its ends " + millimetres(a.Distance(b)) +
+                     " mm apart) does not connect: its ends lie " + millimetres(nearest(a)) + " and " +
+                     millimetres(nearest(b)) + " mm from the nearest end of the segments before it";
+  if (!before.empty() && index > 0) {
+    const Segment& previous = loop.segments[index - 1];
+    const auto& [first, last] = before.back();
+    const double gap = std::min({last.Distance(a), last.Distance(b), first.Distance(a), first.Distance(b)});
+    line += "; the segment before it, " + previous.name + " (" + kind_name(previous.kind) + ", its ends " +
+            millimetres(first.Distance(last)) + " mm apart), ends " + millimetres(gap) + " mm from it";
+  }
+  std::fprintf(stderr, "%s\n", line.c_str());
+}
+
 // Builds the loop's wire and records the name of each of its edges.
 TopoDS_Wire make_wire(const Frame& frame, const Loop& loop,
                       std::vector<std::pair<TopoDS_Edge, std::string>>& names) {
@@ -184,10 +283,19 @@ TopoDS_Wire make_wire(const Frame& frame, const Loop& loop,
     throw std::invalid_argument("a profile loop has no segments");
   }
   BRepBuilderAPI_MakeWire wire;
-  for (const Segment& segment : loop.segments) {
-    wire.Add(make_edge(frame, segment));
+  // The ends of the edges taken so far, kept for the trace only.
+  std::vector<std::pair<gp_Pnt, gp_Pnt>> ends;
+  for (std::size_t i = 0; i < loop.segments.size(); ++i) {
+    const Segment& segment = loop.segments[i];
+    const TopoDS_Edge edge = make_edge(frame, segment);
+    wire.Add(edge);
     if (!wire.IsDone()) {
+      trace_disconnected(loop, i, edge, ends);
       throw segment_error(segment, "it does not connect to the previous segment of its loop");
+    }
+    if (profile_traced()) {
+      const BRepAdaptor_Curve curve(edge);
+      ends.emplace_back(curve.Value(curve.FirstParameter()), curve.Value(curve.LastParameter()));
     }
     names.emplace_back(wire.Edge(), segment.name);
   }
@@ -274,6 +382,9 @@ const Segment* touching_circle(const Frame& frame, const Loop& hole, const gp_Pn
 std::optional<TopoDS_Wire> touching_hole_wire(const Frame& frame, const Loop& hole,
                                               const TopoDS_Wire& outer,
                                               std::vector<std::pair<TopoDS_Edge, std::string>>& names) {
+  if (hole.segments.size() != 1) {
+    return std::nullopt; // not one circle or arc (touching_circle's first test, once per hole)
+  }
   for (TopExp_Explorer it(outer, TopAbs_VERTEX); it.More(); it.Next()) {
     const TopoDS_Vertex vertex = TopoDS::Vertex(it.Current());
     const gp_Pnt point = BRep_Tool::Pnt(vertex);
@@ -306,16 +417,45 @@ std::optional<TopoDS_Wire> touching_hole_wire(const Frame& frame, const Loop& ho
 // circles of 5 and 8 mm).
 constexpr double kTouchTolerance = 1e-4;
 
+// The box round a wire's vertices, wider on every side than kTouchGap: a
+// vertex within kTouchGap of one of them lies inside it, and the boxes of
+// two wires with such a pair of vertices meet (mitcad#4966).
+Bnd_Box touch_box(const TopoDS_Wire& wire) {
+  Bnd_Box box;
+  for (TopExp_Explorer it(wire, TopAbs_VERTEX); it.More(); it.Next()) {
+    box.Add(BRep_Tool::Pnt(TopoDS::Vertex(it.Current())));
+  }
+  box.Enlarge(2.0 * kTouchGap);
+  return box;
+}
+
 // The hole's wire with its vertices that lie on vertices of the outer wire
 // (within kTouchGap) replaced by those (a hole of arcs whose vertex is where
 // it touches the outer circle inside, mitcad#235): wires meeting at
 // separate vertices at one place make a face with intersecting wires. The
-// names follow the edges. False when no vertex is shared.
-bool share_touching_vertices(TopoDS_Wire& hole, const TopoDS_Wire& outer,
+// names follow the edges. False when no vertex is shared. `outer_box` is
+// touch_box(outer): only the outer wire's vertices near the hole are
+// compared, none when the boxes are apart, so that a region of hundreds of
+// holes does not compare every vertex of every hole with every vertex of
+// each wire before it (mitcad#4966: a drawing of 202 rings of 100 vertices
+// in a frame of 2371 took some 20 s); the vertices shared are the same.
+bool share_touching_vertices(TopoDS_Wire& hole, const TopoDS_Wire& outer, const Bnd_Box& outer_box,
                              std::vector<std::pair<TopoDS_Edge, std::string>>& names) {
+  const Bnd_Box near = touch_box(hole);
+  if (near.IsOut(outer_box)) {
+    return false;
+  }
+  // In the outer wire's order, so that the first match is the one taken
+  // before.
   std::vector<TopoDS_Vertex> targets;
   for (TopExp_Explorer it(outer, TopAbs_VERTEX); it.More(); it.Next()) {
-    targets.push_back(TopoDS::Vertex(it.Current()));
+    const TopoDS_Vertex& target = TopoDS::Vertex(it.Current());
+    if (!near.IsOut(BRep_Tool::Pnt(target))) {
+      targets.push_back(target);
+    }
+  }
+  if (targets.empty()) {
+    return false;
   }
   occ::handle<BRepTools_ReShape> reshape = new BRepTools_ReShape();
   bool shared = false;
@@ -374,6 +514,143 @@ void widen_touching_vertices(const std::vector<TopoDS_Wire>& wires) {
   }
 }
 
+// How close two edges of a loop that meet in a cusp must come for OCCT's
+// wire check to take them for touching: its intersection tolerance (1e-10)
+// and the error of the distance computed at sketch coordinates.
+constexpr double kCuspNear = 1e-9;
+
+// The farthest a cusp vertex's tolerance is widened (mm): a tenth of the
+// import's geometric tolerance (0.01 mm, mitcad#224), so a cusp whose two
+// curves stay together longer still fails the check and is reported.
+constexpr double kCuspReachLimit = 1e-3;
+
+// The unit direction in which an edge leaves its vertex `vertex`, and the
+// edge's parameter there; false where the vertex is not one end of the edge
+// (or both: a closed edge).
+bool leaving(const TopoDS_Edge& edge, const TopoDS_Vertex& vertex, gp_Vec& direction, double& parameter) {
+  const BRepAdaptor_Curve curve(edge);
+  const double first = curve.FirstParameter();
+  const double last = curve.LastParameter();
+  const double at = BRep_Tool::Parameter(vertex, edge);
+  const bool at_first = std::abs(at - first) <= std::abs(at - last);
+  if (curve.Value(first).Distance(curve.Value(last)) <= Precision::Confusion()) {
+    return false;
+  }
+  gp_Pnt point;
+  gp_Vec d1;
+  curve.D1(at_first ? first : last, point, d1);
+  if (d1.Magnitude() <= gp::Resolution()) {
+    return false;
+  }
+  direction = at_first ? d1 : d1.Reversed();
+  direction.Normalize();
+  parameter = at_first ? first : last;
+  return true;
+}
+
+// The distance from the vertex along `along` up to which it stays within
+// kCuspNear of `other`: sample points at distances growing by a fifth from
+// 1e-7 mm to kCuspReachLimit; the reach is the sample after the last that is
+// that near (0 when none is).
+double near_reach(const TopoDS_Edge& along, double parameter, const gp_Vec& direction, const TopoDS_Edge& other) {
+  const BRepAdaptor_Curve curve(along);
+  gp_Pnt start;
+  gp_Vec d1;
+  curve.D1(parameter, start, d1);
+  const double speed = d1.Magnitude();
+  const double sign = d1.Dot(direction) >= 0.0 ? 1.0 : -1.0;
+  double first = 0.0;
+  double last = 0.0;
+  const occ::handle<Geom_Curve> target = BRep_Tool::Curve(other, first, last);
+  if (target.IsNull() || speed <= gp::Resolution()) {
+    return 0.0;
+  }
+  double reach = 0.0;
+  for (double s = 1e-7; s <= kCuspReachLimit; s *= 1.2) {
+    const double u = parameter + sign * s / speed;
+    if (u < curve.FirstParameter() || u > curve.LastParameter()) {
+      break;
+    }
+    GeomAPI_ProjectPointOnCurve projection(curve.Value(u), target, first, last);
+    if (projection.NbPoints() > 0 && projection.LowerDistance() <= kCuspNear) {
+      reach = std::min(1.2 * s, kCuspReachLimit);
+    }
+  }
+  return reach;
+}
+
+// The tolerance a vertex where two edges of a loop meet in a cusp needs: an
+// arc that touches a circle from inside and the circle, where the region
+// between them tapers to a point (mitcad#4691), leave the vertex in one
+// direction, and OCCT's wire check finds them within its intersection
+// tolerance, or crossing where the sketch's values put one a little
+// outside the other (some 1e-10 mm: within 1e-4 mm of the vertex for
+// circles of 15 and 100 mm), and takes the wire for self-intersecting
+// unless that lies within the vertex's tolerance. Zero where the edges do
+// not leave the vertex together.
+double cusp_reach(const TopoDS_Edge& a, const TopoDS_Edge& b, const TopoDS_Vertex& vertex) {
+  gp_Vec da;
+  gp_Vec db;
+  double ua = 0.0;
+  double ub = 0.0;
+  if (a.IsSame(b) || !leaving(a, vertex, da, ua) || !leaving(b, vertex, db, ub)) {
+    return 0.0;
+  }
+  if (da.Dot(db) <= 0.0 || da.Crossed(db).Magnitude() > 1e-3) {
+    return 0.0;
+  }
+  return std::max(near_reach(a, ua, da, b), near_reach(b, ub, db, a));
+}
+
+// The most crossings of one wire whose cusp vertex is widened.
+constexpr int kMaxCuspRounds = 64;
+
+// Widens a cusp vertex of the face's wires only where OCCT's wire check
+// takes the wire for self-intersecting, and only the vertex the two
+// crossing edges share, to the cusp's reach (cusp_reach); repeated while
+// the check finds another such pair. A face the check takes as it is keeps
+// its vertices: a line that ends where it touches an arc tangentially is a
+// cusp too, and its vertex's tolerance decides what later booleans and
+// fillets of the body make of it. True when a vertex was widened.
+bool widen_crossing_cusps(const TopoDS_Face& face) {
+  BRep_Builder builder;
+  bool widened = false;
+  for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
+    for (int round = 0; round < kMaxCuspRounds; ++round) {
+      throw_if_cancelled();
+      occ::handle<BRepCheck_Wire> check = new BRepCheck_Wire(TopoDS::Wire(w.Current()));
+      TopoDS_Edge a;
+      TopoDS_Edge b;
+      if (check->SelfIntersect(face, a, b, false) != BRepCheck_SelfIntersectingWire || a.IsNull() || b.IsNull()) {
+        break;
+      }
+      TopoDS_Vertex a1;
+      TopoDS_Vertex a2;
+      TopoDS_Vertex b1;
+      TopoDS_Vertex b2;
+      TopExp::Vertices(a, a1, a2);
+      TopExp::Vertices(b, b1, b2);
+      bool raised = false;
+      for (const TopoDS_Vertex& v : {a1, a2}) {
+        if (v.IsNull() || !(v.IsSame(b1) || v.IsSame(b2))) {
+          continue;
+        }
+        const double reach = cusp_reach(a, b, v);
+        if (reach > BRep_Tool::Tolerance(v)) {
+          builder.UpdateVertex(v, reach);
+          raised = true;
+        }
+      }
+      if (!raised) {
+        // Not a cusp (or one already as wide as it may be): the check reports it.
+        break;
+      }
+      widened = true;
+    }
+  }
+  return widened;
+}
+
 // Stores the curves of the face's edges on its plane before the face is
 // checked (mitcad#2719). Without them OCCT projects an edge's 3D curve
 // onto the plane each time it asks for its 2D curve, and the checker's
@@ -393,6 +670,8 @@ ProfileFace exact_profile(const Frame& frame, const Region& region) {
   const gp_Pln plane = plane_of(frame);
   std::vector<std::pair<TopoDS_Edge, std::string>> names;
   std::vector<TopoDS_Wire> wires;
+  // touch_box of each wire in `wires`, made once (mitcad#4966).
+  std::vector<Bnd_Box> boxes;
   bool pinched = false;
   for (std::size_t i = 0; i < region.loops.size(); ++i) {
     std::optional<TopoDS_Wire> touching;
@@ -405,8 +684,8 @@ ProfileFace exact_profile(const Frame& frame, const Region& region) {
       // touch each other at corners too (a QR code's light modules,
       // mitcad#473).
       bool shares = false;
-      for (const TopoDS_Wire& earlier : wires) {
-        shares = share_touching_vertices(wire, earlier, names) || shares;
+      for (std::size_t k = 0; k < wires.size(); ++k) {
+        shares = share_touching_vertices(wire, wires[k], boxes[k], names) || shares;
       }
       if (shares) {
         touching = wire;
@@ -418,6 +697,7 @@ ProfileFace exact_profile(const Frame& frame, const Region& region) {
       wire = TopoDS::Wire(wire.Reversed());
     }
     wires.push_back(wire);
+    boxes.push_back(touch_box(wire));
   }
   if (pinched) {
     widen_touching_vertices(wires);
@@ -434,6 +714,7 @@ ProfileFace exact_profile(const Frame& frame, const Region& region) {
   profile.face = maker.Face();
   profile.pinched = pinched;
   store_curves_on_plane(profile.face);
+  widen_crossing_cusps(profile.face);
   detail::require_valid(profile.face, "the profile");
   ShapeMap edges;
   for (TopExp_Explorer it(profile.face, TopAbs_EDGE); it.More(); it.Next()) {
@@ -571,6 +852,14 @@ ProfileFace profile_with_gap(const Frame& frame, const Region& region, double ma
         throw;
       } catch (const Standard_OutOfMemory&) {
         throw;
+      } catch (const std::exception& healed) {
+        // Why the healing did not help either (mitcad#5030): the error
+        // reported stays the first one.
+        if (profile_traced() && traced_heals.fetch_add(1) < 12) {
+          std::fprintf(stderr, "geometry: profile %s, its gaps closed up to %s mm: %s\n", region.name.c_str(),
+                       millimetres(max_gap).c_str(), healed.what());
+        }
+        std::rethrow_exception(error);
       } catch (...) {
         std::rethrow_exception(error);
       }

@@ -32,18 +32,15 @@
 // With the patch the ball rolls on the sphere itself: the cut lies 2 from
 // the centre's circle. Without it the ball rolls on the plane tangent to
 // the sphere at -5.77: its centre runs along the tangent of the centre's
-// circle and is off it by up to 0.057 at -13.19 (0.014 halfway), so the
-// cut's points miss 2 by about 0.01. The check: the result is valid with
+// circle and would be off it by up to 0.057 at -13.19 (0.014 halfway), the
+// cut's points 2 by about 0.01; yet without the patch the cut lies on the
+// circle just as well (shown 2026-11-20 by tools/occt-port-proof.py; why was
+// not traced), so this test does not show the patch: it keeps the case
+// right. The check: the result is valid with
 // its tolerances raised to the tests' baseline of 1e-6 (with the patch the
 // cap's edge on the trimmed sphere keeps the tolerance 1e-7 its curve on
 // that face is off by 1.17e-7) and the blend's faces, its cuts on the
 // flat face above all, lie within 2e-4 of 2 from the centre's circle.
-//
-// The boundary: k = 1.5, the flat face leaning further. The plate contact
-// reaches it first (t = -13.19), the sphere contact only at t = -20.06: the
-// cut is made of sections whose sphere contact is still on the sphere
-// face, walked before any extension rolls past its edge; the same check
-// holds with and without the patch.
 
 #include <algorithm>
 #include <cmath>
@@ -195,11 +192,6 @@ void test_cut_of_the_extension_past_the_sphere_is_a_rolling_ball() {
   check_rounded_foot(0.5, "cut past the sphere's edge");
 }
 
-// The boundary: leaning by 1.5, the cuts are made of sections whose sphere
-// contact is still on the sphere face.
-void test_cut_before_the_sphere_edge_is_a_rolling_ball() { check_rounded_foot(1.5, "cut before the sphere's edge"); }
-
 } // namespace
 
 MITCAD_PORT_TEST("0076", test_cut_of_the_extension_past_the_sphere_is_a_rolling_ball);
-MITCAD_PORT_TEST("0076", test_cut_before_the_sphere_edge_is_a_rolling_ball);

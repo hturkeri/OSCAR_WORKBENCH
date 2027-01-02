@@ -110,6 +110,19 @@ void folderCommandTests() {
   CHECK(commands.size() == 1);
   CHECK(commands.at(0).toObject().value(QStringLiteral("uid")).toString() == QStringLiteral("F2.b0"));
   CHECK(commands.at(0).toObject().value(QStringLiteral("cmd")).toString() == QStringLiteral("set_body_folder"));
+
+  // Sketches and construction geometry (mitcad#7754), each by its command.
+  const QHash<QString, QString> features{{QStringLiteral("F1"), QStringLiteral("Wing")},
+                                         {QStringLiteral("F2"), QString()}};
+  commands = browser_order::featureFolderCommands(true, features, {QStringLiteral("F1"), QStringLiteral("F2")},
+                                                  QStringLiteral("Wing"));
+  CHECK(commands == QJsonArray({QJsonObject({{QStringLiteral("cmd"), QStringLiteral("set_sketch_folder")},
+                                             {QStringLiteral("uid"), QStringLiteral("F2")},
+                                             {QStringLiteral("folder"), QStringLiteral("Wing")}})}));
+  commands = browser_order::featureFolderCommands(false, features, {QStringLiteral("F1"), QStringLiteral("F2")},
+                                                  QString());
+  CHECK(commands == QJsonArray({QJsonObject({{QStringLiteral("cmd"), QStringLiteral("set_construction_folder")},
+                                             {QStringLiteral("uid"), QStringLiteral("F1")}})}));
 }
 
 BrowserNode row(BrowserNode::Type type, const QString& uid, const QString& occurrence, const QString& component,
@@ -169,6 +182,41 @@ void dropTests() {
       row(Type::BodyFolder, QStringLiteral("Glass"), QStringLiteral("O1"), QStringLiteral("C1"));
   CHECK(!BrowserPanel::dropFor({pane}, railGlass, 0.1, &place));
   CHECK(!BrowserPanel::dropFor({}, glass, 0.1, &place));
+
+  // Sketches and construction geometry (mitcad#7754): into a folder of
+  // their own Sketches or Construction folder, out of it onto that folder;
+  // not into the other's, another component's, the Bodies folder's, nor
+  // rows of both kinds; not a row in a construction set or a joint origin.
+  const BrowserNode outline = row(Type::Sketch, QStringLiteral("F5"), QString(), QStringLiteral("C0"));
+  const BrowserNode airfoil = row(Type::Sketch, QStringLiteral("F6"), QString(), QStringLiteral("C0"),
+                                  QStringLiteral("Wing"));
+  const BrowserNode rib = row(Type::Datum, QStringLiteral("F7"), QString(), QStringLiteral("C0"));
+  const BrowserNode spar = row(Type::Datum, QStringLiteral("F8"), QString(), QStringLiteral("C0"),
+                               QStringLiteral("Wing"));
+  const BrowserNode sketches = row(Type::Sketches, QString(), QString(), QStringLiteral("C0"));
+  const BrowserNode construction = row(Type::Construction, QString(), QString(), QStringLiteral("C0"));
+  const BrowserNode wing = row(Type::SketchFolder, QStringLiteral("Wing"), QString(), QStringLiteral("C0"));
+  const BrowserNode wingPlanes =
+      row(Type::ConstructionFolder, QStringLiteral("Wing"), QString(), QStringLiteral("C0"));
+  const BrowserNode railWing =
+      row(Type::SketchFolder, QStringLiteral("Wing"), QStringLiteral("O1"), QStringLiteral("C1"));
+  CHECK(BrowserPanel::dropFor({outline, airfoil}, wing, 0.9, &place) && place == BrowserDrop::Onto);
+  CHECK(!BrowserPanel::dropFor({airfoil}, wing, 0.1, &place));
+  CHECK(BrowserPanel::dropFor({outline, airfoil}, sketches, 0.1, &place) && place == BrowserDrop::Onto);
+  CHECK(!BrowserPanel::dropFor({outline}, sketches, 0.1, &place));
+  CHECK(BrowserPanel::dropFor({rib}, wingPlanes, 0.1, &place));
+  CHECK(BrowserPanel::dropFor({spar}, construction, 0.1, &place));
+  CHECK(!BrowserPanel::dropFor({outline}, wingPlanes, 0.1, &place));
+  CHECK(!BrowserPanel::dropFor({airfoil}, construction, 0.1, &place));
+  CHECK(!BrowserPanel::dropFor({outline}, railWing, 0.1, &place));
+  CHECK(!BrowserPanel::dropFor({outline}, glass, 0.1, &place));
+  CHECK(!BrowserPanel::dropFor({outline, rib}, wing, 0.1, &place));
+  BrowserNode held = outline;
+  held.constructionSet = QStringLiteral("Guides");
+  CHECK(!BrowserPanel::dropFor({held}, wing, 0.1, &place));
+  BrowserNode looseOrigin = rib;
+  looseOrigin.featureType = QStringLiteral("joint_origin");
+  CHECK(!BrowserPanel::dropFor({looseOrigin}, wingPlanes, 0.1, &place));
 
   // A lathe setup's block of manual G-code (mitcad#2532): within its own
   // setup, below the setup's row, before or after an operation or another
@@ -237,25 +285,6 @@ void dropTests() {
   CHECK(!BrowserPanel::dropFor({sketch}, bodies, 0.5, &place));
   // Bodies onto their folders still go there.
   CHECK(BrowserPanel::dropFor({pane, sash}, glass, 0.1, &place) && place == BrowserDrop::Onto);
-  // Move to Component's destinations read as verdicts by occurrence path:
-  // a refused one with its reason, a problem of the move refusing all.
-  QJsonObject answer{
-      {QStringLiteral("problems"), QJsonArray{}},
-      {QStringLiteral("destinations"),
-       QJsonArray{QJsonObject{{QStringLiteral("occurrence"), QString()},
-                              {QStringLiteral("eligible"), false},
-                              {QStringLiteral("reason"), QStringLiteral("the destination already owns these features")}},
-                  QJsonObject{{QStringLiteral("occurrence"), QStringLiteral("O2")},
-                              {QStringLiteral("eligible"), true},
-                              {QStringLiteral("reason"), QString()}}}}};
-  browser_order::ParentVerdicts verdicts = browser_order::parentVerdicts(answer);
-  CHECK(verdicts.of(QStringLiteral("O2")).eligible);
-  CHECK(!verdicts.of(QString()).eligible &&
-        verdicts.of(QString()).reasons == QStringList{QStringLiteral("the destination already owns these features")});
-  CHECK(!verdicts.of(QStringLiteral("O9")).eligible);
-  answer.insert(QStringLiteral("problems"), QJsonArray{QStringLiteral("Plane1 stays in Root and uses it")});
-  verdicts = browser_order::parentVerdicts(answer);
-  CHECK(!verdicts.of(QStringLiteral("O2")).eligible);
 }
 
 // The order among siblings (mitcad#2104): A (O1), C (O3) and H (O6) in no
@@ -367,7 +396,8 @@ void orderTests() {
 }
 
 // The model's verdicts on parents (mitcad#3194), as the
-// `reparent_occurrence` query answers them.
+// `reparent_occurrence` query answers them; Move to Component's for bodies,
+// sketches and construction (mitcad#3413) are read the same way.
 void parentTests() {
   const QJsonObject shaft{{QStringLiteral("path"), QStringLiteral("O4")},
                           {QStringLiteral("name"), QStringLiteral("Shaft:1")}};
@@ -435,11 +465,69 @@ void parentTests() {
   CHECK(!browser_order::planAllows(QJsonObject{}, &problems));
 }
 
+// The order of the folders (mitcad#8211): the rows by the order given, the
+// command of a move, and where folders' rows may be dropped.
+void folderOrderTests() {
+  const QString a = QStringLiteral("A");
+  const QString b = QStringLiteral("B");
+  const QString c = QStringLiteral("C");
+  const QString h = QStringLiteral("H");
+  // Never reordered: as their first rows come; else the folders the order
+  // names (one that is gone aside), then the others.
+  CHECK(browser_order::orderedFolders({a, b, c}, {}) == QStringList({a, b, c}));
+  CHECK(browser_order::orderedFolders({a, b, c}, {c, h, a}) == QStringList({c, a, b}));
+
+  const auto moved = [](const QStringList& shown, const QStringList& kept, const QStringList& folders,
+                        const QString& anchor, bool after) {
+    const QJsonObject command = browser_order::folderReorderCommand(QStringLiteral("C1"), QStringLiteral("bodies"), shown,
+                                                                    kept, folders, anchor, after);
+    if (command.isEmpty()) {
+      return QStringList();
+    }
+    CHECK(command.value(QStringLiteral("cmd")).toString() == QStringLiteral("reorder_folder"));
+    CHECK(command.value(QStringLiteral("component")).toString() == QStringLiteral("C1"));
+    CHECK(command.value(QStringLiteral("kind")).toString() == QStringLiteral("bodies"));
+    CHECK(command.value(QStringLiteral("index")).toInt(-1) == 0);
+    QStringList order{command.value(QStringLiteral("folder")).toString()};
+    for (const QJsonValue& folder : command.value(QStringLiteral("with")).toArray()) {
+      order << folder.toString();
+    }
+    return order;
+  };
+  CHECK(moved({a, b, c}, {}, {c}, a, false) == QStringList({c, a, b}));
+  CHECK(moved({a, b, c}, {}, {a, b}, c, true) == QStringList({c, a, b}));
+  CHECK(moved({a, b, c}, {}, {b}, a, true).isEmpty()); // where it is
+  CHECK(moved({a, b, c}, {}, {b}, h, true).isEmpty());
+  // H has no row now: it keeps its place in the order.
+  CHECK(moved({a, b, c}, {a, h, b}, {c}, a, false) == QStringList({c, h, a, b}));
+
+  using Type = BrowserNode::Type;
+  BrowserDrop place = BrowserDrop::Onto;
+  for (const Type type : {Type::ComponentFolder, Type::BodyFolder, Type::SketchFolder, Type::ConstructionFolder}) {
+    const BrowserNode first = row(type, a, QString(), QStringLiteral("C0"));
+    const BrowserNode second = row(type, b, QString(), QStringLiteral("C0"));
+    const BrowserNode third = row(type, c, QString(), QStringLiteral("C0"));
+    CHECK(BrowserPanel::dropFor({third}, first, 0.1, &place) && place == BrowserDrop::Before);
+    CHECK(BrowserPanel::dropFor({second, third}, first, 0.9, &place) && place == BrowserDrop::After);
+    CHECK(!BrowserPanel::dropFor({second, third}, second, 0.1, &place));
+    // Another component's list, the other kinds' and the rows in no folder:
+    // refused with the frame.
+    const Type other = type == Type::BodyFolder ? Type::SketchFolder : Type::BodyFolder;
+    for (const BrowserNode& target :
+         {row(type, b, QStringLiteral("O1"), QStringLiteral("C1")), row(other, b, QString(), QStringLiteral("C0")),
+          row(Type::Component, QStringLiteral("C2"), QStringLiteral("O2"), QStringLiteral("C2")),
+          row(Type::Body, QStringLiteral("F1.b0"), QString(), QStringLiteral("C0"))}) {
+      CHECK(!BrowserPanel::dropFor({third}, target, 0.1, &place) && place == BrowserDrop::Onto);
+    }
+  }
+}
+
 } // namespace
 
 int browserOrderTests() {
   siblingTests();
   folderCommandTests();
+  folderOrderTests();
   dropTests();
   orderTests();
   parentTests();

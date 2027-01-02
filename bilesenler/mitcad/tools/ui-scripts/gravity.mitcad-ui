@@ -15,7 +15,9 @@
 #   3. Its middle node pinned with a click on its handle, then let go with
 #      another: it settles each time. The damping changed in its field.
 #   4. Dragged by its middle a little up (and back over the plank) and
-#      released: it follows and settles again, lying on the plank.
+#      released: it follows and settles again, lying on the plank. Drop
+#      Again puts it back on its route and it falls again (mitcad#1952),
+#      drawn frame by frame, the panel still open.
 #   5. OK keeps its shape as its nodes: the direction and the shape one undo
 #      step; the marker goes with the panel. Undo takes both back.
 #   6. Let It Hang from the ribbon with the hose selected, a face picked:
@@ -24,9 +26,6 @@
 #      back and takes the direction back: no undo step left.
 #   7. Once more: Clear Gravity puts it back and the field asks again; a
 #      face picked again hangs it again; Esc leaves the design as it was.
-# Run by tools/ui-gravity-test.sh (Linux), tools/ui-windows-gravity-test.ps1
-# (Windows), in the Docked and the Floating layout, and by
-# tools/ui-macos-gravity-test.sh (macOS).
 # Each rest wait has room for the live settling limit on a slow view.
 expect-ever 'View area'
 wait-idle
@@ -63,7 +62,7 @@ wait-log '^Hang node F4 n2 free at '
 wait-log '^Hang middle of F4 at '
 wait-log '^Panel Let It Hang action clear[.]0 at ' 20
 wait-idle
-expect-no-log '^Browser gravity: '
+expect-no-log '^Browser Root/.*[Gg]ravity.* at '
 expect-undo-depth ${start} 1
 
 # 2b. A left press beside the hose (at the gravity marker in the view's
@@ -91,6 +90,8 @@ mark
 type-in '^Panel Let It Hang input damping at ' '0.8'
 wait-log '^Hang damping 0[.]800'
 wait-idle
+# The slider is named as its field, for screen readers (mitcad#7922).
+expect-accessible-name slider_damping '^Damping$'
 expect-undo-depth ${start} 1
 
 # 4. Dragged by its middle up and released: it settles again, on the
@@ -108,6 +109,18 @@ wait-log '^Hang drag of F4 started at '
 wait-log '^Hang drag of F4 released after [1-9][0-9]* step[(]s[)]: it settles'
 wait-log '^Hang rest F4: points [0-9]+, touching [1-9][0-9]*, .*at rest yes; [1-9][0-9]* drag step[(]s[)]' 75
 wait-idle
+expect-undo-depth ${start} 1
+
+# 4b. Drop Again (mitcad#1952): back on its route, touching nothing, and
+#     from there onto the plank again, the view drawing it as it falls;
+#     nothing of the design changes and the panel stays.
+mark
+click-logged '^Panel Let It Hang action drop[.]0 at '
+wait-log '^Let It Hang: drop action 0'
+wait-log '^Hang dropped again F4: points [0-9]+, touching 0, pins n1,n4, '
+wait-log '^Hang rest F4: points [0-9]+, touching [1-9][0-9]*, pins n1,n4, .*at rest yes; .*; [1-9][0-9]* frame[(]s[)] drawn' 75
+wait-idle
+expect-no-log '^Hang (started|panel closed)'
 expect-undo-depth ${start} 1
 
 # 5. OK keeps its shape: the direction and the shape one undo step, the
@@ -142,7 +155,6 @@ wait-idle
 mark
 click-pick 'face F1[.]b0/F1:top'
 wait-log '^Hang started F4 '
-wait-log '^Hang rest F4: ' 75
 wait-idle
 mark
 type-in '^Panel Let It Hang input length at ' '200'

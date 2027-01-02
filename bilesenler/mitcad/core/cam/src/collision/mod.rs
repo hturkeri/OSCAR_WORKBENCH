@@ -44,14 +44,19 @@
 //! line in the posted program ([`CollisionReport::set_lines`]) and the tip's
 //! position `at` (work coordinates).
 
+pub mod fixtures;
 mod gjk;
 #[cfg(test)]
 mod tests;
 // The tool changes: a macro changer's own moves and the travel after a
 // change (mitcad#1013, phase 3).
 mod changer;
-pub use changer::{ChangeMove, check_tool_changes, check_with_tool_changes};
+pub use changer::{
+    ChangeMove, UncheckedMove, UnknownPosition, check_tool_changes,
+    check_tool_changes_per_operation, check_with_tool_changes,
+};
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -61,7 +66,7 @@ use self::gjk::{Convex, distance};
 use crate::machine::{Bounds, Machine, Placement};
 use crate::post::MoveLines;
 use crate::program::Program;
-use crate::spindle::{Frustum, PartKind, PartShape, SpindleAssembly, SpindleModel};
+use crate::spindle::{Frustum, PartKind, PartShape, SpindleAssembly, SpindleModel, SpindlePart};
 use crate::stock::{Cutter, Grid, HeightMap, MaxPyramid, RAPID_TOLERANCE, Removal};
 use crate::toolpath::{Move, P3, arc_sweep};
 use mitcad_vec3::{add, cross, dot, sub};
@@ -212,6 +217,19 @@ pub struct CollisionOptions {
     /// The most nodes of the stock's height map.
     #[serde(default = "default_max_nodes")]
     pub max_nodes: usize,
+    /// How close the shank, and the holder or the spindle, may come to an
+    /// obstacle (mm, idea HA1): closer is a problem, "comes within"; 0: only
+    /// a touch (as before).
+    #[serde(default)]
+    pub shank_clearance: f64,
+    #[serde(default)]
+    pub holder_clearance: f64,
+    /// How far a shank may go into the side of the stock (mm): one as wide
+    /// as the cutter follows it down a wall deeper than the flutes, and only
+    /// rubs where a level lies a hair outside those above it. 0: none. Never
+    /// into a fixture or a zone, which no cutter was at before it.
+    #[serde(default)]
+    pub shank_rub: f64,
 }
 
 fn default_arc_tolerance() -> f64 {
@@ -229,7 +247,42 @@ impl Default for CollisionOptions {
             stock: StockModel::default(),
             resolution: None,
             max_nodes: default_max_nodes(),
+            shank_clearance: 0.0,
+            holder_clearance: 0.0,
+            shank_rub: 0.0,
         }
+    }
+}
+
+impl CollisionOptions {
+    /// The clearance asked of a part (idea HA1): the shank's, the holder's
+    /// for the holder and spindle parts; none for the cutter.
+    fn clearance_of(&self, part: &crate::spindle::SpindlePart) -> f64 {
+        let c = match part.kind {
+            _ if part.cutting => 0.0,
+            PartKind::Cutter => 0.0,
+            PartKind::Shank => self.shank_clearance,
+            _ => self.holder_clearance,
+        };
+        if c.is_finite() { c.max(0.0) } else { 0.0 }
+    }
+}
+
+impl CollisionOptions {
+    /// `part`, a shank slimmer by what it may rub.
+    fn rubbing<'a>(&self, part: &'a SpindlePart) -> Cow<'a, SpindlePart> {
+        let mut part = Cow::Borrowed(part);
+        if part.kind == PartKind::Shank
+            && !part.cutting
+            && self.shank_rub > 0.0
+            && let PartShape::Revolved { sections } = &mut part.to_mut().shape
+        {
+            for s in sections {
+                s.r0 = (s.r0 - self.shank_rub).max(0.0);
+                s.r1 = (s.r1 - self.shank_rub).max(0.0);
+            }
+        }
+        part
     }
 }
 
@@ -303,6 +356,10 @@ pub struct CollisionReport {
     /// The smallest clearance of the parts that are checked (none: nothing
     /// was checked); 0 when something collides.
     pub clearance: Option<Clearance>,
+    /// The moves of the tool changes that were not checked, as where they
+    /// start is not known, in the program's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchecked: Vec<UncheckedMove>,
 }
 
 impl CollisionReport {
@@ -672,7 +729,12 @@ struct PreparedPart {
     name: String,
     cutting: bool,
     margin: f64,
+    /// The clearance asked of it, included in `margin` (idea HA1).
+    clearance: f64,
     pieces: Vec<PartPiece>,
+    /// The pieces the stock is held against, slimmer by what a shank may
+    /// rub it ([`CollisionOptions::shank_rub`]); none: the same.
+    against_stock: Option<Vec<PartPiece>>,
     /// A point inside the part (tip frame), for the inside test.
     anchor: P3,
 }
@@ -695,7 +757,13 @@ struct Field {
     map: HeightMap,
     pyramid: MaxPyramid,
     obstacle: usize,
+    /// Whether arcs are cut within [`ARC_CLOSE`]: where the shank goes down
+    /// beside the walls, which chords farther off leave a skin on.
+    close: bool,
 }
+
+/// How far a chord may be off an arc of a cut the shank goes down in (mm).
+const ARC_CLOSE: f64 = 0.005;
 
 impl Field {
     fn new(map: HeightMap, obstacle: usize) -> Field {
@@ -703,6 +771,7 @@ impl Field {
             pyramid: MaxPyramid::new(&map),
             map,
             obstacle,
+            close: false,
         }
     }
 
@@ -742,13 +811,15 @@ impl Field {
     }
 
     /// Cuts the map by the cutter's end along a leg of the tip, arcs as
-    /// chords within a quarter of the grid's step.
+    /// chords within a quarter of the grid's step, or [`ARC_CLOSE`].
     fn cut(&mut self, cutter: &Cutter, leg: &Leg) -> Removal {
         let removal = match *leg {
             Leg::Line { a, b } => self.map.cut_line(cutter, a, b),
             Leg::Arc { radius, sweep, .. } => {
                 let g = self.map.grid;
-                let tol = (g.step[0].min(g.step[1]) / 4.0).clamp(1e-4, radius.max(1e-4));
+                let most = if self.close { ARC_CLOSE } else { f64::INFINITY };
+                let tol = (g.step[0].min(g.step[1]) / 4.0).min(most);
+                let tol = tol.clamp(1e-4, radius.max(1e-4));
                 let step = 2.0 * (1.0 - tol / radius.max(1e-12)).clamp(-1.0, 1.0).acos();
                 let n = ((sweep.abs() / step.max(1e-3)).ceil() as usize).clamp(1, 1 << 16);
                 let mut out = Removal::default();
@@ -906,7 +977,9 @@ fn prepare_part(p: &crate::spindle::SpindlePart) -> PreparedPart {
         name: p.name.clone(),
         cutting: p.cutting,
         margin: p.margin.max(0.0),
+        clearance: 0.0,
         pieces,
+        against_stock: None,
         anchor,
     }
 }
@@ -1068,7 +1141,8 @@ struct LegAt {
 /// Checks the program's moves for collisions of the spindle assembly (the
 /// spindle `model` with each operation's tool) with the obstacles (the
 /// module's documentation). One collision per operation, part and
-/// obstacle: the first.
+/// obstacle: the first. It leaves off at a Cancel ([`crate::stop`]): what
+/// it gives then is not to be used.
 pub fn check_collisions(
     program: &Program,
     model: &SpindleModel,
@@ -1090,6 +1164,57 @@ pub fn check_collisions(
 /// from (`stock`: what earlier operations left, on its own grid) instead
 /// of the first stock obstacle's.
 pub fn check_collisions_per_operation(
+    program: &Program,
+    models: &[SpindleModel],
+    obstacles: &[Obstacle],
+    options: &CollisionOptions,
+    stock: Option<HeightMap>,
+) -> CollisionReport {
+    // With clearances (idea HA1): a part that touches says so ("runs
+    // into", where it touches, from the plain check); only a part that
+    // comes close without touching is reported by its clearance.
+    let plain_options = CollisionOptions {
+        shank_clearance: 0.0,
+        holder_clearance: 0.0,
+        ..*options
+    };
+    if plain_options == *options {
+        return check_once(program, models, obstacles, options, stock);
+    }
+    let mut report = check_once(program, models, obstacles, &plain_options, stock.clone());
+    let close = check_once(program, models, obstacles, options, stock);
+    let same = |a: &Collision, b: &Collision| {
+        a.operation == b.operation
+            && a.part == b.part
+            && a.part_name == b.part_name
+            && a.obstacle_index == b.obstacle_index
+            && a.change.is_some() == b.change.is_some()
+    };
+    let extra: Vec<Collision> = close
+        .collisions
+        .into_iter()
+        .filter(|c| !report.collisions.iter().any(|p| same(p, c)))
+        .collect();
+    if !extra.is_empty() {
+        report.collisions.extend(extra);
+        report.collisions.sort_by(|a, b| {
+            a.operation
+                .cmp(&b.operation)
+                .then(a.move_index.cmp(&b.move_index))
+        });
+    }
+    report
+}
+
+/// How much closer than its clearance a part must come to be reported
+/// (mm, idea HA1).
+const CLEARANCE_SLACK: f64 = 0.01;
+
+/// After how many moves the check asks for a Cancel again.
+const ASKED_EVERY: usize = 64;
+
+/// [`check_collisions_per_operation`] with the clearances as asked.
+fn check_once(
     program: &Program,
     models: &[SpindleModel],
     obstacles: &[Obstacle],
@@ -1143,7 +1268,27 @@ pub fn check_collisions_per_operation(
             continue;
         };
         let assembly = SpindleAssembly::new(model, &op.tool);
-        let parts: Vec<PreparedPart> = assembly.parts.iter().map(prepare_part).collect();
+        // Each part grown by the clearance asked of it (idea HA1).
+        let parts: Vec<PreparedPart> = assembly
+            .parts
+            .iter()
+            .map(|p| {
+                let mut prepared = prepare_part(p);
+                if let Cow::Owned(slimmer) = options.rubbing(p) {
+                    prepared.against_stock = Some(prepare_part(&slimmer).pieces);
+                }
+                prepared.clearance = options.clearance_of(p);
+                // Closer than the clearance, not at it: a part passing
+                // exactly 1 mm off is clear of a 1 mm clearance.
+                prepared.margin += (prepared.clearance - CLEARANCE_SLACK).max(0.0);
+                prepared
+            })
+            .collect();
+        let over = (op.tool.above_flutes().first()).map_or(f64::INFINITY, |c| c[0]);
+        let lowest = (op.toolpath.moves.iter()).fold(f64::INFINITY, |z, m| z.min(m.to()[2]));
+        for f in &mut fields {
+            f.close = lowest + over < f.pyramid.max(f.pyramid.top(), 0, 0);
+        }
         let cutter = Cutter::of(&op.tool);
         let mut done = vec![vec![false; prepared.len()]; parts.len()];
         let mut plunges: Vec<Plunge> = Vec::new();
@@ -1190,6 +1335,9 @@ pub fn check_collisions_per_operation(
             }
         };
         for (mi, m) in op.toolpath.moves.iter().enumerate() {
+            if mi.is_multiple_of(ASKED_EVERY) && crate::stop::asked() {
+                return report;
+            }
             let rapid = matches!(m, Move::Rapid { .. });
             for (leg, line) in legs(at, m) {
                 let leg_at = LegAt {
@@ -1357,7 +1505,11 @@ fn check_leg(
             {
                 contact = Some(0.0);
             }
-            for pp in &part.pieces {
+            let pieces = match &part.against_stock {
+                Some(slimmer) if obstacle.kind == ObstacleKind::Stock => slimmer,
+                _ => &part.pieces,
+            };
+            for pp in pieces {
                 let swept_box = Bounds {
                     min: add(pp.aabb.min, hull_box.min),
                     max: add(pp.aabb.max, hull_box.max),
@@ -1408,6 +1560,15 @@ fn check_leg(
             format!(
                 "{}: a rapid move takes the cutter into {}.",
                 op.name, obstacle.name
+            )
+        } else if part.clearance > 0.0 {
+            // Within its clearance (idea HA1): touching or close to it.
+            format!(
+                "{}: {} comes within {} mm of {}.",
+                op.name,
+                part.kind.words(),
+                (part.clearance * 100.0).round() / 100.0,
+                obstacle.name
             )
         } else {
             format!(
@@ -1462,6 +1623,8 @@ fn cut_fields(
     op: &crate::program::ProgramOp,
 ) {
     let cutting = parts.iter().position(|p| p.cutting);
+    // (An undercut tool's head counts whole at a rapid.)
+    let cutter = &if at.rapid { cutter.whole() } else { *cutter };
     for field in fields.iter_mut() {
         let removal = field.cut(cutter, &at.leg);
         let (Some(pi), true) = (cutting, at.rapid && removal.cut(RAPID_TOLERANCE)) else {

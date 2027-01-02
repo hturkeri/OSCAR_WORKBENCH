@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Exploded views in the window (mitcad#2113; commands.md, "Exploded views";
+// Exploded views in the window (mitcad#2113; reference/assemblies.md, "Exploded views";
 // app/COMMANDS.md, "Exploded views"):
 //   - Explode (the Assemble group): the Explode panel (motion/
 //     ExplodeViewDialog) of the first view, else of none yet: its steps,
-//     Auto Explode and the play bar. Explode Step (commands/
+//     Auto Explode, Create Instructions… (mitcad#7285: Create Drawing's
+//     kind Assembly Instructions of the view, drawings/
+//     MainWindowDrawings.cpp) and the play bar. Explode Step (commands/
 //     ExplodeCommands.cpp) makes and edits a step.
 //   - A view shown exploded: the Browser's row (a double-click, Show
 //     Exploded and Show Assembled) or the panel. The bodies are drawn at
@@ -31,6 +33,7 @@
 #include "commands/CommandFactories.hpp"
 #include "framework/CommandRegistry.hpp"
 #include "framework/CommandSession.hpp"
+#include "framework/DesignWindows.hpp"
 #include "framework/DocumentSession.hpp"
 #include "framework/Json.hpp"
 #include "framework/ModelShapes.hpp"
@@ -77,12 +80,14 @@ void MainWindow::openExplodeView(const QString& name) {
   host.run = [this](const QJsonObject& command, QJsonObject* result) { return runModelCommand(command, result); };
   host.show = [this](const QString& view, std::optional<double> time) { showExplodeAt(view, time); };
   host.editStep = [this](const QString& view, int step) { editExplodeStep(view, step); };
+  host.createInstructions = [this](const QString& view) { createInstructionsOf(view); };
   host.ready = [this] { return m_mode == Mode::Idle && !m_session && !modelBusy(); };
   host.status = [this](const QString& message, bool error) {
     showStatus(message, error ? NoticeLevel::Error : NoticeLevel::Information);
   };
   auto* dialog = new ExplodeViewDialog(std::move(host), name, this);
   m_explodeDialog = dialog;
+  markDesignWindow(dialog, QStringLiteral("explode"));
   // The design changed (a step made, Undo): followExplodePanel, after each
   // refresh. (Not on the session's busyChanged: Explode Step's OK ends
   // its job while its panel is still open.)
@@ -137,6 +142,7 @@ void MainWindow::showExplodeAt(const QString& name, std::optional<double> time) 
   // Turntable turns on (mitcad#3568).
   std::vector<BodyDisplay> bodies = modelBodies();
   explodeBodies(bodies);
+  foldBodies(bodies); // the Folding panel's sheet (mitcad#6759)
   // The nested copies on their sheets, as the refresh draws them
   // (mitcad#3758).
   appendShownNestCopies(bodies);
@@ -185,14 +191,18 @@ int MainWindow::placeExploded(const QJsonObject& explode, std::vector<BodyDispla
   int moved = 0;
   for (BodyDisplay& body : bodies) {
     const QString occurrence = QString::fromStdString(body.occurrence);
-    auto at = placed.constFind(occurrence);
-    if (at == placed.cend()) {
-      at = placedBodies.constFind(occurrence + QLatin1Char('|') + QString::fromStdString(body.uid));
-      if (at == placedBodies.cend()) {
+    // A body that moves by itself is where its own entry says, also in an
+    // occurrence that moves (mitcad#6653).
+    auto at = placedBodies.constFind(occurrence + QLatin1Char('|') + QString::fromStdString(body.uid));
+    if (at == placedBodies.cend()) {
+      at = placed.constFind(occurrence);
+      if (at == placed.cend()) {
         continue;
       }
     }
-    body.placement = isIdentity(at.value()) ? TopLoc_Location() : TopLoc_Location(trsfOf(at.value()));
+    const TopLoc_Location place = isIdentity(at.value()) ? TopLoc_Location() : TopLoc_Location(trsfOf(at.value()));
+    body.exploded = !sameTransformation(place.Transformation(), body.placement.Transformation());
+    body.placement = place;
     ++moved;
   }
   lines.clear();

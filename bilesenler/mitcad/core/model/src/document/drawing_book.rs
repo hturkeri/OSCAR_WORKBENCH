@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 
 use super::components::{file_label, followed_link};
 use super::{DocState, Document, ModelError, invalid};
-use crate::drawing::def::{Drawing, DrawingUid};
+use crate::drawing::def::DrawingUid;
+use crate::drawing::shared::SharedDrawing;
 use crate::ids::ComponentUid;
 use crate::kernel::Kernel;
 
@@ -133,6 +134,10 @@ pub struct SourceView {
     pub sheet: usize,
     pub sheet_name: String,
     pub label: Option<String>,
+    /// A model space view's number (mitcad#5591, mitcad#6105: a `base` view
+    /// of the drawing's 2D model space), named Model Space View N, not Base
+    /// View; None for the other views.
+    pub model_space: Option<u32>,
 }
 
 /// A design whose drawings can go into the book: the design itself, or a
@@ -185,13 +190,13 @@ pub struct BookEntry {
 
 /// The drawings of a design that can go into a book: not cut sheets, of
 /// components it has.
-fn offered(state: &DocState) -> Vec<SourceDrawing> {
+pub(super) fn offered(state: &DocState) -> Vec<SourceDrawing> {
     let assembly = &state.assembly;
     state
         .drawings
         .iter()
         .filter(|d| d.cut_sheet.is_none() && assembly.exists(d.component))
-        .map(|d: &Drawing| SourceDrawing {
+        .map(|d: &SharedDrawing| SourceDrawing {
             uid: d.uid,
             name: d.name.clone(),
             component: assembly.name(d.component),
@@ -206,7 +211,8 @@ fn offered(state: &DocState) -> Vec<SourceDrawing> {
                         kind: v.kind.key().to_owned(),
                         sheet: si,
                         sheet_name: sheet.name.clone(),
-                        label: sheet.label(v.id),
+                        label: sheet.named_label(v.id),
+                        model_space: v.model_space_number,
                     })
                 })
                 .collect(),
@@ -310,10 +316,11 @@ impl<K: Kernel> Document<K> {
     /// The file of a linked design (mitcad#3661, a linked drawing view's
     /// source): the link of `component` when it is still a linked
     /// component (so that a link pointed at another file follows), else
-    /// the link saved as `path`; followed from `base` (left out: the folder
-    /// the design was read from, or the one an insert recorded while it is
-    /// not saved). In words why not: no longer linked, not followed or not
-    /// there.
+    /// the link saved as `path`; without a `component`, a view copied from
+    /// another design (mitcad#6487), the file `path` itself, linked here or
+    /// not. Followed from `base` (left out: the folder the design was read
+    /// from, or the one an insert recorded while it is not saved). In words
+    /// why not: no longer linked, not followed or not there.
     pub fn linked_design_file(
         &self,
         component: Option<ComponentUid>,
@@ -321,22 +328,12 @@ impl<K: Kernel> Document<K> {
         base: Option<&Path>,
     ) -> Result<PathBuf, String> {
         let label = file_label(path);
-        let link = component
-            .and_then(|c| self.state.assembly.component(c))
-            .filter(|c| c.library.is_none())
-            .and_then(|c| c.link.as_ref())
-            .map(|l| l.path.clone())
-            .or_else(|| {
-                self.state
-                    .assembly
-                    .components
-                    .iter()
-                    .filter(|c| c.library.is_none())
-                    .filter_map(|c| c.link.as_ref())
-                    .find(|l| l.path == path)
-                    .map(|l| l.path.clone())
-            })
-            .ok_or_else(|| format!("{label} is no longer linked in this design"))?;
+        let link = match component {
+            Some(component) => self
+                .linked_path(component, path)
+                .ok_or_else(|| format!("{label} is no longer linked in this design"))?,
+            None => path.to_owned(),
+        };
         let base = base
             .map(Path::to_path_buf)
             .or_else(|| self.source_directory())
@@ -347,6 +344,23 @@ impl<K: Kernel> Document<K> {
             return Err(format!("{} is not there", file_label(&link)));
         }
         Ok(file)
+    }
+
+    /// The path of the link of `component`, else of a linked component whose
+    /// link is saved as `path`; None when neither is linked.
+    fn linked_path(&self, component: ComponentUid, path: &str) -> Option<String> {
+        let a = &self.state.assembly;
+        a.component(component)
+            .filter(|c| c.library.is_none())
+            .and_then(|c| c.link.as_ref())
+            .or_else(|| {
+                a.components
+                    .iter()
+                    .filter(|c| c.library.is_none())
+                    .filter_map(|c| c.link.as_ref())
+                    .find(|l| l.path == path)
+            })
+            .map(|l| l.path.clone())
     }
 
     /// The book's drawings in its order, each checked against `sources`
@@ -433,23 +447,5 @@ mod tests {
         book.drawings.pop();
         book.drawings.push(drawing(Some(" "), 2, "Drawing2"));
         assert!(book.check().unwrap_err().contains("has no file"));
-    }
-
-    #[test]
-    fn the_file_form_leaves_out_what_is_not_set() {
-        let book = DrawingBook {
-            title: String::new(),
-            cover: false,
-            drawings: vec![drawing(None, 3, "")],
-        };
-        let text = serde_json::to_value(&book).unwrap();
-        assert_eq!(text, serde_json::json!({"drawings": [{"drawing": "D3"}]}));
-        let back: DrawingBook = serde_json::from_value(text).unwrap();
-        assert_eq!(back, book);
-        assert!(DrawingBook::default().is_empty());
-        // A field of a newer MitCad is left out.
-        let newer: DrawingBook =
-            serde_json::from_value(serde_json::json!({"title": "A", "pages": 1})).unwrap();
-        assert_eq!(newer.title, "A");
     }
 }

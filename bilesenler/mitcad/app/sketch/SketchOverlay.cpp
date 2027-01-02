@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <map>
 #include <utility>
@@ -12,6 +13,7 @@
 
 #include <QDebug>
 #include <QFontMetricsF>
+#include <QJsonArray>
 #include <QPaintDevice>
 #include <QPainter>
 #include <QPainterPath>
@@ -19,17 +21,28 @@
 #include <QSet>
 #include <QWindow>
 
+#include "ConstraintSymbolStrokes.hpp"
 #include "DimensionReach.hpp"
+#include "FieldClearance.hpp"
 #include "GlyphRows.hpp"
 #include "PointMarkers.hpp"
 #include "SketchController.hpp"
 #include "SketchLengthText.hpp"
 #include "SketchPreferences.hpp"
+#include "SketchReadouts.hpp"
 #include "SketchTool.hpp"
+#include "SnapMarkers.hpp"
 #include "SymbolFilter.hpp"
+#include "SymbolHover.hpp"
+#include "../framework/Cursors.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/GlassCard.hpp"
 #include "../framework/TestSync.hpp"
+#include "../framework/Theme.hpp"
 #include "../framework/UiSizes.hpp"
+#include "../view/ConstrainedCurveLook.hpp"
+#include "../view/PlaneAndConstructionColors.hpp"
+#include "../view/ProjectedCurveWidth.hpp"
 #include "../view/SelectionLook.hpp"
 #include "../view/SketchDashes.hpp"
 #include "../view/ViewPaintLayer.hpp"
@@ -48,19 +61,10 @@ QColor sketchRole(ColorRole role, bool dark = false) { return viewColor(role, da
 constexpr double kThroughOpacity = 0.35;
 constexpr double kSightMovePixels = 2.0;
 
-// The snaps' midpoint cue at `c` (screen): a triangle, which a constraint
-// tool's midpoint pick shows too (mitcad#3356).
-QPolygonF midpointCue(const QPointF& c) {
-  constexpr double r = 5.5;
-  QPolygonF triangle;
-  triangle << QPointF(c.x(), c.y() - r) << QPointF(c.x() + r, c.y() + r * 0.8) << QPointF(c.x() - r, c.y() + r * 0.8);
-  return triangle;
-}
-
 const QColor kDimensionColor = sketchRole(ColorRole::SketchDimension);
 const QColor kDrivenColor = sketchRole(ColorRole::SketchDriven);
-// The lines of the two above on a dark background (their values stay dark
-// in their light boxes).
+// The lines of the two above on a dark background; their values in their
+// boxes are DimensionLabelLook's.
 const QColor kDimensionColorDark = sketchRole(ColorRole::SketchDimension, true);
 const QColor kDrivenColorDark = sketchRole(ColorRole::SketchDriven, true);
 // Inactive constraints and dimensions (mitcad#721): pink, apart from the
@@ -75,7 +79,9 @@ QColor selectedColor() { return selectionColor(); }
 // hover role's by default.
 QColor hoveredColor() { return hoverColor(); }
 const QColor kPreviewColor = sketchRole(ColorRole::SketchPreview);
-const QColor kConstructionPreview = sketchRole(ColorRole::SketchConstruction);
+// The construction preview: Preferences › Sketch › Construction curve color
+// (mitcad#4680), the SketchConstruction orange by default.
+QColor constructionPreview() { return constructionCurveColor(); }
 const QColor kRemoveColor = sketchRole(ColorRole::SketchTrim);
 const QColor kGuideColor = sketchRole(ColorRole::SketchGuide);
 const QColor kSnapColor = sketchRole(ColorRole::Handle);
@@ -88,12 +94,12 @@ const QColor kAxisLineColor = [] {
   line.setAlpha(0x90);
   return line;
 }();
-// The ink and the boxes of labels over the view, and the solve status's
-// words: free (blue), fully constrained (dark), conflicting (the error's).
+// The ink and the boxes of labels over the view, and the free blue of a
+// sketch text's words. The readouts at the lower corner (the solve
+// status, the pointer's place, the view's size) take the app theme's
+// colors instead (SketchReadouts.hpp, mitcad#4493).
 const QColor kInk = sketchRole(ColorRole::ViewInk);
 const QColor kStatusFree = sketchRole(ColorRole::SketchPreview);
-const QColor kStatusFixed = sketchRole(ColorRole::Text);
-const QColor kStatusConflict = themeColor(ColorRole::ErrorText, false);
 // The constraints and dimensions that block a refused edit, and the curves
 // and points they are on (mitcad#1566): the error's lines and fill.
 const QColor kConflictColor = themeColor(ColorRole::ErrorBorder, false);
@@ -188,6 +194,36 @@ DimensionShape onDevicePixels(const DimensionShape& shape, const QPainter& paint
     arrow.first = point(arrow.first);
   }
   return out;
+}
+
+// The straight pieces a dimension's halo is painted along (mitcad#4948):
+// its lines, its arcs' pieces and its arrowheads' outlines.
+std::vector<QLineF> haloPieces(const DimensionShape& shape) {
+  std::vector<QLineF> pieces(shape.lines.begin(), shape.lines.end());
+  for (const QPolygonF& arc : shape.arcs) {
+    appendPieces(pieces, arc);
+  }
+  for (const auto& [tip, towards] : shape.arrows) {
+    appendPieces(pieces, arrowHead(tip, towards), true);
+  }
+  return pieces;
+}
+
+// The bounds of a dimension's halo, view pixels.
+QRectF haloBounds(const DimensionShape& shape) {
+  QRectF bounds;
+  for (const QLineF& line : shape.lines) {
+    bounds |= QRectF(line.p1(), line.p2()).normalized();
+  }
+  for (const QPolygonF& arc : shape.arcs) {
+    bounds |= arc.boundingRect();
+  }
+  for (const auto& [tip, towards] : shape.arrows) {
+    bounds |= arrowHead(tip, towards).boundingRect();
+  }
+  // A level or upright line has no area of its own; its halo has.
+  const double grow = kDimensionHaloWidth / 2.0 + 1.0;
+  return bounds.adjusted(-grow, -grow, grow, grow);
 }
 
 // The part of the line through `at` along `direction` (not zero) inside
@@ -302,6 +338,18 @@ std::optional<Linear> linearOf(const DimensionData& d, const SketchModel& model,
     const V2 u = dist(foot, p) > 1e-9 ? unit(foot - p) : perp(dir);
     return Linear{p, foot, u, lineOf(*b)};
   }
+  // An offset of an ellipse or a spline (mitcad#7206): across the gap where
+  // the model puts it, from the source to the copy.
+  if (d.isDerivedOffset()) {
+    const QJsonArray from = d.json.value(QStringLiteral("from")).toArray();
+    const QJsonArray to = d.json.value(QStringLiteral("to")).toArray();
+    if (from.size() != 2 || to.size() != 2) {
+      return std::nullopt;
+    }
+    const V2 a{from.at(0).toDouble(), from.at(1).toDouble()};
+    const V2 b{to.at(0).toDouble(), to.at(1).toDouble()};
+    return Linear{a, b, dist(a, b) > 1e-9 ? unit(b - a) : V2{1, 0}};
+  }
   if (t == QStringLiteral("tangent_distance")) {
     const CurveData* circle = r.curve(d.json, "circle");
     const CurveData* line = r.curve(d.json, "line");
@@ -411,6 +459,15 @@ std::optional<Linear> linearOf(const DimensionData& d, const SketchModel& model,
     }
     return Linear{h->at, h->tip, unit(h->tip - h->at)};
   }
+  // A control polygon segment (mitcad#4706): between its two control
+  // points.
+  if (t == QStringLiteral("segment_length")) {
+    const auto s = model.segment(d.json.value(QStringLiteral("segment")).toString());
+    if (!s || dist(s->from, s->to) <= 1e-12) {
+      return std::nullopt;
+    }
+    return Linear{s->from, s->to, unit(s->to - s->from)};
+  }
   if (t == QStringLiteral("spacing")) {
     // An equal spacing's common spacing (mitcad#221), drawn on its first
     // interval as the constraint measures it.
@@ -514,6 +571,26 @@ std::optional<AngleRays> angleRays(const DimensionData& d, const SketchModel& mo
     const double sign = d.json.value(QStringLiteral("reverse")).toBool() ? -1.0 : 1.0;
     return AngleRays{h->at, unit(h->tip - h->at), *direction * sign};
   }
+  // From a control polygon segment (mitcad#4706), about its middle, to a
+  // line's direction (reversed with `reverse`) or another segment's.
+  if (d.type == QStringLiteral("segment_angle")) {
+    const auto s = model.segment(d.json.value(QStringLiteral("segment")).toString());
+    if (!s || dist(s->from, s->to) <= 1e-12) {
+      return std::nullopt;
+    }
+    const QString to = d.json.value(QStringLiteral("to")).toString();
+    std::optional<V2> direction;
+    if (const auto other = model.segment(to); other && dist(other->from, other->to) > 1e-12) {
+      direction = unit(other->to - other->from);
+    } else {
+      direction = model.lineDirection(to);
+    }
+    if (!direction) {
+      return std::nullopt;
+    }
+    const double sign = d.json.value(QStringLiteral("reverse")).toBool() ? -1.0 : 1.0;
+    return AngleRays{(s->from + s->to) / 2.0, unit(s->to - s->from), *direction * sign};
+  }
   const CurveData* a = r.curve(d.json, "a");
   const CurveData* b = r.curve(d.json, "b");
   if (a == nullptr || b == nullptr || !a->isLine() || !b->isLine()) {
@@ -555,12 +632,12 @@ std::optional<double> measure(const DimensionData& d, const SketchModel& model) 
       const V2 dir = unit(b->curve.b - b->curve.a);
       return std::abs(cross(dir, a->curve.a - b->curve.a));
     }
-    // A signed horizontal or vertical distance: the offset itself
-    // (mitcad#404).
-    const double offset = dot(linear->b - linear->a, linear->u);
-    return d.json.value(QStringLiteral("signed")).toBool() ? offset : std::abs(offset);
+    // A horizontal or vertical distance is shown as its size; the side its
+    // point is on is the dimension's stored direction (mitcad#5804).
+    return std::abs(dot(linear->b - linear->a, linear->u));
   }
-  if (t == QStringLiteral("angle") || t == QStringLiteral("handle_angle")) {
+  if (t == QStringLiteral("angle") || t == QStringLiteral("handle_angle") ||
+      t == QStringLiteral("segment_angle")) {
     // As the model measures it: without a side, between the directions.
     if (const auto rays = angleRays(d, model, false)) {
       return std::acos(std::clamp(dot(rays->da, rays->db), -1.0, 1.0));
@@ -716,7 +793,8 @@ V2 defaultTextPosition(const DimensionData& d, const SketchModel& model, const P
     }
     return middle + n * off;
   }
-  if (t == QStringLiteral("angle") || t == QStringLiteral("handle_angle")) {
+  if (t == QStringLiteral("angle") || t == QStringLiteral("handle_angle") ||
+      t == QStringLiteral("segment_angle")) {
     if (const auto rays = angleRays(d, model)) {
       return rays->corner + unit(rays->da + rays->db) * (60.0 * pixel);
     }
@@ -781,6 +859,31 @@ DimensionShape dimensionShape(const DimensionData& d, const SketchModel& model,
       shape.lines.emplace_back(S(from), S(to));
     }
   };
+  // An arc dimension's arc about `center` at `radius` from `start` through
+  // `span`, just drawn (the last of the arcs), run on from its nearer end
+  // to a value placed beyond its sweep (arcRunOn, mitcad#4437), in the same
+  // pen. Returns the arc with its run-on as one path in the view, along
+  // which a value out of reach is drawn (mitcad#2809).
+  const auto runOn = [&](const V2& center, double radius, double start, double span) {
+    QPolygonF whole = shape.arcs.back();
+    if (dist(at, center) <= 1e-9) {
+      return whole;
+    }
+    const std::optional<ArcRunOn> run = arcRunOn(start, span, angleOf(at - center));
+    if (!run) {
+      return whole;
+    }
+    const auto points = [&](double from, double to) {
+      const int n = std::max(2, static_cast<int>(std::ceil(std::abs(to - from) / (kPi / 64.0))));
+      std::vector<V2> arc;
+      for (int i = 0; i <= n; ++i) {
+        arc.push_back(center + polar(from + (to - from) * i / n, radius));
+      }
+      return arc;
+    };
+    shape.arcs.push_back(path(points(run->from, run->to)));
+    return path(run->atStart ? points(run->to, start + span) : points(start, run->to));
+  };
 
   if (const auto linear = linearOf(d, model, at)) {
     const V2 u = linear->u;
@@ -816,7 +919,8 @@ DimensionShape dimensionShape(const DimensionData& d, const SketchModel& model,
     shape.valid = true;
     return shape;
   }
-  if (t == QStringLiteral("angle") || t == QStringLiteral("handle_angle")) {
+  if (t == QStringLiteral("angle") || t == QStringLiteral("handle_angle") ||
+      t == QStringLiteral("segment_angle")) {
     const auto rays = angleRays(d, model);
     if (!rays) {
       return shape;
@@ -829,11 +933,14 @@ DimensionShape dimensionShape(const DimensionData& d, const SketchModel& model,
       arc.push_back(rays->corner + polar(start + span * i / 32.0, radius));
     }
     shape.arcs.push_back(path(arc));
+    // A value placed beyond the arrows gets the arc run on to it
+    // (mitcad#4437).
+    const QPolygonF along = runOn(rays->corner, radius, start, span);
     // A value placed out of the view while its arc crosses the view is
-    // drawn on the arc's part in it (mitcad#2809); the arc, its side and
-    // the placed value stay.
+    // drawn on the arc's part in it (mitcad#2809), its run-on included;
+    // the arc, its side and the placed value stay.
     if (reach) {
-      if (const std::optional<QPointF> moved = valueInReach(shape.arcs.back(), shape.textAt, *reach)) {
+      if (const std::optional<QPointF> moved = valueInReach(along, shape.textAt, *reach)) {
         shape.textAt = *moved;
         shape.valueMoved = true;
       }
@@ -857,6 +964,18 @@ DimensionShape dimensionShape(const DimensionData& d, const SketchModel& model,
       } else if (model.isHandle(d.json.value(QStringLiteral("to")).toString())) {
         segment(rays->corner, rays->corner + rays->db * (radius + 4.0 * px));
       }
+      shape.valid = true;
+      return shape;
+    }
+    // A control polygon segment's (mitcad#4706): the segment runs on past
+    // its end where the arc lies beyond it; the other direction is drawn
+    // from the segment's middle, as the segment lies elsewhere.
+    if (t == QStringLiteral("segment_angle")) {
+      const auto s = model.segment(d.json.value(QStringLiteral("segment")).toString());
+      if (s && dist(s->from, s->to) / 2.0 < radius) {
+        segment(s->to, rays->corner + rays->da * (radius + 4.0 * px));
+      }
+      segment(rays->corner, rays->corner + rays->db * (radius + 4.0 * px));
       shape.valid = true;
       return shape;
     }
@@ -918,6 +1037,9 @@ DimensionShape dimensionShape(const DimensionData& d, const SketchModel& model,
       arc.push_back(c->curve.center + polar(c->curve.start + span * i / 32.0, radius));
     }
     shape.arcs.push_back(path(arc));
+    // A value placed beyond the arrows gets the arc run on to it
+    // (mitcad#4437).
+    runOn(c->curve.center, radius, c->curve.start, span);
     for (const double angle : {c->curve.start, c->curve.start + span}) {
       segment(c->curve.center + polar(angle, c->curve.radius), c->curve.center + polar(angle, radius));
     }
@@ -944,10 +1066,14 @@ DimensionShape dimensionShape(const DimensionData& d, const SketchModel& model,
       arc.push_back(center + polar(start + span * i / 48.0, radius));
     }
     shape.arcs.push_back(path(arc));
+    // A value placed beyond the arrows gets the arc run on to it, as an
+    // angle's (mitcad#4437).
+    const QPolygonF along = runOn(center, radius, start, span);
     // A value placed out of the view while its arc crosses the view is
-    // drawn on the arc's part in it, as an angle's (mitcad#2809).
+    // drawn on the arc's part in it, its run-on included, as an angle's
+    // (mitcad#2809).
     if (reach) {
-      if (const std::optional<QPointF> moved = valueInReach(shape.arcs.back(), shape.textAt, *reach)) {
+      if (const std::optional<QPointF> moved = valueInReach(along, shape.textAt, *reach)) {
         shape.textAt = *moved;
         shape.valueMoved = true;
       }
@@ -976,25 +1102,34 @@ DimensionShape dimensionShape(const DimensionData& d, const SketchModel& model,
   return shape;
 }
 
-SketchOverlay::SketchOverlay(SketchController& controller, OcctViewer& view)
-    : QObject(&view), m_c(controller), m_view(view), m_font(view.font()) {
+SketchOverlay::SketchOverlay(SketchController& controller, SketchView& view)
+    : QObject(&view.viewWidget()), m_c(controller), m_view(view), m_font(view.viewWidget().font()) {
   setObjectName(QStringLiteral("sketchOverlay"));
   m_font.setPointSizeF(9.0 * uiTextScale()); // at Text size (mitcad#1556)
+  m_layouts = std::make_unique<Layouts>(
+      Layouts::Makers{[this] { return layOutDimensions(); },
+                      [this](const std::vector<DimensionLayout>& dimensions) { return layOutGlyphs(dimensions); },
+                      [this](const std::vector<Glyph>& symbols) { return shownGlyphs(symbols); }});
   // Drawn by the view itself (mitcad#2296).
-  m_layer = view.addPaintLayer(QStringLiteral("sketch overlay"), [this](QPainter& painter) { paint(painter); }, this);
-  connect(&m_c.viewer(), &OcctViewer::backgroundToneChanged, this, &SketchOverlay::logDimensionHalos);
+  m_layer = view.addSketchLayer(QStringLiteral("sketch overlay"), [this](QPainter& painter) { paint(painter); }, this);
+  connect(&m_c.viewer().viewSignals(), &SketchViewSignals::backgroundToneChanged, this, &SketchOverlay::logDimensionHalos);
   // The halo's and the lines' tone follow the background.
-  connect(&m_c.viewer(), &OcctViewer::backgroundToneChanged, this, &SketchOverlay::update);
+  connect(&m_c.viewer().viewSignals(), &SketchViewSignals::backgroundToneChanged, this, &SketchOverlay::update);
   // The badge keeps clear of the cards over the view (mitcad#1756): it
   // follows them as they move, grow and fold.
-  connect(&m_c.viewer(), &OcctViewer::coveredChanged, this, &SketchOverlay::update);
-  connect(&m_c.viewer(), &OcctViewer::overlayInsetsChanged, this, &SketchOverlay::update);
+  connect(&m_c.viewer().viewSignals(), &SketchViewSignals::coveredChanged, this, &SketchOverlay::update);
+  connect(&m_c.viewer().viewSignals(), &SketchViewSignals::overlayInsetsChanged, this, &SketchOverlay::update);
   // The colours of the theme (the badge's box, the selection's).
-  connect(&m_c.viewer(), &OcctViewer::themeChanged, this, &SketchOverlay::update);
+  connect(&m_c.viewer().viewSignals(), &SketchViewSignals::themeChanged, this, &SketchOverlay::update);
+  // The dimensions' halos keep off the curves at their widths (mitcad#4948).
+  connect(&ProjectedCurveWidthNotifier::instance(), &ProjectedCurveWidthNotifier::changed, this,
+          &SketchOverlay::update);
+  connect(&ConstrainedCurveLookNotifier::instance(), &ConstrainedCurveLookNotifier::changed, this,
+          &SketchOverlay::update);
   // Painted once more when a navigation ends, which logs what the paints
   // during it did not (paint: nothing that depends on the camera is logged
   // while the view is navigated, mitcad#2296).
-  connect(&m_c.viewer(), &OcctViewer::navigationFinished, this, &SketchOverlay::update);
+  connect(&m_c.viewer().viewSignals(), &SketchViewSignals::navigationFinished, this, &SketchOverlay::update);
   // What lies behind the bodies (mitcad#1762) is found again once the
   // camera rests (not on every frame of an orbit) and when the bodies
   // change (Hide Above Sketch, an edit).
@@ -1006,12 +1141,12 @@ SketchOverlay::SketchOverlay(SketchController& controller, OcctViewer& view)
     update();
   });
   TestSync::watch(&m_sightTimer);
-  connect(&m_c.viewer(), &OcctViewer::viewChanged, this, [this] {
+  connect(&m_c.viewer().viewSignals(), &SketchViewSignals::viewChanged, this, [this] {
     if (m_c.isActive() && cameraKey() != m_sightCamera) {
       m_sightTimer.start();
     }
   });
-  connect(&m_c.viewer(), &OcctViewer::bodiesChanged, this, [this] {
+  connect(&m_c.viewer().viewSignals(), &SketchViewSignals::bodiesChanged, this, [this] {
     m_behind.clear();
     update();
   });
@@ -1048,8 +1183,12 @@ void SketchOverlay::hide() {
   m_loggedHighlights.clear(); // and its highlights
   m_loggedBadge.clear();      // and its badge's place
   m_loggedViewportSize.clear(); // and its viewport size (mitcad#3234)
+  m_loggedReadoutPaint.clear();
   m_loggedThrough.clear();    // and what it draws dimmed (mitcad#1762)
   m_loggedDimensionsOnFace.clear(); // and its dimensions on a curved face (mitcad#1853)
+  m_loggedControlPolygons.clear();  // and its control polygons (mitcad#4358)
+  m_loggedOpenEnds.clear();         // and its open ends (mitcad#6296)
+  m_loggedTouchingEnds.clear();     // and its touching ends (mitcad#7657)
   m_behind.clear();
   m_badgeRoom = 0;
   m_view.setBadgeWidth(0); // no badge: the status pill may use the corner
@@ -1061,31 +1200,15 @@ bool SketchOverlay::isVisible() const { return m_layer->isShown(); }
 
 void SketchOverlay::update() { m_layer->update(); }
 
-QRect SketchOverlay::rect() const { return QRect(QPoint(0, 0), m_view.size()); }
+QRect SketchOverlay::rect() const { return QRect(QPoint(0, 0), m_view.viewWidget().size()); }
 
-int SketchOverlay::width() const { return m_view.width(); }
+int SketchOverlay::width() const { return m_view.viewWidget().width(); }
 
-int SketchOverlay::height() const { return m_view.height(); }
+int SketchOverlay::height() const { return m_view.viewWidget().height(); }
 
 QString SketchOverlay::cameraKey() const {
-  const occ::handle<Graphic3d_Camera>& camera = m_c.viewer().viewCamera();
-  const gp_Pnt eye = camera->Eye();
-  const gp_Pnt center = camera->Center();
-  const gp_Dir up = camera->Up();
-  return QStringLiteral("%1 %2 %3 %4 %5 %6 %7 %8 %9 %10 %11 %12x%13")
-      .arg(eye.X(), 0, 'g', 9)
-      .arg(eye.Y(), 0, 'g', 9)
-      .arg(eye.Z(), 0, 'g', 9)
-      .arg(center.X(), 0, 'g', 9)
-      .arg(center.Y(), 0, 'g', 9)
-      .arg(center.Z(), 0, 'g', 9)
-      .arg(up.X(), 0, 'g', 6)
-      .arg(up.Y(), 0, 'g', 6)
-      .arg(up.Z(), 0, 'g', 6)
-      .arg(camera->Scale(), 0, 'g', 9)
-      .arg(camera->IsOrthographic() ? 0 : 1)
-      .arg(width())
-      .arg(height());
+  // The view's camera (SketchView::sketchCameraKey) at its size.
+  return QStringLiteral("%1 %2x%3").arg(m_view.sketchCameraKey()).arg(width()).arg(height());
 }
 
 bool SketchOverlay::behindBodies(const QString& key, const QPointF& at) {
@@ -1121,8 +1244,54 @@ bool SketchOverlay::glyphRevealed(const Glyph& g) const {
 }
 
 bool SketchOverlay::glyphShown(const Glyph& g) const {
-  // Also a constraint the step list reveals (mitcad#3647).
-  return m_c.showConstraints() || glyphRevealed(g) || m_c.stepRevealed(g.constraint);
+  // Also a constraint the step list reveals (mitcad#3647), and one a
+  // snap's point alignment just added (mitcad#4282).
+  return m_c.showConstraints() || glyphRevealed(g) || m_c.stepRevealed(g.constraint) ||
+         m_c.constraintFlashed(g.constraint);
+}
+
+std::vector<SketchOverlay::Glyph> SketchOverlay::shownGlyphs(std::vector<Glyph> laidOut) const {
+  // The collapsed rows unfolded now (mitcad#4575): one of their symbols is
+  // drawn on its own.
+  QSet<QString> unfolded;
+  for (const Glyph& g : laidOut) {
+    if (g.collapsed && (glyphRevealed(g) || m_c.stepRevealed(g.constraint) || m_c.constraintFlashed(g.constraint))) {
+      unfolded.insert(g.row);
+    }
+  }
+  const bool all = m_c.showConstraints();
+  laidOut.erase(std::remove_if(laidOut.begin(), laidOut.end(),
+                               [&](const Glyph& g) {
+                                 if (g.mark) {
+                                   return !all;
+                                 }
+                                 if (g.collapsed) {
+                                   return !unfolded.contains(g.row) || !(all || glyphShown(g));
+                                 }
+                                 return !glyphShown(g);
+                               }),
+                laidOut.end());
+  return laidOut;
+}
+
+QRectF SketchOverlay::glyphBounds(const Glyph& g) {
+  return g.mark ? g.rect.adjusted(-kGlyphMarkFrame, -kGlyphMarkFrame, kGlyphMarkFrame, kGlyphMarkFrame) : g.rect;
+}
+
+QRectF SketchOverlay::glyphPickArea(const Glyph& g) {
+  return glyphBounds(g).adjusted(-1, -1, 1, 1);
+}
+
+SketchOverlay::Hit SketchOverlay::glyphHit(const Glyph& g) {
+  Hit hit;
+  hit.kind = g.constraint.isEmpty() ? Hit::Kind::Fixed : Hit::Kind::Constraint;
+  hit.id = g.constraint.isEmpty() ? g.entity : g.constraint;
+  hit.area = glyphPickArea(g);
+  if (g.mark) {
+    hit.row = g.row;
+    hit.members = g.members;
+  }
+  return hit;
 }
 
 void SketchOverlay::logStepRevealDrawn(const std::vector<Glyph>& drawn) {
@@ -1184,7 +1353,7 @@ void SketchOverlay::logDimensionHalos() {
   if (!m_c.isActive() || !m_c.showDimensions()) {
     return;
   }
-  logDimensionHaloCount(dimensions().size());
+  logDimensionHaloCount(laidOut()->dimensions().size());
 }
 
 void SketchOverlay::logDimensionHaloCount(std::size_t count) {
@@ -1200,6 +1369,31 @@ void SketchOverlay::logDimensionHaloCount(std::size_t count) {
     m_loggedDimensionHalos = line;
     qDebug().noquote() << QStringLiteral("Sketch dimension halos: %1").arg(line);
   }
+  const bool dark = m_c.darkFields();
+  const DimensionLabelLook look = dimensionLabelLook(kDimensionColor, {}, dark);
+  const QString labels = QStringLiteral("%1 %2, %3 on %4")
+                             .arg(count)
+                             .arg(dark ? QStringLiteral("dark") : QStringLiteral("light"), look.text.name(),
+                                  look.box.name());
+  if (labels != m_loggedDimensionLabels) {
+    m_loggedDimensionLabels = labels;
+    qDebug().noquote() << QStringLiteral("Sketch dimension labels: %1").arg(labels);
+  }
+}
+
+void SketchOverlay::logDimensionHalosOffCurves(std::size_t count, int clipped) {
+  if (!m_c.isActive() || !m_c.showDimensions()) {
+    return;
+  }
+  // "2 of 3, projected curves 4 px" (mitcad#4948).
+  const QString line = QStringLiteral("%1 of %2, projected curves %3 px")
+                           .arg(clipped)
+                           .arg(count)
+                           .arg(projectedCurveWidth(m_c.viewer().projectedLineWidth()));
+  if (line != m_loggedHalosOffCurves) {
+    m_loggedHalosOffCurves = line;
+    qDebug().noquote() << QStringLiteral("Sketch dimension halos off curves: %1").arg(line);
+  }
 }
 
 void SketchOverlay::logDimensionsOnFace() {
@@ -1210,7 +1404,8 @@ void SketchOverlay::logDimensionsOnFace() {
   // straight, and those of the laid ones that bend more than a pixel away
   // from the straight line between their ends (a count that changes with
   // the zoom only now and then, unlike the bend itself).
-  const std::vector<DimensionLayout> layouts = dimensions();
+  const auto laidOutNow = laidOut();
+  const std::vector<DimensionLayout>& layouts = laidOutNow->dimensions();
   int laid = 0;
   int straight = 0;
   int bent = 0;
@@ -1277,24 +1472,28 @@ QString SketchOverlay::dimensionTooltip(const DimensionData& d) const {
 
 QString SketchOverlay::dimensionText(const DimensionData& d, double lengthScale, int textMode, NumberStyle decimals,
                                      LengthDisplay display, NumberStyle angleStyle) {
-  // An arc's sweep is an angle too (mitcad#3389), and a spline handle's
-  // angle (mitcad#3619).
-  const bool angle = d.type == QStringLiteral("angle") || d.type == QStringLiteral("arc_angle") ||
-                     d.type == QStringLiteral("handle_angle");
+  const bool angle = d.isAngle();
   // Rounded after the unit's conversion; a value that rounds to zero is
-  // "0.0000", never "-0.0000", and a signed one "+0.0000" (mitcad#3401).
-  QString value = angle ? angleText(d.measured, angleStyle) : shownLength(d.measured, lengthScale, decimals, display);
+  // "0.0000", never "-0.0000" (mitcad#3401). A horizontal or vertical
+  // distance shows its size: a value below zero (an expression such as
+  // r * cos(a)) only puts its point on the other side (mitcad#5804).
+  const double measured = d.isAxisDistance() ? std::abs(d.measured) : d.measured;
+  QString value = angle ? angleText(measured, angleStyle) : shownLength(measured, lengthScale, decimals, display);
+  QString mark;
   if (d.type == QStringLiteral("radius")) {
-    value = QStringLiteral("R") + value;
+    mark = QStringLiteral("R");
   } else if (d.type == QStringLiteral("diameter") || d.type == QStringLiteral("linear_diameter")) {
-    value = QStringLiteral("Ø") + value;
+    mark = QStringLiteral("Ø");
   } else if (d.type == QStringLiteral("arc_length")) {
-    value = QStringLiteral("⌒") + value;
-  } else if (d.json.value(QStringLiteral("signed")).toBool() && !value.startsWith(QLatin1Char('-'))) {
-    // A signed distance shows its sign, + too (mitcad#409).
-    value = QStringLiteral("+") + value;
+    mark = QStringLiteral("⌒");
   }
-  if (!d.driven && !plainNumber(d.expression)) {
+  // With its own tolerance (mitcad#8219): after the value, or for limits the
+  // two sizes in its place, as an annotation has them.
+  const QString tolerance = d.toleranceText.isEmpty() ? QString() : QStringLiteral(" ") + d.toleranceText;
+  value = mark + (d.toleranceLimits && !tolerance.isEmpty() ? d.toleranceText : value + tolerance);
+  // A formula, or a parameter's name alone (mitcad#7410), whose expression
+  // may well be a number.
+  if (!d.driven && (d.parameterLink || !plainNumber(d.expression))) {
     value = QStringLiteral("fx: ") + value;
   }
   // The name instead of the value, or before it (mitcad#231).
@@ -1303,7 +1502,7 @@ QString SketchOverlay::dimensionText(const DimensionData& d, double lengthScale,
     case SketchController::DimensionText::Value:
       break;
     case SketchController::DimensionText::Name:
-      value = d.parameter;
+      value = d.parameter + tolerance;
       break;
     case SketchController::DimensionText::NameValue:
       value = QStringLiteral("%1 = %2").arg(d.parameter, value);
@@ -1316,13 +1515,15 @@ QString SketchOverlay::dimensionText(const DimensionData& d, double lengthScale,
 QString SketchOverlay::dimensionTooltip(const DimensionData& d, double lengthScale, const QString& lengthUnit,
                                         NumberStyle decimals, LengthDisplay display, NumberStyle angleStyle) {
   const bool angle = d.type == QStringLiteral("angle") || d.type == QStringLiteral("arc_angle") ||
-                     d.type == QStringLiteral("handle_angle");
-  // A fractional value has its inch mark (mitcad#3252), a decimal the unit.
-  const QString fractional = angle ? QString() : fractionalLengthText(d.measured, display);
+                     d.type == QStringLiteral("handle_angle") || d.type == QStringLiteral("segment_angle");
+  // A fractional value has its inch mark (mitcad#3252), a decimal the unit;
+  // a horizontal or vertical distance its size (mitcad#5804).
+  const double measured = d.isAxisDistance() ? std::abs(d.measured) : d.measured;
+  const QString fractional = angle ? QString() : fractionalLengthText(measured, display);
   const QString value =
-      angle                  ? angleText(d.measured, angleStyle)
+      angle                  ? angleText(measured, angleStyle)
       : !fractional.isEmpty() ? fractional
-                              : QStringLiteral("%1 %2").arg(lengthText(d.measured, lengthScale, decimals), lengthUnit);
+                              : QStringLiteral("%1 %2").arg(lengthText(measured, lengthScale, decimals), lengthUnit);
   QString text = d.parameter.isEmpty() ? QString() : d.parameter + QStringLiteral(" = ");
   if (d.driven) {
     // A reference's comment already says it (mitcad#231).
@@ -1351,15 +1552,40 @@ QString SketchOverlay::inactiveTooltip(bool active, const QString& reason) {
   if (active) {
     return QString();
   }
-  return reason.isEmpty() ? tr("Not applied: inactive (Activate applies it)")
+  return reason.isEmpty() ? tr("Not applied: inactive; Activate applies it")
                           : tr("Not applied: %1").arg(reason);
 }
 
 std::vector<std::pair<QString, SketchOverlay::GlyphPlace>> SketchOverlay::constraintGlyphPlaces() const {
   std::vector<std::pair<QString, GlyphPlace>> places;
-  for (const Glyph& g : glyphs()) {
-    if (!g.constraint.isEmpty()) {
+  // A collapsed row's symbols where its reveal draws them; its compact
+  // mark is compactMarks()' (mitcad#4575).
+  const auto laid = laidOut();
+  for (const Glyph& g : laid->symbols()) {
+    if (!g.constraint.isEmpty() && !g.mark) {
       places.emplace_back(g.constraint, GlyphPlace{g.rect, g.type, g.entity});
+    }
+  }
+  return places;
+}
+
+std::vector<SketchOverlay::CompactMark> SketchOverlay::compactMarks() const {
+  std::vector<CompactMark> marks;
+  const auto laid = laidOut();
+  for (const Glyph& g : laid->symbols()) {
+    if (g.mark) {
+      marks.push_back(CompactMark{glyphBounds(g), g.row, g.members});
+    }
+  }
+  return marks;
+}
+
+std::vector<std::pair<QString, QRectF>> SketchOverlay::fixGlyphPlaces() const {
+  std::vector<std::pair<QString, QRectF>> places;
+  const auto laid = laidOut();
+  for (const Glyph& g : laid->symbols()) {
+    if (g.constraint.isEmpty() && !g.mark) {
+      places.emplace_back(g.entity, g.rect);
     }
   }
   return places;
@@ -1368,8 +1594,13 @@ std::vector<std::pair<QString, SketchOverlay::GlyphPlace>> SketchOverlay::constr
 std::vector<QRectF> SketchOverlay::constraintGlyphBounds() const {
   std::vector<QRectF> bounds;
   if (m_c.showConstraints()) {
-    for (const Glyph& g : glyphs()) {
-      bounds.push_back(g.rect);
+    // As drawn with Show constraints on: a collapsed row's mark, not its
+    // symbols (mitcad#4575).
+    const auto laid = laidOut();
+    for (const Glyph& g : laid->symbols()) {
+      if (!g.collapsed) {
+        bounds.push_back(glyphBounds(g));
+      }
     }
   }
   return bounds;
@@ -1382,9 +1613,9 @@ std::vector<SketchOverlay::DrawnAnnotation> SketchOverlay::drawnAnnotations() co
   }
   // As paint() and hitTest() take them: the values, then the symbols.
   const bool revealing = !m_c.revealedEntity().isEmpty();
-  const std::vector<DimensionLayout> layouts = dimensions();
+  const auto laid = laidOut();
   if (m_c.showDimensions() || revealing) {
-    for (const DimensionLayout& d : layouts) {
+    for (const DimensionLayout& d : laid->dimensions()) {
       if (dimensionShown(d.id)) {
         DrawnAnnotation a;
         a.hit.kind = Hit::Kind::Dimension;
@@ -1396,15 +1627,12 @@ std::vector<SketchOverlay::DrawnAnnotation> SketchOverlay::drawnAnnotations() co
     }
   }
   if (m_c.showConstraints() || revealing || m_c.stepRevealing()) {
-    for (const Glyph& g : glyphs(layouts)) {
-      if (glyphShown(g)) {
-        DrawnAnnotation a;
-        a.hit.kind = g.constraint.isEmpty() ? Hit::Kind::Fixed : Hit::Kind::Constraint;
-        a.hit.id = g.constraint.isEmpty() ? g.entity : g.constraint;
-        a.rect = g.rect;
-        a.revealed = glyphRevealed(g);
-        drawn.push_back(a);
-      }
+    for (const Glyph& g : laid->shownSymbols()) {
+      DrawnAnnotation a;
+      a.hit = glyphHit(g);
+      a.rect = glyphBounds(g);
+      a.revealed = glyphRevealed(g);
+      drawn.push_back(a);
     }
   }
   return drawn;
@@ -1448,7 +1676,7 @@ QRectF SketchOverlay::dimensionTextRect(const QFontMetricsF& metrics, const QPoi
   return QRectF(at.x() - w / 2.0, at.y() - h / 2.0, w, h);
 }
 
-std::vector<SketchOverlay::DimensionLayout> SketchOverlay::dimensions() const {
+std::vector<SketchOverlay::DimensionLayout> SketchOverlay::layOutDimensions() const {
   std::vector<DimensionLayout> result;
   const SketchModel& model = m_c.model();
   const Projection proj = projection();
@@ -1466,6 +1694,11 @@ std::vector<SketchOverlay::DimensionLayout> SketchOverlay::dimensions() const {
     DimensionData d = model.dimensions[i];
     if (override && override->first == d.id) {
       d.text = override->second;
+    }
+    // What it measures all in a part the view leaves out (mitcad#6318).
+    if (m_c.viewer().leavesPartsOut() && !d.refs.isEmpty() &&
+        std::all_of(d.refs.cbegin(), d.refs.cend(), [this](const QString& id) { return m_c.entityLeftOut(id); })) {
+      continue;
     }
     DimensionLayout layout;
     layout.id = d.id;
@@ -1575,7 +1808,9 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphEntries() const {
   // several entities leaves out a glyph where another constraint of its
   // type already shows one, while it keeps one elsewhere: a polygon's side
   // equal to both its neighbours shows one "=", which picks the first of
-  // them, and each equality still has its glyph at its other side.
+  // them, and each equality still has its glyph at its other side. A
+  // Tangent between two curves is the exception (mitcad#5894): it keeps a
+  // glyph at each of its curves (tangentPairCurves).
   // An inactive constraint (mitcad#721) has a glyph of its own beside an
   // active one of its type.
   std::vector<Glyph> all;
@@ -1605,7 +1840,7 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphEntries() const {
       // About a center point (mitcad#3394): its symbol at the center too,
       // so that the center shows; a line to mirror about shows none.
       const QString about = k.json.value(QStringLiteral("axis")).toString();
-      if (model.point(about) != nullptr || model.isMidpoint(about)) {
+      if (model.point(about) != nullptr || model.isMidpoint(about) || model.isHandle(about)) {
         at << about;
       }
       add(k.id, at, t, off);
@@ -1616,8 +1851,8 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphEntries() const {
       add(k.id, QStringList{k.json.value(QStringLiteral("at")).toString()}, t, off);
     } else if (t.startsWith(QStringLiteral("handle_"))) {
       // On a spline's tangent handle (mitcad#3619): the symbol of its kind
-      // at the middle of the (first) handle, and beside a line it refers
-      // to.
+      // at the middle of the (first) handle, and beside a line, a circle or
+      // an arc it refers to (Equal's and Tangent's, mitcad#6707).
       const QString kind = t.mid(QStringLiteral("handle_").size());
       const QString first = k.json.value(k.json.contains(QStringLiteral("handle")) ? QStringLiteral("handle")
                                                                                    : QStringLiteral("a"))
@@ -1625,15 +1860,47 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphEntries() const {
       if (const auto h = model.handle(first)) {
         all.push_back({k.id, h->curve, kind, QRectF(), off, (h->at + h->tip) / 2.0});
       }
+      for (const char* field : {"to", "b", "curve"}) {
+        const QString other = k.json.value(QLatin1String(field)).toString();
+        if (!other.isEmpty() && !model.isHandle(other) && model.curve(other) != nullptr) {
+          add(k.id, QStringList{other}, kind, off);
+        }
+      }
+    } else if (t.startsWith(QStringLiteral("segment_"))) {
+      // On a control polygon segment (mitcad#4706): the symbol of its kind
+      // at the middle of the segment, and at the middle of another segment
+      // or beside a line it refers to.
+      const QString kind = t.mid(QStringLiteral("segment_").size());
+      // A point held on a segment or at its middle (mitcad#6573): at the
+      // point, as on a line.
+      if (k.json.contains(QStringLiteral("point"))) {
+        add(k.id, QStringList{k.json.value(QStringLiteral("point")).toString()}, kind, off);
+        continue;
+      }
+      if (const auto s = model.segment(k.json.value(QStringLiteral("segment")).toString())) {
+        all.push_back({k.id, s->curve, kind, QRectF(), off, (s->from + s->to) / 2.0});
+      }
       const QString to = k.json.value(QStringLiteral("to")).toString();
-      if (!to.isEmpty() && !model.isHandle(to) && model.curve(to) != nullptr) {
+      if (const auto other = model.segment(to)) {
+        all.push_back({k.id, other->curve, kind, QRectF(), off, (other->from + other->to) / 2.0});
+      } else if (!to.isEmpty() && model.curve(to) != nullptr) {
         add(k.id, QStringList{to}, kind, off);
       }
     } else if (const std::optional<V2> at = perpendicularAt(model, k)) {
       // One symbol where the curves meet (mitcad#2114).
       all.push_back({k.id, k.refs.first(), t, QRectF(), off, at});
+    } else if (const QStringList pair = tangentPairCurves(model, k); !pair.isEmpty()) {
+      // A Tangent between two curves (mitcad#5894, GitHub
+      // mitcad/Mitcad#1839): a symbol beside each curve, also beside one
+      // that already shows another Tangent's (a slot's arc tangent to two
+      // lines shows two, each picking its own pair), so that the
+      // tangency is seen on both of its curves.
+      for (const QString& curve : pair) {
+        all.push_back({k.id, curve, t, QRectF(), off, std::nullopt});
+      }
     } else {
-      add(k.id, k.refs, t, off);
+      // A handle's tip as itself (mitcad#6707).
+      add(k.id, symbolPlaces(k), t, off);
     }
   }
   // A fixed entity's "fix" (no constraint of its own): one per entity.
@@ -1646,6 +1913,40 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphEntries() const {
   for (const CurveData& c : model.curves) {
     if (c.fixed && !c.reference && c.axis.isEmpty()) {
       add(QString(), QStringList{c.id}, QStringLiteral("fix"), false);
+    }
+  }
+  // A point where curve ends meet (mitcad#5551): a Coincident symbol of
+  // its own ("joint:<point>"), whose Delete separates the curves. One per
+  // point, so it is added as it is: `add` looks through every symbol
+  // added before, which took the square of a dense drawing's joints.
+  // A sketch of more joints than kEveryJointSymbol (a drawing inserted
+  // from a DXF has one at each of its tens of thousands of vertices)
+  // shows only the joints of its selected points and curves, and a
+  // selected joint symbol keeps its own: so many symbols would cover the
+  // drawing, and their rows' layout at every paint took minutes.
+  constexpr std::size_t kEveryJointSymbol = 500;
+  const bool everyJoint = model.joints.size() <= kEveryJointSymbol;
+  QSet<QString> picked;
+  if (!everyJoint) {
+    for (const SelectionItem& item : m_c.host().selection()) {
+      if (item.owner != m_c.uid()) {
+        continue;
+      }
+      if (item.kind == SelectKind::SketchPoint || item.kind == SelectKind::SketchCurve) {
+        picked.insert(item.name);
+      } else if (item.kind == SelectKind::SketchConstraint && !jointPoint(item.name).isEmpty()) {
+        picked.insert(jointPoint(item.name));
+      }
+    }
+  }
+  if (everyJoint || !picked.isEmpty()) {
+    for (const JointData& j : model.joints) {
+      const bool shown = everyJoint || picked.contains(j.id) ||
+                         std::any_of(j.curves.begin(), j.curves.end(),
+                                     [&picked](const QString& curve) { return picked.contains(curve); });
+      if (shown) {
+        all.push_back({jointItem(j.id), j.id, QStringLiteral("coincident"), QRectF(), false, std::nullopt});
+      }
     }
   }
   return all;
@@ -1665,18 +1966,85 @@ QStringList SketchOverlay::symbolTypes() const {
 std::map<QString, int> SketchOverlay::shownSymbols() const {
   std::map<QString, int> counts;
   if (m_c.showConstraints()) {
-    for (const Glyph& g : glyphs()) {
-      ++counts[symbolFilterType(g.type)];
+    // A collapsed row counts its mark, the symbol drawn (mitcad#4575).
+    const auto laid = laidOut();
+    for (const Glyph& g : laid->symbols()) {
+      if (!g.collapsed) {
+        ++counts[symbolFilterType(g.type)];
+      }
     }
   }
   return counts;
 }
 
-std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs() const {
-  return glyphs(dimensions());
+OverlayLayoutKey SketchOverlay::layoutKey() const {
+  OverlayLayoutKey key;
+  // The camera as it is now, not the frames that had another one
+  // (cameraChanges): a hit test between a camera move and its frame works
+  // with the places toScreen gives.
+  key.camera = m_view.sketchCameraKey();
+  key.size = rect().size();
+  key.pixelRatio = m_view.viewWidget().devicePixelRatioF();
+  key.sketch = m_c.modelRevision();
+  key.showings = m_showings;
+  key.dimensions = m_c.showDimensions();
+  key.constraints = m_c.showConstraints();
+  key.points = m_c.showPoints();
+  key.filter = m_c.symbolFilter();
+  key.dimensionText = static_cast<int>(m_c.dimensionTextMode());
+  key.lengthScale = m_c.lengthScale();
+  key.lengthStyle = m_c.lengthStyle();
+  key.angleStyle = m_c.angleStyle();
+  key.lengthDisplay = m_c.lengthDisplay();
+  key.textOverride = m_c.textOverride();
+  key.selection = m_c.host().selection();
+  key.revealed = m_c.revealedEntity();
+  key.revealedIds = m_c.revealedIds();
+  key.stepReveal = m_c.stepReveal();
+  key.flashed = m_c.flashedConstraints();
+  return key;
 }
 
-std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs(const std::vector<DimensionLayout>& laidOutDimensions) const {
+std::shared_ptr<SketchOverlay::Layouts::Layout> SketchOverlay::laidOut() const { return m_layouts->at(layoutKey()); }
+
+QString SketchOverlay::layoutDifference() const {
+  // Within a hundredth of a pixel: the camera's key has 12 digits.
+  const auto apart = [](const QRectF& a, const QRectF& b) {
+    constexpr double kSame = 0.01;
+    return std::abs(a.left() - b.left()) > kSame || std::abs(a.top() - b.top()) > kSame ||
+           std::abs(a.right() - b.right()) > kSame || std::abs(a.bottom() - b.bottom()) > kSame;
+  };
+  const auto kept = laidOut();
+  const std::vector<DimensionLayout> dimensions = layOutDimensions();
+  const std::vector<DimensionLayout>& keptDimensions = kept->dimensions();
+  if (keptDimensions.size() != dimensions.size()) {
+    return QStringLiteral("%1 values kept, %2 now").arg(keptDimensions.size()).arg(dimensions.size());
+  }
+  for (std::size_t i = 0; i < dimensions.size(); ++i) {
+    const DimensionLayout& a = keptDimensions[i];
+    const DimensionLayout& b = dimensions[i];
+    if (a.id != b.id || a.shape.text != b.shape.text || apart(a.textRect, b.textRect)) {
+      return QStringLiteral("the value of %1").arg(b.id);
+    }
+  }
+  const std::vector<Glyph> symbols = shownGlyphs(layOutGlyphs(dimensions));
+  const std::vector<Glyph>& keptSymbols = kept->shownSymbols();
+  if (keptSymbols.size() != symbols.size()) {
+    return QStringLiteral("%1 symbols kept, %2 now").arg(keptSymbols.size()).arg(symbols.size());
+  }
+  for (std::size_t i = 0; i < symbols.size(); ++i) {
+    const Glyph& a = keptSymbols[i];
+    const Glyph& b = symbols[i];
+    if (a.constraint != b.constraint || a.entity != b.entity || a.type != b.type || a.mark != b.mark ||
+        apart(a.rect, b.rect)) {
+      return QStringLiteral("the symbol of %1").arg(b.constraint.isEmpty() ? b.entity : b.constraint);
+    }
+  }
+  return QString();
+}
+
+std::vector<SketchOverlay::Glyph> SketchOverlay::layOutGlyphs(
+    const std::vector<DimensionLayout>& laidOutDimensions) const {
   const SketchModel& model = m_c.model();
   std::vector<Glyph> all = glyphEntries();
   // The Sketch Palette's symbol filter (mitcad#3239): the types it leaves
@@ -1685,6 +2053,13 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs(const std::vector<Dimens
   const SymbolFilter& filter = m_c.symbolFilter();
   all.erase(std::remove_if(all.begin(), all.end(), [&filter](const Glyph& g) { return !filter.shows(g.type); }),
             all.end());
+  // No symbol to place (mitcad#4966): the outlines below, 65 places of
+  // each curve that the rows keep clear of, are not needed. A drawing
+  // inserted from a DXF has no constraints and tens of thousands of curves,
+  // which this went through at every paint and pointer move.
+  if (all.empty()) {
+    return {};
+  }
 
   std::vector<QRectF> dimensionRects;
   // Every value that can be drawn, also while Show dimensions hides them
@@ -1702,6 +2077,40 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs(const std::vector<Dimens
   for (const CurveData& c : model.curves) {
     if (c.axis.isEmpty()) {
       curves.push_back(glyphCurve(entityOutline(c.id)));
+    }
+  }
+  // Every point the view lets the user pick, as a curve of a single point
+  // (mitcad#4564: an Equal symbol inside a small circle lay on its centre
+  // and took the clicks and drags meant for it), its own included: as the
+  // view shows them (ModelShapes' sketchEntities), not an axis line's far
+  // end, of a derived offset's spline only its ends. While Show points is
+  // off only the centres keep their markers and the points on no curve
+  // their crosses (mitcad#3669); the others are not drawn then. A centre
+  // stays in the list also while Show center points hides its marker
+  // (mitcad#4705): the symbols keep their places, and one on a small
+  // circle's centre still leaves its clicks to it. Projected points the
+  // symbol filter hides (mitcad#3239) cannot be picked.
+  {
+    const bool allPoints = m_c.showPoints();
+    const bool projected = filter.showsProjected();
+    QSet<QString> centres;
+    QSet<QString> ends;
+    QSet<QString> onCurves;
+    for (const CurveData& c : model.curves) {
+      centres.insert(c.center);
+      ends << c.start << c.end << c.center;
+      for (const QString& id : c.points) {
+        onCurves.insert(id);
+      }
+      onCurves << c.start << c.end << c.center << c.apex;
+    }
+    for (const PointData& p : model.points) {
+      if (!p.axis.isEmpty() || (p.derived && !ends.contains(p.id)) || (p.reference && !projected)) {
+        continue;
+      }
+      if (allPoints || centres.contains(p.id) || !onCurves.contains(p.id)) {
+        curves.push_back(glyphCurve({m_c.toScreen(p.at)}));
+      }
     }
   }
   // The rows placed so far, which a later row keeps clear of.
@@ -1743,11 +2152,21 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs(const std::vector<Dimens
   struct RowPlacement {
     QPointF first;
     QPointF advance;
+    // Collapsed into its compact mark (mitcad#4575).
+    bool collapsed = false;
   };
   std::map<QString, RowPlacement> placements;
   std::map<QString, int> counts;
+  // Each row's symbols' ids (a Fix by its entity), which its compact mark
+  // reveals (mitcad#4575).
+  std::map<QString, QStringList> members;
   for (const Glyph& g : all) {
-    ++counts[rowOf[rowEntity(g)]];
+    const QString& rowKey = rowOf[rowEntity(g)];
+    ++counts[rowKey];
+    const QString id = g.constraint.isEmpty() ? g.entity : g.constraint;
+    if (!members[rowKey].contains(id)) {
+      members[rowKey] << id;
+    }
   }
   std::map<QString, int> placed;
   std::vector<Glyph> result;
@@ -1762,12 +2181,28 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs(const std::vector<Dimens
       QPointF along(1.0, 0.0);
       QPointF normal(0.0, -1.0);
       QPointF start(12.0, -12.0);
+      // Where a lone symbol of the row would be: a crowded row's compact
+      // mark starts there (mitcad#4575).
+      QPointF single = start;
       std::vector<QPointF> own;
       if (const auto p = g.at ? g.at : model.pointAt(g.entity)) {
+        // None beside what the view leaves out (mitcad#6318).
+        if (m_c.leftOut(*p)) {
+          placements.erase(placement);
+          continue;
+        }
         anchor = m_c.toScreen(*p);
         own.push_back(anchor);
       } else if (const CurveData* c = model.curve(g.entity)) {
-        const double t = c->curve.isClosed() ? 3.0 * kPi / 4.0 : (c->curve.t0() + c->curve.t1()) / 2.0;
+        const double middle = c->curve.isClosed() ? 3.0 * kPi / 4.0 : (c->curve.t0() + c->curve.t1()) / 2.0;
+        // At the shown place of the curve nearest its middle (mitcad#6318:
+        // a view's break can take the middle out).
+        const std::optional<double> place = shownParameter(*c, middle);
+        if (!place) {
+          placements.erase(placement);
+          continue;
+        }
+        const double t = *place;
         // An axis's line (mitcad#500): beside the axis near the origin,
         // where the axis is drawn.
         const V2 point =
@@ -1779,6 +2214,7 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs(const std::vector<Dimens
         }
         normal = QPointF(along.y(), -along.x());
         start = normal * 14.0 - along * ((count - 1) / 2.0 * glyphRowStep(along));
+        single = normal * 14.0;
         own = entityOutline(g.entity);
       } else {
         placements.erase(placement);
@@ -1790,9 +2226,43 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs(const std::vector<Dimens
       row.first = anchor + start;
       row.advance = along * step;
       const QRectF bounds = glyphRect(row.first).united(glyphRect(row.first + row.advance * (count - 1)));
-      const QPointF offset = glyphRowOffset(bounds, normal, dimensionRects, placedRows, curves, own);
+      const GlyphRowPlace full = glyphRowPlace(bounds, normal, dimensionRects, placedRows, curves, own);
+      const QPointF offset = full.offset;
+      // A row of several symbols with no place nearby collapses into its
+      // first symbol in a square frame when that finds one (mitcad#4575);
+      // its symbols keep their displaced place, where the reveal draws
+      // them, and later rows keep clear of both.
+      const QRectF markFrame = glyphRect(anchor + single)
+                                   .adjusted(-kGlyphMarkFrame, -kGlyphMarkFrame, kGlyphMarkFrame, kGlyphMarkFrame);
+      std::vector<QRectF> symbols;
+      for (int i = 0; i < count; ++i) {
+        symbols.push_back(glyphRect(row.first + row.advance * i));
+      }
+      const std::optional<QPointF> markOffset =
+          compactMarkOffset(full, symbols, markFrame, normal, dimensionRects, placedRows, curves, own);
       row.first += offset;
       placedRows.push_back(bounds.translated(offset));
+      if (markOffset) {
+        const QRectF frame = markFrame.translated(*markOffset);
+        placedRows.push_back(frame);
+        row.collapsed = true;
+        Glyph mark = g;
+        mark.rect = glyphRect(frame.center());
+        mark.mark = true;
+        mark.row = rowKey;
+        mark.members = members[rowKey];
+        result.push_back(mark);
+        // The unfolded row's leader runs from the drawn mark to its nearest
+        // symbol.
+        const double nearest = QPointF::dotProduct(frame.center() - row.first, along) / step;
+        const int member = qRound(std::clamp(nearest, 0.0, static_cast<double>(count - 1)));
+        const QRectF symbol = glyphRect(row.first + row.advance * member);
+        const QPointF from(std::clamp(symbol.center().x(), frame.left(), frame.right()),
+                           std::clamp(symbol.center().y(), frame.top(), frame.bottom()));
+        const QPointF to(std::clamp(frame.center().x(), symbol.left(), symbol.right()),
+                         std::clamp(frame.center().y(), symbol.top(), symbol.bottom()));
+        g.markLeader = QLineF(from, to);
+      }
       if (std::hypot(offset.x(), offset.y()) > kGlyphMoveLimit) {
         const double nearest = QPointF::dotProduct(anchor - row.first, along) / step;
         const int member = qRound(std::clamp(nearest, 0.0, static_cast<double>(count - 1)));
@@ -1803,16 +2273,38 @@ std::vector<SketchOverlay::Glyph> SketchOverlay::glyphs(const std::vector<Dimens
       }
     }
     g.rect = glyphRect(row.first + row.advance * index);
+    g.row = rowKey;
+    g.collapsed = row.collapsed;
     result.push_back(g);
   }
   return result;
+}
+
+std::optional<double> SketchOverlay::shownParameter(const CurveData& c, double t) const {
+  if (!c.axis.isEmpty() || !m_c.leftOut(c.curve.at(t))) {
+    return t;
+  }
+  constexpr int kSteps = 64;
+  const double t0 = c.curve.t0();
+  const double t1 = c.curve.t1();
+  for (int i = 1; i <= kSteps; ++i) {
+    const double step = (t1 - t0) * i / kSteps;
+    for (const double at : {t - step, t + step}) {
+      if (at >= t0 && at <= t1 && !m_c.leftOut(c.curve.at(at))) {
+        return at;
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 std::vector<QPointF> SketchOverlay::entityOutline(const QString& entity) const {
   const SketchModel& model = m_c.model();
   std::vector<QPointF> outline;
   if (const auto p = model.pointAt(entity)) {
-    outline.push_back(m_c.toScreen(*p));
+    if (!m_c.leftOut(*p)) {
+      outline.push_back(m_c.toScreen(*p));
+    }
   } else if (const CurveData* c = model.curve(entity)) {
     if (!c->axis.isEmpty()) {
       return outline; // an axis's line runs across the view
@@ -1821,7 +2313,10 @@ std::vector<QPointF> SketchOverlay::entityOutline(const QString& entity) const {
     const double t0 = c->curve.t0();
     const double t1 = c->curve.t1();
     for (int i = 0; i <= kSamples; ++i) {
-      outline.push_back(m_c.toScreen(c->curve.at(t0 + (t1 - t0) * i / kSamples)));
+      const V2 at = c->curve.at(t0 + (t1 - t0) * i / kSamples);
+      if (!m_c.leftOut(at)) {
+        outline.push_back(m_c.toScreen(at));
+      }
     }
   }
   return outline;
@@ -1834,8 +2329,9 @@ SketchOverlay::Hit SketchOverlay::hitTest(const QPointF& position) const {
   }
   // A hidden kind's ones too while the hover reveals them (mitcad#3205).
   const bool revealing = !m_c.revealedEntity().isEmpty();
+  const auto laid = laidOut();
   if (m_c.showDimensions() || revealing) {
-    for (const DimensionLayout& d : dimensions()) {
+    for (const DimensionLayout& d : laid->dimensions()) {
       if (dimensionShown(d.id) && d.textRect.adjusted(-2, -2, 2, 2).contains(position)) {
         hit.kind = Hit::Kind::Dimension;
         hit.id = d.id;
@@ -1846,12 +2342,11 @@ SketchOverlay::Hit SketchOverlay::hitTest(const QPointF& position) const {
   }
   // A constraint the step list reveals too (mitcad#3647).
   if (m_c.showConstraints() || revealing || m_c.stepRevealing()) {
-    for (const Glyph& g : glyphs()) {
-      if (glyphShown(g) && g.rect.adjusted(-1, -1, 1, 1).contains(position)) {
-        hit.kind = g.constraint.isEmpty() ? Hit::Kind::Fixed : Hit::Kind::Constraint;
-        hit.id = g.constraint.isEmpty() ? g.entity : g.constraint;
-        hit.area = g.rect.adjusted(-1, -1, 1, 1);
-        return hit;
+    // What is drawn (mitcad#4575: a collapsed row's mark, its symbols only
+    // while unfolded).
+    for (const Glyph& g : laid->shownSymbols()) {
+      if (glyphPickArea(g).contains(position)) {
+        return glyphHit(g);
       }
     }
   }
@@ -1868,8 +2363,9 @@ std::vector<SketchOverlay::Hit> SketchOverlay::hitsIn(const QRectF& area, bool c
   };
   // A hidden kind's ones too while the hover reveals them (mitcad#3205).
   const bool revealing = !m_c.revealedEntity().isEmpty();
+  const auto laid = laidOut();
   if (m_c.showDimensions() || revealing) {
-    for (const DimensionLayout& d : dimensions()) {
+    for (const DimensionLayout& d : laid->dimensions()) {
       if (dimensionShown(d.id) && held(d.textRect)) {
         Hit hit;
         hit.kind = Hit::Kind::Dimension;
@@ -1879,11 +2375,11 @@ std::vector<SketchOverlay::Hit> SketchOverlay::hitsIn(const QRectF& area, bool c
     }
   }
   if (m_c.showConstraints() || revealing || m_c.stepRevealing()) {
-    for (const Glyph& g : glyphs()) {
-      if (glyphShown(g) && held(g.rect)) {
-        Hit hit;
-        hit.kind = g.constraint.isEmpty() ? Hit::Kind::Fixed : Hit::Kind::Constraint;
-        hit.id = g.constraint.isEmpty() ? g.entity : g.constraint;
+    // What is drawn, as hitTest takes it (mitcad#4575).
+    for (const Glyph& g : laid->shownSymbols()) {
+      if (held(glyphBounds(g))) {
+        Hit hit = glyphHit(g);
+        hit.area = QRectF();
         hits.push_back(hit);
       }
     }
@@ -1892,7 +2388,8 @@ std::vector<SketchOverlay::Hit> SketchOverlay::hitsIn(const QRectF& area, bool c
 }
 
 QRectF SketchOverlay::dimensionTextRect(const QString& id) const {
-  for (const DimensionLayout& d : dimensions()) {
+  const auto laid = laidOut();
+  for (const DimensionLayout& d : laid->dimensions()) {
     if (d.id == id) {
       return d.textRect;
     }
@@ -1929,6 +2426,14 @@ void SketchOverlay::paintGlyph(QPainter& painter, const Glyph& glyph, bool selec
   painter.setPen(conflicted       ? QPen(kConflictColor, 2.0)
                  : glyph.inactive ? QPen(kInactiveColor, 1.0, Qt::DashLine)
                                   : QPen(kGuideColor, 1.0));
+  if (glyph.mark) {
+    // A crowded row's compact mark (mitcad#4575): a square round the
+    // symbol's box, in the box's pen, says that it stands for more.
+    painter.setBrush(Qt::NoBrush);
+    const double inset = 0.5; // the 1 px line inside the frame's bounds
+    painter.drawRect(r.adjusted(-kGlyphMarkFrame + inset, -kGlyphMarkFrame + inset, kGlyphMarkFrame - inset,
+                                kGlyphMarkFrame - inset));
+  }
   painter.setBrush(selected           ? selectedColor()
                    : hovered          ? hoveredColor().lighter(150)
                    : conflicted       ? kConflictFill
@@ -1941,64 +2446,9 @@ void SketchOverlay::paintGlyph(QPainter& painter, const Glyph& glyph, bool selec
                                       : kInk;
   painter.setPen(QPen(ink, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
   painter.setBrush(Qt::NoBrush);
-  const QPointF c = r.center();
-  const double s = r.width() / 2.0 - 3.0; // half size of the symbol
-  const auto L = [&](double x1, double y1, double x2, double y2) {
-    painter.drawLine(QPointF(c.x() + x1 * s, c.y() + y1 * s), QPointF(c.x() + x2 * s, c.y() + y2 * s));
-  };
-  const QString& t = glyph.type;
-  if (t == QStringLiteral("horizontal") || t == QStringLiteral("horizontal_points")) {
-    L(-1, 0, 1, 0);
-  } else if (t == QStringLiteral("vertical") || t == QStringLiteral("vertical_points")) {
-    L(0, -1, 0, 1);
-  } else if (t == QStringLiteral("parallel")) {
-    L(-0.9, 0.8, -0.1, -0.8);
-    L(0.1, 0.8, 0.9, -0.8);
-  } else if (t == QStringLiteral("perpendicular")) {
-    L(-1, 0.9, 1, 0.9);
-    L(0, 0.9, 0, -1);
-  } else if (t == QStringLiteral("coincident")) {
-    painter.setBrush(ink);
-    painter.drawEllipse(c, s * 0.45, s * 0.45);
-  } else if (t == QStringLiteral("tangent")) {
-    painter.drawEllipse(QPointF(c.x(), c.y() + s * 0.25), s * 0.6, s * 0.6);
-    L(-1, -0.35, 1, -0.35);
-  } else if (t == QStringLiteral("equal")) {
-    L(-0.9, -0.35, 0.9, -0.35);
-    L(-0.9, 0.35, 0.9, 0.35);
-  } else if (t == QStringLiteral("concentric")) {
-    painter.drawEllipse(c, s, s);
-    painter.drawEllipse(c, s * 0.45, s * 0.45);
-  } else if (t == QStringLiteral("midpoint")) {
-    QPolygonF triangle;
-    triangle << QPointF(c.x(), c.y() - s) << QPointF(c.x() + s, c.y() + s * 0.8)
-             << QPointF(c.x() - s, c.y() + s * 0.8);
-    painter.drawPolygon(triangle);
-  } else if (t == QStringLiteral("collinear")) {
-    L(-1, 0.6, 1, -0.6);
-    painter.setBrush(ink);
-    painter.drawEllipse(QPointF(c.x() - s * 0.5, c.y() + s * 0.3), 1.3, 1.3);
-    painter.drawEllipse(QPointF(c.x() + s * 0.5, c.y() - s * 0.3), 1.3, 1.3);
-  } else if (t == QStringLiteral("symmetric")) {
-    L(-1, -1, -0.4, 0);
-    L(-0.4, 0, -1, 1);
-    L(1, -1, 0.4, 0);
-    L(0.4, 0, 1, 1);
-  } else if (t == QStringLiteral("smooth")) {
-    QPainterPath path(QPointF(c.x() - s, c.y() + s * 0.6));
-    path.cubicTo(QPointF(c.x() - s * 0.2, c.y() + s * 0.6), QPointF(c.x() + s * 0.2, c.y() - s * 0.6),
-                 QPointF(c.x() + s, c.y() - s * 0.6));
-    painter.drawPath(path);
-  } else if (t == QStringLiteral("equal_spacing")) {
-    // Three ticks equally apart on a line (mitcad#221).
-    L(-1, 0, 1, 0);
-    L(-1, -0.7, -1, 0.7);
-    L(0, -0.7, 0, 0.7);
-    L(1, -0.7, 1, 0.7);
-  } else if (t == QStringLiteral("fix")) {
-    painter.drawRect(QRectF(c.x() - s * 0.75, c.y() - s * 0.05, s * 1.5, s * 1.05));
-    painter.drawArc(QRectF(c.x() - s * 0.45, c.y() - s * 0.85, s * 0.9, s * 1.4), 0, 180 * 16);
-  }
+  // The symbol's strokes, shared with the 2D drafting's constraint
+  // symbols (mitcad#4753).
+  paintConstraintSymbolStrokes(painter, r.center(), r.width() / 2.0 - 3.0, glyph.type, ink);
 }
 
 void SketchOverlay::paintDimensionHalo(QPainter& painter, const DimensionShape& placed,
@@ -2020,9 +2470,110 @@ void SketchOverlay::paintDimensionHalo(QPainter& painter, const DimensionShape& 
   }
 }
 
+QRectF SketchOverlay::dimensionHalosBounds(const std::vector<HaloItem>& halos) {
+  QRectF bounds;
+  for (const HaloItem& item : halos) {
+    if (item.shape != nullptr) {
+      bounds |= haloBounds(*item.shape);
+    }
+  }
+  return bounds;
+}
+
+std::vector<CurveStroke> SketchOverlay::curveStrokes(const SketchModel& model, const Projection& projection,
+                                                     const SketchView& viewer, const QRectF& area) {
+  std::vector<CurveStroke> strokes;
+  if (area.isEmpty() || !projection.toScreen || projection.pixel <= 0.0) {
+    return strokes;
+  }
+  const ConstrainedCurveLook& constrainedLook = viewer.constrainedCurveLook();
+  const double projectedWidth = projectedCurveWidth(viewer.projectedLineWidth());
+  // About 2 pixels apart, as the overlay's highlights sample them; on a
+  // curved face no longer than its straight pieces (mitcad#1853).
+  const double fine = projection.bend > 0.0 ? std::min(2.0 * projection.pixel, projection.bend)
+                                            : 2.0 * projection.pixel;
+  // A first look about 24 pixels apart finds the curves far from every
+  // halo without sampling them finely: a chord that long strays from its
+  // curve by less than its length.
+  constexpr double kCoarsePixels = 24.0;
+  const double coarse = std::max(fine, kCoarsePixels * projection.pixel);
+  for (const CurveData& c : model.curves) {
+    // Nor a body edge that Sketch Dimension's preview can pick
+    // (mitcad#7744): the view draws it as a body's edge, which keeps the
+    // halo over it, and a threaded body has thousands to sample.
+    if (!c.axis.isEmpty() || BodyGeometry::isBodyId(c.id)) {
+      continue;
+    }
+    // As OcctViewer::sketchCurveWidth draws it.
+    const double width = c.reference                               ? projectedWidth
+                         : constrainedLook.custom && c.constrained ? constrainedCurveWidth(constrainedLook.width)
+                                                                   : kPlainCurveWidth;
+    QPolygonF rough;
+    for (const V2& p : c.curve.sample(coarse)) {
+      rough << projection.toScreen(p);
+    }
+    const double grow = kCoarsePixels + width;
+    if (rough.isEmpty() || !rough.boundingRect().adjusted(-grow, -grow, grow, grow).intersects(area)) {
+      continue;
+    }
+    QPolygonF path;
+    for (const V2& p : c.curve.sample(fine)) {
+      path << projection.toScreen(p);
+    }
+    strokes.push_back(curveStroke(std::move(path), width));
+  }
+  return strokes;
+}
+
+int SketchOverlay::paintDimensionHalos(QPainter& painter, const std::vector<HaloItem>& halos, const QColor& halo,
+                                       const std::vector<CurveStroke>& curves, const QRectF& view) {
+  // Those that reach no curve painted as before; those that do into a
+  // layer of their own, which the curves' strokes are cut out of.
+  std::vector<const HaloItem*> meeting;
+  QRectF area;
+  const double opacity = painter.opacity();
+  for (const HaloItem& item : halos) {
+    if (item.shape == nullptr) {
+      continue;
+    }
+    if (!curves.empty() && haloMeetsCurves(haloPieces(*item.shape), kDimensionHaloWidth, curves)) {
+      meeting.push_back(&item);
+      area |= haloBounds(*item.shape);
+      continue;
+    }
+    painter.setOpacity(item.opacity);
+    paintDimensionHalo(painter, *item.shape, halo);
+  }
+  painter.setOpacity(opacity);
+  if (meeting.empty()) {
+    return 0;
+  }
+  HaloLayer layer(painter, area & view);
+  if (layer.isNull()) {
+    return static_cast<int>(meeting.size()); // off the view: nothing of them shows
+  }
+  for (const HaloItem* item : meeting) {
+    layer.painter().setOpacity(item->opacity);
+    paintDimensionHalo(layer.painter(), *item->shape, halo);
+  }
+  layer.keepOff(curves);
+  layer.drawOnto(painter);
+  return static_cast<int>(meeting.size());
+}
+
 void SketchOverlay::paintDimension(QPainter& painter, const DimensionShape& placed,
-                                   const QRectF& rect, const QColor& color, const QColor& lines,
-                                   bool driven, bool inactive) {
+                                   const QRectF& rect, const DimensionLabelLook& look, const QColor& lines,
+                                   bool inactive) {
+  paintDimensionLines(painter, placed, lines, inactive);
+  painter.setPen(QPen(look.frame, 1.0));
+  painter.setBrush(look.box);
+  painter.drawRoundedRect(rect, 3, 3);
+  painter.setPen(look.text);
+  painter.drawText(rect, Qt::AlignCenter, placed.text);
+}
+
+void SketchOverlay::paintDimensionLines(QPainter& painter, const DimensionShape& placed, const QColor& lines,
+                                        bool inactive) {
   const DimensionShape shape = onDevicePixels(placed, painter);
   // An inactive one (mitcad#721) dashed, its value on pink.
   painter.setPen(QPen(lines, 1.0, inactive ? Qt::DashLine : Qt::SolidLine));
@@ -2038,11 +2589,6 @@ void SketchOverlay::paintDimension(QPainter& painter, const DimensionShape& plac
   for (const auto& [tip, towards] : shape.arrows) {
     painter.drawPolygon(arrowHead(tip, towards));
   }
-  painter.setPen(QPen(color.lighter(driven ? 130 : 160), 1.0));
-  painter.setBrush(inactive ? kInactiveFill : labelBox(235));
-  painter.drawRoundedRect(rect, 3, 3);
-  painter.setPen(color);
-  painter.drawText(rect, Qt::AlignCenter, shape.text);
 }
 
 std::pair<QColor, QColor> SketchOverlay::dimensionColors(bool driven, bool inactive, bool hovered, bool dark) {
@@ -2059,6 +2605,14 @@ std::pair<QColor, QColor> SketchOverlay::dimensionColors(bool driven, bool inact
 
 std::vector<std::pair<QString, QColor>> SketchOverlay::idleHighlights() const {
   std::vector<std::pair<QString, QColor>> highlighted;
+  // The palette's Show › Unconstrained (mitcad#5804): what is not fully
+  // constrained, as the last solve says, under every other highlight (the
+  // first layer), at the highlight's width in the SketchUnconstrained
+  // role, see-through: a halo round the curve, not a selection. Free
+  // points only while Show points is on.
+  for (const QString& entity : unconstrainedHighlights()) {
+    highlighted.emplace_back(entity, unconstrainedColor());
+  }
   // The selected curves and points, over OCCT's highlight, which only
   // recolours them in lines one pixel wide on macOS. A tool takes the
   // clicks and the view shows no selection then.
@@ -2097,6 +2651,36 @@ std::vector<std::pair<QString, QColor>> SketchOverlay::idleHighlights() const {
   for (const QString& entity : m_c.picked()) {
     highlighted.emplace_back(entity, pick);
   }
+  for (const auto& hovered : hoverHighlights()) {
+    highlighted.push_back(hovered);
+  }
+  return highlighted;
+}
+
+QStringList SketchOverlay::unconstrainedHighlights() const {
+  QStringList ids;
+  if (!m_c.isActive() || !m_c.showUnconstrained()) {
+    return ids;
+  }
+  const SketchModel& model = m_c.model();
+  for (const QString& id : m_c.unconstrainedEntities()) {
+    if (model.point(id) != nullptr && !m_c.showPoints()) {
+      continue;
+    }
+    if (m_c.host().sketchItemPreviewed(id)) {
+      continue; // a command's preview made it: not the sketch's yet (mitcad#6690)
+    }
+    ids << id;
+  }
+  return ids;
+}
+
+QColor SketchOverlay::unconstrainedColor() const {
+  return sketchUnconstrainedHighlight(m_c.viewer().backgroundDark());
+}
+
+std::vector<std::pair<QString, QColor>> SketchOverlay::hoverHighlights() const {
+  std::vector<std::pair<QString, QColor>> highlighted;
   if (!m_c.hover().isEmpty()) {
     highlighted.emplace_back(m_c.hover(), hoveredColor());
     // A block's instance is hovered as one (mitcad#2110).
@@ -2106,7 +2690,48 @@ std::vector<std::pair<QString, QColor>> SketchOverlay::idleHighlights() const {
       }
     }
   }
+  // The geometry of the hovered constraint symbol (mitcad#5820, GitHub
+  // mitcad/Mitcad#1821), as a hovered curve or point is drawn.
+  for (const QString& entity : symbolHoverEntities()) {
+    if (entity != m_c.hover()) {
+      highlighted.emplace_back(entity, hoveredColor());
+    }
+  }
   return highlighted;
+}
+
+QStringList SketchOverlay::symbolHoverEntities() const {
+  QStringList entities;
+  const QString symbol = m_c.hoverAnnotation();
+  // Not while a tool or a command's panel takes the view's picks: the
+  // symbol under the pointer is not what a click there does then.
+  if (symbol.isEmpty() || !m_c.isActive() || m_c.tool() != nullptr || m_c.paused()) {
+    return entities;
+  }
+  const SketchModel& model = m_c.model();
+  // Projected geometry the Sketch Palette's filter hides stays hidden
+  // (mitcad#3239).
+  const bool projectedHidden = !m_c.projectedShown();
+  for (const QString& entity : symbolParticipants(model, symbol)) {
+    if (!(projectedHidden && projectedEntity(model, entity))) {
+      entities << entity;
+    }
+  }
+  return entities;
+}
+
+void SketchOverlay::logSymbolHover() {
+  const QStringList entities = symbolHoverEntities();
+  // "Sketch symbol hover: k12 shows c5 c7 in #e040e0", "joint:p3 shows p3
+  // c5 c6 in ...", "p4 shows p4 in ..." (a Fix symbol), or "none".
+  const QString line = entities.isEmpty() ? QStringLiteral("none")
+                                          : QStringLiteral("%1 shows %2 in %3")
+                                                .arg(m_c.hoverAnnotation(), entities.join(QLatin1Char(' ')),
+                                                     hoveredColor().name());
+  if (line != m_loggedSymbolHover) {
+    m_loggedSymbolHover = line;
+    qDebug().noquote() << QStringLiteral("Sketch symbol hover: %1").arg(line);
+  }
 }
 
 QColor SketchOverlay::pickedColor() const {
@@ -2144,10 +2769,19 @@ HighlightLayers SketchOverlay::highlightLayers(const std::vector<std::pair<QStri
     // The sketch's origin and axes as picks (mitcad#500): the origin before
     // it has a point, an axis across the view.
     if (entity == originPick()) {
-      ballOf(entity, m_c.toScreen(V2{}), color);
+      if (!m_c.leftOut(V2{})) {
+        ballOf(entity, m_c.toScreen(V2{}), color);
+      }
       continue;
     }
     if (const QString axis = onBody ? QString() : model.axisOf(entity); !axis.isEmpty()) {
+      if (m_c.viewer().leavesPartsOut()) {
+        const AxesShape shape = axesShape();
+        for (const QLineF& piece : axis == QStringLiteral("x") ? shape.xPieces : shape.yPieces) {
+          strokeOf(entity, QPolygonF(QVector<QPointF>{piece.p1(), piece.p2()}), color, Qt::SolidLine);
+        }
+        continue;
+      }
       const QPointF origin = m_c.toScreen(V2{});
       const double step = 100.0 * m_c.pixel();
       const QPointF along = m_c.screenAlong(axis == QStringLiteral("x") ? V2{1.0, 0.0} : V2{0.0, 1.0}, step);
@@ -2165,7 +2799,15 @@ HighlightLayers SketchOverlay::highlightLayers(const std::vector<std::pair<QStri
     if (const BodyItem* item = onBody ? body.item(entity) : nullptr; item != nullptr && !item->inPlane) {
       layers.strokes.push_back({m_c.bodyPath(*item), color, true, Qt::SolidLine, {}});
     }
+    // A tangent handle (mitcad#3619): paintSplineHandles draws it in the
+    // hover's or the pick's color.
+    if (!onBody && model.isHandle(entity)) {
+      continue;
+    }
     if (const auto p = onBody ? body.pointAt(entity) : model.pointAt(entity)) {
+      if (m_c.leftOut(*p)) {
+        continue; // in a part the view leaves out (mitcad#6318)
+      }
       ballOf(entity, m_c.toScreen(*p), color);
       if (!onBody) {
         points.insert(entity);
@@ -2176,19 +2818,29 @@ HighlightLayers SketchOverlay::highlightLayers(const std::vector<std::pair<QStri
     if (const Curve2* curve = onBody ? body.curve(entity) : c != nullptr ? &c->curve : nullptr) {
       // Bent with a curved face's sketch (mitcad#1768).
       const std::vector<V2> samples = curve->sample(2.0 * m_c.pixel());
-      const QPolygonF polyline = m_c.screenPath(samples);
+      // Cut where the view leaves parts out (mitcad#6318); one path else.
+      const std::vector<QPolygonF> pieces = m_c.screenPieces(samples);
+      if (pieces.empty()) {
+        continue;
+      }
       // A sketch curve's highlight in the curve's own line type
       // (mitcad#1619): a selected or hovered construction line stays
       // dashed, a centre line dash-dot; a body's edge solid.
       const Qt::PenStyle lineStyle = c != nullptr ? sketchCurvePenStyle(c->construction, c->centerline) : Qt::SolidLine;
-      strokeOf(entity, polyline, color, lineStyle);
+      strokeOf(entity, pieces.front(), color, lineStyle);
       // Its dashes the view's own pieces of the curve (mitcad#3076): one
       // clean stroke over the curve's dashes, not Qt's pattern from the
       // curve's start, which lengthens with the pen.
       if (lineStyle != Qt::SolidLine) {
         for (const std::vector<V2>& piece :
              laidDashes(*curve, samples, lineStyle, m_c.viewer().sketchDashPeriod())) {
-          layers.strokes.back().dashes.push_back(m_c.screenPath(piece));
+          for (const QPolygonF& shown : m_c.screenPieces(piece)) {
+            layers.strokes.back().dashes.push_back(shown);
+          }
+        }
+      } else {
+        for (std::size_t i = 1; i < pieces.size(); ++i) {
+          strokeOf(entity, pieces[i], color, lineStyle);
         }
       }
       if (c != nullptr && !curves.contains(entity)) {
@@ -2201,9 +2853,12 @@ HighlightLayers SketchOverlay::highlightLayers(const std::vector<std::pair<QStri
   // shows them (ModelShapes' sketchEntities: not an axis line's far end, of
   // a derived offset's spline only its ends), each once, unless highlighted
   // itself. While Show points is off (mitcad#1705) only their centres
-  // (mitcad#3669): the view draws no marker under the others either.
+  // (mitcad#3669), and those only while Show center points is on
+  // (mitcad#4705): the view draws no marker under the others either
+  // (sketchPointMarkerKind decides for both).
   const bool dark = m_c.viewer().backgroundDark();
   const bool allPoints = m_c.showPoints();
+  const bool centres = m_c.viewer().sketchCentresShown();
   QSet<QString> marked;
   for (const QString& id : curves) {
     const CurveData* c = model.curve(id);
@@ -2213,8 +2868,9 @@ HighlightLayers SketchOverlay::highlightLayers(const std::vector<std::pair<QStri
     for (const QString& pointId : c->points) {
       const PointData* point = model.point(pointId);
       if (point == nullptr || marked.contains(pointId) || points.contains(pointId) || !point->axis.isEmpty() ||
+          m_c.leftOut(point->at) ||
           (point->derived && pointId != c->start && pointId != c->end && pointId != c->center) ||
-          (!allPoints && pointId != c->center)) {
+          sketchPointMarkerKind(allPoints, centres, pointId == c->center, false) != PointMarkerKind::Marker) {
         continue;
       }
       marked.insert(pointId);
@@ -2255,6 +2911,8 @@ void SketchOverlay::logHighlights() {
   const std::vector<std::pair<QString, QColor>> highlighted = idleHighlights();
   highlightLayers(highlighted, &summary);
   logHighlightSummary(summary);
+  // The hovered symbol's geometry (mitcad#5820): gone as a tool starts.
+  logSymbolHover();
   // "Sketch overlay hover: c1 in #e040e0" (mitcad#3270): the entity under
   // the pointer and the colour the overlay paints it in (the last of its
   // highlights, drawn over the others), or "none".
@@ -2279,6 +2937,42 @@ void SketchOverlay::logHighlights() {
   if (picks != m_loggedPicks) {
     m_loggedPicks = picks;
     qDebug().noquote() << QStringLiteral("Sketch overlay picks: %1").arg(picks);
+  }
+  // "Sketch overlay unconstrained: c4, p5 in #005c5c" (mitcad#5804): what
+  // Show › Unconstrained highlights now and in which colour (without its
+  // see-through), or "none"; after each solve, as constraints change.
+  const QStringList freeIds = unconstrainedHighlights();
+  const QString unconstrained =
+      freeIds.isEmpty() ? QStringLiteral("none")
+                     : QStringLiteral("%1 in %2").arg(freeIds.join(QStringLiteral(", ")),
+                                                      sketchRole(ColorRole::SketchUnconstrained,
+                                                                 m_c.viewer().backgroundDark())
+                                                          .name());
+  if (unconstrained != m_loggedUnconstrained) {
+    m_loggedUnconstrained = unconstrained;
+    qDebug().noquote() << QStringLiteral("Sketch overlay unconstrained: %1").arg(unconstrained);
+  }
+}
+
+void SketchOverlay::logPreviewedDimensions() {
+  if (!m_c.isActive()) {
+    return;
+  }
+  QStringList previewedIds;
+  if (m_c.showDimensions()) {
+    for (const DimensionData& d : m_c.model().dimensions) {
+      if (m_c.host().sketchItemPreviewed(d.id)) {
+        previewedIds << d.id;
+      }
+    }
+  }
+  const QString previewed =
+      previewedIds.isEmpty()
+          ? QStringLiteral("none")
+          : QStringLiteral("%1 in %2").arg(previewedIds.join(QStringLiteral(", ")), kPreviewColor.name());
+  if (previewed != m_loggedPreviewed) {
+    m_loggedPreviewed = previewed;
+    qDebug().noquote() << QStringLiteral("Sketch dimensions of the preview: %1").arg(previewed);
   }
 }
 
@@ -2368,6 +3062,14 @@ void SketchOverlay::paintChain(QPainter& painter, const QStringList& anchors, co
   }
 }
 
+void SketchOverlay::paintPreviewHalo(QPainter& painter, const DimensionShape& shape, const SketchModel& model) const {
+  const std::vector<HaloItem> halos{{&shape, painter.opacity()}};
+  const Projection proj = projection();
+  SketchView& viewer = m_c.viewer();
+  paintDimensionHalos(painter, halos, viewer.sketchHaloColor(),
+                      curveStrokes(model, proj, viewer, dimensionHalosBounds(halos)), QRectF(rect()));
+}
+
 void SketchOverlay::paintPreview(QPainter& painter, const ToolPreview& preview) const {
   for (const ToolPreview::Path& path : preview.paths) {
     QColor color = kPreviewColor;
@@ -2376,12 +3078,12 @@ void SketchOverlay::paintPreview(QPainter& painter, const ToolPreview& preview) 
     switch (path.style) {
     case ToolPreview::Style::Draw:
       if (m_c.construction()) {
-        color = kConstructionPreview;
+        color = constructionPreview();
         style = Qt::DashLine;
       }
       break;
     case ToolPreview::Style::Construction:
-      color = kConstructionPreview;
+      color = constructionPreview();
       style = Qt::DashLine;
       break;
     case ToolPreview::Style::Highlight:
@@ -2402,11 +3104,16 @@ void SketchOverlay::paintPreview(QPainter& painter, const ToolPreview& preview) 
     painter.setPen(QPen(color, width, style, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
     // Bent with a curved face's sketch (mitcad#1768).
-    painter.drawPolyline(m_c.screenPath(path.points, path.closed));
+    for (const QPolygonF& piece : m_c.screenPieces(path.points, path.closed)) {
+      painter.drawPolyline(piece);
+    }
   }
   painter.setPen(QPen(kPreviewColor, 1.2));
   painter.setBrush(Qt::white);
   for (const V2& p : preview.points) {
+    if (m_c.leftOut(p)) {
+      continue;
+    }
     const QPointF s = m_c.toScreen(p);
     painter.drawRect(QRectF(s.x() - 3, s.y() - 3, 6, 6));
   }
@@ -2417,28 +3124,58 @@ void SketchOverlay::paintPreview(QPainter& painter, const ToolPreview& preview) 
     painter.drawRoundedRect(rect, 3, 3);
     painter.drawText(rect, Qt::AlignCenter, text);
   }
+  // A dimension being placed is drawn as it will be, in the preview's colour.
+  const DimensionLabelLook previewLook =
+      dimensionLabelLook(kPreviewColor, {false, false, false, true}, m_c.darkFields());
   if (preview.dimension) {
     const DimensionData& d = *preview.dimension;
     const SketchModel& model = preview.model != nullptr ? *preview.model : m_c.model();
     const DimensionShape shape = dimensionShape(d, model, projection(), dimensionText(d));
     if (shape.valid) {
-      paintDimensionHalo(painter, shape, m_c.viewer().sketchHaloColor());
-      paintDimension(painter, shape, textRect(shape.textAt, shape.text), kPreviewColor, kPreviewColor,
-                     false);
+      paintPreviewHalo(painter, shape, model);
+      const QRectF box = textRect(shape.textAt, shape.text);
+      paintDimension(painter, shape, box, previewLook, kPreviewColor);
+      // Where the value was shown, for the log of where the placing click
+      // puts it (mitcad#4792).
+      m_previewValue = box.center();
+      // Sketch Dimension's value moved off a second pick under the pointer
+      // (mitcad#4689): joined to the pointer by the fields' leader, which
+      // stops short of what the pointer is over.
+      if (preview.dimensionLeaderTo) {
+        if (const auto leader = pointerLeader(box, m_c.toScreen(*preview.dimensionLeaderTo))) {
+          painter.setPen(QPen(kPreviewColor, 1.0, Qt::DashLine, Qt::RoundCap));
+          painter.setBrush(Qt::NoBrush);
+          painter.drawLine(*leader);
+        }
+      }
     }
   }
   for (const auto& value : preview.fieldDimensions) {
     const QRectF field = m_c.fieldRect(value.field);
-    const auto at = m_c.sketchAtF(field.center());
+    // A field moved off its value (mitcad#4283): the dimension stays at the
+    // value's place, joined to the field by a thin dashed leader in its
+    // colour; else it is drawn through the field.
+    const std::optional<QPointF> valuePlace = m_c.fieldValuePlace(value.field);
+    const auto at = m_c.sketchAtF(valuePlace.value_or(field.center()));
     if (field.isEmpty() || !at) {
       continue;
     }
     DimensionData dimension = value.dimension;
     dimension.text = *at;
     const auto shape = dimensionShape(dimension, value.model, projection(), QString());
-    if (shape.valid) {
-      paintDimensionHalo(painter, shape, m_c.viewer().sketchHaloColor());
-      paintDimension(painter, shape, field, kPreviewColor, kPreviewColor, false);
+    if (!shape.valid) {
+      continue;
+    }
+    paintPreviewHalo(painter, shape, value.model);
+    if (!valuePlace) {
+      paintDimension(painter, shape, field, previewLook, kPreviewColor);
+      continue;
+    }
+    paintDimensionLines(painter, shape, kPreviewColor);
+    if (const auto leader = fieldLeader(field, shape.textAt)) {
+      painter.setPen(QPen(kPreviewColor, 1.0, Qt::DashLine, Qt::RoundCap));
+      painter.setBrush(Qt::NoBrush);
+      painter.drawLine(*leader);
     }
   }
   if (!preview.glyph.isEmpty() && m_c.cursorInView()) {
@@ -2480,23 +3217,60 @@ void SketchOverlay::paintSnap(QPainter& painter) const {
       painter.drawLine(QPointF(m.x(), m.y() - arm), QPointF(m.x(), m.y() + arm));
     }
   }
-  // A constraint tool's pick of a line's or arc's midpoint (mitcad#3356):
-  // the drawing tools' midpoint cue where the pointer is over it.
-  if (m_c.tool() != nullptr && m_c.cursorInView() && m_c.model().isMidpoint(m_c.hover())) {
-    if (const auto mid = m_c.model().pointAt(m_c.hover())) {
-      painter.setPen(QPen(kSnapColor, 1.8));
-      painter.setBrush(Qt::NoBrush);
-      painter.drawPolygon(midpointCue(m_c.toScreen(*mid)));
+  // The points acquired for their alignment guides (mitcad#4282): a level
+  // and a plumb stroke through each, longer than a point's marker. They and
+  // the dashed guides below are what the value fields keep off too
+  // (mitcad#7600).
+  const AlignmentCues cues = m_c.alignmentCues();
+  if (!cues.sources.empty()) {
+    painter.setPen(QPen(kGuideColor, 1.5));
+    for (const QPointF& source : cues.sources) {
+      for (const QLineF& stroke : sourceStrokes(source)) {
+        painter.drawLine(stroke);
+      }
     }
   }
-  const Snap& snap = m_c.snapped();
+  // A constraint tool's pick of a line's or arc's midpoint (mitcad#3356):
+  // the drawing tools' midpoint marker where the pointer is over it.
+  if (m_c.tool() != nullptr && m_c.cursorInView() && m_c.model().isMidpoint(m_c.hover())) {
+    if (const auto mid = m_c.model().pointAt(m_c.hover())) {
+      paintSnapMarker(painter, SnapMarker::Midpoint, m_c.toScreen(*mid), kSnapColor);
+    }
+  }
+  // Level or plumb with an acquired point (mitcad#4282): a dashed guide, in
+  // the tools' Guide style, from the point to the snapped point, both at a
+  // crossing of two guides. With Preferences › Sketch › Snap to alignment
+  // guides off (mitcad#5755) they are drawn the same near the point's
+  // lines, but without a marker; the tool's own snap is drawn below.
+  if (!cues.guides.empty()) {
+    painter.setPen(QPen(kGuideColor, 1.0, Qt::DashLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    for (const QList<QPointF>& guide : cues.guides) {
+      painter.drawPolyline(guide.constData(), static_cast<int>(guide.size()));
+    }
+  }
+  // On a guide, where the tool puts its point (mitcad#7599).
+  const Snap snap = m_c.placedSnap();
+  // What the Object snap menu's action for the next point picked
+  // (mitcad#8194), and a dashed line from its first point to the place it
+  // gives (From's offset) or to the second (Mid Between 2 Points).
+  if (const std::vector<Snap> picks = m_c.snapOnceMarks(); !picks.empty()) {
+    if (snap.kind == Snap::Kind::Placed && m_c.cursorInView()) {
+      ToolPreview preview;
+      preview.line(picks.front().at, picks.size() > 1 ? picks.back().at : snap.at, ToolPreview::Style::Guide);
+      paintPreview(painter, preview);
+    }
+    for (const Snap& pick : picks) {
+      const SnapMarker marker = snapMarkerOf(pick);
+      paintSnapMarker(painter, marker == SnapMarker::None ? SnapMarker::Point : marker, m_c.toScreen(pick.at), kSnapColor);
+    }
+  }
   if (!snap.onGeometry() || !m_c.cursorInView()) {
     return;
   }
   // On an acquired line's extension: dashed guides from the line's nearer
   // end to the snapped point, in the tools' Guide style.
-  const auto guides = extensionGuides(m_c.model(), snap);
-  if (!guides.empty()) {
+  if (const auto guides = extensionGuides(m_c.model(), snap); !guides.empty()) {
     ToolPreview preview;
     for (const auto& [from, to] : guides) {
       preview.line(from, to, ToolPreview::Style::Guide);
@@ -2511,47 +3285,20 @@ void SketchOverlay::paintSnap(QPainter& painter) const {
     preview.curve(snap.bodyItem.curve, 2.0 * m_c.pixel(), ToolPreview::Style::Guide);
     paintPreview(painter, preview);
   }
-  const QPointF c = m_c.toScreen(snap.at);
-  painter.setPen(QPen(kSnapColor, 1.8));
-  painter.setBrush(Qt::NoBrush);
-  constexpr double r = 5.5;
-  switch (snap.kind) {
-  case Snap::Kind::Point:
-  case Snap::Kind::Origin:
-  case Snap::Kind::BodyVertex: // a body vertex looks like a point (mitcad#258)
-  case Snap::Kind::BodySectionVertex: // and so does a section curve's end (mitcad#2324)
-    painter.drawRect(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r));
-    break;
-  case Snap::Kind::Center:
-  case Snap::Kind::BodyEdgeCenter:    // a body edge's or a section's centre
-  case Snap::Kind::BodySectionCenter: // looks like a centre (mitcad#2324)
-    painter.drawEllipse(c, r, r);
-    painter.drawLine(QPointF(c.x() - 2, c.y()), QPointF(c.x() + 2, c.y()));
-    painter.drawLine(QPointF(c.x(), c.y() - 2), QPointF(c.x(), c.y() + 2));
-    break;
-  case Snap::Kind::BodyMidpoint:
-  case Snap::Kind::Midpoint:
-    painter.drawPolygon(midpointCue(c));
-    break;
-  case Snap::Kind::Quadrant: {
-    QPolygonF diamond;
-    diamond << QPointF(c.x(), c.y() - r) << QPointF(c.x() + r, c.y()) << QPointF(c.x(), c.y() + r)
-            << QPointF(c.x() - r, c.y());
-    painter.drawPolygon(diamond);
-    break;
+  // The snap's marker (mitcad#4442, SnapMarkers.hpp): thin, one scale for
+  // every kind.
+  paintSnapMarker(painter, snapMarkerOf(snap), m_c.toScreen(snap.at), kSnapColor);
+}
+
+void SketchOverlay::paintPointerBadges(QPainter& painter) const {
+  // A drawing tool with Sketch precision cross off (mitcad#4442): the
+  // tool's badge and the Construction badge beside the view's arrow, as
+  // the cross carried them (framework/Cursors.hpp).
+  const SketchView& viewer = m_c.viewer();
+  if (m_c.tool() == nullptr || !m_c.cursorInView() || !viewer.sketchBadgesAtArrow()) {
+    return;
   }
-  case Snap::Kind::Intersection:
-    painter.drawLine(QPointF(c.x() - r, c.y() - r), QPointF(c.x() + r, c.y() + r));
-    painter.drawLine(QPointF(c.x() - r, c.y() + r), QPointF(c.x() + r, c.y() - r));
-    break;
-  case Snap::Kind::OnCurve:
-  case Snap::Kind::BodyOnEdge: // along a body edge as along a curve (mitcad#1967)
-  case Snap::Kind::BodySection: // and along a section curve (mitcad#2324)
-    painter.drawEllipse(c, 3.5, 3.5);
-    break;
-  default:
-    break;
-  }
+  mitcad::paintPointerBadges(painter, m_c.cursor(), viewer.sketchToolIcon(), viewer.sketchConstructionBadge());
 }
 
 void SketchOverlay::paintCommandPicks(QPainter& painter) const {
@@ -2656,7 +3403,8 @@ void SketchOverlay::paintCommandPicks(QPainter& painter) const {
 
 void SketchOverlay::paintCurvatureComb(QPainter& painter) const {
   const CurvatureCombDrawing& comb = m_c.curvatureComb();
-  if (!m_c.showCurvatureComb() || comb.empty()) {
+  // Also a command's preview combs (mitcad#4133).
+  if (!m_c.curvatureCombShown() || comb.empty()) {
     return;
   }
   // What an inspection points at (the role table's PreviewTarget), by the
@@ -2672,6 +3420,18 @@ void SketchOverlay::paintCurvatureComb(QPainter& painter) const {
   }
   painter.setPen(QPen(color, 1.6));
   for (const auto& [from, to] : comb.envelopeLines()) {
+    painter.drawLine(at(from), at(to));
+  }
+  // A kept analysis' teeth and portions under its Radius Limit
+  // (mitcad#5804) in the under-limit color, as the view's overlay draws
+  // them outside the sketch.
+  const QColor under = sketchRole(ColorRole::PrintThin, m_c.viewer().backgroundDark());
+  painter.setPen(QPen(under, 1.0));
+  for (const auto& [from, to] : comb.underTeethLines()) {
+    painter.drawLine(at(from), at(to));
+  }
+  painter.setPen(QPen(under, 2.4));
+  for (const auto& [from, to] : comb.portionLines()) {
     painter.drawLine(at(from), at(to));
   }
   // An inflection: a ring round the point, with the background's tone
@@ -2708,9 +3468,157 @@ void SketchOverlay::paintSplineHandles(QPainter& painter) const {
     painter.drawLine(at, to);
     painter.setPen(QPen(shown, 1.5));
     painter.setBrush(tip.own ? QBrush(shown) : QBrush(m_c.viewer().sketchHaloColor()));
-    painter.drawEllipse(to, 3.5, 3.5);
+    painter.drawEllipse(to, SketchController::kHandleGripPixels, SketchController::kHandleGripPixels);
   }
   painter.restore();
+}
+
+void SketchOverlay::paintOpenEnds(QPainter& painter) {
+  const std::vector<OpenEndData>& ends = m_c.model().openEnds;
+  const std::vector<V2>& touching = m_c.model().touchingEnds;
+  const bool shown = m_c.showOpenEnds();
+  const bool dark = m_c.viewer().backgroundDark();
+  if (shown && (!ends.empty() || !touching.empty())) {
+    // A hollow square (mitcad#5753: the request's red squares) a few
+    // pixels wider than a point's marker, whatever the zoom: the point and
+    // its curve show inside it and are picked through it as ever (the
+    // overlay takes no clicks). Its red is SketchOpenEnd's, told apart
+    // from an error by the shape.
+    constexpr double kHalf = 6.0;
+    const QColor color = sketchRole(ColorRole::SketchOpenEnd, dark);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(color, 2.0, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    painter.setBrush(Qt::NoBrush);
+    for (const OpenEndData& end : ends) {
+      const QPointF at = m_c.toScreen(end.at);
+      painter.drawRect(QRectF(at.x() - kHalf, at.y() - kHalf, 2.0 * kHalf, 2.0 * kHalf));
+    }
+    // A hollow circle as wide round each end that touches a curve but is not
+    // attached (mitcad#7657): the join is there, but nothing holds it.
+    for (const V2& end : touching) {
+      painter.drawEllipse(m_c.toScreen(end), kHalf, kHalf);
+    }
+    painter.restore();
+  }
+  // "Sketch open ends drawn: 6 on a dark background" (or "none"), and the
+  // same of the touching ends, for UI tests.
+  const auto logDrawn = [shown, dark](const QString& what, std::size_t count, QString& logged) {
+    const QString line = shown && count > 0
+                             ? QStringLiteral("Sketch %1 drawn: %2 on a %3 background")
+                                   .arg(what)
+                                   .arg(static_cast<qulonglong>(count))
+                                   .arg(dark ? QStringLiteral("dark") : QStringLiteral("light"))
+                             : QStringLiteral("Sketch %1 drawn: none").arg(what);
+    if (line != logged) {
+      logged = line;
+      qDebug().noquote() << line;
+    }
+  };
+  logDrawn(QStringLiteral("open ends"), ends.size(), m_loggedOpenEnds);
+  logDrawn(QStringLiteral("touching ends"), touching.size(), m_loggedTouchingEnds);
+}
+
+void SketchOverlay::paintControlPolygons(QPainter& painter) {
+  const SketchModel& model = m_c.model();
+  const bool dark = m_c.viewer().backgroundDark();
+  QStringList logged;
+  QStringList shown;
+  // The segments the constraint or dimension under the pointer and the
+  // selected ones name (mitcad#4706).
+  const auto namedBy = [&model](const QString& id) {
+    QStringList out;
+    QJsonObject json;
+    if (const ConstraintData* k = model.constraint(id)) {
+      json = k->json;
+    } else if (const DimensionData* d = model.dimension(id)) {
+      json = d->json;
+    }
+    for (const char* field : {"segment", "to"}) {
+      const QString s = json.value(QLatin1String(field)).toString();
+      if (model.isSegment(s)) {
+        out << s;
+      }
+    }
+    return out;
+  };
+  QSet<QString> namedHovered;
+  QSet<QString> namedSelected;
+  for (const QString& s : namedBy(m_c.hoverAnnotation())) {
+    namedHovered.insert(s);
+  }
+  for (const SelectionItem& item : m_c.host().selection()) {
+    if (item.owner == m_c.uid() &&
+        (item.kind == SelectKind::SketchConstraint || item.kind == SelectKind::SketchDimension)) {
+      for (const QString& s : namedBy(item.name)) {
+        namedSelected.insert(s);
+      }
+    }
+  }
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setBrush(Qt::NoBrush);
+  for (const CurveData& curve : model.curves) {
+    // A control point spline lists its control points in order; a conic
+    // (its own type) and a fit point spline have none.
+    if (curve.type != QStringLiteral("spline")) {
+      continue;
+    }
+    QPolygonF polygon;
+    QStringList places;
+    for (const QString& id : curve.points) {
+      if (const PointData* point = model.point(id)) {
+        polygon << m_c.toScreen(point->at);
+        places << QStringLiteral("(%1, %2)").arg(point->at.x, 0, 'f', 2).arg(point->at.y, 0, 'f', 2);
+      }
+    }
+    if (polygon.size() < 2) {
+      continue;
+    }
+    // The curve's own colour as the view draws it (OcctViewer's
+    // sketchCurveColor), dimmed: a guide, not geometry.
+    const ColorRole role = curve.reference      ? ColorRole::SketchProjected
+                           : curve.construction ? (curve.constrained ? ColorRole::SketchFixed
+                                                                     : ColorRole::SketchConstruction)
+                           : curve.centerline   ? ColorRole::SketchCenterline
+                           : curve.constrained  ? ColorRole::SketchFixed
+                                                : ColorRole::SketchFree;
+    // A free construction curve's in Construction curve color (mitcad#4680).
+    QColor color = role == ColorRole::SketchConstruction ? constructionPreview() : sketchRole(role, dark);
+    color.setAlphaF(0.55F);
+    painter.setPen(QPen(color, 1.0, Qt::DashLine));
+    painter.drawPolyline(polygon);
+    logged << QStringLiteral("%1 %2").arg(curve.id, places.join(QLatin1Char(' ')));
+    // A segment a tool picked or has under the pointer (mitcad#4706): the
+    // straight span solid, in the selection or hover color, as the tool's
+    // other picks.
+    // So is one a selected constraint or dimension names, or one under the
+    // pointer: the span it holds.
+    for (const SketchModel::SegmentPick& s : model.segmentsOf(curve)) {
+      const QString id = SketchModel::segmentId(s.curve, s.a, s.b);
+      const bool picked = m_c.picked().contains(id) || namedSelected.contains(id);
+      if (!picked && m_c.hover() != id && !namedHovered.contains(id)) {
+        continue;
+      }
+      painter.setPen(QPen(picked ? pickedColor() : hoveredColor(), 2.0));
+      painter.drawLine(m_c.toScreen(s.from), m_c.toScreen(s.to));
+      shown << QStringLiteral("%1 %2").arg(id, picked ? QStringLiteral("picked") : QStringLiteral("hover"));
+    }
+  }
+  painter.restore();
+  if (const QString line = shown.join(QStringLiteral("; ")); line != m_loggedSegments) {
+    m_loggedSegments = line;
+    qDebug().noquote() << QStringLiteral("Sketch control polygon segments shown: %1")
+                              .arg(line.isEmpty() ? QStringLiteral("none") : line);
+  }
+  // A sketch without control point splines logs nothing; "none" once its
+  // last one went.
+  const QString line = logged.join(QStringLiteral("; "));
+  if (line != m_loggedControlPolygons) {
+    m_loggedControlPolygons = line;
+    qDebug().noquote() << QStringLiteral("Sketch control polygons: %1")
+                              .arg(line.isEmpty() ? QStringLiteral("none") : line);
+  }
 }
 
 void SketchOverlay::paint(QPainter& painter) {
@@ -2757,6 +3665,10 @@ void SketchOverlay::paint(QPainter& painter) {
   }
   painter.restore();
 
+  // The control point splines' control polygons (mitcad#4358), under the
+  // highlights and the point markers.
+  paintControlPolygons(painter);
+
   // The curvature comb under the highlights (mitcad#2520).
   paintCurvatureComb(painter);
 
@@ -2769,6 +3681,9 @@ void SketchOverlay::paint(QPainter& painter) {
   logHighlightSummary(summary);
   // The selected fit point splines' tangent handles over them (mitcad#2627).
   paintSplineHandles(painter);
+  // Show Open Ends' squares and circles over the curves, the highlights and
+  // the points (mitcad#5753, mitcad#7657).
+  paintOpenEnds(painter);
 
   const QString hover = m_c.hoverAnnotation();
   // A refused edit's blocking constraints and dimensions (mitcad#1566).
@@ -2784,20 +3699,19 @@ void SketchOverlay::paint(QPainter& painter) {
   // as those settings say. Laid out as when all are shown, so that a
   // revealed symbol is where it always is.
   const bool revealing = !m_c.revealedEntity().isEmpty();
-  // The dimensions laid out once for this paint (mitcad#2997): their
-  // drawing, the rows of symbols that keep clear of them (all of them,
-  // also while Show dimensions hides them, as glyphs() takes them:
-  // mitcad#3707) and the halos' line take the same layout, not one each at
-  // every pointer move of a tool's preview.
+  // The kept layout (laidOut, mitcad#6625): a paint of the same camera and
+  // sketch lays out nothing, at a pointer move or a tool's preview
+  // (mitcad#2997). The dimensions' drawing, the rows of symbols that keep
+  // clear of them (all of them, also while Show dimensions hides them,
+  // mitcad#3707) and the halos' line take the same one.
   // A constraint the step list reveals (mitcad#3647) is drawn so too, with
   // the usual hover and selection look.
-  const bool symbolsDrawn = m_c.showConstraints() || revealing || m_c.stepRevealing();
-  std::vector<DimensionLayout> layouts =
-      m_c.showDimensions() || revealing || symbolsDrawn ? dimensions() : std::vector<DimensionLayout>{};
-  std::vector<Glyph> constraintGlyphs = symbolsDrawn ? glyphs(layouts) : std::vector<Glyph>{};
-  constraintGlyphs.erase(std::remove_if(constraintGlyphs.begin(), constraintGlyphs.end(),
-                                        [this](const Glyph& g) { return !glyphShown(g); }),
-                         constraintGlyphs.end());
+  const bool symbolsDrawn = m_c.showConstraints() || revealing || m_c.stepRevealing() || m_c.flashing();
+  const auto laid = laidOut();
+  // A crowded row's compact mark, its symbols while unfolded (mitcad#4575),
+  // as hitTest and hitsIn take them.
+  static const std::vector<Glyph> kNoGlyphs;
+  const std::vector<Glyph>& constraintGlyphs = symbolsDrawn ? laid->shownSymbols() : kNoGlyphs;
   QStringList revealedDrawn;
   const auto noteRevealed = [&revealedDrawn](const QString& id) {
     if (!revealedDrawn.contains(id)) {
@@ -2809,37 +3723,53 @@ void SketchOverlay::paint(QPainter& painter) {
   // below the dimension labels and symbols so their text and ink stay clear.
   painter.setPen(QPen(kGuideColor, 1.0, Qt::DotLine));
   for (const Glyph& g : constraintGlyphs) {
-    if (g.leader) {
-      painter.drawLine(*g.leader);
+    // An unfolded row's from its compact mark while that is drawn
+    // (mitcad#4575).
+    const std::optional<QLineF>& leader = g.markLeader && m_c.showConstraints() ? g.markLeader : g.leader;
+    if (leader) {
+      painter.drawLine(*leader);
     }
   }
   if (m_c.showDimensions() || revealing) {
     const bool dark = m_c.viewer().backgroundDark();
-    layouts.erase(std::remove_if(layouts.begin(), layouts.end(),
-                                 [this](const DimensionLayout& layout) { return !dimensionShown(layout.id); }),
-                  layouts.end());
+    std::vector<const DimensionLayout*> layouts;
+    layouts.reserve(laid->dimensions().size());
+    for (const DimensionLayout& layout : laid->dimensions()) {
+      if (dimensionShown(layout.id)) {
+        layouts.push_back(&layout);
+      }
+    }
     dimensionsDrawn = static_cast<int>(layouts.size());
     std::vector<bool> dimmed;
     dimmed.reserve(layouts.size());
-    for (const DimensionLayout& layout : layouts) {
+    for (const DimensionLayout* item : layouts) {
+      const DimensionLayout& layout = *item;
       const bool marked = isSelected(QStringLiteral("dimension"), layout.id) || hover == layout.id ||
                           conflicts.contains(layout.id) || m_c.annotationRevealed(layout.id);
       dimmed.push_back(!marked && behindBodies(QStringLiteral("dimension ") + layout.id, layout.textRect.center()));
       dimmedDimensions += dimmed.back() ? 1 : 0;
     }
     // All the halos first, then the lines, so that a halo never cuts
-    // another dimension's line (mitcad#633).
+    // another dimension's line (mitcad#633); kept off the sketch's curves
+    // (mitcad#4948).
     const QColor halo = m_c.viewer().sketchHaloColor();
+    std::vector<HaloItem> halos;
+    halos.reserve(layouts.size());
     for (std::size_t i = 0; i < layouts.size(); ++i) {
-      painter.setOpacity(dimmed[i] ? kThroughOpacity : 1.0);
-      paintDimensionHalo(painter, layouts[i].shape, halo);
+      halos.push_back({&layouts[i]->shape, dimmed[i] ? kThroughOpacity : 1.0});
     }
+    const std::vector<CurveStroke> curves =
+        curveStrokes(model, projection(), m_c.viewer(), dimensionHalosBounds(halos) & QRectF(rect()));
+    painter.setOpacity(1.0);
+    const int offCurves = paintDimensionHalos(painter, halos, halo, curves, QRectF(rect()));
     painter.setOpacity(1.0);
     if (!navigating) {
       logDimensionHaloCount(layouts.size());
+      logDimensionHalosOffCurves(layouts.size(), offCurves);
     }
+    const bool darkLabels = m_c.darkFields();
     for (std::size_t i = 0; i < layouts.size(); ++i) {
-      const DimensionLayout& layout = layouts[i];
+      const DimensionLayout& layout = *layouts[i];
       const DimensionData* d = model.dimension(layout.id);
       const bool selected = isSelected(QStringLiteral("dimension"), layout.id);
       const bool driven = d != nullptr && d->driven;
@@ -2850,11 +3780,15 @@ void SketchOverlay::paint(QPainter& painter) {
         noteRevealed(layout.id);
       }
       const bool hovered = hover == layout.id || (conflicted && conflictHovered) || revealed;
-      const bool marked = selected || hovered || conflicted;
+      // A command's applied preview made it (mitcad#6690): as a dimension
+      // being placed is drawn, until OK keeps it.
+      const bool previewed = m_c.host().sketchItemPreviewed(layout.id);
+      const bool marked = selected || hovered || conflicted || previewed;
       painter.setOpacity(dimmed[i] ? kThroughOpacity : 1.0);
       const QColor color = selected ? selectedColor()
                            : hovered ? hoveredColor()
                            : conflicted ? kConflictColor
+                           : previewed ? kPreviewColor
                            : inactive ? kInactiveColor
                            : driven ? kDrivenColor
                                     : kDimensionColor;
@@ -2862,28 +3796,47 @@ void SketchOverlay::paint(QPainter& painter) {
                            : inactive      ? kInactiveColorDark
                            : driven        ? kDrivenColorDark
                                            : kDimensionColorDark;
-      paintDimension(painter, layout.shape, layout.textRect, color, lines, driven, inactive);
+      const DimensionLabelState state{driven, inactive, conflicted, selected || hovered || (previewed && !conflicted)};
+      paintDimension(painter, layout.shape, layout.textRect, dimensionLabelLook(color, state, darkLabels), lines,
+                     inactive);
     }
     painter.setOpacity(1.0);
   }
   logInactive();
   if (!constraintGlyphs.empty()) {
     for (const Glyph& g : constraintGlyphs) {
-      const bool selected = g.constraint.isEmpty() ? isSelected(QStringLiteral("fix"), g.entity)
-                                                   : isSelected(QStringLiteral("constraint"), g.constraint);
-      const bool conflicted = !g.constraint.isEmpty() && conflicts.contains(g.constraint);
+      bool selected = g.constraint.isEmpty() ? isSelected(QStringLiteral("fix"), g.entity)
+                                             : isSelected(QStringLiteral("constraint"), g.constraint);
+      bool conflicted = !g.constraint.isEmpty() && conflicts.contains(g.constraint);
+      // A compact mark (mitcad#4575) shows its row's selection and
+      // conflicts.
+      if (g.mark) {
+        for (const QString& id : g.members) {
+          const bool constraint = model.constraint(id) != nullptr;
+          selected = selected || isSelected(constraint ? QStringLiteral("constraint") : QStringLiteral("fix"), id);
+          conflicted = conflicted || (constraint && conflicts.contains(id));
+        }
+      }
       const bool revealed = glyphRevealed(g);
       if (revealed) {
         noteRevealed(g.constraint.isEmpty() ? QStringLiteral("fix") : g.constraint);
       }
       const bool hovered = (g.constraint.isEmpty() ? hover == g.entity : hover == g.constraint) ||
                            (conflicted && conflictHovered) || revealed;
-      const bool dimmed =
-          !selected && !hovered && !conflicted &&
-          behindBodies(QStringLiteral("glyph %1 %2 %3").arg(g.constraint, g.entity, g.type), g.rect.center());
+      const QString sight = QStringLiteral("glyph %1 %2 %3").arg(g.constraint, g.entity, g.type) +
+                            (g.mark ? QStringLiteral(" mark") : QString());
+      const bool dimmed = !selected && !hovered && !conflicted && behindBodies(sight, g.rect.center());
       dimmedGlyphs += dimmed ? 1 : 0;
-      painter.setOpacity(dimmed ? kThroughOpacity : 1.0);
-      paintGlyph(painter, g, selected, hovered, conflicted);
+      // Added by a snap's point alignment a moment ago (mitcad#4282): drawn
+      // as hovered, in a frame of the snaps' colour, for 500 ms.
+      const bool flashed = !g.constraint.isEmpty() && m_c.constraintFlashed(g.constraint);
+      painter.setOpacity(dimmed && !flashed ? kThroughOpacity : 1.0);
+      paintGlyph(painter, g, selected, hovered || flashed, conflicted);
+      if (flashed) {
+        painter.setPen(QPen(kSnapColor, 2.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(glyphBounds(g).adjusted(-2.0, -2.0, 2.0, 2.0), 3.5, 3.5);
+      }
     }
     painter.setOpacity(1.0);
   }
@@ -2928,12 +3881,46 @@ void SketchOverlay::paint(QPainter& painter) {
     }
     ToolPreview preview;
     tool->paint(preview);
+    m_previewValue.reset();
     paintPreview(painter, preview);
+    // While a dimension is placed, what the pointer is on and a click
+    // would pick (Sketch Dimension's second pick, mitcad#4792) over the
+    // preview's lines, halo and value and over the dimensions shown, so
+    // that it stays in sight.
+    QString hoverOverPreview;
+    if (preview.dimension && !m_c.hover().isEmpty()) {
+      paintHighlights(painter, hoverHighlights());
+      hoverOverPreview = m_c.hover();
+    }
+    if (hoverOverPreview != m_loggedHoverOverPreview) {
+      m_loggedHoverOverPreview = hoverOverPreview;
+      qDebug().noquote() << QStringLiteral("Sketch overlay hover over the preview: %1")
+                                .arg(hoverOverPreview.isEmpty() ? QStringLiteral("none") : hoverOverPreview);
+    }
     paintSnap(painter);
+    paintPointerBadges(painter);
   } else if (m_c.draggingGeometry()) {
     // A single point dragged snaps as the tools' points do (mitcad#1538),
     // with the same marker.
+    if (const std::optional<CurveContact>& contact = m_c.dragContactShown()) {
+      // A dragged circle or arc touching another (mitcad#8098), as the
+      // drawing tools preview it.
+      ToolPreview touching;
+      if (const CurveData* other = m_c.model().curve(contact->curve)) {
+        touching.curve(other->curve, 2.0 * m_c.pixel(), ToolPreview::Style::Highlight);
+      }
+      touching.glyph = QStringLiteral("tangent");
+      touching.glyphAt = contact->at;
+      paintPreview(painter, touching);
+    }
     paintSnap(painter);
+  }
+  // Simplify Spline's spline as it was (mitcad#5550), dashed in the guide
+  // color behind the previewed one.
+  if (const std::optional<Curve2>& original = m_c.previewOriginal(); original) {
+    ToolPreview behind;
+    behind.curve(*original, 2.0 * m_c.pixel(), ToolPreview::Style::Guide);
+    paintPreview(painter, behind);
   }
   // What a Clean Up Stale Projections preview removes and trims
   // (mitcad#252): the removed curves as they were and the pieces cut off,
@@ -2985,26 +3972,40 @@ void SketchOverlay::paint(QPainter& painter) {
         },
         Qt::QueuedConnection);
   }
-  painter.setPen(QPen(layout.color.lighter(160), 1.0));
-  painter.setBrush(labelBox(220));
-  painter.drawRoundedRect(layout.badge, 4, 4);
-  painter.setPen(layout.color);
-  painter.drawText(layout.badge, Qt::AlignCenter, layout.status);
+  // The readouts in the app's theme (mitcad#4493), read at each paint so
+  // that a switch of Light and Dark repaints them (themeChanged), whatever
+  // the view's own background: one fill, one text color for all three; a
+  // conflict says so in its words and with the error's wider outline.
+  const ReadoutLook look = readoutLook(isDarkTheme());
+  int paintedReadouts = 0;
+  const auto readout = [&painter, &look, &paintedReadouts](const QRectF& box, const QString& text, bool conflict) {
+    painter.setPen(conflict ? QPen(look.conflict, kReadoutConflictOutline) : QPen(look.outline, kReadoutOutline));
+    painter.setBrush(look.fill);
+    painter.drawRoundedRect(box, 4, 4);
+    painter.setPen(look.text);
+    painter.drawText(box, Qt::AlignCenter, text);
+    ++paintedReadouts;
+  };
+  readout(layout.badge, layout.status, layout.conflict);
   if (!layout.pointer.isEmpty()) {
-    painter.setPen(QPen(kGuideColor, 1.0));
-    painter.setBrush(labelBox(220));
-    painter.drawRoundedRect(layout.place, 4, 4);
-    painter.setPen(kStatusFixed);
-    painter.drawText(layout.place, Qt::AlignCenter, layout.pointer);
+    readout(layout.place, layout.pointer, false);
   }
   // The view's size (mitcad#3234), as the pointer's place is drawn; also
   // while the pointer is outside the view.
   if (!layout.size.isEmpty()) {
-    painter.setPen(QPen(kGuideColor, 1.0));
-    painter.setBrush(labelBox(220));
-    painter.drawRoundedRect(layout.sizePlace, 4, 4);
-    painter.setPen(kStatusFixed);
-    painter.drawText(layout.sizePlace, Qt::AlignCenter, layout.size);
+    readout(layout.sizePlace, layout.size, false);
+  }
+  // The UI test confirms the colors used by a frame after a theme change
+  // with the sketch still open (mitcad#4543).
+  static const bool logReadoutPaint = qEnvironmentVariableIsSet("MITCAD_TEST_INPUT");
+  if (logReadoutPaint) {
+    const QString line = QStringLiteral("Sketch readouts painted: %1, fill %2, text %3")
+                             .arg(paintedReadouts)
+                             .arg(look.fill.name(QColor::HexArgb), look.text.name());
+    if (line != m_loggedReadoutPaint) {
+      m_loggedReadoutPaint = line;
+      qDebug().noquote() << line;
+    }
   }
   logBadge(layout.status, layout.badge.toAlignedRect(), layout.place.toAlignedRect());
   if (!navigating) {
@@ -3019,13 +4020,13 @@ SketchOverlay::BadgeLayout SketchOverlay::badgeLayout() const {
   QString status = model.fullyConstrained()
                        ? tr("%1: fully constrained").arg(model.name)
                        : tr("%1: %n degree(s) of freedom", nullptr, model.dof).arg(model.name);
-  QColor statusColor = model.fullyConstrained() ? kStatusFixed : kStatusFree;
+  // A conflict is an error (mitcad#1041): its words and the error's
+  // outline round the badge (mitcad#4493), in the same text color.
   if (!model.error.isEmpty() || !model.conflicts.empty()) {
     status = tr("%1: conflicting constraints").arg(model.name);
-    statusColor = kStatusConflict; // an error (mitcad#1041), not the trim's red
+    out.conflict = true;
   }
   out.status = status;
-  out.color = statusColor;
   const QFontMetricsF metrics(font());
   // Above what floats over the bottom of the view (the timeline card).
   const int bottomInset = m_view.overlayInsets().bottom();
@@ -3067,42 +4068,38 @@ SketchOverlay::BadgeLayout SketchOverlay::badgeLayout() const {
     }
   }
   out.size = size;
-  const int rows = size.isEmpty() ? 2 : 3;
-  const qreal blockHeight = rows * rowHeight + (rows - 1) * 4.0;
-  QRectF badge;
-  QRectF place;
-  QRectF sizePlace;
+  const bool sizeShown = !size.isEmpty();
+  const int rows = sizeShown ? 3 : 2;
+  constexpr qreal kRowGap = 4.0;
+  const qreal blockHeight = rows * rowHeight + (rows - 1) * kRowGap;
+  // One width for every row shown (mitcad#4493): the widest of the
+  // measured texts and the minimums above, so that the pointer's motion
+  // and the zoom do not resize the stack; the view size's row counts only
+  // while it is shown. Painted, reserved and clicked the same.
+  const qreal stackWidth = readoutWidth(badgeWidth, pointerWidth, sizeWidth, sizeShown);
+  ReadoutRows stack;
   if (bottomInset > 0) {
     // Floating: at the lower left, above the timeline card, the pointer's
     // place above the badge (the view's size between them); all clear of
     // the cards and rows over the view (mitcad#1756: the Browser card, the
     // navigation bar, the chat panel), as the version watermark is.
-    QRectF block(14.0, height() - bottomInset - 8.0 - blockHeight, std::max({badgeWidth, pointerWidth, sizeWidth}),
-                 blockHeight);
+    QRectF block(14.0, height() - bottomInset - 8.0 - blockHeight, stackWidth, blockHeight);
     const QRectF free(0.0, topInset, width(), height() - topInset - bottomInset);
     block = clearOfCards(block, free, covered);
-    place = QRectF(block.left(), block.top(), pointerWidth, rowHeight);
-    if (!size.isEmpty()) {
-      sizePlace = QRectF(block.left(), place.bottom() + 4.0, sizeWidth, rowHeight);
-    }
-    badge = QRectF(block.left(), block.bottom() - rowHeight, badgeWidth, rowHeight);
+    stack = readoutRowsFromTop(block.topLeft(), stackWidth, rowHeight, sizeShown, kRowGap);
     // The navigation bar and the status pill keep right of it.
     out.room = static_cast<int>(std::ceil(block.right()));
   } else {
     // Docked: at the lower right, clear of the command card on the right;
-    // the view's size above the badge and the pointer's place above that.
-    badge = QRectF(width() - badgeWidth - 8.0, height() - metrics.height() - 14.0, badgeWidth, rowHeight);
-    qreal above = badge.top();
-    if (!size.isEmpty()) {
-      sizePlace = QRectF(badge.right() - sizeWidth, above - rowHeight - 4.0, sizeWidth, rowHeight);
-      above = sizePlace.top();
-    }
-    place = QRectF(badge.right() - pointerWidth, above - rowHeight - 4.0, pointerWidth, rowHeight);
+    // the view's size above the badge and the pointer's place above that,
+    // all right-aligned at one width.
+    const QPointF bottomRight(width() - 8.0, height() - metrics.height() - 14.0 + rowHeight);
+    stack = readoutRowsFromBottomRight(bottomRight, stackWidth, rowHeight, sizeShown, kRowGap);
     out.room = 0;
   }
-  out.badge = badge;
-  out.place = place;
-  out.sizePlace = sizePlace;
+  out.badge = stack.badge;
+  out.place = stack.pointer;
+  out.sizePlace = stack.size;
   return out;
 }
 
@@ -3115,15 +4112,18 @@ QString SketchOverlay::viewportSizeText(const QString& width, const QString& hei
 }
 
 void SketchOverlay::logViewportSize(const BadgeLayout& layout) {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   // In the main window's coordinates, as the badge's line.
-  if (m_view.window() == nullptr || !m_view.window()->isVisible()) {
+  if (m_view.viewWidget().window() == nullptr || !m_view.viewWidget().window()->isVisible()) {
     return;
   }
   QString line = QStringLiteral("Sketch viewport size hidden");
   if (!layout.size.isEmpty()) {
     const QSizeF extent = m_view.visibleSize();
     const QRect place = layout.sizePlace.toAlignedRect();
-    const QPoint at = GlassCard::mapToHost(&m_view, place.topLeft());
+    const QPoint at = GlassCard::mapToHost(&m_view.viewWidget(), place.topLeft());
     const double perPixelX = width() > 0 ? extent.width() / width() : 0.0;
     const double perPixelY = height() > 0 ? extent.height() / height() : 0.0;
     line = QStringLiteral("Sketch viewport size '%1' at %2,%3 %4x%5, extent %6 x %7 mm %8, per pixel %9 x %10, "
@@ -3149,7 +4149,7 @@ void SketchOverlay::logViewportSize(const BadgeLayout& layout) {
 void SketchOverlay::placeBadge() {
   // An exposed window's view draws the overlay with its frames, and the
   // paint places and logs the badge.
-  const QWindow* handle = m_view.window()->windowHandle();
+  const QWindow* handle = m_view.viewWidget().window()->windowHandle();
   if (!m_c.isActive() || !isVisible() || (handle != nullptr && handle->isExposed())) {
     return;
   }
@@ -3163,13 +4163,16 @@ void SketchOverlay::placeBadge() {
 }
 
 void SketchOverlay::logBadge(const QString& status, const QRect& badge, const QRect& place) {
-  // In the main window's coordinates, as the floating cards log theirs.
-  if (m_view.window() == nullptr || !m_view.window()->isVisible()) {
+  if (!uiPlacesLogged()) {
     return;
   }
-  const QPoint at = GlassCard::mapToHost(&m_view, badge.topLeft());
-  const QPoint above = GlassCard::mapToHost(&m_view, place.topLeft());
-  const QPoint view = GlassCard::mapToHost(&m_view, QPoint(0, 0));
+  // In the main window's coordinates, as the floating cards log theirs.
+  if (m_view.viewWidget().window() == nullptr || !m_view.viewWidget().window()->isVisible()) {
+    return;
+  }
+  const QPoint at = GlassCard::mapToHost(&m_view.viewWidget(), badge.topLeft());
+  const QPoint above = GlassCard::mapToHost(&m_view.viewWidget(), place.topLeft());
+  const QPoint view = GlassCard::mapToHost(&m_view.viewWidget(), QPoint(0, 0));
   const QString line = QStringLiteral("Sketch badge '%1' at %2,%3 %4x%5, pointer place %6,%7 %8x%9, view "
                                       "%10,%11 %12x%13")
                            .arg(status)
@@ -3190,7 +4193,7 @@ void SketchOverlay::logBadge(const QString& status, const QRect& badge, const QR
     qDebug().noquote() << line;
     // Where a click on it selects what is not fully constrained
     // (mitcad#2026), for UI tests.
-    const QPoint middle = GlassCard::mapToHost(&m_view, badge.center());
+    const QPoint middle = GlassCard::mapToHost(&m_view.viewWidget(), badge.center());
     qDebug().noquote() << QStringLiteral("Sketch badge middle at %1,%2").arg(middle.x()).arg(middle.y());
   }
 }
@@ -3203,6 +4206,39 @@ SketchOverlay::AxesShape SketchOverlay::axesShape() const {
   AxesShape shape;
   shape.origin = m_c.toScreen(V2{});
   const QRectF area = rect();
+  if (m_c.viewer().leavesPartsOut()) {
+    // Cut where the view leaves parts out, each piece within the view.
+    const auto inView = [this, &area](const QString& axis) {
+      std::vector<QLineF> pieces;
+      for (const QLineF& piece : m_c.axisPieces(axis)) {
+        if (piece.length() < 1e-6) {
+          continue;
+        }
+        const std::optional<QLineF> across = lineAcross(piece.p1(), piece.p2() - piece.p1(), area);
+        if (!across) {
+          continue;
+        }
+        const QPointF u = unitOf(piece.p2() - piece.p1());
+        const auto along = [&piece, &u](const QPointF& p) { return QPointF::dotProduct(p - piece.p1(), u); };
+        const double from = std::max(0.0, along(across->p1()));
+        const double to = std::min(piece.length(), along(across->p2()));
+        if (to > from) {
+          pieces.emplace_back(piece.p1() + u * from, piece.p1() + u * to);
+        }
+      }
+      return pieces;
+    };
+    shape.originShown = !m_c.leftOut(V2{});
+    shape.xPieces = inView(QStringLiteral("x"));
+    shape.yPieces = inView(QStringLiteral("y"));
+    if (!shape.xPieces.empty()) {
+      shape.x = shape.xPieces.back();
+    }
+    if (!shape.yPieces.empty()) {
+      shape.y = shape.yPieces.back();
+    }
+    return shape;
+  }
   // Each axis's direction in the view from a point about 100 pixels along it.
   const double step = 100.0 * m_c.pixel();
   const QPointF alongX = m_c.screenAlong(V2{1.0, 0.0}, step);
@@ -3218,17 +4254,24 @@ SketchOverlay::AxesShape SketchOverlay::axesShape() const {
 }
 
 void SketchOverlay::logAxes() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!m_c.isActive() || rect().isEmpty()) {
     return;
   }
   const AxesShape shape = axesShape();
-  const QPoint offset = m_view.mapTo(m_view.window(), QPoint(0, 0));
+  const QPoint offset = m_view.viewWidget().mapTo(m_view.viewWidget().window(), QPoint(0, 0));
   const auto windowPlace = [&offset](const QPointF& p) {
     return QStringLiteral("%1,%2").arg(qRound(p.x() + offset.x())).arg(qRound(p.y() + offset.y()));
   };
-  const auto axisText = [&windowPlace](const std::optional<QLineF>& drawn) {
-    return drawn ? QStringLiteral("%1 to %2").arg(windowPlace(drawn->p1()), windowPlace(drawn->p2()))
-                 : QStringLiteral("none");
+  // Hidden while the Sketch Palette's Show axes is off (mitcad#4352): the
+  // lines the view draws when nothing reveals them.
+  const bool hidden = !m_c.showAxes();
+  const auto axisText = [&windowPlace, hidden](const std::optional<QLineF>& drawn) {
+    return hidden  ? QStringLiteral("hidden")
+           : drawn ? QStringLiteral("%1 to %2").arg(windowPlace(drawn->p1()), windowPlace(drawn->p2()))
+                   : QStringLiteral("none");
   };
   const bool inView = QRectF(rect()).contains(shape.origin);
   const QString text = QStringLiteral("origin at %1 %2; x axis %3; y axis %4")
@@ -3251,18 +4294,33 @@ void SketchOverlay::paintAxes(QPainter& painter) const {
   painter.save();
   painter.setBrush(Qt::NoBrush);
 
-  // The axes across the view, each named at its positive end.
+  // The axes across the view, each named at its positive end. With the
+  // Sketch Palette's Show axes off (mitcad#4352), only one the pointer,
+  // a snap, the selection or a tool's input reveals (axisRevealed).
   QFont bold = painter.font();
   bold.setBold(true);
   const std::pair<const std::optional<QLineF>*, QString> axes[] = {{&shape.x, QStringLiteral("X")},
                                                                    {&shape.y, QStringLiteral("Y")}};
+  QStringList revealed;
   for (const auto& [drawn, name] : axes) {
     if (!*drawn) {
       continue;
     }
+    if (!m_c.showAxes()) {
+      if (!axisRevealed(name.toLower())) {
+        continue;
+      }
+      revealed << name.toLower();
+    }
     const QLineF& line = **drawn;
     painter.setPen(QPen(kAxisLineColor, 1.0));
-    painter.drawLine(line);
+    const std::vector<QLineF>& pieces = name == QStringLiteral("X") ? shape.xPieces : shape.yPieces;
+    if (pieces.empty()) {
+      painter.drawLine(line);
+    }
+    for (const QLineF& piece : pieces) {
+      painter.drawLine(piece);
+    }
     const QPointF u = unitOf(line.p2() - line.p1());
     const QPointF at = line.p2() - u * 14.0 + QPointF(-u.y(), u.x()) * 10.0;
     painter.setFont(bold);
@@ -3270,14 +4328,30 @@ void SketchOverlay::paintAxes(QPainter& painter) const {
     painter.drawText(QRectF(at.x() - 8.0, at.y() - 8.0, 16.0, 16.0), Qt::AlignCenter, name);
   }
   painter.setFont(font());
+  // For UI tests: "Sketch hidden axes drawn: x" while Show axes is off and
+  // something reveals the x axis, "none" when nothing does; nothing while
+  // it is on.
+  const QString hiddenDrawn = m_c.showAxes()      ? QString()
+                              : revealed.isEmpty() ? QStringLiteral("none")
+                                                   : revealed.join(QStringLiteral(", "));
+  if (hiddenDrawn != m_loggedHiddenAxes) {
+    m_loggedHiddenAxes = hiddenDrawn;
+    if (!hiddenDrawn.isEmpty()) {
+      qDebug().noquote() << QStringLiteral("Sketch hidden axes drawn: %1").arg(hiddenDrawn);
+    }
+  }
 
   // The sketch origin, which drawing snaps to: ringed in the axes' colour.
-  painter.setPen(QPen(kAxisColor, 1.5));
-  painter.drawEllipse(origin, 7.0, 7.0);
-  painter.setPen(QPen(kInk, 1.2));
-  painter.setBrush(sketchRole(ColorRole::DatumPlane));
-  painter.drawEllipse(origin, 3.5, 3.5);
-  painter.setBrush(Qt::NoBrush);
+  // Drawn also while Show axes is off (mitcad#4352): the sketch's
+  // reference stays marked.
+  if (shape.originShown) {
+    painter.setPen(QPen(kAxisColor, 1.5));
+    painter.drawEllipse(origin, 7.0, 7.0);
+    painter.setPen(QPen(kInk, 1.2));
+    painter.setBrush(sketchRole(ColorRole::DatumPlane));
+    painter.drawEllipse(origin, 3.5, 3.5);
+    painter.setBrush(Qt::NoBrush);
+  }
 
   // A sketch whose origin is not the design's (on a face, a construction
   // plane, a component placed elsewhere): its origin's place in the
@@ -3302,6 +4376,40 @@ void SketchOverlay::paintAxes(QPainter& painter) const {
     painter.drawText(at + QPointF(10.0, -8.0), tr("Design origin"));
   }
   painter.restore();
+}
+
+bool SketchOverlay::axisRevealed(const QString& axis) const {
+  const SketchModel& model = m_c.model();
+  // An axis's pick id or the line the model made for it.
+  const auto isAxis = [&model, &axis](const QString& id) { return !id.isEmpty() && model.axisOf(id) == axis; };
+  if (isAxis(m_c.hover())) {
+    return true;
+  }
+  // A drawing tool's snap onto it, as paintSnap draws the snap.
+  const Snap& snap = m_c.snapped();
+  if (snap.onGeometry() && m_c.cursorInView() && snap.axis == axis) {
+    return true;
+  }
+  // A command's input (Mirror's line) or a picking tool's pick.
+  for (const QString& id : m_c.host().sketchAxisPicks()) {
+    if (isAxis(id)) {
+      return true;
+    }
+  }
+  for (const QString& id : m_c.picked()) {
+    if (isAxis(id)) {
+      return true;
+    }
+  }
+  // Selected with no tool running (mitcad#899).
+  if (m_c.tool() == nullptr) {
+    for (const SelectionItem& item : m_c.host().selection()) {
+      if (item.owner == m_c.uid() && isAxis(item.name)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 } // namespace mitcad::sketch

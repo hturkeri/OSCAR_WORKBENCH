@@ -8,7 +8,9 @@
 #include <iterator>
 #include <optional>
 #include <utility>
+#include <vector>
 
+#include <QAbstractItemModel>
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -38,6 +40,7 @@
 #include <QtLogging>
 
 #include "../framework/Application.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/DialogFolders.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/Icons.hpp"
@@ -47,7 +50,10 @@
 #include "../platform/MacDialogs.hpp"
 #include "../platform/NativeDialogs.hpp"
 #include "ConfigurationsData.hpp"
+#include "DecimalAlignDelegate.hpp"
 #include "DocumentHost.hpp"
+#include "../framework/InputTurn.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -456,7 +462,7 @@ private:
       m_summary->setText(tr("%1: %2").arg(m_file, problem));
       m_import->setEnabled(false);
       qDebug().noquote() << QStringLiteral("Table import preview of %1 as %2 refused: %3")
-                                .arg(m_file, m_previewed, problem);
+                                .arg(logname::file(m_file), m_previewed, logname::text(problem));
       return;
     }
     const QString summary = answer.value(QStringLiteral("summary")).toString();
@@ -466,7 +472,8 @@ private:
                                      .arg(m_previewed)
                                : tr("Makes a new table %1.").arg(m_previewed);
     m_summary->setText(tr("%1: %2 %3").arg(m_file, target, summary));
-    qDebug().noquote() << QStringLiteral("Table import preview of %1 as %2: %3").arg(m_file, m_previewed, summary);
+    qDebug().noquote() << QStringLiteral("Table import preview of %1 as %2: %3")
+                              .arg(logname::file(m_file), m_previewed, summary);
 
     const QJsonArray columns = answer.value(QStringLiteral("columns")).toArray();
     QStringList labels;
@@ -518,7 +525,8 @@ private:
       const QString columnName = column.isString() ? column.toString() : QString::number(column.toInt());
       const QString reason = mitcad::modelMessage(cell.value(QStringLiteral("reason")).toString());
       lines << tr("Line %1, %2: %3").arg(line).arg(columnName, reason);
-      qDebug().noquote() << QStringLiteral("Table import refused line %1 %2: %3").arg(line).arg(columnName, reason);
+      qDebug().noquote() << QStringLiteral("Table import refused line %1 %2: %3")
+                                .arg(line).arg(columnName, logname::text(reason));
       const int r = line - 2; // the header is line 1
       const int c = static_cast<int>(names.indexOf(columnName));
       if (r >= 0 && r < m_rows->rowCount() && c >= 0) {
@@ -547,9 +555,9 @@ private:
       const QString who = parameter.value(QStringLiteral("name")).toString();
       const QString error = problemText(parameter);
       failing << tr("%1 would fail: %2").arg(who, error);
-      qDebug().noquote() << QStringLiteral("Table import fails %1: %2").arg(who, error);
+      qDebug().noquote() << QStringLiteral("Table import fails %1: %2").arg(who, logname::text(error));
     }
-    // Refused cells and failing parameters refuse the import (commands.md,
+    // Refused cells and failing parameters refuse the import (reference/parameters.md,
     // "Tables as CSV"): said in red, the import disabled.
     QStringList refusing = lines;
     refusing << failing;
@@ -595,7 +603,8 @@ QString nameKey(const QString& table, int column) { return QStringLiteral("%1|na
 
 } // namespace
 
-TablesPage::TablesPage(DocumentHost& host, QWidget* parent) : QWidget(parent), m_host(host) {
+TablesPage::TablesPage(DocumentHost& host, const EditSight& sight, QWidget* parent)
+    : QWidget(parent), m_host(host), m_sight(sight) {
   setObjectName(QStringLiteral("tablesPage"));
   auto* layout = new QHBoxLayout(this);
 
@@ -605,7 +614,7 @@ TablesPage::TablesPage(DocumentHost& host, QWidget* parent) : QWidget(parent), m
   m_new = button(tr("&New"), "tablesNew", tr("Make a new table"));
   m_new->setIcon(themeIcon(QStringLiteral("add")));
   m_rename = button(tr("&Rename"), "tablesRename", tr("Rename the table; the formulas that use it follow"));
-  m_delete = button(tr("&Delete"), "tablesDelete", tr("Delete the table (when no parameter uses it)"));
+  m_delete = button(tr("&Delete"), "tablesDelete", tr("Delete the table, unless a parameter uses it"));
   m_delete->setIcon(themeIcon(QStringLiteral("delete")));
   m_import = button(tr("&Import CSV…"), "tablesImport", tr("Make a table from a CSV file, or replace one"));
   m_export = button(tr("E&xport CSV…"), "tablesExport", tr("Write the table to a CSV file"));
@@ -656,23 +665,29 @@ TablesPage::TablesPage(DocumentHost& host, QWidget* parent) : QWidget(parent), m
   m_rowUp = button(QStringLiteral("▲"), "tablesRowUp", tr("Move the current row up"));
   m_rowDown = button(QStringLiteral("▼"), "tablesRowDown", tr("Move the current row down"));
   m_addColumn = button(tr("Add Co&lumn"), "tablesAddColumn", tr("A new column after the current one"));
-  m_removeColumn = button(tr("Re&move Column"), "tablesRemoveColumn",
-                          tr("Remove the current column (when no parameter uses it)"));
+  // Alt+C: Alt+M is the Parameters window's Model Parameters tab (mitcad#4492).
+  m_removeColumn = button(tr("Remove &Column"), "tablesRemoveColumn",
+                          tr("Remove the current column, unless a parameter uses it"));
   m_columnLeft = button(QStringLiteral("◀"), "tablesColumnLeft", tr("Move the current column left"));
   m_columnRight = button(QStringLiteral("▶"), "tablesColumnRight", tr("Move the current column right"));
   m_rowUp->setAccessibleName(tr("Move row up"));
   m_rowDown->setAccessibleName(tr("Move row down"));
   m_columnLeft->setAccessibleName(tr("Move column left"));
   m_columnRight->setAccessibleName(tr("Move column right"));
+  // The rows' buttons and the columns' buttons in two rows: the eight in one
+  // row made the Parameters window wider than a 1024 px screen (its least
+  // width about 1030 px, so a narrow window could not be had).
   for (QPushButton* b : {m_addRow, m_removeRow, m_rowUp, m_rowDown}) {
-    structure->addWidget(b);
-  }
-  structure->addSpacing(16);
-  for (QPushButton* b : {m_addColumn, m_removeColumn, m_columnLeft, m_columnRight}) {
     structure->addWidget(b);
   }
   structure->addStretch(1);
   editor->addLayout(structure);
+  auto* columnButtons = new QHBoxLayout;
+  for (QPushButton* b : {m_addColumn, m_removeColumn, m_columnLeft, m_columnRight}) {
+    columnButtons->addWidget(b);
+  }
+  columnButtons->addStretch(1);
+  editor->addLayout(columnButtons);
   m_grid = new QTableWidget;
   m_grid->setObjectName(QStringLiteral("tablesGrid"));
   m_comment->setProperty(NativeReturnTargetProperty, QVariant::fromValue(static_cast<QObject*>(m_grid)));
@@ -682,6 +697,20 @@ TablesPage::TablesPage(DocumentHost& host, QWidget* parent) : QWidget(parent), m
                           QAbstractItemView::AnyKeyPressed);
   m_grid->setSelectionMode(QAbstractItemView::SingleSelection);
   m_grid->setAlternatingRowColors(true);
+  // The numeric columns' numbers on one decimal axis per column, in
+  // tabular digits, at the cells' right edge (mitcad#4540); a text column
+  // and a refused entry as standard. Measured again whenever the cells
+  // change.
+  m_align = new DecimalAlignDelegate(m_grid, {});
+  m_grid->setItemDelegate(m_align);
+  QAbstractItemModel* cells = m_grid->model();
+  const auto remeasure = [this] { m_align->invalidate(); };
+  connect(cells, &QAbstractItemModel::dataChanged, this, remeasure);
+  connect(cells, &QAbstractItemModel::rowsInserted, this, remeasure);
+  connect(cells, &QAbstractItemModel::rowsRemoved, this, remeasure);
+  connect(cells, &QAbstractItemModel::columnsInserted, this, remeasure);
+  connect(cells, &QAbstractItemModel::columnsRemoved, this, remeasure);
+  connect(cells, &QAbstractItemModel::modelReset, this, remeasure);
   m_grid->installEventFilter(this);
   editor->addWidget(m_grid, 1);
   m_usedBy = new QLabel;
@@ -736,6 +765,13 @@ TablesPage::TablesPage(DocumentHost& host, QWidget* parent) : QWidget(parent), m
   connect(m_grid->horizontalScrollBar(), &QScrollBar::valueChanged, m_header, [this] { m_header->place(); });
   connect(m_grid->verticalScrollBar(), &QScrollBar::valueChanged, this,
           [this] { QTimer::singleShot(0, this, &TablesPage::logLayout); });
+}
+
+void TablesPage::detach() {
+  // The columns' names and units too, which are made again with each table.
+  for (QObject* part : findChildren<QObject*>()) {
+    part->disconnect(this);
+  }
 }
 
 QJsonObject TablesPage::table() const {
@@ -839,11 +875,11 @@ void TablesPage::buildHeader(const QJsonArray& columns) {
     stack->addWidget(unitBox);
     connect(nameEdit, &QLineEdit::editingFinished, this, [this, i, nameEdit] {
       const QString text = nameEdit->text().trimmed();
-      QTimer::singleShot(0, this, [this, i, text] { renameColumn(i, text); });
+      afterEventWhenReadable(this, [this, i, text, show = m_sight.onEdit()] { renameColumn(i, text, show); });
     });
     connect(unitBox, &QComboBox::activated, this, [this, i, unitBox](int index) {
       const QString chosen = unitBox->itemData(index).toString();
-      QTimer::singleShot(0, this, [this, i, chosen] { changeUnit(i, chosen); });
+      afterEventWhenReadable(this, [this, i, chosen, show = m_sight.onEdit()] { changeUnit(i, chosen, show); });
     });
     editors << box;
   }
@@ -881,6 +917,14 @@ void TablesPage::showTable() {
     labels << columnLabel(value.toObject());
   }
   m_grid->setHorizontalHeaderLabels(labels);
+  // One unit per column: the columns that are not Text hold numbers.
+  std::vector<int> numeric;
+  for (int c = 0; c < static_cast<int>(cols.size()); ++c) {
+    if (!isText(cols.at(c).toObject().value(QStringLiteral("unit")).toString())) {
+      numeric.push_back(c);
+    }
+  }
+  m_align->setColumns(numeric);
   QStringList refusedCells;
   for (int r = 0; r < static_cast<int>(rs.size()); ++r) {
     const QJsonArray cells = rs.at(r).toArray();
@@ -978,9 +1022,13 @@ void TablesPage::updateButtons() {
   m_columnRight->setEnabled(any && m_column + 1 < columnCount);
 }
 
-bool TablesPage::run(const QJsonObject& command, QJsonObject* result, QString* problem) {
+bool TablesPage::run(const QJsonObject& command, QJsonObject* result, QString* problem, ShowDesign show) {
   // Outside sketches and panels with the model's answer (the parameters
   // that changed); in them as the parameters' own commands run.
+  if (!show) {
+    show = m_sight.onEdit();
+  }
+  show(); // beside another design's window (mitcad#8100)
   const bool done =
       m_host.parameterScope().isEmpty() ? m_host.runModelCommand(command, result) : m_host.runParameterCommand(command);
   if (!done) {
@@ -991,7 +1039,10 @@ bool TablesPage::run(const QJsonObject& command, QJsonObject* result, QString* p
 
 void TablesPage::submitTable(const QJsonArray& columns, const QJsonArray& rows, const QString& comment,
                              const QString& key, const QString& typed, const QString& what, const QString& shown,
-                             const QString& done) {
+                             const QString& done, ShowDesign show) {
+  if (!show) {
+    show = m_sight.onEdit();
+  }
   const QString name = m_current;
   const QJsonObject command{
       {QStringLiteral("cmd"), QStringLiteral("set_table")},
@@ -1001,10 +1052,10 @@ void TablesPage::submitTable(const QJsonArray& columns, const QJsonArray& rows, 
                                             {QStringLiteral("rows"), rows}}}};
   // The command refreshes the window, the grid too: not while the grid is
   // still closing its editor.
-  QTimer::singleShot(0, this, [this, name, command, key, typed, what, shown, done] {
+  afterEventWhenReadable(this, [this, name, command, key, typed, what, shown, done, show = std::move(show)] {
     QJsonObject result;
     QString problem;
-    if (run(command, &result, &problem)) {
+    if (run(command, &result, &problem, show)) {
       if (!key.isEmpty()) {
         m_refused.remove(key);
       }
@@ -1032,7 +1083,8 @@ void TablesPage::submitTable(const QJsonArray& columns, const QJsonArray& rows, 
         m_refused.insert(key, {typed, problem});
       }
       m_message->setText(tr("%1, %2: %3").arg(name, shown.isEmpty() ? what : shown, problem));
-      qDebug().noquote() << QStringLiteral("Table %1 %2: %3 refused: %4").arg(name, what, typed, problem);
+      qDebug().noquote() << QStringLiteral("Table %1 %2: %3 refused: %4")
+                                .arg(name, what, typed, logname::text(problem));
     }
     emit changed(); // the dialog shows the tables and the parameters again
   });
@@ -1081,7 +1133,7 @@ void TablesPage::commentEdited() {
   submitTable(columns(), rows(), m_comment->text(), QString(), m_comment->text(), QStringLiteral("comment"));
 }
 
-void TablesPage::renameColumn(int column, const QString& name) {
+void TablesPage::renameColumn(int column, const QString& name, const ShowDesign& show) {
   const QJsonArray cols = columns();
   if (column < 0 || column >= cols.size()) {
     return;
@@ -1101,7 +1153,7 @@ void TablesPage::renameColumn(int column, const QString& name) {
            {QStringLiteral("table"), table},
            {QStringLiteral("name"), old},
            {QStringLiteral("new_name"), name}},
-          &result, &problem)) {
+          &result, &problem, show)) {
     m_refused.remove(key);
     m_message->clear();
     qDebug().noquote() << QStringLiteral("Table %1 column %2 renamed: %3 -> %4").arg(table).arg(column + 1).arg(old, name);
@@ -1113,13 +1165,13 @@ void TablesPage::renameColumn(int column, const QString& name) {
     qDebug().noquote() << QStringLiteral("Table %1 column %2 name: %3 refused: %4")
                               .arg(table)
                               .arg(column + 1)
-                              .arg(name, problem);
+                              .arg(name, logname::text(problem));
   }
   emit changed(); // the dialog shows the tables and the parameters again
   m_grid->setFocus();
 }
 
-void TablesPage::changeUnit(int column, const QString& unit) {
+void TablesPage::changeUnit(int column, const QString& unit, const ShowDesign& show) {
   QJsonArray cols = columns();
   if (column < 0 || column >= cols.size()) {
     return;
@@ -1155,7 +1207,7 @@ void TablesPage::changeUnit(int column, const QString& unit) {
   m_focusGrid = true; // the unit box had the keys
   submitTable(cols, rs, table().value(QStringLiteral("comment")).toString(), QString(),
               QStringLiteral("%1 -> %2").arg(from, unit), QStringLiteral("column %1 unit").arg(name),
-              tr("the unit of column %1").arg(name), done);
+              tr("the unit of column %1").arg(name), done, show);
 }
 
 void TablesPage::addRow() {
@@ -1349,7 +1401,7 @@ void TablesPage::newTable() {
             return QString();
           }
         }
-        qDebug().noquote() << QStringLiteral("New table %1 refused: %2").arg(name, problem);
+        qDebug().noquote() << QStringLiteral("New table %1 refused: %2").arg(name, logname::text(problem));
         return problem;
       },
       this);
@@ -1389,7 +1441,8 @@ void TablesPage::renameTable() {
           qDebug().noquote() << QStringLiteral("Table %1 renamed to %2").arg(old, name);
           return QString();
         }
-        qDebug().noquote() << QStringLiteral("Rename table %1 to %2 refused: %3").arg(old, name, problem);
+        qDebug().noquote() << QStringLiteral("Rename table %1 to %2 refused: %3")
+                                  .arg(old, name, logname::text(problem));
         return problem;
       },
       this);
@@ -1421,7 +1474,7 @@ void TablesPage::deleteTable() {
     qDebug().noquote() << QStringLiteral("Deleted table %1").arg(name);
   } else {
     m_message->setText(QStringLiteral("%1: %2").arg(name, problem));
-    qDebug().noquote() << QStringLiteral("Delete table %1 refused: %2").arg(name, problem);
+    qDebug().noquote() << QStringLiteral("Delete table %1 refused: %2").arg(name, logname::text(problem));
   }
   emit changed(); // the dialog shows the tables and the parameters again
 }
@@ -1440,7 +1493,8 @@ void TablesPage::importCsv() {
   if (!input.open(QIODevice::ReadOnly)) {
     const QString problem = tr("Could not read %1: %2").arg(QDir::toNativeSeparators(path), input.errorString());
     m_message->setText(problem);
-    qDebug().noquote() << QStringLiteral("Import of a table from %1 refused: %2").arg(file, problem);
+    qDebug().noquote() << QStringLiteral("Import of a table from %1 refused: %2")
+                              .arg(logname::file(file), logname::text(problem));
     return;
   }
   const QString csv = QString::fromUtf8(input.readAll());
@@ -1454,7 +1508,7 @@ void TablesPage::importCsv() {
   TableImportDialog dialog(m_host, csv, file, nameFromFile(QFileInfo(path).completeBaseName()), existing, this);
   prepareModal(&dialog);
   if (execDialog(&dialog) != QDialog::Accepted) {
-    qDebug().noquote() << QStringLiteral("Import of a table from %1 cancelled").arg(file);
+    qDebug().noquote() << QStringLiteral("Import of a table from %1 cancelled").arg(logname::file(file));
     return;
   }
   const QString name = dialog.name();
@@ -1476,13 +1530,14 @@ void TablesPage::importCsv() {
         configurations::movesNotice(configurations::readMoves(result.value(QStringLiteral("moves"))));
     const QString imported = tr("Imported the table %1 from %2: %3.").arg(name, file, summary);
     m_host.showStatus(moves.isEmpty() ? imported : QStringLiteral("%1 %2").arg(imported, moves), NoticeLevel::Information);
-    qDebug().noquote() << QStringLiteral("Imported table %1 from %2: %3").arg(name, file, summary);
+    qDebug().noquote() << QStringLiteral("Imported table %1 from %2: %3").arg(name, logname::file(file), summary);
     if (!moves.isEmpty()) {
       qDebug().noquote() << QStringLiteral("Configuration moves: %1").arg(moves);
     }
   } else {
     m_message->setText(QStringLiteral("%1: %2").arg(file, problem));
-    qDebug().noquote() << QStringLiteral("Import of a table from %1 refused: %2").arg(file, problem);
+    qDebug().noquote() << QStringLiteral("Import of a table from %1 refused: %2")
+                              .arg(logname::file(file), logname::text(problem));
   }
   emit changed(); // the dialog shows the tables and the parameters again
 }
@@ -1515,12 +1570,13 @@ void TablesPage::exportCsv() {
   if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate) || output.write(bytes) != bytes.size()) {
     const QString problem = tr("Could not write %1: %2").arg(QDir::toNativeSeparators(path), output.errorString());
     m_message->setText(problem);
-    qDebug().noquote() << QStringLiteral("Export of the table %1 refused: %2").arg(name, problem);
+    qDebug().noquote() << QStringLiteral("Export of the table %1 refused: %2").arg(name, logname::text(problem));
     return;
   }
   output.close();
   m_message->clear();
   const int count = answer.value(QStringLiteral("rows")).toInt();
+  m_sight.onEdit()(); // the message is in its window (mitcad#8100)
   m_host.showStatus(tr("Exported the table %1 to %2.").arg(name, QDir::toNativeSeparators(path)), NoticeLevel::Information);
   qDebug().noquote() << QStringLiteral("Exported table %1 to %2: %3 row(s)").arg(name, path).arg(count);
 }
@@ -1562,6 +1618,27 @@ bool TablesPage::eventFilter(QObject* watched, QEvent* event) {
   return QWidget::eventFilter(watched, event);
 }
 
+void TablesPage::reveal(const QString& table, int row, int column) {
+  if (table != m_current) {
+    const QList<QListWidgetItem*> found = m_list->findItems(table, Qt::MatchExactly);
+    if (found.isEmpty()) {
+      return;
+    }
+    m_list->setCurrentItem(found.first()); // shows the table (currentTextChanged)
+    m_list->scrollToItem(found.first());
+  }
+  if (column < 0 || column >= m_grid->columnCount() || m_grid->rowCount() == 0) {
+    return;
+  }
+  // A cell made current, a column's header in view with its first row's
+  // cell; the keyboard stays where it is (the window's Search).
+  const int shown = row >= 0 && row < m_grid->rowCount() ? row : 0;
+  m_grid->setCurrentCell(shown, column);
+  if (QTableWidgetItem* item = m_grid->item(shown, column)) {
+    m_grid->scrollToItem(item);
+  }
+}
+
 void TablesPage::takeFocus() {
   if (!table().isEmpty() && m_grid->isVisible()) {
     m_grid->setFocus();
@@ -1583,6 +1660,9 @@ void TablesPage::showEvent(QShowEvent* event) {
 }
 
 void TablesPage::logLayout() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible()) {
     return;
   }

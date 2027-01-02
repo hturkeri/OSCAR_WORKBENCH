@@ -2,8 +2,10 @@
 //! Split body: cuts bodies into pieces with a tool.
 //! The tool is a plane (moved by `offset`), a face (of any body, extended
 //! along its surface with `extend`, the default), a body or sketch curves
-//! swept along `direction` (the sketch normal by default). Every body must
-//! be divided.
+//! swept along `direction` (the sketch normal by default); with `extend`,
+//! open sketch curves that do not reach across the bodies are lengthened
+//! at their free ends first (mitcad#4509, `tool_curves.rs`). Every body
+//! must be divided.
 //!
 //! The pieces come in order along a planar tool's normal (else in geometric
 //! order): the first keeps the body (its id and name), the others become new
@@ -32,25 +34,34 @@
 //! evaluation lists the pieces before keeping ([`PieceChoice`]: a point
 //! inside each, what would keep it, whether it is kept) for the panel's
 //! dots, also when it kept none.
+//!
+//! A surface body (mitcad#8127) is divided into sheets: one for each group
+//! of faces the tool leaves joined, open at the cut, where no face is added.
+//! Its pieces are kept by a point on them, with the body they are of
+//! (`{"on": {"body": "F1.b0", "point": [x, y, z]}}`), or by their side, and
+//! get their ids by their areas.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use super::face_refs::{
-    Resolved, check_tool, extended_tools, kernel_error, map_offset, resolve_tool,
+    Resolved, check_tool, extended_tools, kernel_error, map_offset, resolve_split_tool,
 };
 use super::geom_ref::{GeomRef, Want};
 use super::mapping::map_params;
 use super::pattern::none;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::datum::Vec3;
-use crate::ids::BodyUid;
-use crate::kernel::Kernel;
+use crate::exchange::BodyKind;
+use crate::ids::{BodyUid, FeatureUid};
+use crate::kernel::{Kernel, KernelError, ToolInput};
 use crate::links::OccurrenceLink;
 use crate::parameters::ParamId;
+use crate::recompute::Read;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +88,13 @@ pub struct SplitBodyDef<P = ParamId> {
     /// The pieces to keep (mitcad#2504); none keeps every piece.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<KeepPiece>,
+    /// Keep Appearances (mitcad#5763): the cut faces a face or body tool
+    /// makes keep the look of the tool face they are named after
+    /// (`<split>:split(<tool face>)`), as Combine's (mitcad#5759). A plane
+    /// or sketch curves bring no look. Left out or false: the pieces show
+    /// their body's look alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_appearances: bool,
 }
 
 /// What keeps a piece of a split (mitcad#2504), found again at every
@@ -85,8 +103,12 @@ pub struct SplitBodyDef<P = ParamId> {
 #[serde(rename_all = "snake_case")]
 pub enum KeepPiece {
     /// The piece that holds the point, inside it (a point on its faces
-    /// holds nothing).
+    /// holds nothing); of a surface body the piece the point lies on.
     Point(Vec3),
+    /// The piece of one of the split bodies that holds the point
+    /// (mitcad#8127): what the panel writes for a surface body, since sheets
+    /// may lie on each other or cross where the point is.
+    On { body: BodyUid, point: Vec3 },
     /// The pieces on one side of the plane tool, as the plane is now (a
     /// single plane tool only).
     Side(PlaneSide),
@@ -152,6 +174,7 @@ impl<P> SplitBodyDef<P> {
             extend: copy,
             tool_links: clone,
             keep: clone,
+            keep_appearances: copy,
         }
     }
 }
@@ -197,12 +220,19 @@ impl FeatureInfo for SplitBodyDef {
         {
             return Err(format!("body {other} is linked but not a tool"));
         }
-        if self
-            .keep
-            .iter()
-            .any(|k| matches!(k, KeepPiece::Point(p) if p.iter().any(|v| !v.is_finite())))
-        {
-            return Err("a point of a piece to keep is not finite".to_owned());
+        for keep in &self.keep {
+            if let KeepPiece::Point(p) | KeepPiece::On { point: p, .. } = keep
+                && p.iter().any(|v| !v.is_finite())
+            {
+                return Err("a point of a piece to keep is not finite".to_owned());
+            }
+            if let KeepPiece::On { body, .. } = keep
+                && !self.bodies.contains(body)
+            {
+                return Err(format!(
+                    "a piece to keep is of body {body}, which is not split"
+                ));
+            }
         }
         if !self.more_tools.is_empty() && self.keep.iter().any(|k| matches!(k, KeepPiece::Side(_)))
         {
@@ -224,20 +254,43 @@ impl FeatureInfo for SplitBodyDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these(self.bodies.iter().copied())
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for SplitBodyDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
+        let mut shapes = Vec::with_capacity(self.bodies.len());
+        for body in &self.bodies {
+            shapes.push(ctx.surface_body(*body)?);
+        }
+        let around: Vec<&K::Shape> = shapes.iter().collect();
         let tool = split_tool(
             ctx,
             &self.tool_links,
             &self.tool,
             self.offset,
             self.direction,
+            &around,
+            self.extend,
         )?;
         let mut more = Vec::with_capacity(self.more_tools.len());
         for t in &self.more_tools {
-            more.push(split_tool(ctx, &self.tool_links, t, None, None)?);
+            more.push(split_tool(
+                ctx,
+                &self.tool_links,
+                t,
+                None,
+                None,
+                &around,
+                self.extend,
+            )?);
         }
         // A single plane tool's plane, for the sides of `keep` (mitcad#2504).
         let plane = match &tool {
@@ -252,8 +305,7 @@ impl<K: Kernel> Evaluate<K> for SplitBodyDef {
             );
         }
         let mut split = Vec::with_capacity(self.bodies.len());
-        for body in &self.bodies {
-            let shape = ctx.surface_body(*body)?;
+        for (body, shape) in self.bodies.iter().zip(&shapes) {
             let label = |message: String| {
                 if self.bodies.len() > 1 {
                     format!("body {body}: {message}")
@@ -261,9 +313,7 @@ impl<K: Kernel> Evaluate<K> for SplitBodyDef {
                     message
                 }
             };
-            let pieces = ctx
-                .kernel
-                .split_body(ctx.uid, &shape, &tool.input(), self.extend)
+            let pieces = divide(ctx.kernel, ctx.uid, shape, &tool.input(), self.extend)
                 .map_err(|e| label(kernel_error(e)))?;
             // Each further tool divides the pieces it reaches; one that
             // reaches none divides nothing.
@@ -273,10 +323,7 @@ impl<K: Kernel> Evaluate<K> for SplitBodyDef {
                 let mut divided = false;
                 let mut last_error = None;
                 for piece in pieces {
-                    match ctx
-                        .kernel
-                        .split_body(ctx.uid, &piece, &t.input(), self.extend)
-                    {
+                    match divide(ctx.kernel, ctx.uid, &piece, &t.input(), self.extend) {
                         Ok(parts) => {
                             divided = true;
                             next.extend(parts);
@@ -326,6 +373,25 @@ impl<K: Kernel> Evaluate<K> for SplitBodyDef {
                 output.changes.push(BodyChange::Set(id, piece));
             }
         }
+        // The cut faces keep the look of the tool faces they are named
+        // after (mitcad#5763).
+        if self.keep_appearances {
+            let mut sources: Vec<(BodyUid, &K::Shape)> = Vec::new();
+            for (reference, resolved) in self.tools().zip(std::iter::once(&tool).chain(&more)) {
+                if let (Some(body), Resolved::Face { shape, .. } | Resolved::Body { shape }) =
+                    (tool_body(reference), resolved)
+                {
+                    sources.push((body, shape));
+                }
+            }
+            output.kept_faces = super::kept_faces::named_after(
+                ctx.kernel,
+                ctx.uid,
+                "split",
+                &super::kept_faces::set_shapes(&output.changes),
+                &sources,
+            );
+        }
         Ok(output)
     }
 
@@ -336,6 +402,11 @@ impl<K: Kernel> Evaluate<K> for SplitBodyDef {
         if !self.extend {
             return None;
         }
+        let mut targets = Vec::with_capacity(self.bodies.len());
+        for body in &self.bodies {
+            targets.push(ctx.surface_body(*body).ok()?);
+        }
+        let targets: Vec<&K::Shape> = targets.iter().collect();
         let mut tools = vec![
             split_tool(
                 ctx,
@@ -343,17 +414,16 @@ impl<K: Kernel> Evaluate<K> for SplitBodyDef {
                 &self.tool,
                 self.offset,
                 self.direction,
+                &targets,
+                self.extend,
             )
             .ok()?,
         ];
         for t in &self.more_tools {
-            tools.push(split_tool(ctx, &self.tool_links, t, None, None).ok()?);
+            tools.push(
+                split_tool(ctx, &self.tool_links, t, None, None, &targets, self.extend).ok()?,
+            );
         }
-        let mut targets = Vec::with_capacity(self.bodies.len());
-        for body in &self.bodies {
-            targets.push(ctx.surface_body(*body).ok()?);
-        }
-        let targets: Vec<&K::Shape> = targets.iter().collect();
         let tools: Vec<&Resolved<K::Shape>> = tools.iter().collect();
         extended_tools(ctx.kernel, &targets, &tools, self.extend)
     }
@@ -364,7 +434,8 @@ impl<K: Kernel> Evaluate<K> for SplitBodyDef {
 /// the panel (`ctx.piece_choices`), so that a split that keeps none still
 /// shows them: a piece is kept by its side when it is the only piece on
 /// that side of a single plane tool and only one body is split, else by a
-/// point inside it; one the kernel finds no point inside is not listed. An
+/// point inside it (of a surface body, by a point on it and its body,
+/// mitcad#8127); one the kernel finds no point of is not listed. An
 /// entry that picks no piece warns; none kept at all fails.
 fn keep_pieces<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
@@ -374,34 +445,49 @@ fn keep_pieces<K: Kernel>(
     split: &[(BodyUid, Vec<K::Shape>)],
 ) -> Result<Vec<Vec<bool>>, String> {
     let kernel = ctx.kernel;
-    let points: Vec<Vec3> = keep
-        .iter()
-        .filter_map(|k| match k {
-            KeepPiece::Point(p) => Some(*p),
-            KeepPiece::Side(_) => None,
-        })
-        .collect();
+    // The list of the pieces is the open command's alone, and a point inside
+    // a piece is slow to find: the import's bearing cage, cut in two, spent
+    // seconds on it (mitcad#5920). Said before anything can fail, so that
+    // the command's preview of a split that keeps nothing lists its pieces.
+    let lists = ctx.env.lists_targets;
+    if !lists {
+        ctx.reads.push(Read::PiecesUnlisted);
+    }
+    let by_side = keep.iter().any(|k| matches!(k, KeepPiece::Side(_)));
     let mut picked = vec![false; keep.len()];
     let mut kept = Vec::with_capacity(split.len());
     let mut choices = Vec::new();
     for (body, pieces) in split {
-        let found: Vec<Found> = pieces.iter().map(|p| found(kernel, p, plane)).collect();
+        let sheets = pieces.first().is_some_and(|p| is_sheet(kernel, p));
+        let found: Vec<Found> = if lists || by_side {
+            pieces
+                .iter()
+                .map(|p| found(kernel, p, plane, sheets, lists))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // The points that may pick a piece of this body, by their entries.
+        let (entries, points): (Vec<usize>, Vec<Vec3>) = keep
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| match entry {
+                KeepPiece::Point(point) => Some((i, *point)),
+                KeepPiece::On { body: of, point } => (of == body).then_some((i, *point)),
+                KeepPiece::Side(_) => None,
+            })
+            .unzip();
+        let holds = held(kernel, pieces, &points, sheets)?;
         let mut body_kept = Vec::with_capacity(pieces.len());
-        for (piece, f) in pieces.iter().zip(&found) {
-            let holds = if points.is_empty() {
-                Vec::new()
-            } else {
-                kernel.points_inside(piece, &points).map_err(kernel_error)?
-            };
-            let mut point = 0;
+        for (k, holds) in holds.iter().enumerate() {
             let mut is_kept = keep.is_empty();
             for (i, entry) in keep.iter().enumerate() {
                 let picks = match entry {
-                    KeepPiece::Point(_) => {
-                        point += 1;
-                        holds.get(point - 1).copied().unwrap_or(false)
-                    }
-                    KeepPiece::Side(side) => f.side == Some(*side),
+                    KeepPiece::Side(side) => found.get(k).is_some_and(|f| f.side == Some(*side)),
+                    KeepPiece::Point(_) | KeepPiece::On { .. } => entries
+                        .iter()
+                        .position(|e| *e == i)
+                        .is_some_and(|n| holds.get(n) == Some(&true)),
                 };
                 if picks {
                     picked[i] = true;
@@ -411,9 +497,10 @@ fn keep_pieces<K: Kernel>(
             body_kept.push(is_kept);
         }
         let alone = |side: PlaneSide| found.iter().filter(|g| g.side == Some(side)).count() == 1;
-        for (f, is_kept) in found.iter().zip(&body_kept) {
+        for (f, is_kept) in found.iter().zip(&body_kept).filter(|_| lists) {
             let entry = match (f.side, f.inside) {
                 (Some(side), _) if one_body && alone(side) => KeepPiece::Side(side),
+                (_, Some(point)) if sheets => KeepPiece::On { body: *body, point },
                 (_, Some(p)) => KeepPiece::Point(p),
                 _ => continue,
             };
@@ -435,14 +522,14 @@ fn keep_pieces<K: Kernel>(
     let mut point = 0;
     let mut lost = Vec::new();
     for (entry, picked) in keep.iter().zip(&picked) {
-        if let KeepPiece::Point(_) = entry {
+        if !matches!(entry, KeepPiece::Side(_)) {
             point += 1;
         }
         if *picked {
             continue;
         }
         lost.push(match entry {
-            KeepPiece::Point(p) => format!(
+            KeepPiece::Point(p) | KeepPiece::On { point: p, .. } => format!(
                 "no piece holds point {point} ({}, {}, {})",
                 mm(p[0]),
                 mm(p[1]),
@@ -467,6 +554,65 @@ fn keep_pieces<K: Kernel>(
     Ok(kept)
 }
 
+/// Whether the shape is a surface body, which holds no solid.
+fn is_sheet<K: Kernel>(kernel: &K, shape: &K::Shape) -> bool {
+    matches!(kernel.body_kind(shape), Ok(BodyKind::Sheet))
+}
+
+/// The pieces the tool divides a body into: a surface body's sheets
+/// (mitcad#8127), else the solids.
+pub(super) fn divide<K: Kernel>(
+    kernel: &K,
+    feature: FeatureUid,
+    shape: &K::Shape,
+    tool: &ToolInput<'_, K::Shape>,
+    extend: bool,
+) -> Result<Vec<K::Shape>, KernelError> {
+    if is_sheet(kernel, shape) {
+        kernel.split_sheet(shape, tool, extend)
+    } else {
+        kernel.split_body(feature, shape, tool, extend)
+    }
+}
+
+/// Which of the points each piece of one body holds: inside a solid, on a
+/// sheet. A point on the cut of two sheets is held by neither, as one on a
+/// solid's faces is held by none.
+fn held<K: Kernel>(
+    kernel: &K,
+    pieces: &[K::Shape],
+    points: &[Vec3],
+    sheets: bool,
+) -> Result<Vec<Vec<bool>>, String> {
+    // How far from a sheet a point on it may lie (mm): what the kernel's
+    // distances to faces are good for.
+    const ON_SHEET: f64 = 1e-5;
+    if points.is_empty() {
+        return Ok(vec![Vec::new(); pieces.len()]);
+    }
+    if !sheets {
+        return pieces
+            .iter()
+            .map(|p| kernel.points_inside(p, points).map_err(kernel_error))
+            .collect();
+    }
+    let mut on = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let distances = kernel
+            .boundary_distances(piece, points)
+            .map_err(kernel_error)?;
+        on.push(distances.iter().map(|d| *d <= ON_SHEET).collect::<Vec<_>>());
+    }
+    for i in 0..points.len() {
+        if on.iter().filter(|holds| holds[i]).count() > 1 {
+            for holds in &mut on {
+                holds[i] = false;
+            }
+        }
+    }
+    Ok(on)
+}
+
 /// A length in mm for a message, to the micrometre.
 fn mm(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0 + 0.0
@@ -480,9 +626,23 @@ struct Found {
     side: Option<PlaneSide>,
 }
 
-fn found<K: Kernel>(kernel: &K, piece: &K::Shape, plane: Option<([f64; 3], [f64; 3])>) -> Found {
+/// (`sheet`: the piece is a sheet, whose point lies on it; `lists`: with that
+/// point, which only the list needs of a piece that has a centre.)
+fn found<K: Kernel>(
+    kernel: &K,
+    piece: &K::Shape,
+    plane: Option<([f64; 3], [f64; 3])>,
+    sheet: bool,
+    lists: bool,
+) -> Found {
     let centre = kernel.mass_properties(piece).ok().map(|m| m.center);
-    let inside = inside_point(kernel, piece, centre);
+    let inside = if !lists && centre.is_some() {
+        None
+    } else if sheet {
+        sheet_point(kernel, piece, centre)
+    } else {
+        inside_point(kernel, piece, centre)
+    };
     // A piece lies wholly on one side of the plane, and so does its centre.
     let side = plane.and_then(|(origin, normal)| {
         let at = centre.or(inside)?;
@@ -498,6 +658,16 @@ fn found<K: Kernel>(kernel: &K, piece: &K::Shape, plane: Option<([f64; 3], [f64;
         inside,
         side,
     }
+}
+
+/// A point on the sheet, inside one of its faces: of the kernel's points in
+/// its faces the one nearest its centre, which itself lies off a curved
+/// sheet. None when the kernel finds none.
+fn sheet_point<K: Kernel>(kernel: &K, sheet: &K::Shape, centre: Option<Vec3>) -> Option<Vec3> {
+    let faces = kernel.face_points(sheet).ok()?;
+    let points = faces.iter().flat_map(|face| &face.points).copied();
+    let off = |p: &Vec3| centre.map_or(0.0, |c| (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f64>());
+    points.min_by(|a, b| off(a).total_cmp(&off(b)))
 }
 
 /// A point inside the piece: its centre of mass when that lies inside it,
@@ -560,22 +730,26 @@ pub(super) fn inside_point<K: Kernel>(
 }
 
 /// A tool evaluated: one on a body of another component is read there and
-/// moved into the split's coordinates, the rest as [`resolve_tool`].
+/// moved into the split's coordinates, the rest as [`resolve_split_tool`]
+/// (open sketch curves swept through the bodies `around`, lengthened with
+/// `extend`, mitcad#4509).
 fn split_tool<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     links: &BTreeMap<BodyUid, OccurrenceLink>,
     tool: &GeomRef,
     offset: Option<ParamId>,
     direction: Option<Vec3>,
+    around: &[&K::Shape],
+    extend: bool,
 ) -> Result<Resolved<K::Shape>, String> {
     let Some(body) = tool_body(tool) else {
-        return resolve_tool(ctx, tool, offset, direction);
+        return resolve_split_tool(ctx, tool, offset, direction, around, extend);
     };
     let Some(link) = links.get(&body) else {
         // A tool of another component without its link (mitcad#2299): said
         // in words, not as a body id and an activation that cannot help
         // (the split is in the component of the bodies it splits).
-        return resolve_tool(ctx, tool, offset, direction)
+        return resolve_split_tool(ctx, tool, offset, direction, around, extend)
             .map_err(|e| unlinked_tool(ctx, body).unwrap_or(e));
     };
     let (component, transform) = ctx.linked(link).map_err(|e| format!("tool {body}: {e}"))?;

@@ -94,7 +94,19 @@ start_broker() {
       listening "$port" && break
       sleep 0.05
     done
-    listening "$port" || { cat "$WORK/$name.out" "$WORK/$name.log" 2> /dev/null; ui_fail "mosquitto $name does not listen on $port"; }
+    listening "$port" && continue
+    # A mosquitto confined to files of its own (such as the snap package,
+    # whose /tmp is not this one) cannot open the test's configuration: no
+    # mosquitto the test can use, as on a machine without one (mitcad#2683).
+    # It fails at the first broker, before any step.
+    if grep -q "Unable to open config file" "$WORK/$name.out" 2> /dev/null; then
+      cat "$WORK/$name.out"
+      echo "SKIP: $MOSQUITTO cannot open its configuration file in $WORK (a confined mosquitto such as" \
+        "the snap package: install the system's package, tools/dev-env/install-packages.sh, or set MITCAD_MOSQUITTO)"
+      exit 0
+    fi
+    cat "$WORK/$name.out" "$WORK/$name.log" 2> /dev/null
+    ui_fail "mosquitto $name does not listen on $port"
   done
 }
 
@@ -125,16 +137,6 @@ expect_none() {
 }
 
 type_text() { ui_type_text "$1"; }
-
-expect_exit() {
-  for _ in $(seq 1 50); do
-    kill -0 "$UI_RUNNER" 2> /dev/null || break
-    sleep 0.2
-  done
-  kill -0 "$UI_RUNNER" 2> /dev/null && ui_fail "$1: Mitcad did not exit"
-  UI_RUNNER=""
-  echo "ok   $1"
-}
 
 quit() {
   ui_focus_main
@@ -171,7 +173,7 @@ answer_trust() {
 B_LOG=$WORK/b.log
 start_b() {
   XDG_CONFIG_HOME=$WORK/b-config XDG_DATA_HOME=$WORK/b-data XDG_CACHE_HOME=$WORK/b-cache \
-    "$UI_APP" --no-recovery --chrome=docked --open "$1" > "$B_LOG" 2>&1 &
+    "$UI_APP" --no-recovery --open "$1" > "$B_LOG" 2>&1 &
   B_PID=$!
   B_WINDOW=""
   for _ in $(seq 1 100); do

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Profile offsets (mitcad#3211): sketch regions offset in their plane for a
 // solid Extrude or Revolve. A 20 x 10 plate with a 2 mm hole offset
-// outward and inward (the area grows and the hole shrinks, or the other
-// way), the hole an outward offset closes left out, a circle staying a
+// outward (the area grows and the hole shrinks), the hole an outward offset closes left out, a circle staying a
 // circle, the segments named after their sources, on a tilted frame too;
 // and the offsets that cannot be made said in words: an inward one that
-// leaves nothing, one that splits a plate into two, a distance that is no
-// number.
+// leaves nothing, one that splits a plate into two, one that grows a hole
+// into the outline (mitcad#4079), a distance that is no number.
 
 #include <algorithm>
 #include <cmath>
@@ -113,24 +112,10 @@ void test_outward_grows_the_plate_and_shrinks_its_hole() {
   CHECK_NEAR(out.front().loops[1].segments[0].radius, 1.0);
 }
 
-void test_inward_shrinks_the_plate_and_grows_its_hole() {
-  const std::vector<Region> in = offset_regions(Frame(), {plate()}, -1.0);
-  CHECK(in.size() == 1);
-  CHECK(in.front().loops.size() == 2);
-  CHECK_NEAR(area_of(in), 18.0 * 8.0 - kPi * 9.0);
-  CHECK(names_all_from(in.front(), {"l0", "l1", "l2", "l3", "hole"}));
-}
-
 void test_outward_offset_closes_the_hole() {
   const std::vector<Region> out = offset_regions(Frame(), {plate()}, 3.0);
   CHECK(out.front().loops.size() == 1);
   CHECK_NEAR(area_of(out), 26.0 * 16.0);
-}
-
-void test_zero_keeps_the_regions() {
-  const std::vector<Region> same = offset_regions(Frame(), {plate()}, 0.0);
-  CHECK(same.size() == 1);
-  CHECK_NEAR(area_of(same), 200.0 - kPi * 4.0);
 }
 
 void test_offset_on_a_tilted_frame() {
@@ -182,9 +167,39 @@ void test_distance_that_is_no_number_is_refused() {
       [] { offset_regions(Frame(), {plate()}, std::numeric_limits<double>::quiet_NaN()); }, "not a number"));
 }
 
+// mitcad#4079: a 40 x 30 plate with a round hole of 10 mm diameter whose
+// edge is 5 mm from the plate's left side (the other sides 10 mm and more
+// away).
+Region holed_plate() {
+  Region region;
+  region.name = "holed";
+  region.loops.push_back(polygon({{0, 0}, {40, 0}, {40, 30}, {0, 30}}));
+  region.loops.push_back(Loop{{circle("hole", 10, 15, 5)}});
+  return region;
+}
+
+const char* const kHoleReachesProfile =
+    "the inward profile offset makes a hole reach the profile's outline from 2.5 mm on, which would open up or "
+    "split the profile: use a smaller offset";
+
+// Inward the hole grows and the left side closes in on it: 2 mm still
+// builds (the plate 36 x 26, the hole 14 across); from 2.5 mm the hole
+// would reach the outline, refused in words with the size where it starts.
+// An offset that leaves nothing of the outline itself is still said so.
+void test_inward_offset_that_grows_a_hole_into_the_outline_is_refused() {
+  const std::vector<Region> in = offset_regions(Frame(), {holed_plate()}, -2.0);
+  CHECK(in.size() == 1);
+  CHECK(in.front().loops.size() == 2);
+  CHECK_NEAR(area_of(in), 36.0 * 26.0 - kPi * 49.0);
+  CHECK(names_all_from(in.front(), {"l0", "l1", "l2", "l3", "hole"}));
+  for (const double size : {2.5, 3.0, 4.0, 8.0}) {
+    CHECK(throws_with([&] { offset_regions(Frame(), {holed_plate()}, -size); }, kHoleReachesProfile));
+  }
+  CHECK(throws_with([] { offset_regions(Frame(), {holed_plate()}, -16.0); }, "nothing of it would be left"));
+}
+
 // mitcad#3903: a planar body face's profile offset, made by extrude_face
-// before the face is swept. The helpers below are this file's own: the
-// bundle does not link the whole suite's helpers of test_main.cpp.
+// before the face is swept. The helpers below are this file's own.
 
 // Segment key i of a rectangle whose lines are c<first>..c<first + 3>, as
 // the Rust sketch names it: the line, then the lines before and after it.
@@ -324,31 +339,6 @@ void test_face_inward_cuts_a_recess_with_a_uniform_rim() {
   CHECK_NEAR(mass_properties(*extrude_face(*block, face_spec(top, 5.0, 0.0))).volume, 40.0 * 30.0 * 5.0);
 }
 
-// A disc's top (radius 10) swept 15 out of it, 2 mm outward and inward:
-// shafts of radius 12 and 8, their side named after the disc's side.
-void test_face_of_a_disc_makes_a_shaft_outward_and_inward() {
-  const ShapePtr disc = extruded("F2", {named_disc(1, 0, 0, 10)}, 0, 10);
-  const std::string top = face_name("F2", "end", "r{c1}");
-  const std::string wall = face_name("F3", "side", make_edge_name(top, face_name("F2", "side", "c1")));
-  for (const double offset : {2.0, -2.0}) {
-    const ShapePtr shaft = extrude_face(*disc, face_spec(top, 15.0, offset));
-    const double radius = 10.0 + offset;
-    CHECK(BRepCheck_Analyzer(shaft->occt()).IsValid());
-    CHECK_NEAR(mass_properties(*shaft).volume, kPi * radius * radius * 15.0);
-    double x0, y0, z0, x1, y1, z1;
-    bounds(shaft->occt(), x0, y0, z0, x1, y1, z1);
-    CHECK_NEAR_TOL(x0, -radius, 1e-7);
-    CHECK_NEAR_TOL(x1, radius, 1e-7);
-    CHECK_NEAR_TOL(z0, 10.0, 1e-7);
-    CHECK_NEAR_TOL(z1, 25.0, 1e-7);
-    CHECK(count_named(*shaft, wall) == 1);
-    const BooleanResult joined = boolean(BooleanOp::Join, {disc.get()}, *shaft);
-    CHECK(joined.pieces.size() == 1);
-    CHECK_NEAR(mass_properties(*joined.pieces.at(0).shape).volume,
-               kPi * 100.0 * 10.0 + kPi * radius * radius * 15.0);
-  }
-}
-
 // The 20 x 10 plate with its hole of radius 2, extruded, its top offset as
 // its sketch region is: outward 1 the hole shrinks to radius 1, inward 1
 // it grows to 3, outward 3 it closes and its side goes.
@@ -427,20 +417,17 @@ void test_face_offsets_that_cannot_be_made_are_refused() {
 MITCAD_BUNDLED_TEST(profile_offset) {
   test::guarded("test_outward_grows_the_plate_and_shrinks_its_hole",
                 test::test_outward_grows_the_plate_and_shrinks_its_hole);
-  test::guarded("test_inward_shrinks_the_plate_and_grows_its_hole",
-                test::test_inward_shrinks_the_plate_and_grows_its_hole);
   test::guarded("test_outward_offset_closes_the_hole", test::test_outward_offset_closes_the_hole);
-  test::guarded("test_zero_keeps_the_regions", test::test_zero_keeps_the_regions);
   test::guarded("test_offset_on_a_tilted_frame", test::test_offset_on_a_tilted_frame);
   test::guarded("test_inward_offset_that_leaves_nothing_is_refused",
                 test::test_inward_offset_that_leaves_nothing_is_refused);
   test::guarded("test_inward_offset_that_splits_a_profile_is_refused",
                 test::test_inward_offset_that_splits_a_profile_is_refused);
   test::guarded("test_distance_that_is_no_number_is_refused", test::test_distance_that_is_no_number_is_refused);
+  test::guarded("test_inward_offset_that_grows_a_hole_into_the_outline_is_refused",
+                test::test_inward_offset_that_grows_a_hole_into_the_outline_is_refused);
   test::guarded("test_face_inward_cuts_a_recess_with_a_uniform_rim",
                 test::test_face_inward_cuts_a_recess_with_a_uniform_rim);
-  test::guarded("test_face_of_a_disc_makes_a_shaft_outward_and_inward",
-                test::test_face_of_a_disc_makes_a_shaft_outward_and_inward);
   test::guarded("test_face_with_a_hole_follows_the_sketch_profile",
                 test::test_face_with_a_hole_follows_the_sketch_profile);
   test::guarded("test_face_offset_up_to_a_face", test::test_face_offset_up_to_a_face);

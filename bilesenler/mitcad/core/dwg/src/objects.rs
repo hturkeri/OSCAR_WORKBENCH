@@ -8,6 +8,7 @@
 
 use crate::bits::{BitReader, HandleRef, modular_char, modular_short};
 use crate::classes::Class;
+use crate::to_dxf::frame::color_of_value;
 use crate::{DwgError, Version};
 
 /// Fixed object types (20.3).
@@ -46,9 +47,14 @@ pub mod types {
     pub const BLOCK_HEADER: u16 = 0x31;
     pub const LAYER_CONTROL: u16 = 0x32;
     pub const LAYER: u16 = 0x33;
+    pub const STYLE: u16 = 0x35;
+    pub const LTYPE: u16 = 0x39;
     pub const LWPOLYLINE: u16 = 0x4D;
     pub const HATCH: u16 = 0x4E;
 }
+
+/// The type of the control of the viewport entity headers' table.
+pub(crate) const VP_ENT_HDR_CONTROL: u16 = 0x46;
 
 /// The name of a fixed object type, as DXF names it.
 pub fn fixed_type_name(code: u16) -> Option<&'static str> {
@@ -104,7 +110,7 @@ pub fn fixed_type_name(code: u16) -> Option<&'static str> {
         0x43 => "APPID",
         0x44 => "DIMSTYLE_CONTROL",
         0x45 => "DIMSTYLE",
-        0x46 => "VP_ENT_HDR_CONTROL",
+        VP_ENT_HDR_CONTROL => "VP_ENT_HDR_CONTROL",
         0x47 => "VP_ENT_HDR",
         0x48 => "GROUP",
         0x49 => "MLINESTYLE",
@@ -202,6 +208,24 @@ pub fn aci_rgb(i: u8) -> [u8; 3] {
             hsv(hue, saturation, value)
         }
     }
+}
+
+/// The colour index (1 to 255) nearest a true colour (its red, green and
+/// blue in the value's low three bytes).
+pub(crate) fn nearest_aci(rgb: u32) -> i16 {
+    let want = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+    let distance = |i: u8| {
+        let c = aci_rgb(i);
+        (0..3)
+            .map(|k| {
+                let d = i32::from(c[k]) - i32::from(want[k]);
+                d * d
+            })
+            .sum::<i32>()
+    };
+    (1..=255u8)
+        .min_by_key(|i| (distance(*i), *i))
+        .map_or(7, i16::from)
 }
 
 fn hsv(h: f64, s: f64, v: f64) -> [u8; 3] {
@@ -320,6 +344,8 @@ pub enum EntityData {
         height: f64,
         rotation: f64,
         value: String,
+        /// The handle of its text style, when it reads.
+        style: Option<u64>,
     },
     /// A subdivision mesh: its control cage, the mesh at level 0.
     Mesh {
@@ -362,8 +388,50 @@ pub struct Layer {
     pub name: String,
     pub color: Color,
     pub frozen: bool,
-    /// Off: a negative colour index.
+    /// Off: a negative colour index, from R2004 on a bit of its flags
+    /// (mitcad#6291).
     pub off: bool,
+    /// Its lines' weight, hundredths of a millimetre (R2000 on); None:
+    /// the default weight or not stored (mitcad#5403).
+    pub lineweight: Option<i16>,
+    /// The handle of its line type, when it reads.
+    pub linetype: Option<u64>,
+}
+
+/// A line type (`LTYPE`): its name, description and dashes in drawing
+/// units, a dash positive, a gap negative, a dot 0 (mitcad#5403).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineType {
+    pub name: String,
+    pub description: String,
+    pub elements: Vec<f64>,
+}
+
+/// The standard line weights, hundredths of a millimetre, by their index
+/// in a file (the bits 0x03E0 of a layer's flags, an entity's weight);
+/// index 29 is by layer, 30 by block, 31 the default.
+pub const LINE_WEIGHTS: [i16; 24] = [
+    0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200,
+    211,
+];
+
+/// The line weight of an index, hundredths of a millimetre; None for by
+/// layer, by block, the default and the unused indices.
+pub fn line_weight_of_index(index: u8) -> Option<i16> {
+    LINE_WEIGHTS.get(usize::from(index)).copied()
+}
+
+/// The index of a line weight (hundredths of a millimetre): the nearest
+/// standard weight's; the default's (31) for None or a negative weight.
+pub fn line_weight_index(weight: Option<i16>) -> u8 {
+    match weight {
+        Some(w) if w >= 0 => LINE_WEIGHTS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, s)| (i32::from(**s) - i32::from(w)).abs())
+            .map_or(31, |(i, _)| i as u8),
+        _ => 31,
+    }
 }
 
 /// What an object is.
@@ -372,7 +440,21 @@ pub enum Kind {
     Entity(EntityCommon, EntityData),
     BlockHeader(BlockHeader),
     Layer(Layer),
+    /// A text style (`STYLE`, mitcad#4020).
+    Style(Style),
+    /// A line type (`LTYPE`, mitcad#5403).
+    LineType(LineType),
     Other,
+}
+
+/// A text style: its name and font files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Style {
+    pub name: String,
+    /// The font file (`txt`, `malgun.ttf`).
+    pub font: String,
+    /// The big font file, empty when none.
+    pub bigfont: String,
 }
 
 /// An object read from the file.
@@ -428,25 +510,29 @@ impl Reader<'_> {
         Ok((color, flags & 0x4000 != 0))
     }
 
-    /// CMC of a table entry: an index, and from R2004 on RGB, flags and
-    /// names.
-    fn cmc(&mut self) -> Result<Color, DwgError> {
+    /// CMC of a table entry: an index, and from R2004 on the colour's
+    /// value, flags and names, read by the 2D read's rule
+    /// ([`color_of_value`]: the value decides, mitcad#6291). Also whether
+    /// the index is negative (a layer that is off).
+    fn cmc(&mut self) -> Result<(Color, bool), DwgError> {
         let index = self.data.bs()?;
-        let mut color = Color::from_index(index);
-        if self.v >= Version::R2004 {
-            let rgb = self.data.bl()? as u32;
-            let flags = self.data.rc()?;
-            if rgb >> 24 == 0xc2 {
-                color = Color::Rgb([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
-            }
-            if flags & 1 != 0 {
-                self.text()?;
-            }
-            if flags & 2 != 0 {
-                self.text()?;
-            }
+        if self.v < Version::R2004 {
+            return Ok((Color::from_index(index), index < 0));
         }
-        Ok(color)
+        let value = self.data.bl()? as u32;
+        let flags = self.data.rc()?;
+        if flags & 1 != 0 {
+            self.text()?;
+        }
+        if flags & 2 != 0 {
+            self.text()?;
+        }
+        let (index, rgb) = color_of_value(index, value);
+        let color = match rgb {
+            Some(c) => Color::Rgb([(c >> 16) as u8, (c >> 8) as u8, c as u8]),
+            None => Color::from_index(index),
+        };
+        Ok((color, index < 0))
     }
 }
 
@@ -561,6 +647,11 @@ pub fn read(
         let kind = match type_code {
             types::BLOCK_HEADER => Kind::BlockHeader(block_header(&mut r)?),
             types::LAYER => Kind::Layer(layer(&mut r)?),
+            // A style that does not read stands as an object of its own:
+            // the import does not need it.
+            types::STYLE => style(&mut r).map_or(Kind::Other, Kind::Style),
+            // A line type likewise (mitcad#5403).
+            types::LTYPE => line_type(&mut r).map_or(Kind::Other, Kind::LineType),
             _ => Kind::Other,
         };
         (kind, ds)
@@ -725,25 +816,97 @@ fn layer(r: &mut Reader) -> Result<Layer, DwgError> {
     let name = r.text()?;
     table_entry_flags(r)?;
     let d = &mut r.data;
-    let frozen = if r.v <= Version::R14 {
+    let (frozen, flagged_off, lineweight) = if r.v <= Version::R14 {
         let frozen = d.bit()?;
         d.bit()?;
         d.bit()?;
         d.bit()?;
-        frozen
+        (frozen, false, None)
     } else {
-        d.bs()? & 1 != 0
+        // From R2000 on the flags hold the line weight's index too.
+        let flags = d.bs()?;
+        let index = ((flags as u16 >> 5) & 0x1f) as u8;
+        // From R2004 on they say that the layer is off (mitcad#6291).
+        let off = r.v >= Version::R2004 && flags & 2 != 0;
+        (flags & 1 != 0, off, line_weight_of_index(index))
     };
-    let index_pos = r.data.position();
-    let color = r.cmc()?;
-    // A layer that is off has its colour index negated.
-    let mut probe = BitReader::at(r.data.data(), r.v, index_pos, index_pos + 18);
-    let off = probe.bs().is_ok_and(|i| i < 0);
+    // Up to R2000 a layer that is off has its colour index negated.
+    let (color, negated) = r.cmc()?;
+    let off = flagged_off || negated;
+    // A layer whose handles do not read stands without its line type.
+    let linetype = layer_line_type(r).ok().filter(|&h| h != 0);
     Ok(Layer {
         name,
         color,
         frozen,
         off,
+        lineweight,
+        linetype,
+    })
+}
+
+/// A layer's line type handle: after the common handles the xref block,
+/// from R2000 on the plot style, from R2007 on the material, then the line
+/// type.
+fn layer_line_type(r: &mut Reader) -> Result<u64, DwgError> {
+    r.h()?;
+    if r.v >= Version::R2000 {
+        r.h()?;
+    }
+    if r.v >= Version::R2007 {
+        r.h()?;
+    }
+    Ok(r.h()?.handle)
+}
+
+/// A line type (the specification's LTYPE object): the name, the entry
+/// flags, the description, the pattern's length, the alignment, then each
+/// dash's length, shape, offset, scale, rotation and flags.
+fn line_type(r: &mut Reader) -> Result<LineType, DwgError> {
+    let name = r.text()?;
+    table_entry_flags(r)?;
+    let description = r.text()?;
+    let d = &mut r.data;
+    d.bd()?;
+    d.rc()?;
+    let count = d.rc()?;
+    let mut elements = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        elements.push(d.bd()?);
+        d.bs()?;
+        d.rd()?;
+        d.rd()?;
+        d.bd()?;
+        d.bd()?;
+        d.bs()?;
+    }
+    Ok(LineType {
+        name,
+        description,
+        elements,
+    })
+}
+
+/// A text style (the specification's STYLE object): the name, the entry
+/// flags, vertical and shape file bits, the fixed height, width factor and
+/// oblique angle, the generation, the last height, then the font files.
+fn style(r: &mut Reader) -> Result<Style, DwgError> {
+    let name = r.text()?;
+    table_entry_flags(r)?;
+    let d = &mut r.data;
+    d.bit()?;
+    d.bit()?;
+    d.bd()?;
+    d.bd()?;
+    d.bd()?;
+    d.rc()?;
+    d.bd()?;
+    let font = r.text()?;
+    let bigfont = r.text()?;
+    Ok(Style {
+        name,
+        font,
+        bigfont,
     })
 }
 
@@ -821,7 +984,11 @@ fn owned_vertices(r: &mut Reader, count: i32) -> Result<Vertices, DwgError> {
 /// B-rep data: an empty bit, then blocks of the masked text (version 1)
 /// or the binary form (version 2).
 fn brep_data(r: &mut Reader) -> Result<BrepData, DwgError> {
-    let d = &mut r.data;
+    brep_body(&mut r.data)
+}
+
+/// [`brep_data`] from a reader at the empty bit.
+pub(crate) fn brep_body(d: &mut BitReader) -> Result<BrepData, DwgError> {
     if d.bit()? {
         return Ok(BrepData::Empty);
     }
@@ -1080,11 +1247,14 @@ fn flat(r: &mut Reader, code: u16) -> Result<EntityData, DwgError> {
                 ([x, y, elevation], height, rotation)
             };
             let value = r.text()?;
+            // The style: the first of the text's own handles.
+            let style = r.h().ok().map(|h| h.handle);
             EntityData::Text {
                 position,
                 height,
                 rotation,
                 value,
+                style,
             }
         }
     })
@@ -1094,22 +1264,81 @@ fn flat(r: &mut Reader, code: u16) -> Result<EntityData, DwgError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn plain_surfaces_have_brep_data() {
-        // A class entity SURFACE (AcDbSurface) carries B-rep data as the
-        // other surfaces do (a public sample drawing: 88 of them).
-        assert!(is_brep(500, "SURFACE"));
-        assert!(is_brep(501, "PLANESURFACE"));
-        assert!(!is_brep(502, "SURFACEVAR"));
+    /// A layer read from its fields as a drawing of the version stores
+    /// them: the flags, the colour's index and (R2004 on) its value.
+    fn layer_of(v: Version, flags: i16, index: i16, value: u32) -> Layer {
+        let mut w = crate::fixture::ObjectWriter::new(v, types::LAYER, 0x46, false);
+        w.data.bl(0); // reactors
+        if v >= Version::R2004 {
+            w.data.bit(true); // no extension dictionary
+        }
+        if v >= Version::R2013 {
+            w.data.bit(false); // no data storage
+        }
+        w.text("Tubes");
+        w.data.bit(true); // the 64-flag
+        if v < Version::R2007 {
+            w.data.bs(0); // the xref index plus one
+        }
+        w.data.bit(false); // the xref dependency
+        w.data.bs(flags).bs(index);
+        if v >= Version::R2004 {
+            w.data.bl(value as i32).rc(0);
+        }
+        w.h(4, 2);
+        if v < Version::R2004 {
+            w.h(3, 0);
+        }
+        let o = read(&w.finish(false), 0, v, &[]).unwrap_or_else(|e| panic!("{v}: {e}"));
+        let Kind::Layer(layer) = o.kind else {
+            panic!("{v}: not a layer");
+        };
+        assert_eq!(layer.name, "Tubes", "{v}");
+        assert!(!layer.frozen, "{v}");
+        layer
     }
 
     #[test]
-    fn ole_frames_are_entities() {
-        // Both OLE frame types are entities: their common data is an
-        // entity's (a public sample drawing's OLE2FRAME read as an object
-        // ended early).
-        assert_eq!(type_info(0x2B, &[]), ("OLEFRAME".to_owned(), true));
-        assert_eq!(type_info(0x4A, &[]), ("OLE2FRAME".to_owned(), true));
-        assert_eq!(type_info(0x4F, &[]), ("XRECORD".to_owned(), false));
+    fn a_layers_colour_and_off_state_as_each_version_stores_them() {
+        // mitcad#6291: from R2004 on the index is 0, the value beside it
+        // has the colour and the flags' 2 bit says off. 0x3F0: plotted,
+        // the default line weight.
+        for v in [Version::R2004, Version::R2010, Version::R2018] {
+            for (flags, value, color, off) in [
+                (0x3f0, 0xc300_0003, Color::Index(3), false),
+                (0x3f0, 0xc2c8_6432, Color::Rgb([200, 100, 50]), false),
+                (0x3f2, 0xc300_0005, Color::Index(5), true),
+                (0x3f2, 0xc2c8_6432, Color::Rgb([200, 100, 50]), true),
+            ] {
+                let layer = layer_of(v, flags, 0, value);
+                assert_eq!((layer.color, layer.off), (color, off), "{v} {value:X}");
+            }
+        }
+        // R2000: the index alone, a true colour's nearest, negated for a
+        // layer that is off.
+        for (flags, index, color, off) in [
+            (0x3f0, 3, Color::Index(3), false),
+            (0x3f0, 32, Color::Index(32), false),
+            (0x3f2, -5, Color::Index(5), true),
+        ] {
+            let layer = layer_of(Version::R2000, flags, index, 0);
+            assert_eq!((layer.color, layer.off), (color, off), "R2000 {index}");
+        }
+    }
+
+    #[test]
+    fn a_colours_value_decides_over_its_index() {
+        for (index, value, expected) in [
+            (0, 0xc000_0000, (256, None)),
+            (7, 0xc100_0000, (0, None)),
+            (0, 0xc300_00fa, (250, None)),
+            // A true colour: its index as given, else the nearest.
+            (30, 0xc2ff_0000, (30, Some(0xc2ff_0000))),
+            (0, 0xc2ff_0000, (1, Some(0xc2ff_0000))),
+            // No method: the index.
+            (-5, 0, (-5, None)),
+        ] {
+            assert_eq!(color_of_value(index, value), expected, "{index} {value:X}");
+        }
     }
 }

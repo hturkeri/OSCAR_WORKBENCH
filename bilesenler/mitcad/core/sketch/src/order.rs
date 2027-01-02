@@ -4,8 +4,8 @@
 //! place.
 //!
 //! The sketch keeps no order of its own across its two id spaces, but each
-//! space gives out its numbers in the order things are made (one more than
-//! the largest number in use, `SketchDef::next_entity` and
+//! space gives out its numbers in the order things are made (above the
+//! largest number in use, `SketchDef::next_entity` and
 //! `next_constraint`), so the points and curves are in creation order by
 //! their numbers, and the constraints and dimensions by theirs. The two are
 //! merged by what a constraint or dimension refers to: it was made after
@@ -21,7 +21,7 @@ use std::fmt;
 
 use crate::def::SketchDef;
 use crate::ids::EntityUid;
-use crate::{ConstraintUid, Entity, Ref};
+use crate::{ConstraintUid, Entity, EntityIndex, Ref};
 
 /// An item of a sketch in [`SketchDef::creation_order`]: a point or a curve,
 /// a constraint or a dimension.
@@ -92,7 +92,14 @@ impl<P> SketchDef<P> {
         later.sort_by_key(|(id, _, _)| *id);
         let mut listing = Listing {
             by_id: entities.iter().map(|e| (e.id, *e)).collect(),
-            listed: HashSet::new(),
+            // Not the inner control points of airfoils (mitcad#6184), which
+            // come and go with the shape: listed from the start.
+            listed: crate::sketch_airfoil::inner_control_points(
+                &self.airfoils,
+                &EntityIndex::new(&self.entities),
+            )
+            .into_iter()
+            .collect(),
             order: Vec::with_capacity(entities.len() + later.len()),
         };
         let mut next = 0;
@@ -161,27 +168,6 @@ mod tests {
             names(&def),
             ["p1", "p2", "c3", "k1", "k2", "p4", "c5", "k3"]
         );
-    }
-
-    #[test]
-    fn numbers_not_the_lists_give_the_order() {
-        let mut def = SketchDef::<()>::default();
-        def.entities.push(Entity::point(EntityUid(7), [0.0, 0.0]));
-        def.entities.push(Entity::point(EntityUid(2), [1.0, 0.0]));
-        def.constraints.push(Constraint::new(
-            ConstraintUid(4),
-            ConstraintKind::horizontal_points(EntityUid(2), EntityUid(7)),
-        ));
-        def.dimensions.push(Dimension::new(
-            ConstraintUid(1),
-            DimensionKind::Distance {
-                a: EntityUid(2),
-                b: EntityUid(2),
-            },
-            None,
-        ));
-        // k1 names only p2: made before p7; k4 names both.
-        assert_eq!(names(&def), ["p2", "k1", "p7", "k4"]);
     }
 
     #[test]

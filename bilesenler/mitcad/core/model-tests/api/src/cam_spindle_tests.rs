@@ -8,9 +8,7 @@ use mitcad_cam::spindle::PartShape;
 use mitcad_cam::{PartKind, Tool};
 use mitcad_model::Document;
 use mitcad_model::testing::MockKernel;
-use mitcad_model_api::cam_spindle::{
-    ROUTER_SPINDLE, SPINDLE_MESH_DEVIATION, router_spindle, spindle_model,
-};
+use mitcad_model_api::cam_spindle::{ROUTER_SPINDLE, SPINDLE_MESH_DEVIATION, router_spindle};
 
 fn z_range(shape: &PartShape) -> (f64, f64) {
     let PartShape::Mesh { triangles } = shape else {
@@ -26,10 +24,11 @@ fn z_range(shape: &PartShape) -> (f64, f64) {
 
 #[test]
 fn the_router_spindle_design_builds_into_its_parts() {
+    // The design builds whole (`router_spindle` gives no failed cut).
     let mut doc = Document::from_json(ROUTER_SPINDLE, MockKernel::default()).unwrap();
     let stats = doc.recompute();
     assert!(stats.error.is_none(), "{:?}", stats.error);
-    let model = spindle_model(&doc, SPINDLE_MESH_DEVIATION).unwrap();
+    let model = router_spindle(MockKernel::default()).unwrap();
     let kinds: Vec<PartKind> = model.parts.iter().map(|p| p.kind).collect();
     assert_eq!(
         kinds,
@@ -61,10 +60,4 @@ fn the_router_spindle_design_builds_into_its_parts() {
     assert_eq!(assembly.parts[1].kind, PartKind::Shank);
     let (lo, _) = z_range(&assembly.parts[2].shape);
     assert!((lo - tool.length).abs() < 1e-9, "{lo}");
-}
-
-#[test]
-fn the_shipped_spindle_reads_with_a_kernel() {
-    let model = router_spindle(MockKernel::default()).unwrap();
-    assert_eq!(model.parts.len(), 3);
 }

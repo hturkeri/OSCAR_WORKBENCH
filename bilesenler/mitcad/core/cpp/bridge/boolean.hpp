@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// C++ half of core/ffi/src/kernel/boolean.rs.
+// C++ half of core/ffi-kernel/src/kernel/boolean.rs.
 
 #include <cstddef>
 #include <memory>
@@ -41,5 +41,7 @@ std::unique_ptr<BooleanResult> boolean_join_within(const ShapeList& targets, con
 // A cut within a tolerance (mitcad#235, geometry::boolean's `within`).
 std::unique_ptr<BooleanResult> boolean_cut_within(const ShapeList& targets, const geometry::Shape& tool,
                                                   double tolerance);
+// geometry::own_surfaces (mitcad#7449).
+std::shared_ptr<geometry::Shape> own_surfaces(const geometry::Shape& shape);
 
 } // namespace mitcad::bridge

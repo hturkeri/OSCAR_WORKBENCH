@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/BrowserController.cpp app/browser/BrowserPanel.cpp app/browser/BrowserPanel.hpp
 # check-all sources: app/framework/MoveToComponentDialog.cpp app/framework/TestDriver.cpp
-# check-all sources: core/model/src/document/components.rs core/model/src/document/move_destination.rs
+# check-all sources: core/model/src/document/components.rs core/model-commands/src/document/move_destination.rs
 # check-all sources: core/model/src/document/move_features.rs core/model-api/src/move_features.rs tools/cli
 # check-all sources: tools/ui-scripts/move-activate-destination.json
 # check-all sources: tools/ui-scripts/move-activate-destination.mitcad-ui
@@ -30,10 +30,10 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-move-activate-destination.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-move-activate-destination.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 design=$work/move-activate-destination.mitcad
-export MITCAD_TEST_STEP_MS=100 MITCAD_LOG_PICKS=1
+export MITCAD_LOG_PICKS=1
 export MITCAD_TEST_INPUT=$here/ui-scripts/move-activate-destination.mitcad-ui
 "$cli" run "$here/ui-scripts/move-activate-destination.json" --save "$design" > "$work/cli.log" 2>&1 || {
   cat "$work/cli.log"
@@ -64,5 +64,7 @@ run_layout() {
 }
 
 run_layout floating
-run_layout docked
+if ui_layout_part docked; then
+  run_layout docked
+fi
 ui_finish 'UI Move to Component activate destination'

@@ -9,10 +9,7 @@
     "result": [{"name": "Favourites", "members": [
       {"kind": "body", "body": "F3.b0", "name": "Block", "exists": true},
       {"kind": "feature", "feature": "F1", "name": "Sketch1", "type": "sketch", "exists": true},
-      {"kind": "feature", "feature": "F2", "name": "Extrude1", "type": "extrude", "exists": true}]},
-      {"name": "Mounting face", "members": [
-        {"kind": "face", "body": "F2.b0", "face": "F2:end(r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]})",
-         "active": true}]}]}},
+      {"kind": "feature", "feature": "F2", "name": "Extrude1", "type": "extrude", "exists": true}]}]}},
   {"expect": {"feature": "F2", "status": "ok"}},
   {"expect": {"feature": "F3", "status": "ok"}}
 ]

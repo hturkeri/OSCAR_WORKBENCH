@@ -8,6 +8,7 @@
 #include <exception>
 #include <initializer_list>
 #include <limits>
+#include <new>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -1142,7 +1143,7 @@ ShapePtr face_end_sweep(const std::string& feature, const Shape& body, const Sha
         }
       }
     }
-    return failed("face end: no edge of the cap on the dressup's faces; the cap's neighbours:" + around);
+    return failed("face end: no edge of the cap on the dressup's faces; the cap's neighbors:" + around);
   }
   BRepBuilderAPI_Copy copy(bundle);
   const TopoDS_Shape cross = copy.Shape();
@@ -1348,6 +1349,207 @@ ShapePtr face_ends(const std::string& feature, const Shape& body, const ShapePtr
 
 } // namespace
 
+namespace {
+
+// The unit direction along `edge` past its vertex `vertex`, continuing the
+// edge; none for an edge closed there or without a tangent.
+std::optional<gp_Vec> past_end(const TopoDS_Edge& edge, const TopoDS_Vertex& vertex) {
+  TopoDS_Vertex first;
+  TopoDS_Vertex last;
+  TopExp::Vertices(edge, first, last);
+  if (first.IsNull() || last.IsNull() || first.IsSame(last) || (!first.IsSame(vertex) && !last.IsSame(vertex))) {
+    return std::nullopt;
+  }
+  // (The curve's own parameters, whatever the edge's orientation: its
+  // forward vertex is at the first.)
+  const bool at_first = first.IsSame(vertex);
+  const BRepAdaptor_Curve curve(edge);
+  gp_Pnt p;
+  gp_Vec d;
+  curve.D1(at_first ? curve.FirstParameter() : curve.LastParameter(), p, d);
+  if (d.Magnitude() < 1.0e-12) {
+    return std::nullopt;
+  }
+  d.Normalize();
+  return at_first ? -d : d;
+}
+
+// Whether a face beside `edge` narrows to nothing at the edge's vertex
+// `vertex`: another edge of that face runs into the vertex from the same
+// side, the two meeting tangentially (a cusp). The face, else -1.
+int vanishing_face(const Shape& body, int edge, const TopoDS_Vertex& vertex, const gp_Vec& past) {
+  for (const int f : faces_at_edge(body, edge)) {
+    for (TopExp_Explorer it(body.face(f), TopAbs_EDGE); it.More(); it.Next()) {
+      const TopoDS_Edge& other = TopoDS::Edge(it.Current());
+      if (other.IsSame(body.edge(edge)) || BRep_Tool::Degenerated(other)) {
+        continue;
+      }
+      const std::optional<gp_Vec> along = past_end(other, vertex);
+      if (along && along->Angle(past) <= kTangentChainAngle) {
+        return f;
+      }
+    }
+  }
+  return -1;
+}
+
+// The edge no set selects that continues the selected `edge` smoothly at
+// its vertex `vertex`, where a face beside `edge` vanishes (mitcad#4087;
+// partial_chains); -1 where there is none, or more than one.
+int vanishing_continuation(const Shape& body, const EdgeContinuations& continuations, const std::vector<int>& owner,
+                           int edge, const TopoDS_Vertex& vertex) {
+  const std::optional<gp_Vec> past = past_end(body.edge(edge), vertex);
+  if (!past) {
+    return -1;
+  }
+  const int face = vanishing_face(body, edge, vertex, *past);
+  if (face < 0) {
+    return -1;
+  }
+  int found = -1;
+  for (const int o : continuations.next(edge)) {
+    if (owner[static_cast<std::size_t>(o)] >= 0) {
+      continue;
+    }
+    TopoDS_Vertex first;
+    TopoDS_Vertex last;
+    TopExp::Vertices(body.edge(o), first, last);
+    if (!first.IsSame(vertex) && !last.IsSame(vertex)) {
+      continue; // (it continues the edge at its other end)
+    }
+    // (On the faces beyond: not along the face that vanishes.)
+    const std::vector<int> faces = faces_at_edge(body, o);
+    if (std::find(faces.begin(), faces.end(), face) != faces.end()) {
+      continue;
+    }
+    if (found >= 0) {
+      return -1;
+    }
+    found = o;
+  }
+  return found;
+}
+
+// The chain extended past its first or last edge where that edge ends at
+// a vertex at which a face beside it vanishes and an unselected edge not
+// in the chain continues it smoothly (vanishing_continuation): that edge
+// added as the chain's first or last, unselected, and the chain
+// `vanishing`. False, the chain as it was, where neither end is such a
+// vertex (or one edge would close the chain round).
+bool extend_where_vanishing(const Shape& body, const EdgeContinuations& continuations, const std::vector<int>& owner,
+                            PartialChain& chain) {
+  const std::size_t n = chain.edges.size();
+  if (n == 0 || chain.closed) {
+    return false;
+  }
+  // The chain's two ends: the vertices of its first and last edges that
+  // the next edge along it does not share (both of a chain of one edge).
+  const auto end_of = [&](bool at_last) {
+    const TopoDS_Edge& edge = body.edge(chain.edges[at_last ? n - 1 : 0]);
+    TopoDS_Vertex first;
+    TopoDS_Vertex last;
+    TopExp::Vertices(edge, first, last);
+    if (n == 1) {
+      return at_last ? last : first;
+    }
+    TopoDS_Vertex common;
+    TopExp::CommonVertex(edge, body.edge(chain.edges[at_last ? n - 2 : 1]), common);
+    return first.IsSame(common) ? last : first;
+  };
+  const auto in_chain = [&](int edge) {
+    return std::find(chain.edges.begin(), chain.edges.end(), edge) != chain.edges.end();
+  };
+  int after = vanishing_continuation(body, continuations, owner, chain.edges[n - 1], end_of(true));
+  int before = vanishing_continuation(body, continuations, owner, chain.edges[0], end_of(false));
+  after = after >= 0 && in_chain(after) ? -1 : after;
+  before = before >= 0 && in_chain(before) ? -1 : before;
+  if ((after < 0 && before < 0) || after == before) {
+    return false; // (none, or one edge closing the chain round)
+  }
+  if (after >= 0) {
+    chain.edges.push_back(after);
+    chain.selected.push_back(0);
+    chain.added_last = true;
+  }
+  if (before >= 0) {
+    chain.edges.insert(chain.edges.begin(), before);
+    chain.selected.insert(chain.selected.begin(), 0);
+    chain.added_first = true;
+  }
+  chain.vanishing = true;
+  std::string listed;
+  for (std::size_t i = 0; i < chain.edges.size(); ++i) {
+    listed += std::string(chain.selected[i] != 0 ? " [selected] " : " ") + body.edge_name(chain.edges[i]);
+  }
+  runout_trace(std::string(chain.runs_on ? "a chain running on and " : "a chain ") +
+               "ending where a face beside it vanishes:" + listed);
+  return true;
+}
+
+// partial_chains' chamfer chains of selected edges only, ending at a vertex
+// where a face beside the end edge vanishes and an unselected edge
+// continues it smoothly (mitcad#4087): the kernel's chain does not run on
+// there, as its faces are not tangent to each other across the vertex.
+// The chains that run on (`chains`, collect's) are extended the same way
+// where their first or last edge ends at such a vertex (mitcad#4156).
+void add_vanishing_chains(const Shape& body, const std::vector<int>& owner, const std::vector<char>& chain_off,
+                          BRepFilletAPI_LocalOperation& maker, std::vector<PartialChain>& chains) {
+  std::optional<EdgeContinuations> continuations;
+  for (PartialChain& chain : chains) {
+    if (!chain.closed) {
+      if (!continuations) {
+        continuations.emplace(body);
+      }
+      extend_where_vanishing(body, *continuations, owner, chain);
+    }
+  }
+  for (int ic = 1; ic <= maker.NbContours(); ++ic) {
+    if (maker.Closed(ic) || maker.NbEdges(ic) < 1) {
+      continue;
+    }
+    PartialChain chain;
+    bool own = true;
+    for (int ie = 1; ie <= maker.NbEdges(ic) && own; ++ie) {
+      const int edge = body.edge_index(maker.Edge(ic, ie));
+      const int set = edge < 0 ? -1 : owner[static_cast<std::size_t>(edge)];
+      own = set >= 0 && (chain.set < 0 || set == chain.set);
+      chain.set = set;
+      chain.edges.push_back(edge);
+      chain.selected.push_back(1);
+    }
+    if (!own || chain_off[static_cast<std::size_t>(chain.set)] == 0) {
+      continue;
+    }
+    if (!continuations) {
+      continuations.emplace(body);
+    }
+    if (extend_where_vanishing(body, *continuations, owner, chain)) {
+      chains.push_back(std::move(chain));
+    }
+  }
+}
+
+} // namespace
+
+PartialChain without_vanishing_ends(const PartialChain& chain) {
+  if (!chain.vanishing || !chain.runs_on) {
+    return chain;
+  }
+  PartialChain kernel = chain;
+  if (kernel.added_last && !kernel.edges.empty()) {
+    kernel.edges.pop_back();
+    kernel.selected.pop_back();
+  }
+  if (kernel.added_first && !kernel.edges.empty()) {
+    kernel.edges.erase(kernel.edges.begin());
+    kernel.selected.erase(kernel.selected.begin());
+  }
+  kernel.vanishing = false;
+  kernel.added_first = false;
+  kernel.added_last = false;
+  return kernel;
+}
+
 std::vector<PartialChain> partial_chains(const Shape& body, const std::vector<int>& owner,
                                          const std::vector<char>& chain_off, bool chamfer) {
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> selected;
@@ -1383,6 +1585,7 @@ std::vector<PartialChain> partial_chains(const Shape& body, const std::vector<in
         continue;
       }
       chain.closed = maker.Closed(ic);
+      chain.runs_on = true;
       chains.push_back(std::move(chain));
     }
     return chains;
@@ -1398,9 +1601,12 @@ std::vector<PartialChain> partial_chains(const Shape& body, const std::vector<in
         maker.Add(1.0, body.edge(edge));
       }
     }
-    return collect(maker);
+    std::vector<PartialChain> chains = collect(maker);
+    add_vanishing_chains(body, owner, chain_off, maker, chains);
+    return chains;
   }
   BRepFilletAPI_MakeFillet maker(body.occt());
+  ride_as_asked(maker);
   maker.StopChainsAtTurns(selected);
   for (int edge = 0; edge < body.edge_count(); ++edge) {
     if (owner[static_cast<std::size_t>(edge)] >= 0 && maker.Contour(body.edge(edge)) == 0) {
@@ -1662,6 +1868,65 @@ bool tighter_past_selected(const Shape& body, const PartialChain& chain) {
   return true;
 }
 
+// The space on the inner side of every plane (`out` points away from it): the
+// box `about`, which holds the body and more, cut down to it. Null, said on
+// the trace, where that is not one solid.
+TopoDS_Shape space_behind(const Bnd_Box& about, const std::vector<EndPlane>& planes) {
+  double x0 = 0.0;
+  double y0 = 0.0;
+  double z0 = 0.0;
+  double x1 = 0.0;
+  double y1 = 0.0;
+  double z1 = 0.0;
+  about.Get(x0, y0, z0, x1, y1, z1);
+  TopoDS_Shape space = BRepPrimAPI_MakeBox(gp_Pnt(x0, y0, z0), gp_Pnt(x1, y1, z1)).Solid();
+  for (const EndPlane& plane : planes) {
+    const TopoDS_Face face = BRepBuilderAPI_MakeFace(gp_Pln(plane.p, plane.out)).Face();
+    const TopoDS_Shape half = BRepPrimAPI_MakeHalfSpace(face, plane.p.Translated(-gp_Vec(plane.out))).Solid();
+    BRepAlgoAPI_Common common(space, half);
+    common.SetRunParallel(false);
+    build(common);
+    if (!common.IsDone() || common.HasErrors()) {
+      runout_trace("alone: the space between the planes is not made");
+      return TopoDS_Shape();
+    }
+    space = common.Shape();
+  }
+  TopoDS_Shape solid;
+  int solids = 0;
+  for (TopExp_Explorer it(space, TopAbs_SOLID); it.More(); it.Next()) {
+    solid = it.Current();
+    ++solids;
+  }
+  if (solids != 1) {
+    runout_trace("alone: the space between the planes is " + std::to_string(solids) + " solids");
+    return TopoDS_Shape();
+  }
+  return solid;
+}
+
+// `result` with the pieces of `rest` joined to it, in any order: a piece that
+// touches nothing joined yet waits for the pieces between, as where two planes
+// cut a wedge across the body and leave pieces of it apart from the dressed
+// part (mitcad#4156). Null where they do not join into one solid.
+ShapePtr joined_with(ShapePtr result, std::vector<ShapePtr> rest) {
+  while (!rest.empty()) {
+    std::vector<ShapePtr> later;
+    for (const ShapePtr& piece : rest) {
+      if (ShapePtr joined = single(boolean(BooleanOp::Join, {result.get()}, *piece))) {
+        result = joined;
+      } else {
+        later.push_back(piece);
+      }
+    }
+    if (later.size() == rest.size()) {
+      return failed("alone: the dressed part and the rest of the body do not join into one solid");
+    }
+    rest = std::move(later);
+  }
+  return result;
+}
+
 } // namespace
 
 ShapePtr dressed_alone(const std::string& feature, const Shape& body, const std::vector<PartialChain>& chains,
@@ -1675,7 +1940,8 @@ ShapePtr dressed_alone(const std::string& feature, const Shape& body, const std:
     if (!is_convex || !*is_convex) {
       return failed("alone: a chain that is not convex");
     }
-    if (!tighter_past_selected(body, chain)) {
+    // (Or ending where a face beside it vanishes, mitcad#4087.)
+    if (!chain.vanishing && !tighter_past_selected(body, chain)) {
       return failed("alone: no corner past the selected edges is tighter than the dressup reaches");
     }
     const std::size_t n = chain.edges.size();
@@ -1729,33 +1995,9 @@ ShapePtr dressed_alone(const std::string& feature, const Shape& body, const std:
   // The space on the selected side of every plane: a box round the body,
   // cut down to it.
   box.Enlarge(size + 1.0);
-  double x0 = 0.0;
-  double y0 = 0.0;
-  double z0 = 0.0;
-  double x1 = 0.0;
-  double y1 = 0.0;
-  double z1 = 0.0;
-  box.Get(x0, y0, z0, x1, y1, z1);
-  TopoDS_Shape space = BRepPrimAPI_MakeBox(gp_Pnt(x0, y0, z0), gp_Pnt(x1, y1, z1)).Solid();
-  for (const EndPlane& plane : planes) {
-    const TopoDS_Face face = BRepBuilderAPI_MakeFace(gp_Pln(plane.p, plane.out)).Face();
-    const TopoDS_Shape half = BRepPrimAPI_MakeHalfSpace(face, plane.p.Translated(-gp_Vec(plane.out))).Solid();
-    BRepAlgoAPI_Common common(space, half);
-    common.SetRunParallel(false);
-    build(common);
-    if (!common.IsDone() || common.HasErrors()) {
-      return failed("alone: the space between the planes is not made");
-    }
-    space = common.Shape();
-  }
-  TopoDS_Shape solid;
-  int solids = 0;
-  for (TopExp_Explorer it(space, TopAbs_SOLID); it.More(); it.Next()) {
-    solid = it.Current();
-    ++solids;
-  }
-  if (solids != 1) {
-    return failed("alone: the space between the planes is " + std::to_string(solids) + " solids");
+  const TopoDS_Shape solid = space_behind(box, planes);
+  if (solid.IsNull()) {
+    return nullptr;
   }
   std::vector<Shape::NamedFace> tool_faces;
   for (TopExp_Explorer it(solid, TopAbs_FACE); it.More(); it.Next()) {
@@ -1792,11 +2034,14 @@ ShapePtr dressed_alone(const std::string& feature, const Shape& body, const std:
   ShapePtr result;
   try {
     OCC_CATCH_SIGNALS
+    fail_allocation_if_asked("edges dressed alone");
     result = dress(*part, edges);
   } catch (const Cancelled&) {
     throw;
   } catch (const Standard_Failure& failure) {
     return failed(std::string("alone: the dressup of the part failed: ") + failure.what());
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (const std::exception& error) {
     return failed(std::string("alone: the dressup of the part failed: ") + error.what());
   }
@@ -1809,15 +2054,110 @@ ShapePtr dressed_alone(const std::string& feature, const Shape& body, const std:
   for (const BooleanPiece& piece : beyond.pieces) {
     rest.push_back(piece.shape);
   }
-  for (const ShapePtr& piece : rest) {
-    result = single(boolean(BooleanOp::Join, {result.get()}, *piece));
-    if (!result) {
-      return failed("alone: the dressed part and the rest of the body do not join into one solid");
-    }
+  result = joined_with(result, std::move(rest));
+  if (!result) {
+    return nullptr;
   }
   if (!is_valid(result->occt())) {
     return failed("alone: the body with the dressed part is not valid");
   }
+  return result;
+}
+
+ShapePtr ended_flat(const std::string& feature, const Shape& body, const Shape& flat,
+                    const std::vector<PartialChain>& chains) {
+  const std::string tool = face_name(feature, "runout_tool");
+  // The vertices where a selected edge meets the unselected one, each with
+  // the name of its flat end (as ChainEnd::Flat names it).
+  std::vector<std::pair<TopoDS_Vertex, std::string>> ends;
+  for (const PartialChain& chain : chains) {
+    if (!chain.vanishing) {
+      return failed("flat end: a chain whose face does not vanish at its end");
+    }
+    for (std::size_t i = 0; i + 1 < chain.edges.size(); ++i) {
+      if (chain.selected[i] == chain.selected[i + 1]) {
+        continue;
+      }
+      const int unselected = chain.selected[i] == 0 ? chain.edges[i] : chain.edges[i + 1];
+      TopoDS_Vertex vertex;
+      if (!TopExp::CommonVertex(body.edge(chain.edges[i]), body.edge(chain.edges[i + 1]), vertex) ||
+          vertex.IsNull()) {
+        return failed("flat end: no vertex between a selected edge and the next");
+      }
+      ends.emplace_back(vertex, face_name(feature, "runout_end", vertex_or_edge(body, vertex, unselected)));
+    }
+  }
+  if (ends.empty()) {
+    return failed("flat end: no vertex where a selected edge meets an unselected one");
+  }
+  Bnd_Box box;
+  BRepBndLib::Add(body.occt(), box);
+  const double within = box.IsVoid() ? 1.0e-6 : 1.0e-6 * (1.0 + std::sqrt(box.SquareExtent()));
+  // The planes' faces left (named the tool's, or a piece of it, #k) are
+  // the flat ends: each at one of those vertices.
+  const auto of_tool = [&](const std::string& name) {
+    return name.compare(0, tool.size(), tool) == 0 && (name.size() == tool.size() || name[tool.size()] == '#');
+  };
+  std::vector<Shape::NamedFace> faces;
+  int flat_ends = 0;
+  for (int f = 0; f < flat.face_count(); ++f) {
+    NameList names = flat.face_names(f);
+    if (std::any_of(names.begin(), names.end(), of_tool)) {
+      const std::string* end = nullptr;
+      for (const auto& [vertex, name] : ends) {
+        BRepExtrema_DistShapeShape distance(flat.face(f), vertex);
+        if (distance.IsDone() && distance.NbSolution() > 0 &&
+            distance.Value() <= within + 2.0 * BRep_Tool::Tolerance(vertex)) {
+          end = &name;
+          break;
+        }
+      }
+      if (end == nullptr) {
+        return failed("flat end: a face of the planes is left away from the vertices where the faces vanish");
+      }
+      for (std::string& name : names) {
+        if (of_tool(name)) {
+          name = *end + name.substr(tool.size());
+        }
+      }
+      ++flat_ends;
+    }
+    faces.push_back({flat.face(f), names});
+  }
+  if (flat_ends == 0) {
+    return failed("flat end: no face of its own at the vertices");
+  }
+  ShapePtr result = std::make_shared<Shape>(flat.occt(), faces);
+  result->copy_notes(flat);
+  int solids = 0;
+  for (TopExp_Explorer it(result->occt(), TopAbs_SOLID); it.More(); it.Next()) {
+    ++solids;
+  }
+  if (solids != 1 || !is_valid(result->occt())) {
+    return failed("flat end: the result is not one valid solid");
+  }
+  // Each selected edge keeps its bevel.
+  for (const PartialChain& chain : chains) {
+    for (std::size_t i = 0; i < chain.edges.size(); ++i) {
+      if (chain.selected[i] == 0) {
+        continue;
+      }
+      bool kept = false;
+      for (const char* role : {":chamfer(", ":fillet("}) {
+        const std::string own = feature + role + body.edge_name(chain.edges[i]) + ")";
+        for (int f = 0; f < result->face_count() && !kept; ++f) {
+          for (const std::string& name : result->face_names(f)) {
+            kept = kept ||
+                   (name.compare(0, own.size(), own) == 0 && (name.size() == own.size() || name[own.size()] == '#'));
+          }
+        }
+      }
+      if (!kept) {
+        return failed("flat end: a selected edge's bevel or rounding is lost");
+      }
+    }
+  }
+  runout_trace("flat end where the faces vanish: built");
   return result;
 }
 
@@ -2097,6 +2437,8 @@ ShapePtr rounded_past_end_faces(const std::string& feature, const Shape& body, c
     throw;
   } catch (const Standard_Failure& failure) {
     return failed(std::string("past end faces: the rounding of the part failed: ") + failure.what());
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (const std::exception& error) {
     return failed(std::string("past end faces: the rounding of the part failed: ") + error.what());
   }

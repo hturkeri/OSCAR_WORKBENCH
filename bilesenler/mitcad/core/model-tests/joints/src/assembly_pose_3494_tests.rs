@@ -16,7 +16,9 @@
 //!   it.
 //! - A slider added to a posed occurrence turns its Assembly Pose on and
 //!   starts from the pose: its free slide stays where the pose put it, and
-//!   a drag moves it along the slide as for any joined occurrence.
+//!   a drag moves it along the slide as for any joined occurrence. The
+//!   drag's undo brings the pose back, and a drag released where it started
+//!   makes no step (mitcad#7378).
 //! - Pose Component (`pose_by_move`) poses where a Move would put it,
 //!   without adding the Move.
 
@@ -241,6 +243,18 @@ fn an_unjoined_occurrence_is_posed_for_the_session_without_a_timeline_feature() 
 #[test]
 fn joined_and_grounded_occurrences_are_not_posed() {
     let mut rig = rig();
+    // Off, the joined slide shows where it is built; on, on its slider.
+    for (on, at) in [(false, [10.0, 0.0, 0.0]), (true, [0.0; 3])] {
+        run(
+            &mut rig.doc,
+            json!({"cmd": "set_assembly_pose", "occurrence": "Slide:1", "on": on}),
+        );
+        assert_at(
+            translation(&rig.doc, rig.slide),
+            at,
+            &format!("the slide, its Assembly Pose {on}"),
+        );
+    }
     let error = refused(
         &mut rig.doc,
         json!({"cmd": "pose_occurrence", "occurrence": "Slide:1",
@@ -273,39 +287,6 @@ fn joined_and_grounded_occurrences_are_not_posed() {
         [-20.0, 0.0, 0.0],
         "the base stays",
     );
-}
-
-#[test]
-fn a_joined_occurrence_shows_where_it_is_built_while_its_assembly_pose_is_off() {
-    let mut rig = rig();
-    let slide = rig.slide;
-    let state = rig.doc.assembly_pose(slide);
-    assert!(state.on && state.joined && !state.posed, "{state:?}");
-    let depth = rig.doc.undo_depth();
-    run(
-        &mut rig.doc,
-        json!({"cmd": "set_assembly_pose", "occurrence": "Slide:1", "on": false}),
-    );
-    assert_at(
-        translation(&rig.doc, slide),
-        [10.0, 0.0, 0.0],
-        "the slide as built",
-    );
-    assert_eq!(
-        tree_entry(&rig.doc, slide)["assembly_pose"],
-        json!({"on": false, "posed": false, "joined": true})
-    );
-    run(
-        &mut rig.doc,
-        json!({"cmd": "set_assembly_pose", "occurrence": "Slide:1", "on": true}),
-    );
-    assert_at(
-        translation(&rig.doc, slide),
-        [0.0; 3],
-        "the slide on its slider",
-    );
-    assert_eq!(rig.doc.undo_depth(), depth);
-    assert!(!rig.doc.is_modified());
 }
 
 #[test]
@@ -354,6 +335,32 @@ fn a_joint_added_to_a_posed_occurrence_starts_from_the_pose_and_its_motion_drags
         "the dragged base",
     );
     assert!(!rig.doc.assembly_pose(base).posed);
+
+    // Undo puts it back where the drag took it from: the pose the drag took
+    // into the design comes back with its step (mitcad#7378).
+    rig.doc.undo();
+    assert_at(
+        translation(&rig.doc, base),
+        [0.0, 0.0, 7.0],
+        "the base after the drag's undo",
+    );
+    assert!(rig.doc.assembly_pose(base).posed);
+    rig.doc.redo();
+    assert_at(
+        translation(&rig.doc, base),
+        [0.0, 0.0, 3.0],
+        "the base dragged again",
+    );
+    assert!(!rig.doc.assembly_pose(base).posed);
+
+    // Released where it started: no step.
+    let depth = rig.doc.undo_depth();
+    run(
+        &mut rig.doc,
+        json!({"cmd": "drag_occurrence", "occurrence": "Base:1",
+               "point": [0.0, 0.0, 3.0], "target": [0.0, 0.0, 3.0]}),
+    );
+    assert_eq!(rig.doc.undo_depth(), depth);
 }
 
 #[test]
@@ -364,17 +371,21 @@ fn pose_component_poses_where_a_move_would_put_it_without_the_move() {
     let depth = rig.doc.undo_depth();
     let def = json!({"type": "move_occurrence", "occurrences": [arm.to_string()],
                      "transform": {"type": "translate_xyz", "x": 5, "y": 0, "z": 0}});
-    // Its preview is the Move's.
+    // Its preview is the Move's: the arm 5 further along x.
     let preview: Value = serde_json::from_str(
         &rig.doc
             .preview(&json!({"cmd": "pose_by_move", "def": def}).to_string())
             .unwrap(),
     )
     .unwrap();
-    assert!(
-        !preview["placements"].as_array().unwrap().is_empty(),
-        "{preview}"
-    );
+    let shown = preview["placements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["path"] == arm.to_string())
+        .unwrap_or_else(|| panic!("the preview does not place the arm: {preview}"));
+    let x = shown["transform"][0][3].as_f64().unwrap();
+    assert!((x - 25.0).abs() < 1e-6, "{preview}");
     let posed = run(&mut rig.doc, json!({"cmd": "pose_by_move", "def": def}));
     assert_eq!(posed["posed"], json!([arm.to_string()]), "{posed}");
     assert_at(
@@ -391,5 +402,5 @@ fn pose_component_poses_where_a_move_would_put_it_without_the_move() {
         json!({"cmd": "pose_by_move", "def": {"type": "move", "bodies": [],
                "transform": {"type": "translate_xyz", "x": 5, "y": 0, "z": 0}}}),
     );
-    assert!(!error.is_empty());
+    assert!(error.contains("pick a component, not a body"), "{error}");
 }

@@ -4,8 +4,8 @@
 ISO 10303-21 text of the schemas IFC2X3 TC1, IFC4 ADD2 TC1 and IFC4X3
 ADD2, also zipped (`.ifczip`, a zip archive of one `.ifc`). It builds no
 geometry: the IFC import (mitcad#273, `core/import-ifc`,
-`core/ffi/src/ifc_import.rs`, the `import_ifc` command in
-[commands.md](../model-api/src/commands.md#ifc-import), `mitcad-cli
+`core/ffi-imports/src/ifc_import.rs`, the `import_ifc` command in
+[reference/import-export.md](../model-api/src/reference/import-export.md#ifc-import), `mitcad-cli
 import-ifc`, File › Open) builds the bodies through the model's kernel from
 what this crate decodes.
 
@@ -81,11 +81,10 @@ the limits of mitcad#930 (a record of 100 000 nested parentheses,
 40-level self-doubling booleans and composite curves, B-spline
 multiplicities that would wrap).
 
-The corpus test (`tests/read/corpus.rs`) reads every `.ifc` that the index of
-`MITCAD_IFC_CORPUS` lists (`index.tsv`; files named by the first 8 hex
-digits of their SHA-256): each opens without records it cannot read, its
-schema is the one the index gives, it has a project, units and readable
-placements, and every body item of every product (and of the
-representation maps they use) decodes. Skipped without the corpus. The
-import's corpus test is the ctest `ifc.corpus`
-([tools/cli/ifc-corpus.cmake](../../tools/cli/ifc-corpus.cmake)).
+The corpus test is the ctest `ifc.corpus`
+([tools/cli/ifc-corpus.cmake](../../tools/cli/ifc-corpus.cmake)), which
+imports each `.ifc` that the index of `MITCAD_IFC_CORPUS` lists
+(`index.tsv`; files named by the first 8 hex digits of their SHA-256) in a
+child process of its own, several at once
+(`mitcad_run_parallel`, mitcad#4897; `MITCAD_CORPUS_JOBS=1` imports them one
+after another).

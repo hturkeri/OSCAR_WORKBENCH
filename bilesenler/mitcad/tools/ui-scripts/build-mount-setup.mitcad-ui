@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: MIT
+# Mount Component of a component without its mount setup (mitcad#4533),
+# on build-mount-setup.json with the profile library the runner makes (the
+# side-middle test's 20x40 profile): Upright (F1) standing 500 long at the
+# origin, its x+ side at x = 10 from y = -20 to 20; Plate (F2.b0), a
+# 40 x 40 x 4 plate with four 5.5 mm holes and no mount setup, beside it,
+# its top facing +X (x = 0 to 4, y = 60 to 100, z = 230 to 270). Seen from
+# the right (+X).
+#   0. The view for the mount face (mitcad#7326): a click on the plate shows
+#      it alone, 45 degrees to its top face and 60 % of the free view large;
+#      Esc brings the camera back to where it was, and the upright. The
+#      same for the plate selected before the command, where the user then
+#      orbits: the click on the face still goes back to the first place.
+#      The Mount Face emptied asks again: the view goes to the plate again.
+#   1. Mount Component; a click on the plate: it needs its setup, so Mount
+#      Face takes the next click (its view hint says so).
+#   2. A click on its top face: the face picks its four holes, and Profile
+#      Side takes the next click.
+#   3. Hole Drill, a click on the upright's x+ side: the preview,
+#      with the setup still to be made, lists four drilled M5 holes.
+#   4. Mount: the plate set up with four holes and mounted on the side
+#      (x = 10 to 14), four holes cut into the upright, its setup's frames
+#      hidden; the panel closed, one undo takes it all back.
+# Run by tools/ui-build-mount-setup-test.sh (Linux),
+# tools/ui-windows-build-mount-setup-test.ps1 (Windows) and
+# tools/ui-macos-build-mount-setup-test.sh (macOS).
+expect-ever 'View area'
+wait-idle
+window-resize 1400 990
+wait-idle
+command view.right
+wait-idle
+command view.fit
+wait-idle
+capture-model-number volume0 '{"query": "properties", "bodies": ["F1.b0"]}' total.volume
+capture-view-orientation way
+capture-view-target middle
+capture-view-height height
+
+# 0. The view goes to the plate, and back with Esc.
+mark
+command build.mount
+wait-log '^Command Mount Component started' 30
+wait-idle
+mark
+click-view-point 4,80,250
+wait-log '^Mount Component: the view goes to O2 for its mount face$' 30
+wait-log '^Mount Component: the view for the mount face: 45[.]0 degrees to its face, [0-9.]+ % of the free view filled, 4 hole[(]s[)] on it, 100 % of it seen, the face at ' 30
+wait-log '^Message band full: hint Only Plate:1 is shown while you pick its mount face and holes[.] The rest of the design comes back after that[.]$' 30
+wait-idle
+expect-view-angle 1,0,0 45 5
+expect-view-fill 50 70
+expect-model-text '{"query": "instances", "shown": true}' 'component_name=Upright.body' '^null$'
+mark
+focus-main
+key Escape
+wait-log '^Command Mount Component cancelled' 30
+wait-log '^Mount Component: the view goes back to where it was$' 30
+wait-log '^Mount Component: the isolation for the mount setup ended$' 30
+wait-idle
+expect-view-orientation ${way} unchanged
+expect-view-pan ${middle} unchanged
+expect-view-zoom ${height} unchanged
+expect-model-text '{"query": "instances", "shown": true}' 'component_name=Upright.body' '^F1[.]b0$'
+
+# The plate selected first; the user orbits, then picks the face.
+mark
+click-view-point 4,80,250
+wait-idle
+mark
+command build.mount
+wait-log '^Command Mount Component started' 30
+wait-log '^Mount Component: the view for the mount face: 45[.]0 degrees to its face, ' 30
+wait-idle
+expect-view-angle 1,0,0 45 5
+expect-view-fill 50 70
+capture-view-orientation shown
+drag-view-point 4,80,250 60 25 middle shift
+expect-view-orientation ${shown} changed
+wait-idle
+mark
+click-view-point 4,80,250
+wait-log '^Mount Component: mount face picked, 4 hole[(]s[)] of its most common size' 30
+wait-log '^Mount Component: the view goes back to where it was$' 30
+wait-idle
+expect-view-orientation ${way} unchanged
+expect-view-pan ${middle} unchanged
+expect-view-zoom ${height} unchanged
+expect-model-text '{"query": "instances", "shown": true}' 'component_name=Upright.body' '^F1[.]b0$'
+# The face emptied: asked for again.
+mark
+button '^✕$' clear_mount_face
+wait-log '^Mount Component: the view for the mount face: 45[.]0 degrees to its face, ' 30
+wait-idle
+expect-view-angle 1,0,0 45 5
+expect-view-fill 50 70
+mark
+focus-main
+key Escape
+wait-log '^Command Mount Component cancelled' 30
+wait-idle
+expect-view-orientation ${way} unchanged
+expect-view-pan ${middle} unchanged
+expect-view-zoom ${height} unchanged
+key Escape
+wait-idle
+
+# 1. The plate: no setup, Mount Face next.
+mark
+command build.mount
+wait-log '^Command Mount Component started' 30
+wait-idle
+mark
+click-view-point 4,80,250
+wait-log '^Mount Component: .* needs its mount setup' 30
+wait-log '^Message band: hint Mount Component: Click the component.s own flat face to mount it by, or a round face for a shaft' 30
+wait-idle
+
+# 2. Its top face: its four holes of 5.5 mm picked with it.
+mark
+click-view-point 4,80,250
+wait-log '^Mount Component: mount face picked, 4 hole[(]s[)] of its most common size' 30
+wait-log '^Message band: hint Mount Component: Click a flat face or a side of a profile' 30
+wait-idle
+expect-view-orientation ${way} unchanged
+expect-view-pan ${middle} unchanged
+expect-view-zoom ${height} unchanged
+
+# 3. Drilled holes, the side: the preview before the setup is made.
+# Hole's Drill button (an icon row since mitcad#4533).
+button '.*' input_hole_drill
+wait-idle
+mark
+click-view-point 10,1.5,150
+wait-log '^Inspect Mount Component: mount Plate on .*: drill M5, drill M5, drill M5, drill M5$' 30
+wait-idle
+
+# 4. Mount: the setup, then the mount; the panel closes.
+mark
+key Return
+wait-log '^Mount Component: set up .* with 4 hole[(]s[)]' 60
+wait-log '^Mount Component: .* mounted, 4 hole[(]s[)], 0 hardware' 60
+wait-idle 30
+capture-model-number xmin '{"query": "properties", "bodies": ["F2.b0"]}' total.bbox.min.0
+expect-near ${xmin} 10
+capture-model-number xmax '{"query": "properties", "bodies": ["F2.b0"]}' total.bbox.max.0
+expect-near ${xmax} 14
+capture-model-number volume1 '{"query": "properties", "bodies": ["F1.b0"]}' total.volume
+expect-less ${volume1} ${volume0}
+expect-model-text '{"query": "build_mounts"}' 'count' '^1$'
+expect-model-text '{"query": "build_mounts"}' 'mounts.0.name' '^Plate$'
+# The setup's face frame (the first feature after the holes) is hidden.
+expect-model-text '{"query": "feature", "uid": "F4"}' 'type' '^joint_origin$'
+expect-model-text '{"query": "feature", "uid": "F4"}' 'visible' '^false$'
+
+mark
+command edit.undo
+wait-idle 30
+expect-model-text '{"query": "build_mounts"}' 'count' '^0$'
+capture-model-number volume2 '{"query": "properties", "bodies": ["F1.b0"]}' total.volume
+expect-near ${volume2} ${volume0}
+expect-never 'TestDriver: FAIL'

@@ -13,11 +13,14 @@
 #include <QStringList>
 #include <QtLogging>
 
+#include "../framework/Diagnostics.hpp"
 #include "../framework/TestSync.hpp"
 #include "../framework/ChromeStyle.hpp"
+#include "../framework/CompactCaret.hpp"
 #include "../framework/Icons.hpp"
 #include "../framework/Theme.hpp"
 #include "../framework/UiSizes.hpp"
+#include "../mcp/LogNames.hpp"
 #include "ProjectStorage.hpp"
 #include "SyncState.hpp"
 
@@ -40,15 +43,14 @@ ProjectIndicator::ProjectIndicator(std::function<void(const QString& id)> trigge
 namespace {
 
 // The compact button's parts (setCompact): the icon's room, as wide as the
-// top bar's other icon buttons, and the caret's after it.
+// top bar's other icon buttons, and the caret's after it (kCompactCaretRoom).
 int compactIconRoom() { return uiIconSize(18) + 10; }
-constexpr int kCompactCaret = 12;
 
 } // namespace
 
 QSize ProjectIndicator::sizeHint() const {
   if (m_compact) {
-    return QSize(compactIconRoom() + kCompactCaret, std::max(minimumHeight(), compactIconRoom()));
+    return QSize(compactIconRoom() + kCompactCaretRoom, std::max(minimumHeight(), compactIconRoom()));
   }
   if (chromeStyle() != ChromeStyle::Floating) {
     return QToolButton::sizeHint();
@@ -83,16 +85,8 @@ void ProjectIndicator::paintEvent(QPaintEvent* event) {
                                                         isEnabled() ? QIcon::Normal : QIcon::Disabled);
     const QSizeF size = pixmap.deviceIndependentSize();
     painter.drawPixmap(QPointF((compactIconRoom() - size.width()) / 2, (height() - size.height()) / 2), pixmap);
-    QColor ink = pal.color(QPalette::WindowText);
-    ink.setAlpha(190);
-    painter.setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.setBrush(Qt::NoBrush);
-    const QPointF center(compactIconRoom() + kCompactCaret / 2.0 - 2, height() / 2.0);
-    QPainterPath caret;
-    caret.moveTo(center + QPointF(-3, -1.5));
-    caret.lineTo(center + QPointF(0, 1.5));
-    caret.lineTo(center + QPointF(3, -1.5));
-    painter.drawPath(caret);
+    // The top bar's shared caret (mitcad#5008).
+    paintCompactCaret(painter, pal, QPointF(compactIconRoom() + kCompactCaretRoom / 2.0 - 2, height() / 2.0));
     return;
   }
   if (chromeStyle() != ChromeStyle::Floating) {
@@ -112,12 +106,7 @@ void ProjectIndicator::paintEvent(QPaintEvent* event) {
                    fontMetrics().elidedText(text(), Qt::ElideRight, label.width()));
   QPen pen(palette().color(QPalette::WindowText), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
   painter.setPen(pen);
-  const QPointF center(width() - 15, height() / 2.0);
-  QPainterPath arrow;
-  arrow.moveTo(center + QPointF(-3, -1.5));
-  arrow.lineTo(center + QPointF(0, 1.5));
-  arrow.lineTo(center + QPointF(3, -1.5));
-  painter.drawPath(arrow);
+  painter.drawPath(compactCaretPath(QPointF(width() - 15, height() / 2.0)));
 }
 
 void ProjectIndicator::setProject(const ProjectState& project) {
@@ -147,6 +136,15 @@ void ProjectIndicator::setLockText(const QString& text) {
 
 void ProjectIndicator::setLiveText(const QString& text) {
   m_liveText = text;
+  refresh();
+}
+
+void ProjectIndicator::setModeText(const QString& text, const QString& tip) {
+  if (text == m_modeText && tip == m_modeTip) {
+    return;
+  }
+  m_modeText = text;
+  m_modeTip = tip;
   refresh();
 }
 
@@ -190,17 +188,17 @@ void ProjectIndicator::refresh() {
   case ProjectState::Kind::NoHistory:
     if (m_project.outer.isEmpty()) {
       shown << name << projectKindName(m_project.kind);
-      logged << name << QStringLiteral("no versions");
+      logged << logname::project(name) << QStringLiteral("no versions");
     } else {
       shown << tr("No versions: inside the git repository %1").arg(QDir::toNativeSeparators(m_project.outer));
-      logged << name << QStringLiteral("no versions (inside %1)").arg(m_project.outer);
+      logged << logname::project(name) << QStringLiteral("no versions (inside %1)").arg(m_project.outer);
     }
     tip << tr("The project %1 keeps no versions: it has no repository of its own")
                .arg(QDir::toNativeSeparators(m_project.root));
     break;
   case ProjectState::Kind::MitCadCloud:
     shown << name << projectKindName(m_project.kind);
-    logged << name << QStringLiteral("mitcad cloud");
+    logged << logname::project(name) << QStringLiteral("mitcad cloud");
     tip << tr("MitCad Cloud project %1 in %2").arg(name, m_project.cloudSpace);
     if (!m_cloud.shown.isEmpty()) {
       shown << m_cloud.shown;
@@ -214,13 +212,13 @@ void ProjectIndicator::refresh() {
     if (!m_project.unfollowedRemotes.isEmpty()) {
       // Remotes, none followed (mitcad#89): Project Settings asks which.
       shown << name << projectKindName(m_project.kind, true) << tr("No remote chosen");
-      logged << name << QStringLiteral("cloud") << QStringLiteral("no remote chosen");
+      logged << logname::project(name) << QStringLiteral("cloud") << QStringLiteral("no remote chosen");
       tip << tr("The repository of %1 has the remotes %2 and follows none of them: choose one in Project Settings")
                  .arg(QDir::toNativeSeparators(m_project.root), m_project.unfollowedRemotes.join(QStringLiteral(", ")));
       break;
     }
     shown << name << projectKindName(m_project.kind);
-    logged << name << QStringLiteral("local");
+    logged << logname::project(name) << QStringLiteral("local");
     if (m_versions > 0) {
       shown << tr("v%1").arg(m_versions);
       logged << QStringLiteral("v%1").arg(m_versions);
@@ -229,7 +227,7 @@ void ProjectIndicator::refresh() {
     break;
   case ProjectState::Kind::Cloud: {
     shown << name << projectKindName(m_project.kind);
-    logged << name << QStringLiteral("cloud");
+    logged << logname::project(name) << QStringLiteral("cloud");
     tip << tr("Git project %1, shared through %2").arg(QDir::toNativeSeparators(m_project.root), m_project.remoteUrl);
     const Remote& remote = m_remote;
     {
@@ -321,6 +319,12 @@ void ProjectIndicator::refresh() {
     shown << m_lockText;
     logged << m_lockText.toLower();
   }
+  // The window's movement level (mitcad#5279), where the lock's state is.
+  if (!m_modeText.isEmpty()) {
+    shown << m_modeText;
+    logged << m_modeText.toLower();
+    tip << m_modeTip;
+  }
   if (!m_debugLogText.isEmpty()) {
     shown << m_debugLogText;
     logged << m_debugLogText.toLower();
@@ -365,6 +369,9 @@ void ProjectIndicator::resizeEvent(QResizeEvent* event) {
 }
 
 void ProjectIndicator::logPlace() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (m_placePending) {
     return;
   }

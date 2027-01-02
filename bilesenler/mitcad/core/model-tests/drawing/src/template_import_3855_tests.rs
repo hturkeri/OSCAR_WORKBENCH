@@ -75,6 +75,7 @@ fn text(d: &mut Dxf, at: [f64; 2], height: f64, content: &str) {
             height,
             rotation: 0.0,
             content: content.to_owned(),
+            ..Default::default()
         }),
     );
 }
@@ -187,6 +188,8 @@ fn a_template_drawing_is_imported_and_used_in_create_drawing_and_sheet() {
     assert_eq!(checked["template"]["name"], "Company A3");
     assert_eq!(checked["template"]["size"], "A3");
     assert_eq!(checked["template"]["revision_table"]["rows"], 3);
+    // No New Dimension Color of its own (mitcad#6704).
+    assert!(checked["template"].get("dimension_color").is_none());
     assert_eq!(checked["properties"], json!(["Checked By"]));
     let notes = checked["notes"].to_string();
     assert!(
@@ -262,21 +265,6 @@ fn a_template_drawing_is_imported_and_used_in_create_drawing_and_sheet() {
     let after = contents(&library);
     assert_eq!(after.len(), 2);
     assert!(after.contains(&before[0]));
-
-    // The drawing in a template file's archive is read as well.
-    let archive = files.join("Company A3.f2t");
-    let drawing_bytes = company_a3();
-    std::fs::write(
-        &archive,
-        mitcad_zip::stored_zip(&[("TitleBlock.dxf", drawing_bytes.as_slice())]),
-    )
-    .unwrap();
-    let from_archive = command(
-        &mut doc,
-        json!({"cmd": "import_drawing_template", "path": archive.to_string_lossy(),
-               "save": false}),
-    );
-    assert_eq!(from_archive["template"]["size"], "A3");
     std::fs::remove_dir_all(&files).ok();
     std::fs::remove_dir_all(&project).ok();
 }

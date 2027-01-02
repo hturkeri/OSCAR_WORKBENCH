@@ -13,21 +13,24 @@
 // a name is a letter or `_` and then letters, digits and `_`; units,
 // functions and constants are reserved; names are case-sensitive; a word
 // right after a number, a name or `)` is a unit; `name = expression` names
-// the field's own parameter (commands.md, Values).
+// the field's own parameter (reference/core.md, Values).
 
 #include <functional>
 #include <vector>
 
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
 namespace mitcad {
 
-// What a value is: a length, an angle, a plain number (counts, factors) or
-// a text (a text parameter, unit `Text`, mitcad#664).
-enum class ParameterKind { Length, Angle, Unitless, Text };
+// What a value is: a length, an angle, a plain number (counts, factors), a
+// text (a text parameter, unit `Text`, mitcad#664) or, of a field only, a
+// ratio typed and shown in percent, which plain numbers fit (mitcad#6184).
+enum class ParameterKind { Length, Angle, Unitless, Text, Ratio };
 
 // A parameter as the `parameters` query gives it.
 struct SuggestedParameter {
@@ -41,7 +44,17 @@ struct SuggestedParameter {
   QStringList dependencies; // the names its expression uses
   Group group = Group::Model;
   bool reference = false; // a driven dimension's, read-only
+  bool linked = false;    // a linked skeleton's, read-only (mitcad#6566)
   ParameterKind kind = ParameterKind::Length;
+  // A driven dimension of a linked projection (mitcad#5756, mitcad#5898):
+  // the linked design's parameter that drives the measured curve there and
+  // the linked component's name, as the query gives them (`source_parameter`,
+  // `source_component`); for a linked skeleton's parameter (mitcad#6566) the
+  // parameter there it follows and the component; empty for every other
+  // parameter. Shown beside the local name, never put in: a formula names
+  // the local parameter.
+  QString sourceParameter;
+  QString sourceComponent;
 };
 
 // The parameters of a `parameters` query's answer, in its order.
@@ -57,6 +70,21 @@ QString parameterKindName(ParameterKind kind);
 // letter or `_`, then letters, digits and `_`, and not a unit, a function
 // or a constant.
 bool isValidParameterName(const QString& name);
+// Why `name` cannot name a parameter, in the model's words (mitcad#6560):
+// a space or another character in it, a digit first, a unit, a function, a
+// constant; empty when it can. Every field that names a parameter says it.
+QString parameterNameProblem(const QString& name);
+// The same, and a name of `taken` (parameters and tables) is taken.
+QString parameterNameProblem(const QString& name, const QSet<QString>& taken);
+// What Make Parameter's field holds: the name (the part before a `=`, as
+// in a value field), and why it cannot be the new parameter's. No problem
+// while the name is empty: it is only not typed yet.
+struct TypedParameterName {
+  QString name;
+  QString problem;
+  bool isUsable() const { return !name.isEmpty() && problem.isEmpty(); }
+};
+TypedParameterName typedParameterName(const QString& typed, const QSet<QString>& taken);
 // Whether a name is a unit, a function or a constant of expressions.
 bool isReservedName(const QString& name);
 
@@ -123,7 +151,7 @@ struct SuggestContext {
   // mitcad#1536): those that use it are no cycle.
   bool keepOwn = false;
   // The sketch the field is in (its uid): the references its own driven
-  // dimensions measure cannot be used in it (commands.md, Values).
+  // dimensions measure cannot be used in it (reference/core.md, Values).
   QString sketch;
 };
 
@@ -208,5 +236,28 @@ std::vector<const SuggestedTable*> matchTables(const std::vector<SuggestedTable>
 // "Size [Text]", "dk [mm]", "n []": a column as the table CSV's header
 // writes it.
 QString columnLabel(const SuggestedTable::Column& column);
+
+// The linked parameter beside a local one (mitcad#5898, cloud report
+// #2286; docs/ui-conventions.md, Lists and trees rule 7): what a list, a
+// completion and a label in the view show after the local name, "from
+// Tube_Diameter", empty for a parameter without a linked source (a user or
+// model parameter, one only calculated from a linked one, a projection
+// whose source is not found without doubt). A linked skeleton's parameter
+// names its component instead, "from Common" (mitcad#6566).
+// linkedSourceName is that name alone, as the logs give it.
+QString linkedSourceName(const SuggestedParameter& parameter);
+QString linkedSourceLabel(const SuggestedParameter& parameter);
+// The same in a sentence for tooltips and the inspected part's help: "d1
+// measures Tube_Diameter of the linked component Common"; empty without a
+// source.
+QString linkedSourceSentence(const SuggestedParameter& parameter);
+// The parameter named `name` (case-sensitive, as names are), or null.
+const SuggestedParameter* parameterNamed(const std::vector<SuggestedParameter>& parameters, const QString& name);
+// The parameter name a `formula_help` answer inspects in `expression`: its
+// `selection` is exactly one of its `tokens` of kind `name` (a reference to
+// a parameter of the design, not a LET's local, a unit, a function or a
+// table) and has no error; empty otherwise. Found by the formula's own
+// reference, never by a value (mitcad#5898).
+QString inspectedName(const QString& expression, const QJsonObject& help);
 
 } // namespace mitcad

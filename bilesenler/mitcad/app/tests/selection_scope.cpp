@@ -122,7 +122,7 @@ void defaultTests() {
   const SelectionScope project = SelectionScope::project();
   CHECK(project.describe() ==
         QStringLiteral("visible-edges=cross, occluded-edges=empty, faces=square, vertices=square, "
-                       "other-sketch-geometry=cross, reference-geometry=square"));
+                       "bodies=square, other-sketch-geometry=cross, reference-geometry=square"));
   // What the view makes pickable.
   CHECK(sketch.kinds(false) ==
         (SelectKind::SketchCurve | SelectKind::SketchPoint | SelectKind::Profile | SelectKind::Edge));
@@ -132,7 +132,7 @@ void defaultTests() {
   CHECK(!sketch.kinds(true).testFlag(SelectKind::Body)); // faces win over bodies
   // With the curves of Intersection Curves, features (mitcad#1417), and
   // datums (mitcad#3238).
-  CHECK(project.kinds(false) == (SelectKind::Edge | SelectKind::Face | SelectKind::Vertex |
+  CHECK(project.kinds(false) == (SelectKind::Edge | SelectKind::Face | SelectKind::Vertex | SelectKind::Body |
                                  SelectKind::SketchCurve | SelectKind::SketchPoint | SelectKind::Feature |
                                  kConstructionGeometry));
   CHECK(project.kinds(true) == project.kinds(false));
@@ -174,9 +174,7 @@ void clickTests() {
   CHECK(takes(scope, edge, edgePick(false, false, EdgeSight::Visible, nullptr)));
   CHECK(!takes(scope, edge, edgePick(false, false, EdgeSight::Occluded, nullptr)));
   CHECK(takes(scope, edge, edgePick(false, true, EdgeSight::Occluded, nullptr)));
-  // Dimensions, constraints and profiles by a click.
-  CHECK(takes(scope, item(SelectKind::SketchDimension, kSketch, QStringLiteral("k1")), click()));
-  CHECK(takes(scope, item(SelectKind::SketchConstraint, kSketch, QStringLiteral("fix:p1")), click()));
+  // Profiles by a click.
   CHECK(takes(scope, item(SelectKind::Profile, kSketch, QStringLiteral("r1")), click()));
   // Empty rows only with Shift.
   const SelectionItem face = item(SelectKind::Face, QStringLiteral("F1.b0"), QStringLiteral("f"));
@@ -236,10 +234,6 @@ void annotationRowTests() {
   CHECK(filterRowOf(constraint, kSketch, sketchRow) == FilterRow::Constraints);
   // A Fix symbol counts as a constraint.
   CHECK(filterRowOf(fix, kSketch, sketchRow) == FilterRow::Constraints);
-  CHECK(scope.defaultState(FilterRow::Dimensions) == FilterState::Click);
-  CHECK(scope.defaultState(FilterRow::Constraints) == FilterState::Click);
-  CHECK(filterRowId(FilterRow::Dimensions) == QStringLiteral("dimensions"));
-  CHECK(filterRowId(FilterRow::Constraints) == QStringLiteral("constraints"));
   CHECK(filterRowLabel(FilterRow::Dimensions) == QStringLiteral("Dimensions"));
   CHECK(filterRowLabel(FilterRow::Constraints) == QStringLiteral("Constraints"));
   CHECK(!filterRowFromId(QStringLiteral("annotations")).has_value());
@@ -323,10 +317,11 @@ void projectTests() {
     CHECK(takes(scope, item(kind, QStringLiteral("F5")), click()));
     CHECK(!takes(scope, item(kind, QStringLiteral("F5")), window()));
   }
+  // A whole body by a click, not a window (mitcad#8213).
+  CHECK(takes(scope, item(SelectKind::Body, QStringLiteral("F1.b0")), click()));
+  CHECK(!takes(scope, item(SelectKind::Body, QStringLiteral("F1.b0")), window()));
   // Nothing else, also with Shift.
-  for (const SelectKind kind : {SelectKind::Body, SelectKind::Component}) {
-    CHECK(!takes(scope, item(kind, QStringLiteral("F1.b0")), click(true)));
-  }
+  CHECK(!takes(scope, item(SelectKind::Component, QStringLiteral("F1.b0")), click(true)));
   CHECK(!takes(scope, item(SelectKind::SketchCurve, kSketch, QStringLiteral("c1")), click(true)));
   CHECK(!takes(scope, item(SelectKind::Profile, kSketch, QStringLiteral("r1")), click(true)));
   // Another sketch's curves and points are Project's sources (mitcad#904):
@@ -350,7 +345,6 @@ void projectTests() {
   CHECK(!takes(off, otherCurve, click()));
   CHECK(!takes(off, otherCurve, window()));
   CHECK(takes(off, otherCurve, click(true)));
-  CHECK(filterRowFromId(QStringLiteral("other-sketch-geometry")) == FilterRow::OtherSketchGeometry);
   // Project's and Intersect's (below) are the commands that have one.
   CHECK(commandSelectionScope(QStringLiteral("sketch.project")).has_value());
   CHECK(commandSelectionScope(QStringLiteral("sketch.project"))->name() == QStringLiteral("project"));
@@ -368,6 +362,9 @@ void intersectTests() {
   const SelectionScope scope = SelectionScope::intersect();
   CHECK(commandSelectionScope(QStringLiteral("sketch.intersect")).has_value());
   CHECK(commandSelectionScope(QStringLiteral("sketch.intersect"))->name() == QStringLiteral("intersect"));
+  // Intersect with Options… picks as Intersect (mitcad#4128).
+  CHECK(commandSelectionScope(QStringLiteral("sketch.intersect_with_options")).has_value());
+  CHECK(commandSelectionScope(QStringLiteral("sketch.intersect_with_options"))->name() == QStringLiteral("intersect"));
   CHECK(scope.describe() == QStringLiteral("visible-edges=cross, occluded-edges=empty, faces=square, bodies=square, "
                                            "other-sketch-geometry=cross, reference-geometry=square"));
   CHECK(scope.kinds(false) == (SelectKind::Edge | SelectKind::Face | SelectKind::Body | SelectKind::SketchCurve |

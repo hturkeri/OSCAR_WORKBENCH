@@ -11,18 +11,24 @@
 //! design's for the root). The solids are put together as they are, not
 //! joined: holes, gaps and solids that do not touch stay as they are, and
 //! the body holds several solids where they are apart. Surface and mesh
-//! bodies are left out and counted. The new design holds nothing else: no
+//! bodies are left out and counted, and a wing that is only its
+//! structure's reference is left out where anything else is shown
+//! (mitcad#7196); the plan lists both. The new design holds nothing else: no
 //! components, joints, motion studies or features of the source, and no
 //! link back to it, so later changes of the source leave it as saved.
 //! This design does not change.
 
 use std::path::{Path, PathBuf};
 
+use super::wing_structures::REFERENCE_WING;
 use super::{DocState, Document, ModelError, invalid};
 use crate::exchange::{BodyKind, ImportBody};
 use crate::features::{BaseDef, FeatureDef, ValueInput};
 use crate::ids::{BodyUid, ComponentUid, OccurrenceUid};
 use crate::kernel::Kernel;
+
+/// Why a surface or mesh body is left out, in words.
+const NOT_SOLID: &str = "only solid bodies go into the single body";
 
 /// What Save as Single Body would take ([`Document::single_body_plan`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,22 +43,15 @@ pub struct SingleBodyPlan {
     pub surfaces: usize,
     /// The visible mesh bodies it leaves out.
     pub meshes: usize,
+    /// The bodies left out, each once, with why in words: the wings that are
+    /// only references, then the surface and mesh bodies.
+    pub left_out: Vec<(BodyUid, &'static str)>,
 }
 
 impl SingleBodyPlan {
-    /// What it leaves out, in words, or None when nothing.
-    pub fn left_out_message(&self) -> Option<String> {
-        match self.surfaces + self.meshes {
-            0 => None,
-            1 => Some(
-                "one surface or mesh body is left out: only solid bodies go into the single \
-                 body"
-                    .to_owned(),
-            ),
-            n => Some(format!(
-                "{n} surface or mesh bodies are left out: only solid bodies go into the single \
-                 body"
-            )),
+    fn leave_out(&mut self, body: BodyUid, why: &'static str) {
+        if !self.left_out.iter().any(|(uid, _)| *uid == body) {
+            self.left_out.push((body, why));
         }
     }
 }
@@ -102,6 +101,9 @@ impl<K: Kernel> Document<K> {
         }
         let state = self.single_body_design(&gathered, path)?;
         let text = crate::file::single_file(&state);
+        // The process's guard right before the file is replaced
+        // (mitcad-cli: a destination open in a running MitCad, mitcad#5703).
+        crate::file::check_design_write(&absolute).map_err(invalid)?;
         crate::file::write_atomically(&absolute, text.as_bytes())
             .map_err(|e| invalid(format!("the file could not be written: {e}")))?;
         Ok(SavedSingleBody {
@@ -110,7 +112,8 @@ impl<K: Kernel> Document<K> {
         })
     }
 
-    /// The visible bodies under `path` sorted by kind; with `shapes`, the
+    /// The visible bodies under `path` sorted by kind, without a reference
+    /// wing where there is anything else (mitcad#7196); with `shapes`, the
     /// solids placed in the occurrence's coordinates.
     fn gather_single_body(
         &self,
@@ -143,10 +146,12 @@ impl<K: Kernel> Document<K> {
             },
             shapes: Vec::new(),
         };
-        for instance in self.instances() {
-            if !instance.visible || !instance.path.starts_with(path) {
-                continue;
-            }
+        let mut shown = self.instances();
+        shown.retain(|i| i.visible && i.path.starts_with(path));
+        for wing in self.leave_references(&mut shown) {
+            gathered.plan.leave_out(wing, REFERENCE_WING);
+        }
+        for instance in shown {
             let Some(shape) = self.body_shape(instance.body) else {
                 continue;
             };
@@ -158,10 +163,12 @@ impl<K: Kernel> Document<K> {
                 BodyKind::Solid => gathered.plan.solids += 1,
                 BodyKind::Sheet => {
                     gathered.plan.surfaces += 1;
+                    gathered.plan.leave_out(instance.body, NOT_SOLID);
                     continue;
                 }
                 BodyKind::Mesh => {
                     gathered.plan.meshes += 1;
+                    gathered.plan.leave_out(instance.body, NOT_SOLID);
                     continue;
                 }
                 BodyKind::Empty => continue,
@@ -217,19 +224,6 @@ impl<K: Kernel> Document<K> {
                 .compound(many)
                 .map_err(|e| invalid(format!("the solids could not be put together: {e}")))?,
         };
-        let name = gathered.plan.name.clone();
-        let bodies = self.base_bodies(&[ImportBody {
-            name: Some(name.clone()),
-            color: None,
-            shape,
-            face_colors: Vec::new(),
-            face_names: Vec::new(),
-        }])?;
-        let mut design = DocState::default();
-        design
-            .parameters
-            .set_context(self.state.parameters.context())
-            .map_err(|e| invalid(e.to_string()))?;
         let a = &self.state.assembly;
         // Where it came from, as a label only: nothing follows it.
         let source = if path.is_empty() {
@@ -237,16 +231,44 @@ impl<K: Kernel> Document<K> {
         } else {
             format!("{} {}", a.root_name, a.path_name(path))
         };
+        self.design_of_bodies(
+            &[ImportBody {
+                name: Some(gathered.plan.name.clone()),
+                color: None,
+                shape,
+                face_colors: Vec::new(),
+            }],
+            &source,
+        )
+    }
+
+    /// A new design in this design's units whose root holds one base
+    /// feature of `bodies`, each body named as it is here; `source` labels
+    /// where they came from.
+    #[doc(hidden)]
+    pub fn design_of_bodies(
+        &self,
+        bodies: &[ImportBody<K::Shape>],
+        source: &str,
+    ) -> Result<DocState, ModelError> {
+        let mut design = DocState::default();
+        design
+            .parameters
+            .set_context(self.state.parameters.context())
+            .map_err(|e| invalid(e.to_string()))?;
         let def = FeatureDef::<ValueInput>::Base(BaseDef {
             source: Some(source.trim().to_owned()).filter(|s| !s.is_empty()),
-            ..BaseDef::new(bodies)
+            ..BaseDef::new(self.base_bodies(bodies)?)
         });
         let added = design.add_feature_in(&def, None, ComponentUid::ROOT)?;
-        let name = name.trim();
-        if !name.is_empty() {
-            design
-                .body_names
-                .insert(BodyUid::new(added.uid, 0), name.to_owned());
+        for (i, body) in bodies.iter().enumerate() {
+            let name = body.name.as_deref().unwrap_or_default().trim();
+            if !name.is_empty() {
+                let number = u32::try_from(i).expect("a body's number fits");
+                design
+                    .body_names
+                    .insert(BodyUid::new(added.uid, number), name.to_owned());
+            }
         }
         Ok(design)
     }

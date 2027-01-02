@@ -5,8 +5,10 @@
 // how the pictures go on pages, and the system's print dialog.
 //
 // - A drawing's sheets: each sheet on a page of its own size, at its scale
-//   (printSheets); a printer that cannot change its paper between pages gets
-//   each sheet fitted to its paper.
+//   (printSheets); a printer that cannot change its paper between pages
+//   gets each sheet at its size on paper of its size in either
+//   orientation, else fitted to its paper after a question that shows the
+//   scale (scaledSheets, mitcad#4582).
 // - A sketch or a cut sheet: one picture at 1:1, tiled over as many pages as
 //   it needs with an overlap, alignment marks and each page's row and column
 //   (planActual), or fitted to one page (planFit).
@@ -25,6 +27,7 @@
 
 #include <QLineF>
 #include <QLocale>
+#include <QMarginsF>
 #include <QPageLayout>
 #include <QPointF>
 #include <QRectF>
@@ -53,6 +56,10 @@ struct PrintPicture {
   QSizeF size;
   std::function<void(QPainter& painter, double scale)> paint;
   std::function<QRectF(double scale)> extent;
+  // A drawing sheet plotted fitted to its paper (mitcad#4756, its plot
+  // settings' fit): printed within the printer's printable area, so that
+  // the margins the printer cannot print on cut nothing off (printSheets).
+  bool fitPrintable = false;
   bool valid() const { return size.width() > 0.0 && size.height() > 0.0 && paint != nullptr; }
   QRectF extentAt(double scale) const { return extent ? extent(scale) : QRectF(QPointF(0.0, 0.0), size); }
 };
@@ -157,10 +164,75 @@ QPageLayout sheetLayout(const QSizeF& sheet);
 // Prints sheets each on a page of its size, at its scale, the printer set
 // to full pages (the page range's sheets, or all). A printer that cannot
 // change its paper while it prints (any but a PDF file) takes each sheet's
-// size only for the first page; a sheet whose size its paper does not have
-// is fitted to it, centred (`fitted` counts them). The number of pages, or
-// -1 with the reason.
+// size only for the first page; each sheet goes on its paper as placeSheet
+// places it: at its size, turned a quarter when the paper has its size the
+// other way round, scaled down only on a smaller paper (`fitted` counts
+// the sheets printed scaled); a plot fitted to its paper (`fitPrintable`)
+// as sheetPlace places it. The number of pages, or -1 with the reason.
 int printSheets(QPrinter& printer, const QVector<PrintPicture>& sheets, QString& error, int* fitted = nullptr);
+// Where printSheets draws a sheet of `sheet` size on a page (mitcad#4756),
+// in the page's millimeters (`paper`: its full rectangle): from the
+// paper's corner at the sheet's size when the paper has it; else fitted
+// to the paper, centered (`*fitted` set). A sheet plotted fitted to its
+// paper (`fitPrintable`) is fitted to the paper less the printer's
+// unprintable margins (`unprintable`), centered there, not counted as
+// fitted when the paper has its size. The scale is the place's width over
+// the sheet's.
+QRectF sheetPlace(const QSizeF& sheet, const QRectF& paper, const QMarginsF& unprintable, bool fitPrintable,
+                  bool* fitted = nullptr);
+
+// How a sheet goes on a paper (both in mm; mitcad#4582, GitHub #1599):
+// - the paper has the sheet's size (within 0.5 mm): at its size, from the
+//   paper's top left;
+// - the paper has its size the other way round (a landscape sheet on a
+//   portrait paper of its size, as a printer driver that keeps an
+//   orientation of its own leaves it): at its size, turned a quarter, its
+//   top along the paper's left edge, as a landscape page prints;
+// - a paper the sheet fits on in either orientation: at its size,
+//   centred, unturned when it fits both ways;
+// - a smaller paper: scaled down to fit it, centred, turned when that
+//   shows it larger (unturned when both are the same).
+// A sheet is never enlarged: on a larger paper it keeps the drawing's
+// scale.
+struct SheetPlacement {
+  double scale = 1.0; // paper mm per sheet mm
+  bool turned = false;
+  QTransform toPaper; // sheet mm to paper mm
+  // Whether the sheet prints at another size than its own.
+  bool scaled() const;
+};
+SheetPlacement placeSheet(const QSizeF& sheet, const QSizeF& paper);
+// Paints a sheet placed on its paper: `painter` has its origin at the
+// paper's top left in device pixels, `pixelsPerMm` of them a millimetre;
+// the sheet is clipped to its size.
+void paintSheet(QPainter& painter, double pixelsPerMm, const PrintPicture& sheet, const SheetPlacement& placement);
+
+// A sheet that would print scaled: its page (from 1) and its scale.
+struct ScaledSheet {
+  int page = 0;
+  double scale = 1.0;
+};
+// The sheets printSheets would print scaled (mitcad#4582): of `sizes`, the
+// pages `wanted` (from 1, ascending), each on `paper` (a printer that
+// keeps the paper of its first page) or, without it, on a page of its own
+// size (a PDF file; scaled only when no paper has that size).
+std::vector<ScaledSheet> scaledSheets(const QVector<QSizeF>& sizes, const std::vector<int>& wanted,
+                                      const QSizeF* paper);
+// The same on a printer as its print dialog left it: its page range's
+// sheets (or all) on its paper, or each on its own for a PDF file.
+std::vector<ScaledSheet> scaledSheets(const QPrinter& printer, const QVector<PrintPicture>& sheets);
+// A scale as a percentage, to a tenth without a trailing zero, in the
+// UI's language: "77.3%", "141%", "99.6%".
+QString scalePercent(double scale);
+// The question before a job that would print sheets scaled: `text` what
+// is wrong, `details` each page and its scale (empty when the job is one
+// page), at most twelve and how many more. `pages` is the job's number of
+// pages.
+struct ScaledSheetsText {
+  QString text;
+  QString details;
+};
+ScaledSheetsText scaledSheetsText(const std::vector<ScaledSheet>& scaled, int pages);
 
 // A drawing's sheet as the model wrote it to an SVG file (millimetres: its
 // view box); invalid with the reason when the file cannot be read.

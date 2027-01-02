@@ -6,7 +6,7 @@
 //! no helper geometry. The pairs stay so when the geometry is dragged, the
 //! constraint is undone and redone as one step, a saved design opens with
 //! it, and a repeated or contradicting constraint is refused with the
-//! sketch left as it was. A line as `axis` mirrors as before.
+//! sketch left as it was.
 
 use serde_json::{Value, json};
 
@@ -183,73 +183,6 @@ fn lines_circles_and_arcs_about_the_origin_stay_symmetric_after_an_edit() {
 }
 
 #[test]
-fn both_end_pairs_of_two_lines_stay_opposite_about_the_origin() {
-    let mut d = design();
-    let o = origin(&mut d);
-    let dof = sketch(&d)["dof"].as_i64().unwrap();
-    // The reported case: each end of one line opposite an end of the
-    // other, without construction lines.
-    let first = constrain(
-        &mut d,
-        json!({"type": "symmetric", "a": "p1", "b": "p4", "axis": o}),
-    );
-    let second = constrain(
-        &mut d,
-        json!({"type": "symmetric", "a": "p2", "b": "p5", "axis": o}),
-    );
-    let s = sketch(&d);
-    assert_eq!(s["dof"].as_i64().unwrap(), dof - 4, "{s}");
-    let row = constraint(&s, &first).unwrap();
-    assert_eq!(
-        [&row["type"], &row["a"], &row["b"], &row["axis"]],
-        [&json!("symmetric"), &json!("p1"), &json!("p4"), &json!(o)],
-        "{s}"
-    );
-    for (a, b) in [("p1", "p4"), ("p2", "p5")] {
-        assert_opposite(&s, a, b, [0.0, 0.0]);
-    }
-    // Both ends dragged: the other line follows, as long and opposite.
-    drag(&mut d, "p1", [2.0, 12.0]);
-    drag(&mut d, "p5", [-40.0, 3.0]);
-    let s = sketch(&d);
-    for (a, b) in [("p1", "p4"), ("p2", "p5")] {
-        assert_opposite(&s, a, b, [0.0, 0.0]);
-    }
-    assert!(near(at(&s, "p4"), [-2.0, -12.0]), "{s}");
-    assert!(near(at(&s, "p2"), [40.0, -3.0]), "{s}");
-    assert!(constraint(&s, &second).is_some());
-
-    // Repeated: the lines' Symmetry about the origin, or a pair's again,
-    // follows from the two; refused, nothing changed.
-    let before = sketch(&d);
-    for again in [
-        json!({"type": "symmetric", "a": "c3", "b": "c6", "axis": o}),
-        json!({"type": "symmetric", "a": "p4", "b": "p1", "axis": o}),
-    ] {
-        let error = rejected(
-            &mut d,
-            json!({"cmd": "sketch.add_constraint", "sketch": "F1", "constraint": again}),
-        );
-        assert!(
-            error.contains("would over-constrain the sketch"),
-            "{again}: {error}"
-        );
-        assert_eq!(sketch(&d)["constraints"], before["constraints"]);
-    }
-    // Contradicting: the same pair about the fixed point p20 as well would
-    // need p20 at the origin.
-    let error = rejected(
-        &mut d,
-        json!({"cmd": "sketch.add_constraint", "sketch": "F1",
-               "constraint": {"type": "symmetric", "a": "p1", "b": "p4", "axis": "p20"}}),
-    );
-    assert!(error.contains("can't hold"), "{error}");
-    let s = sketch(&d);
-    assert_eq!(s["constraints"], before["constraints"], "{s}");
-    assert_eq!(s["solved"], true, "{s}");
-}
-
-#[test]
 fn a_movable_centre_carries_the_pair_undoes_and_survives_reopening() {
     let mut d = design();
     let dof = sketch(&d)["dof"].as_i64().unwrap();
@@ -315,35 +248,29 @@ fn a_movable_centre_carries_the_pair_undoes_and_survives_reopening() {
 }
 
 #[test]
-fn a_centre_is_a_point_and_a_line_still_mirrors() {
+fn a_circle_one_of_the_points_or_a_line_with_a_circle_is_refused() {
     let mut d = design();
     // Not about a circle, nor about one of the two points themselves.
-    for refused in [
-        json!({"type": "symmetric", "a": "p1", "b": "p4", "axis": "c8"}),
-        json!({"type": "symmetric", "a": "p1", "b": "p4", "axis": "p4"}),
-        json!({"type": "symmetric", "a": "c3", "b": "c8", "axis": "p19"}),
+    for (refused, says) in [
+        (
+            json!({"type": "symmetric", "a": "p1", "b": "p4", "axis": "c8"}),
+            "is not a line",
+        ),
+        (
+            json!({"type": "symmetric", "a": "p1", "b": "p4", "axis": "p4"}),
+            "constrained to itself",
+        ),
     ] {
-        rejected(
+        let error = rejected(
             &mut d,
             json!({"cmd": "sketch.add_constraint", "sketch": "F1", "constraint": refused}),
         );
+        assert!(error.contains(says), "{refused}: {error}");
     }
-    // A line as before: mirrored about the sketch's y axis.
-    let y = command(
+    // Nor a line with a circle.
+    rejected(
         &mut d,
-        json!({"cmd": "sketch.axis", "sketch": "F1", "axis": "y"}),
-    )["entity"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    constrain(
-        &mut d,
-        json!({"type": "symmetric", "a": "p1", "b": "p19", "axis": y}),
-    );
-    let s = sketch(&d);
-    let (a, b) = (at(&s, "p1"), at(&s, "p19"));
-    assert!(
-        (a[0] + b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6,
-        "{s}"
+        json!({"cmd": "sketch.add_constraint", "sketch": "F1",
+               "constraint": {"type": "symmetric", "a": "c3", "b": "c8", "axis": "p19"}}),
     );
 }

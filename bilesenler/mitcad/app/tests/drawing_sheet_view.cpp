@@ -9,10 +9,12 @@
 // a section's line's and a break's
 // clicks snapped to points, a section's second to 45 degrees, Shift as
 // clicked (mitcad#1362); the hover's and the picks' marks as wide as the
-// line they mark at two zooms (mitcad#1618); hidden-edge dashes painted
+// line they mark at two zooms (mitcad#1618), a tilted circle's along its
+// ellipse (mitcad#6148); hidden-edge dashes painted
 // where the paper has them at every zoom, the one-pixel minimum too
 // (mitcad#2477); shaded faces painted in their colours by their gradients,
-// without seams between them (mitcad#2660).
+// without seams between them (mitcad#2660); shaded views kept as layers
+// painted on workers and reused by their keys (mitcad#4558).
 #include "UnitTests.hpp"
 #include "drawings/DrawingSheetView.hpp"
 
@@ -22,6 +24,7 @@
 #include <functional>
 #include <initializer_list>
 #include <optional>
+#include <utility>
 
 #include <QApplication>
 #include <QColor>
@@ -32,6 +35,7 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
@@ -279,6 +283,162 @@ void shadeTests() {
   }
 }
 
+// A shaded view's group as the `drawing` query gives it to an asker that
+// holds shaded views (mitcad#4558): its four areas (a red face, a blue one
+// and a green square of two triangles, as shadeTests has them, or all in
+// `paint`) keyed `key`, then a line; with `kept`, the areas left out.
+QJsonObject keyedShadeGroup(const QString& key, bool kept, const QJsonArray& paint = {}) {
+  const auto colour = [&paint](const QJsonArray& own) { return paint.isEmpty() ? own : paint; };
+  QJsonArray items;
+  if (!kept) {
+    items.append(shadeItem(QJsonArray{xy(40.0, 30.0), xy(80.0, 30.0), xy(80.0, 60.0), xy(40.0, 60.0)}, xy(40.0, 0.0),
+                           xy(80.0, 0.0), colour(QJsonArray{0.3, 0.02, 0.02}), colour(QJsonArray{0.95, 0.1, 0.1})));
+    items.append(shadeItem(QJsonArray{xy(100.0, 30.0), xy(140.0, 30.0), xy(140.0, 60.0), xy(100.0, 60.0)},
+                           xy(0.0, 0.0), xy(0.0, 0.0), colour(QJsonArray{0.1, 0.2, 0.9}),
+                           colour(QJsonArray{0.1, 0.2, 0.9})));
+    const QJsonArray green = colour(QJsonArray{0.2, 0.7, 0.2});
+    items.append(shadeItem(QJsonArray{xy(160.0, 30.0), xy(200.0, 30.0), xy(200.0, 70.0)}, xy(0.0, 0.0),
+                           xy(0.0, 0.0), green, green));
+    items.append(shadeItem(QJsonArray{xy(160.0, 30.0), xy(200.0, 70.0), xy(160.0, 70.0)}, xy(0.0, 0.0),
+                           xy(0.0, 0.0), green, green));
+  }
+  items.append(QJsonObject{{QStringLiteral("line"), QJsonArray{xy(40.0, 80.0), xy(200.0, 80.0)}},
+                           {QStringLiteral("pen"), QStringLiteral("thick")}});
+  QJsonObject group{{QStringLiteral("id"), QStringLiteral("view-iso")},
+                    {QStringLiteral("class"), QStringLiteral("view")},
+                    {QStringLiteral("items"), items},
+                    {QStringLiteral("shade_key"), key},
+                    {QStringLiteral("shade_count"), 4}};
+  if (kept) {
+    group.insert(QStringLiteral("shades_kept"), true);
+  }
+  return group;
+}
+
+QJsonObject keyedShadeSheet(const QJsonObject& group) {
+  QJsonArray box;
+  box.append(xy(40.0, 30.0));
+  box.append(xy(200.0, 80.0));
+  QJsonArray views;
+  views.append(QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("type"), QStringLiteral("base")},
+                           {QStringLiteral("box"), box}});
+  return {{QStringLiteral("width"), 297.0},
+          {QStringLiteral("height"), 210.0},
+          {QStringLiteral("views"), views},
+          {QStringLiteral("annotations"), QJsonArray()},
+          {QStringLiteral("groups"), QJsonArray{group}}};
+}
+
+// Shaded views kept as layers (mitcad#4558): the areas of a group with
+// enough of them read and painted on a worker, shown as painting them with
+// the lines shows them; an answer that leaves them out (an annotation's
+// edit) reuses the layer without painting an area; another key paints
+// anew; areas left out that are not held ask for the sheet again.
+void shadeLayerTests() {
+  using mitcad::drawings::DrawingSheetView;
+  // Painted with the lines, as before: what the layers must show.
+  DrawingSheetView::setLayeredShades(1000000);
+  QImage direct;
+  {
+    DrawingSheetView plain;
+    plain.resize(800, 600);
+    plain.show();
+    plain.setSheet(keyedShadeSheet(keyedShadeGroup(QStringLiteral("k1"), false)));
+    direct = plain.grab().toImage();
+    CHECK(plain.shadeLayerPaints() == 0);
+    CHECK(plain.knownShading().isEmpty());
+  }
+  DrawingSheetView::setLayeredShades(2);
+  DrawingSheetView sheet;
+  sheet.resize(800, 600);
+  sheet.show();
+  int missing = 0;
+  QObject::connect(&sheet, &DrawingSheetView::shadingMissing, &sheet, [&missing] { ++missing; });
+  sheet.setShadeScope(QStringLiteral("D1/0"));
+  sheet.setSheet(keyedShadeSheet(keyedShadeGroup(QStringLiteral("k1"), false)));
+  CHECK(sheet.knownShading() == QJsonObject({{QStringLiteral("view-iso"), QStringLiteral("k1")}}));
+  // Painted on a worker, then the sheet's picture again with it.
+  const auto layered = [&sheet] {
+    const QPixmap shown = sheet.grab();
+    return !shown.isNull() && sheet.shadeLayersPending() == 0;
+  };
+  CHECK(waitUntil(layered));
+  const int layerPaints = sheet.shadeLayerPaints();
+  CHECK(layerPaints >= 1);
+  const QImage first = sheet.grab().toImage();
+  CHECK(differentPixels(first, direct, 8) < first.width() * first.height() / 2000);
+  const auto at = [&sheet](const QImage& image, double x, double y) {
+    return QColor(image.pixel(sheet.toWidget(QPointF(x, y)).toPoint()));
+  };
+  const QColor red = at(first, 77.0, 45.0);
+  CHECK(red.red() > red.green() + 100 && red.red() > red.blue() + 100);
+  const QColor blue = at(first, 120.0, 45.0);
+  CHECK(blue.blue() > blue.red() + 100);
+
+  // An annotation's edit: the areas left out, the layer reused as it is.
+  const int paints = sheet.sheetPaints();
+  sheet.setSheet(keyedShadeSheet(keyedShadeGroup(QStringLiteral("k1"), true)));
+  CHECK(sheet.shadeLayersPending() == 0);
+  const QImage kept = sheet.grab().toImage();
+  CHECK(sheet.sheetPaints() == paints + 1);
+  CHECK(sheet.shadeLayerPaints() == layerPaints);
+  CHECK(differentPixels(kept, first, 8) == 0);
+  CHECK(missing == 0);
+
+  // Another key (a new appearance): painted anew, in its own paint.
+  sheet.setSheet(keyedShadeSheet(keyedShadeGroup(QStringLiteral("k2"), false, QJsonArray{0.1, 0.8, 0.1})));
+  CHECK(sheet.knownShading() == QJsonObject({{QStringLiteral("view-iso"), QStringLiteral("k2")}}));
+  CHECK(waitUntil(layered));
+  CHECK(sheet.shadeLayerPaints() > layerPaints);
+  const QColor green = at(sheet.grab().toImage(), 77.0, 45.0);
+  CHECK(green.green() > green.red() + 100);
+
+  // Left out but not held (another key): asked again.
+  sheet.setSheet(keyedShadeSheet(keyedShadeGroup(QStringLiteral("k9"), true)));
+  CHECK(waitUntil([&missing] { return missing == 1; }));
+  CHECK(sheet.knownShading().isEmpty());
+  DrawingSheetView::setLayeredShades(0);
+}
+
+// At full-sheet zoom the narrow center mark keeps less ink than an outline,
+// even though both nominal strokes are under one pixel (mitcad#4258).
+void centerMarkPaintTests() {
+  using mitcad::drawings::DrawingSheetView;
+  const auto lineGroup = [](const QString& groupClass, const QString& pen, double y) {
+    const QJsonObject line{{QStringLiteral("line"), QJsonArray{xy(40.0, y), xy(100.0, y)}},
+                           {QStringLiteral("pen"), pen}};
+    return QJsonObject{{QStringLiteral("class"), groupClass}, {QStringLiteral("items"), QJsonArray{line}}};
+  };
+  DrawingSheetView sheet;
+  sheet.resize(680, 480);
+  sheet.show();
+  const QJsonArray groups{lineGroup(QStringLiteral("view"), QStringLiteral("thick"), 30.0),
+                          lineGroup(QStringLiteral("center-mark"), QStringLiteral("thin"), 50.0),
+                          lineGroup(QStringLiteral("dimension"), QStringLiteral("thin"), 70.0)};
+  sheet.setSheet({{QStringLiteral("width"), 420.0},
+                  {QStringLiteral("height"), 297.0},
+                  {QStringLiteral("pens"), penTable()},
+                  {QStringLiteral("groups"), groups}});
+  CHECK(sheet.zoom() < 1.0 / 0.35);
+  const QPixmap picture = sheet.grab();
+  const QImage image = picture.toImage();
+  const auto inkAt = [&](double y) {
+    const QPoint at = (sheet.toWidget(QPointF(70.0, y)) * picture.devicePixelRatio()).toPoint();
+    const int radius = static_cast<int>(std::ceil(2.0 * picture.devicePixelRatio()));
+    int ink = 0;
+    for (int dy = -radius; dy <= radius; ++dy) {
+      ink += 255 - qGray(image.pixel(at.x(), at.y() + dy));
+    }
+    return ink;
+  };
+  const int outline = inkAt(30.0);
+  const int mark = inkAt(50.0);
+  const int dimension = inkAt(70.0);
+  CHECK(outline > 0);
+  CHECK(mark > outline / 3 && mark < outline * 3 / 4);
+  CHECK(std::abs(dimension - outline) <= 4);
+}
+
 // Hidden-edge dashes on the screen (mitcad#2477, GitHub #695): the pen
 // widened to a pixel kept its pattern in widths of the pen's own width, so
 // that its dashes grew with it, the farther out the sheet was zoomed the
@@ -392,6 +552,266 @@ void sheetPenTests() {
       CHECK(std::abs(middle - expected) <= 1.5);
     }
   }
+}
+
+// A balloon (annotation 2) on the sheet of sheetOf: its circle about
+// (200, 120) with its number 1 in it, its leader from the circle to its
+// anchor (150, 100) on the view, its arrowhead there; moved by `by`.
+QJsonObject balloonGroup(const QPointF& by) {
+  const QPointF centre = QPointF(200.0, 120.0) + by;
+  const QPointF anchor(150.0, 100.0);
+  QJsonArray items;
+  items.append(QJsonObject{{QStringLiteral("line"), QJsonArray{xy(centre.x() - 5.0, centre.y() - 2.0),
+                                                               xy(anchor.x(), anchor.y())}}});
+  items.append(QJsonObject{{QStringLiteral("arc"), QJsonObject{{QStringLiteral("center"), xy(centre.x(), centre.y())},
+                                                              {QStringLiteral("radius"), 5.0},
+                                                              {QStringLiteral("start"), 0.0},
+                                                              {QStringLiteral("end"), 6.283185307179586}}}});
+  items.append(QJsonObject{{QStringLiteral("fill"), QJsonArray{xy(anchor.x(), anchor.y()),
+                                                               xy(anchor.x() + 3.0, anchor.y() + 0.5),
+                                                               xy(anchor.x() + 2.5, anchor.y() + 1.5)}}});
+  items.append(QJsonObject{{QStringLiteral("text"), QStringLiteral("1")},
+                           {QStringLiteral("at"), xy(centre.x(), centre.y() - 1.75)},
+                           {QStringLiteral("height"), 3.5},
+                           {QStringLiteral("angle"), 0.0},
+                           {QStringLiteral("anchor"), QStringLiteral("middle")}});
+  return {{QStringLiteral("id"), QStringLiteral("A2")}, {QStringLiteral("items"), items}};
+}
+
+// A dragged balloon (mitcad#4659): Esc with no drag is the tool's (during
+// one: drawing_balloon_drag.cpp); a drag dropped moves it once; a drag on
+// its arrowhead slides its tip instead.
+void balloonDragTests() {
+  using mitcad::drawings::DrawingSheetView;
+  DrawingSheetView sheet;
+  sheet.resize(800, 600);
+  sheet.show();
+  QJsonObject drawn = sheetOf(297.0, 210.0);
+  QJsonArray groups = drawn.value(QStringLiteral("groups")).toArray();
+  groups.append(balloonGroup(QPointF()));
+  drawn.insert(QStringLiteral("groups"), groups);
+  drawn.insert(QStringLiteral("annotations"),
+               QJsonArray{QJsonObject{{QStringLiteral("id"), 2},
+                                      {QStringLiteral("view"), 1},
+                                      {QStringLiteral("type"), QStringLiteral("balloon")},
+                                      {QStringLiteral("label"), QStringLiteral("1")},
+                                      {QStringLiteral("box"), QJsonArray{xy(148.0, 98.0), xy(206.0, 126.0)}}}});
+  sheet.setSheet(drawn);
+  const mitcad::drawings::SheetAnnotation* balloon = sheet.annotation(2);
+  CHECK(balloon != nullptr);
+  if (balloon == nullptr) {
+    return;
+  }
+  CHECK(!balloon->tip.isEmpty());
+  int moved = 0;
+  int slid = 0;
+  int cancelled = 0;
+  int toolEsc = 0;
+  QPointF movedBy;
+  QObject::connect(&sheet, &DrawingSheetView::annotationMoved, [&moved, &movedBy](int id, QPointF delta) {
+    if (id == 2) {
+      ++moved;
+      movedBy = delta;
+    }
+  });
+  QObject::connect(&sheet, &DrawingSheetView::annotationTipMoved, [&slid](int, QPointF) { ++slid; });
+  QObject::connect(&sheet, &DrawingSheetView::dragCancelled, [&cancelled] { ++cancelled; });
+  QObject::connect(&sheet, &DrawingSheetView::toolCancelled, [&toolEsc] { ++toolEsc; });
+  const QPointF on = sheet.toWidget(balloon->handle);
+  const QPointF to = on + QPointF(40.0, 30.0);
+  const QPointF by = sheet.toSheet(to) - sheet.toSheet(on);
+  const auto escape = [&sheet] {
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&sheet, &press);
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&sheet, &release);
+  };
+
+  // Esc with no drag under way is the workspace's as before.
+  escape();
+  CHECK(cancelled == 0);
+  CHECK(toolEsc == 1);
+
+  // Dragged and dropped: moved once, by the drag.
+  mouse(sheet, QEvent::MouseButtonPress, on, Qt::LeftButton, Qt::LeftButton);
+  mouse(sheet, QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+  mouse(sheet, QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+  CHECK(moved == 1);
+  CHECK(same(movedBy, by));
+  CHECK(slid == 0);
+
+  // On its arrowhead: its tip slides, the balloon does not move.
+  QPointF tip;
+  for (const QPointF& p : balloon->tip) {
+    tip += p / static_cast<double>(balloon->tip.size());
+  }
+  const QPointF tipAt = sheet.toWidget(tip);
+  mouse(sheet, QEvent::MouseButtonPress, tipAt, Qt::LeftButton, Qt::LeftButton);
+  mouse(sheet, QEvent::MouseMove, tipAt + QPointF(0.0, -20.0), Qt::NoButton, Qt::LeftButton);
+  mouse(sheet, QEvent::MouseButtonRelease, tipAt + QPointF(0.0, -20.0), Qt::LeftButton, Qt::NoButton);
+  CHECK(slid == 1);
+  CHECK(moved == 1);
+}
+
+// A text's block and a table's cells are picked anywhere in them
+// (mitcad#7454), after what another annotation draws there: not between a
+// split table's blocks, not in the box of a table's tags or of a note's
+// leader (mitcad#717), and not by a tool.
+void blockPickTests() {
+  using mitcad::drawings::DrawingSheetView;
+  using mitcad::drawings::SheetPick;
+  const auto textItem = [](double x, double y, double width) {
+    return QJsonObject{{QStringLiteral("text"), QStringLiteral("AAA")},
+                       {QStringLiteral("at"), xy(x, y)},
+                       {QStringLiteral("height"), 5.0},
+                       {QStringLiteral("width"), width},
+                       {QStringLiteral("angle"), 0.0},
+                       {QStringLiteral("anchor"), QStringLiteral("start")}};
+  };
+  const auto lineItem = [](double x1, double y1, double x2, double y2) {
+    return QJsonObject{{QStringLiteral("line"), QJsonArray{xy(x1, y1), xy(x2, y2)}}};
+  };
+  QJsonObject drawn = sheetOf(297.0, 210.0);
+  QJsonArray groups = drawn.value(QStringLiteral("groups")).toArray();
+  QJsonArray annotations;
+  const auto add = [&groups, &annotations](int id, const char* type, const QRectF& box, const QJsonArray& items,
+                                           const QJsonObject& grid = QJsonObject()) {
+    groups.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("A%1").arg(id)}, {QStringLiteral("items"), items}});
+    annotations.append(QJsonObject{{QStringLiteral("id"), id},
+                                   {QStringLiteral("view"), 1},
+                                   {QStringLiteral("type"), QString::fromLatin1(type)},
+                                   {QStringLiteral("box"),
+                                    QJsonArray{xy(box.left(), box.top()), xy(box.right(), box.bottom())}},
+                                   {QStringLiteral("grid"), grid}});
+  };
+  // A text of a long line and a short one under it.
+  add(2, "text", QRectF(150.0, 172.0, 60.0, 13.0), {textItem(150.0, 180.0, 60.0), textItem(150.0, 172.0, 15.0)});
+  // A hole table in two blocks with 20 mm between them, its tag on the view.
+  const auto block = [](double left) {
+    return QJsonObject{{QStringLiteral("x"), QJsonArray{left, left + 20.0, left + 50.0}},
+                       {QStringLiteral("top"), 140.0},
+                       {QStringLiteral("bottom"), 110.0}};
+  };
+  QJsonObject grid = block(150.0);
+  grid.insert(QStringLiteral("blocks"), QJsonArray{block(150.0), block(220.0)});
+  QJsonArray cells{textItem(30.0, 40.0, 5.0)};
+  for (const double left : {150.0, 220.0}) {
+    for (const double x : {left, left + 20.0, left + 50.0}) {
+      cells.append(lineItem(x, 110.0, x, 140.0));
+    }
+    cells.append(lineItem(left, 110.0, left + 50.0, 110.0));
+    cells.append(lineItem(left, 140.0, left + 50.0, 140.0));
+  }
+  add(3, "hole_table", QRectF(30.0, 40.0, 240.0, 100.0), cells, grid);
+  // A dimension over a cell of the hole table and one of the custom table.
+  add(4, "linear", QRectF(40.0, 75.0, 215.0, 75.0),
+      {lineItem(255.0, 100.0, 255.0, 150.0), lineItem(40.0, 75.0, 40.0, 115.0)});
+  // A note of two lines on a leader from the view.
+  add(5, "note", QRectF(100.0, 50.0, 95.0, 36.0),
+      {lineItem(100.0, 50.0, 150.0, 80.0), textItem(155.0, 81.0, 40.0), textItem(155.0, 73.0, 12.0)});
+  add(6, "custom_table", QRectF(20.0, 80.0, 70.0, 30.0), {lineItem(20.0, 80.0, 90.0, 80.0)});
+  drawn.insert(QStringLiteral("groups"), groups);
+  drawn.insert(QStringLiteral("annotations"), annotations);
+
+  DrawingSheetView sheet;
+  sheet.resize(800, 600);
+  sheet.show();
+  sheet.setSheet(drawn);
+  const QPointF besideShort(190.0, 174.0);
+  const QPointF emptyCell(185.0, 125.0);
+  const QPointF betweenBlocks(210.0, 125.0);
+  CHECK(sheet.annotationAt(besideShort) == 2);
+  CHECK(sheet.annotationAt(emptyCell) == 3);
+  CHECK(sheet.annotationAt(QPointF(245.0, 125.0)) == 3);
+  CHECK(sheet.annotationAt(betweenBlocks) == 0);
+  CHECK(sheet.annotationAt(QPointF(60.0, 55.0)) == 0);
+  CHECK(sheet.annotationAt(QPointF(180.0, 75.0)) == 5);
+  CHECK(sheet.annotationAt(QPointF(120.0, 78.0)) == 0);
+  CHECK(sheet.annotationAt(QPointF(125.0, 65.0)) == 5);
+  CHECK(sheet.annotationAt(QPointF(65.0, 95.0)) == 6);
+  // The dimension's own line before the tables' cells under it.
+  CHECK(sheet.annotationAt(QPointF(255.5, 125.0)) == 4);
+  CHECK(sheet.annotationAt(QPointF(40.5, 95.0)) == 4);
+  // A tool that picks an annotation takes what it took before.
+  sheet.setPick(SheetPick::Annotation);
+  CHECK(sheet.annotationAt(besideShort) == 0);
+  CHECK(sheet.annotationAt(emptyCell) == 0);
+  CHECK(sheet.annotationAt(QPointF(40.5, 95.0)) == 6);
+  sheet.setPick(SheetPick::None);
+
+  // A drag from there moves it; one from between the blocks selects by a
+  // box and moves nothing.
+  QList<int> moved;
+  QObject::connect(&sheet, &DrawingSheetView::annotationMoved, [&moved](int id, QPointF) { moved << id; });
+  const auto drag = [&sheet](const QPointF& from) {
+    const QPointF on = sheet.toWidget(from);
+    const QPointF to = on + QPointF(12.0, 10.0);
+    mouse(sheet, QEvent::MouseButtonPress, on, Qt::LeftButton, Qt::LeftButton);
+    mouse(sheet, QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+    mouse(sheet, QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+  };
+  drag(besideShort);
+  CHECK(sheet.selectedAnnotation() == 2);
+  drag(emptyCell);
+  CHECK(sheet.selectedAnnotation() == 3);
+  drag(betweenBlocks);
+  CHECK(sheet.selectedAnnotation() == 0);
+  CHECK((moved == QList<int>{2, 3}));
+}
+
+// A page of the Notebook in its frame (mitcad#8137): picked anywhere in it,
+// resized by its right and lower edge and their corner while it is selected
+// alone, its upper left corner kept, else moved; and its place told as one
+// kept out of agents' pictures.
+void pageFrameTests() {
+  using mitcad::drawings::DrawingSheetView;
+  QJsonObject drawn = sheetOf(297.0, 210.0);
+  drawn.insert(QStringLiteral("annotations"),
+               QJsonArray{QJsonObject{{QStringLiteral("id"), 7},
+                                      {QStringLiteral("type"), QStringLiteral("notebook_page")},
+                                      {QStringLiteral("overflows"), true},
+                                      {QStringLiteral("warning"), QStringLiteral("it does not fit its frame")},
+                                      {QStringLiteral("box"), QJsonArray{xy(150.0, 60.0), xy(240.0, 120.0)}}}});
+  DrawingSheetView sheet;
+  sheet.resize(800, 600);
+  sheet.show();
+  sheet.setSheet(drawn);
+  int moved = 0;
+  QVector<QSizeF> sizes;
+  QObject::connect(&sheet, &DrawingSheetView::annotationMoved, [&moved](int, QPointF) { ++moved; });
+  QObject::connect(&sheet, &DrawingSheetView::pageFrameDragged, [&sizes](int id, QSizeF size) {
+    CHECK(id == 7);
+    sizes.append(size);
+  });
+  const auto drag = [&sheet](const QPointF& from, const QPointF& to) {
+    mouse(sheet, QEvent::MouseButtonPress, sheet.toWidget(from), Qt::LeftButton, Qt::LeftButton);
+    mouse(sheet, QEvent::MouseMove, sheet.toWidget(to), Qt::NoButton, Qt::LeftButton);
+    mouse(sheet, QEvent::MouseButtonRelease, sheet.toWidget(to), Qt::LeftButton, Qt::NoButton);
+  };
+  const auto sized = [&sizes](double width, double height) {
+    return !sizes.isEmpty() && std::abs(sizes.last().width() - width) < 0.5 &&
+           std::abs(sizes.last().height() - height) < 0.5;
+  };
+  // Its middle selects and moves it; an edge resizes it only from then on.
+  CHECK(sheet.annotationAt(QPointF(195.0, 90.0)) == 7);
+  drag(QPointF(195.0, 90.0), QPointF(205.0, 95.0));
+  CHECK(sheet.selectedAnnotation() == 7 && moved == 1 && sizes.isEmpty());
+  drag(QPointF(240.0, 90.0), QPointF(260.0, 100.0));
+  CHECK(sizes.size() == 1 && sized(110.0, 60.0));
+  drag(QPointF(195.0, 60.0), QPointF(205.0, 40.0));
+  CHECK(sizes.size() == 2 && sized(90.0, 80.0));
+  drag(QPointF(240.0, 60.0), QPointF(230.0, 50.0));
+  CHECK(sizes.size() == 3 && sized(80.0, 70.0));
+  // Never smaller than a frame may be.
+  drag(QPointF(240.0, 60.0), QPointF(100.0, 200.0));
+  CHECK(sizes.size() == 4 && sized(10.0, 10.0));
+  CHECK(moved == 1);
+
+  // Painted, its mark on the paper only as an overlay, and its area told.
+  CHECK(!sheet.grab().isNull());
+  const QVariantList areas = sheet.property("mitcadPrivateAreas").toList();
+  CHECK(areas.size() == 1 && areas.first().toRect().contains(sheet.toWidget(QPointF(151.0, 61.0)).toPoint()) &&
+        areas.first().toRect().contains(sheet.toWidget(QPointF(239.0, 119.0)).toPoint()));
 }
 
 } // namespace
@@ -587,7 +1007,109 @@ int drawingSheetViewTests() {
     CHECK(qGray(colourAt(onLine).rgb()) < 128);
     sheet.setPickMarks(QJsonArray());
     CHECK(qGray(colourAt(beside).rgb()) > 192);
+    // What Re-attach has not confirmed yet (mitcad#7753) is in the hover's
+    // color all along the line, the one asked wider; a pick made on the
+    // same line stays orange, the asked one's color showing round it.
+    const auto isViolet = [](const QColor& c) { return std::min(c.red(), c.blue()) > c.green() + 40; };
+    const auto isOrange = [](const QColor& c) { return c.red() > c.blue() + 40 && c.green() > c.blue() + 10; };
+    const auto isPaper = [](const QColor& c) { return qGray(c.rgb()) > 240; };
+    const auto pendingOf = [](QJsonObject item, bool asked) {
+      item.insert(QStringLiteral("pending"), true);
+      if (asked) {
+        item.insert(QStringLiteral("asked"), true);
+      }
+      return item;
+    };
+    // Midway in the band by which only the asked one's mark is wider.
+    const double wider = DrawingSheetView::kMarkMargin + DrawingSheetView::kAskedMarkMargin / 2.0;
+    const QPoint farther(beside.x(), static_cast<int>(std::floor(centre.y() + drawn / 2.0 + wider)));
+    sheet.setPickMarks(QJsonArray{pendingOf(marked, false)});
+    {
+      const QImage image = sheet.grab().toImage();
+      const int reach = static_cast<int>(3.0 * (drawn + 4.0));
+      bool whole = true;
+      for (int x = beside.x() - reach; x <= beside.x() + reach; ++x) {
+        whole = whole && isViolet(QColor(image.pixel(x, beside.y())));
+      }
+      CHECK(whole);
+    }
+    CHECK(isPaper(colourAt(farther)));
+    sheet.setPickMarks(QJsonArray{pendingOf(marked, true)});
+    CHECK(isViolet(colourAt(beside)));
+    CHECK(isViolet(colourAt(farther)));
+    // Listed first, painted last.
+    sheet.setPickMarks(QJsonArray{marked, pendingOf(marked, true)});
+    CHECK(isOrange(colourAt(beside)));
+    CHECK(isViolet(colourAt(farther)));
+    // The hover comes and goes over it.
+    sheet.setPickMarks(QJsonArray{pendingOf(marked, false)});
+    sheet.setHoverMarks(markedItems);
+    sheet.setHoverMarks(QJsonArray());
+    CHECK(isViolet(colourAt(beside)));
+    // A point beside the line, on the paper: filled, the asked one larger.
+    const QPoint cornerAt = beside + QPoint(0, 40);
+    const QPointF cornerOn = sheet.toSheet(QPointF(cornerAt) + QPointF(0.5, 0.5));
+    const QJsonObject cornerItem{{QStringLiteral("point"), xy(cornerOn.x(), cornerOn.y())}};
+    const QPoint rim = cornerAt + QPoint(static_cast<int>(DrawingSheetView::kCornerMarkerRadius) + 1, 0);
+    sheet.setPickMarks(QJsonArray{pendingOf(cornerItem, false)});
+    CHECK(isViolet(colourAt(cornerAt)));
+    CHECK(!isViolet(colourAt(rim)));
+    sheet.setPickMarks(QJsonArray{pendingOf(cornerItem, true)});
+    CHECK(isViolet(colourAt(cornerAt)));
+    CHECK(isViolet(colourAt(rim)));
+    sheet.setPickMarks(QJsonArray{cornerItem});
+    CHECK(isOrange(colourAt(cornerAt)));
+    sheet.setPickMarks(QJsonArray());
     sheet.fit();
+  }
+
+  // A circle seen tilted (mitcad#6148) is marked along the points of its
+  // ellipse, closed for a whole circle and open for an arc, hovered and
+  // picked; nothing is painted across it or over the arc's missing part.
+  {
+    const QPointF left(180.0, 150.0);
+    const QPointF top(200.0, 160.0);
+    const QPointF right(220.0, 150.0);
+    const QPointF bottom(200.0, 140.0);
+    const auto marksOf = [](const QVector<QPointF>& corners, bool closed) {
+      QJsonArray points;
+      for (const QPointF& p : corners) {
+        points.append(xy(p.x(), p.y()));
+      }
+      QJsonArray items;
+      items.append(QJsonObject{{QStringLiteral("polyline"), points}, {QStringLiteral("closed"), closed}});
+      return items;
+    };
+    const auto greyAt = [&sheet](const QPointF& at) {
+      return qGray(sheet.grab().toImage().pixel(sheet.toWidget(at).toPoint()));
+    };
+    const QVector<QPointF> sides{(left + top) / 2.0, (top + right) / 2.0, (right + bottom) / 2.0};
+    const QPointF last = (bottom + left) / 2.0;
+    const QPointF inside(200.0, 150.0);
+    for (const bool picked : {false, true}) {
+      const auto show = [&sheet, picked](const QJsonArray& items) {
+        if (picked) {
+          sheet.setPickMarks(items);
+        } else {
+          sheet.setHoverMarks(items);
+        }
+      };
+      const int paper = greyAt(last);
+      show(marksOf({left, top, right, bottom}, true));
+      for (const QPointF& side : sides) {
+        CHECK(greyAt(side) < paper - 20);
+      }
+      CHECK(greyAt(last) < paper - 20);
+      CHECK(greyAt(inside) == paper);
+      show(marksOf({left, top, right, bottom}, false));
+      for (const QPointF& side : sides) {
+        CHECK(greyAt(side) < paper - 20);
+      }
+      CHECK(greyAt(last) == paper);
+      CHECK(greyAt(inside) == paper);
+      show(QJsonArray());
+      CHECK(greyAt(sides.first()) == paper);
+    }
   }
 
   // A section's line and a break's sides (mitcad#1362): each click snaps
@@ -674,7 +1196,12 @@ int drawingSheetViewTests() {
   sheet.setPick(SheetPick::None, false);
 
   sheetPenTests();
+  centerMarkPaintTests();
   shadeTests();
+  shadeLayerTests();
+  balloonDragTests();
+  blockPickTests();
+  pageFrameTests();
   return failures;
 }
 MITCAD_UNIT_TEST(drawingSheetViewTests);

@@ -9,7 +9,8 @@
 
 namespace mitcad {
 
-void registerModifyCommands(CommandRegistry& registry, const CommandContext& context) {
+void registerModifyCommands(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
+                            std::function<Selection()> selection) {
   using namespace cmd;
   // Their places on the toolbar are the layout's (mitcad#1951).
   // What changes the shape of a body.
@@ -50,12 +51,27 @@ void registerModifyCommands(CommandRegistry& registry, const CommandContext& con
   registry.add(alignCommand(context));
   // Kerf Cuts, above Joinery (mitcad/Mitcad#964).
   registry.add(kerfCutsCommand(context));
+  // Bend Board, right after Kerf Cuts.
+  registry.add(bendBoardCommand(context));
+  // Its two shapes, right after it.
+  registry.add(flattenBoardCommand(context, host, selection));
+  registry.add(bendAgainCommand(context, host, selection));
+  // Living Hinge, the last of the boards and plates that bend.
+  registry.add(livingHingeCommand(context)); // mitcad#7214
+  // Sizes of a body's faces, in Synchronous Modeling (mitcad#7919).
+  registry.add(linearDimensionCommand(context));
+  registry.add(radialDimensionCommand(context));
+  registry.add(filletRadiusCommand(context)); // mitcad#8202
   // Joinery.
   registry.add(dogboneCommand(context));      // mitcad#1011
   registry.add(mortiseTenonCommand(context)); // mitcad#1012
   // Router Edge (mitcad#2604, step 6), placed beside Fillet and Chamfer by
   // the layout.
   registry.add(routerEdgeCommand(context));
+  // Knurl (mitcad#4614), placed after Shell by the layout.
+  registry.add(knurlCommand(context));
+  // Wrap Body (mitcad#5024), placed after Scale by the layout.
+  registry.add(wrapBodyCommand(context));
   // The look: the Material tool (mitcad#1059), Appearance, then the main
   // window's Edit Appearances; its Edit Parameters and Configurations are
   // the last section, "parameters".

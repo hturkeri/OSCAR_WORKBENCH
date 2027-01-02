@@ -2,9 +2,10 @@
 # Sources of the Gridfinity designs
 
 Gridfinity is an open modular storage system by Zack Freedman. MitCad's
-Gridfinity Bin, Gridfinity Baseplate, Gridfinity Drawer Baseplate and
-Gridfinity Carry Case are MitCad's own designs, built from ordinary features (lofts, extrusions,
-patterns, a table pattern) of their parameters, options, rules and rows,
+Gridfinity Bin, Gridfinity Baseplate, Gridfinity Drawer Baseplate,
+Gridfinity Carry Case and Gridfinity Lidded Bin are MitCad's own designs,
+built from ordinary features (lofts, extrusions, patterns, a table pattern)
+of their parameters, options, rules and rows,
 and licensed MIT as the rest of the library.
 
 Their dimensions and the logic of how they fit together are taken from
@@ -40,15 +41,10 @@ and reaching 4 mm in; the wall thickness by formula from the height (0.95,
 
 ## The carry case
 
-The Gridfinity Carry Case is MitCad's own design; it follows no case
-generator. The case generators looked at for it were not usable under
-MitCad's licence policy: gridfinity_extended_openscad (lids, hinged and
-sliding) is GPL-3.0, and the carry boxes and toolboxes published as models
-on printing sites carry no open-source licence or a non-commercial one.
-Nothing of them is taken. Its grid is the Gridfinity Baseplate's with
-holes (the socket profile and the magnet holes above, from the table
-`Grid_Systems`), and the tallest bin it holds is worked out from the
-height unit and the stacking lip of the same table.
+The Gridfinity Carry Case is MitCad's own design. Its grid is the
+Gridfinity Baseplate's with holes (the socket profile and the magnet holes
+above, from the table `Grid_Systems`), and the tallest bin it holds is
+worked out from the height unit and the stacking lip of the same table.
 
 MitCad's own choices for the case: 0.25 mm between the grid's edge and the
 walls; a socket's 45° face going on 0.2 mm above the grid and then
@@ -64,10 +60,101 @@ the wall with a window, over a catch 1 mm high with a 3 mm ramp, two of
 them from four cells across; a handle 120 mm long at most, 28 mm high, its
 grip 8 mm thick and 14 mm wide.
 
+## The bin with a lid
+
+The Gridfinity Lidded Bin (mitcad#7933) is MitCad's own design; no model,
+picture or generator of a lidded bin was a source. Its feet, holes, floor,
+walls and compartments are the Gridfinity Bin's, from the same functions of
+`generate.py`, and the rim of its stackable lid is the stacking lip above,
+all from the table `Grid_Systems`. Its hinge has the clearances of MitCad's
+Printed Hinges (mitcad#7927), from the same guides. **Nobody has printed it
+yet** (29.12.2026): how the hinge turns and how the latch feels shows only
+in a print.
+
+The guides and data sheets, each read on 29.12.2026:
+
+| | Source | What was taken from it |
+|---|---|---|
+| Q | a guide to printing interlocking parts and assemblies | with a 0.4 mm nozzle 0.30 to 0.40 mm a side for a joint printed in place; snap hooks at least 1.2 mm thick in PLA |
+| S | a guide to the tolerances and clearances of FDM printing | about 0.3 to 0.4 mm for moving pieces |
+| K | a guide to the design of snap fits | 0.4 mm for sliding fits and pivots, 0.3 mm for a close snap fit; half the strain for an arm that bends across the layers |
+| F | a second guide to the design of snap fits | the same as K, and the strain of an arm from its thickness, its length and how far it bends |
+| E | a guide to designing FDM printed parts for manufacture | supports beyond 45 degrees |
+| L | a list of rules of thumb for FDM printing | supports beyond 45 degrees from the vertical |
+| A1 | the technical data sheet of one maker's PLA | PLA pulled across its layers (Z) breaks at 2.0 ± 0.2 % |
+| A2 | the technical data sheet of another maker's PLA | the same, 1.8 ± 0.1 % |
+| G1 | the technical data sheet of one maker's PETG | PETG pulled across its layers breaks at 1.8 ± 0.8 % |
+| G2 | the technical data sheet of another maker's PETG | the same, 1.3 ± 0.2 % |
+
+The hinge:
+
+| Value | mm | From |
+|---|---|---|
+| Clearance round the pin and between knuckles, the option *Hinge clearance* | 0.4 (0.3 to 0.5) | the upper end of Q and S, K's value for pivots |
+| Least wall round the pin's hole | 1.2 | Q's snap hook, three lines of 0.4 mm |
+| Knuckle's radius | 3.5 | our own: the smallest, to 0.5 mm, that leaves that wall and a pin of at least 2 mm |
+| Pin | 2.4 across | what the knuckle, the wall and the clearance leave, down to 0.05 mm of its radius; by formula, so that a larger clearance makes a thinner pin |
+| Knuckles | two for each cell of the width on the bin, one more on the lid, 8 to 9.8 long | our own: the least room at one cell, where they are 8 mm long as the lid's at both sides |
+| Opens to | 110 degrees, 20 past upright | our own: the lid's weight then lies behind the hinge, and it stays open. A corner of the lid's knuckles meets the bin 2 degrees farther on, so that it is stopped, not strained |
+
+The latch, an arm of the front wall that stands on its root and bends inward:
+
+| Value | mm | From |
+|---|---|---|
+| Thickness of the arm | 1.2 | Q's least for a snap hook |
+| Width | 12 | our own: a thumb's, at a cell of 41.5 |
+| Overlap of the catch over the lid's bar | 0.9 | our own: two lines of 0.4 mm and a little |
+| Pushed in to let go | 1.1, stopped at 1.2 | the overlap and 0.2; a wall 1.2 mm thick behind it stops the thumb |
+| Between the latch and the lid's bar | 0.3 before it, 0.2 under it | K's close fit; under it the lid's own gap over the rim, so that it does not rattle |
+| Beside the latch | 0.5 | our own: wider than Q's, so that it never prints stuck |
+| Length of the arm | up to 20 under the rim | our own, down to the floor of a low bin |
+| Number | one, two from four cells of width | our own, as the carry case's |
+
+**The arm's strain.** The arm bends across its layers, as the bin is printed
+on its feet. A thumb pushes at a distance *a* from the root of an arm of the
+length *L* and the thickness *t*; the catch at its end moves by *d*. The
+strain at the root is 3 *t d* / (*a* (3 *L* - *a*)), F's formula with the
+push and the catch at two places. With *d* as 1.2 mm, all that the wall
+behind leaves, it is:
+
+| Row | Strain |
+|---|---|
+| `1x1x4`, `2x1x4 Label` | 0.83 % |
+| the rows of 6 units, and every higher bin | 0.70 % |
+| the lowest bins that the rule *The latch needs height* lets through | up to 1.0 % |
+
+The limit is 1.0 % for PLA and PETG alike: the least value of G1's sheet, less
+its scatter (1.8 - 0.8), which is under G2's (1.3 - 0.2 = 1.1), A2's (1.7) and
+A1's (1.8), and about half of the PLA's, as K and F ask for an arm that bends
+across the layers. For PETG, whose sheets differ the most, it is the least
+value measured and not half of it. The closed latch is not bent.
+
+Other values of our own: a lid 3.2 mm thick, 0.2 mm over the rim (one layer);
+the label's place 13 mm deep, for a 12 mm label tape, and 0.6 mm sunk (three
+layers).
+
+**How it is printed.** On its feet with the lid upright: the only position in
+which neither the bin nor the lid needs supports (E, L). Laid open the lid
+would hang behind the bin, over nothing. Every face of the lid that looks to
+its back edge is therefore on a slant a hair steeper than 45 degrees: the
+back corners, the pin and its hole (both pointed), the rim, the latch's bar
+and the knuckles, on whose two edges, 0.4 mm over the bin, the lid starts.
+Only the pin between two knuckles, the lid's edge between them and the latch's
+bar go across a gap: bridges of 13 mm at the most.
+
+- **A bin that stands closed in a design is printed closed.** MitCad sends the
+  components as they stand and says nothing of it; the lid then lies 0.2 mm
+  over the rim and sticks to it. The description, the help of *Shown* and the
+  user guide say to choose *For printing*.
+- Its print bed is a direction (the design's down), not a face, so that it
+  holds with every base; the lid has none of its own, so that both go as one
+  piece when the whole component is picked. Picked as two bodies they would be
+  sent apart, and an STL has a file for each: use 3MF.
+
 No third-party Gridfinity models are in this repository or in the library.
 
 ## The scripts
 
-`gridfinity-bin.json`, `gridfinity-baseplate.json`, `gridfinity-drawer.json`
-and `gridfinity-case.json` are written by `generate.py` (`python3 tools/libraries/gridfinity/generate.py
+`gridfinity-bin.json`, `gridfinity-baseplate.json`, `gridfinity-drawer.json`,
+`gridfinity-case.json` and `gridfinity-lidded-bin.json` are written by `generate.py` (`python3 tools/libraries/gridfinity/generate.py
 tools/libraries/gridfinity`); edit the generator, not the scripts.

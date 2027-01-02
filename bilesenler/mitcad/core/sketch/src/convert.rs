@@ -46,6 +46,12 @@ pub struct Converted {
     /// they were made from and lost entities: they keep their geometry from
     /// now on.
     pub unfollowing: Vec<String>,
+    /// The linked Convert to Curve records unlinked because one of their
+    /// splines was selected (mitcad#4153); their splines are in
+    /// `converted`.
+    pub curve_fits: Vec<ConstraintUid>,
+    /// The airfoils made ordinary geometry (mitcad#6184).
+    pub airfoils: Vec<ConstraintUid>,
 }
 
 impl SketchEdit<'_> {
@@ -126,16 +132,24 @@ impl SketchEdit<'_> {
         let mut curves: BTreeSet<EntityUid> = BTreeSet::new();
         let mut points: BTreeSet<EntityUid> = BTreeSet::new();
         let mut offset_curves: Vec<EntityUid> = Vec::new();
+        let mut fitted: Vec<EntityUid> = Vec::new();
+        let mut airfoils: BTreeSet<ConstraintUid> = BTreeSet::new();
         for r in entities {
             let e = self
                 .def
                 .entity(r.uid())
                 .ok_or_else(|| format!("{r} does not exist"))?;
             if e.is_point() != r.is_point() {
-                return Err(format!("{r} is a {}", e.kind.type_name()));
+                return Err(r.wrong_kind());
             }
             if !self.projected(e.id) {
-                if !e.is_point() && !self.offsets_making(&[e.id]).is_empty() {
+                if let Some(airfoil) = self.airfoil_of(e.id) {
+                    // An airfoil's curve or point (mitcad#6184).
+                    airfoils.insert(airfoil.id);
+                } else if !e.is_point() && !self.fits_using(&[e.id], false).is_empty() {
+                    // A linked Convert to Curve's spline (mitcad#4153).
+                    fitted.push(e.id);
+                } else if !e.is_point() && !self.offsets_making(&[e.id]).is_empty() {
                     offset_curves.push(e.id);
                 } else if !out.ignored.contains(r) {
                     out.ignored.push(*r);
@@ -146,12 +160,38 @@ impl SketchEdit<'_> {
                 curves.insert(e.id);
             }
         }
-        if curves.is_empty() && points.is_empty() && offset_curves.is_empty() {
+        if curves.is_empty()
+            && points.is_empty()
+            && offset_curves.is_empty()
+            && fitted.is_empty()
+            && airfoils.is_empty()
+        {
             return Err(
-                "nothing to convert: none of the selected entities is projected geometry or \
-                 an offset's curve"
+                "nothing to convert: none of the selected entities is projected geometry, an \
+                 offset's curve or an airfoil"
                     .to_owned(),
             );
+        }
+        // Every spline of each linked Convert to Curve whose spline was
+        // selected becomes an ordinary spline (mitcad#4153).
+        for id in self.fits_using(&fitted, false) {
+            for spline in self.unlink_curve_fit(id)? {
+                if let Some(e) = self.def.entity(spline) {
+                    out.converted.push(e.as_ref());
+                }
+            }
+            out.curve_fits.push(id);
+        }
+        // Every curve of each airfoil a curve or point of which was selected
+        // (mitcad#6184).
+        for id in airfoils {
+            for curve in self.unlink_airfoil(id)? {
+                out.converted.push(Ref::Curve(curve));
+            }
+            out.airfoils.push(id);
+        }
+        if curves.is_empty() && points.is_empty() && offset_curves.is_empty() {
+            return Ok(out);
         }
         // Every curve of each offset that made a selected one (mitcad#1755).
         let freed: BTreeSet<EntityUid> = self

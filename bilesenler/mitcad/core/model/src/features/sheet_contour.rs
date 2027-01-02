@@ -11,7 +11,8 @@
 use super::mapping::map_params;
 use super::sheet::SheetRulesDef;
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput, References,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput,
+    References,
 };
 use crate::ids::{EntityUid, FeatureUid};
 use crate::kernel::Kernel;
@@ -31,6 +32,67 @@ pub enum ContourSide {
     Center,
 }
 
+/// What the length of a Contour Flange's line is (mitcad#7307).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SheetContourLength {
+    /// The distance between the virtual sharps of the bends at its ends:
+    /// the finished straight is shorter by their setbacks.
+    #[default]
+    VirtualSharp,
+    /// The finished straight, between the tangent lines of the bends at its
+    /// ends, or a tangent line and a free end. Every line keeps its
+    /// direction and the chain its first point; the virtual sharps follow
+    /// from the straights and the bends.
+    Tangent,
+}
+
+impl SheetContourLength {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// One line of the section measured otherwise than the feature's `length`
+/// says (the panel's Lines list, mitcad#7307).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SheetContourLine {
+    #[serde(with = "mitcad_model_base::internal::ids::curve_serde")]
+    pub curve: EntityUid,
+    pub length: SheetContourLength,
+}
+
+/// What line `curve` of a section measures: its own reading in `lines`, else
+/// the feature's `length`.
+pub(crate) fn line_length(
+    length: SheetContourLength,
+    lines: &[SheetContourLine],
+    curve: EntityUid,
+) -> SheetContourLength {
+    lines
+        .iter()
+        .find(|line| line.curve == curve)
+        .map_or(length, |line| line.length)
+}
+
+/// Each line of `lines` is one of the section's `curves`, listed once.
+pub(crate) fn check_lines(lines: &[SheetContourLine], curves: &[EntityUid]) -> Result<(), String> {
+    for (i, line) in lines.iter().enumerate() {
+        if !curves.contains(&line.curve) {
+            return Err(
+                "A line with a Measured of its own is not in the contour flange's section.".into(),
+            );
+        }
+        if lines[..i].iter().any(|other| other.curve == line.curve) {
+            return Err(
+                "A line of the contour flange's section has a Measured of its own twice.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "P: Deserialize<'de>"))]
 pub struct SheetContourDef<P = ParamId> {
@@ -39,7 +101,9 @@ pub struct SheetContourDef<P = ParamId> {
     /// Sketch lines joined end to end, in the order the chain runs: the
     /// first line runs away from the second (a single line runs from its
     /// start). A line that touches none of the chain before it starts a
-    /// further chain, a sheet body of its own (mitcad#3317).
+    /// further chain, a sheet body of its own (mitcad#3317). An arc between
+    /// two lines, tangent to both, is the bend at their corner, of the
+    /// arc's radius on the chain (mitcad#5489).
     #[serde(with = "mitcad_sketch::internal::curves_serde")]
     pub curves: Vec<EntityUid>,
     /// The sheet's extent along the sketch's normal (with `symmetric`, its
@@ -50,7 +114,8 @@ pub struct SheetContourDef<P = ParamId> {
     /// The width runs against the sketch's normal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverse: bool,
-    /// The bends' inside radius in place of the rules'.
+    /// The bends' inside radius in place of the rules' (at corners where
+    /// two lines meet; an arc's bend takes the arc's radius).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<P>,
     /// Two Sides (mitcad#3317): the sheet's extent on the other side of the
@@ -64,6 +129,12 @@ pub struct SheetContourDef<P = ParamId> {
     /// own (mitcad#3317).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new_component: bool,
+    /// What the lines' lengths are (Measured, mitcad#7307).
+    #[serde(default, skip_serializing_if = "SheetContourLength::is_default")]
+    pub length: SheetContourLength,
+    /// Lines of the section measured otherwise than `length` says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<SheetContourLine>,
 }
 
 fn is_right(side: &ContourSide) -> bool {
@@ -85,6 +156,8 @@ impl<P> SheetContourDef<P> {
             width2: option,
             symmetric: copy,
             new_component: copy,
+            length: copy,
+            lines: clone,
         }
     }
 }
@@ -109,6 +182,7 @@ impl FeatureInfo for SheetContourDef {
                 return Err(format!("curve {} is listed more than once", c.curve_name()));
             }
         }
+        check_lines(&self.lines, &self.curves)?;
         if self.symmetric && self.width2.is_some() {
             return Err(
                 "a symmetric contour flange has one width, split evenly about the sketch plane"
@@ -145,6 +219,14 @@ impl FeatureInfo for SheetContourDef {
     }
     fn new_component(&self) -> bool {
         self.new_component
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 

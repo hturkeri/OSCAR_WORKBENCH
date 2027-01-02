@@ -90,6 +90,11 @@ pub fn check_lathe(
     }
     for (i, op) in program.operations.iter().enumerate() {
         let name = &op.name;
+        // On the axis a drill or a tap is inside the part and the chuck's bore.
+        let drills = matches!(
+            op.tool.kind,
+            super::TurningToolKind::Drill { .. } | super::TurningToolKind::Tap { .. }
+        );
         let mut say = |message: String, at: Option<[f64; 3]>| {
             out.push(Finding {
                 message,
@@ -179,6 +184,7 @@ pub fn check_lathe(
                 if let Some(cz) = placement.chuck_z
                     && chuck.is_none()
                     && z < cz - 1e-9
+                    && !(drills && p[0].abs() < 1e-6)
                     && p[0] < lathe.chuck_diameter.max(0.0) / 2.0 + 1e-9
                 {
                     chuck = Some(p);
@@ -778,6 +784,90 @@ fn words(line: &str) -> Result<Vec<(char, String)>, String> {
     Ok(out)
 }
 
+/// A mode a program must not be in for some blocks: polar or cylindrical
+/// interpolation, or the tilted working plane. Each refusal is a whole
+/// message per mode (mitcad#4798), not the mode's words put into one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    Polar,
+    Cylindrical,
+    Tilted,
+}
+
+impl Held {
+    fn program_ends(self) -> &'static str {
+        match self {
+            Self::Polar => "the program ends in polar coordinate interpolation",
+            Self::Cylindrical => "the program ends in cylindrical interpolation",
+            Self::Tilted => "the program ends in the tilted working plane",
+        }
+    }
+
+    fn tool_change(self) -> &'static str {
+        match self {
+            Self::Polar => "a tool change in polar coordinate interpolation",
+            Self::Cylindrical => "a tool change in cylindrical interpolation",
+            Self::Tilted => "a tool change in the tilted working plane",
+        }
+    }
+
+    fn g30(self) -> &'static str {
+        match self {
+            Self::Polar => "G30 in polar coordinate interpolation",
+            Self::Cylindrical => "G30 in cylindrical interpolation",
+            Self::Tilted => "G30 in the tilted working plane",
+        }
+    }
+}
+
+/// Polar or cylindrical interpolation, the modes of a live tool's moves,
+/// refused in whole messages per mode as [`Held`] (mitcad#4798).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Interpolation {
+    Polar,
+    Cylindrical,
+}
+
+impl From<Interpolation> for Held {
+    fn from(mode: Interpolation) -> Self {
+        match mode {
+            Interpolation::Polar => Self::Polar,
+            Interpolation::Cylindrical => Self::Cylindrical,
+        }
+    }
+}
+
+impl Interpolation {
+    fn drilling_cycle(self) -> &'static str {
+        match self {
+            Self::Polar => "a drilling cycle in polar coordinate interpolation",
+            Self::Cylindrical => "a drilling cycle in cylindrical interpolation",
+        }
+    }
+
+    fn rapid(self) -> &'static str {
+        match self {
+            Self::Polar => {
+                "a rapid (G0) in polar coordinate interpolation, which the control does not take"
+            }
+            Self::Cylindrical => {
+                "a rapid (G0) in cylindrical interpolation, which the control does not take"
+            }
+        }
+    }
+
+    fn while_turning(self) -> &'static str {
+        match self {
+            Self::Polar => {
+                "polar coordinate interpolation while the main spindle turns: stop it (M5) first"
+            }
+            Self::Cylindrical => {
+                "cylindrical interpolation while the main spindle turns: stop it (M5) first"
+            }
+        }
+    }
+}
+
 /// Reads a turning program back the way a Fanuc lathe control in G-code
 /// system A does, refusing in words (with the line) what would make it
 /// cut other than meant: a number without a decimal point where lengths
@@ -815,7 +905,8 @@ pub enum Control {
     /// radius mode, is refused), feeds per minute and per revolution G94
     /// and G95 (G98 and G99 are its canned cycles' return levels and are
     /// refused), the spindle's limit as D in the G96 block, threads as G33
-    /// with their lead K (along the move) in every block and no F, tool
+    /// with their lead K (along the move) in every block and no F, tapping
+    /// on the axis as G33.1 with Z and K alone, tool
     /// changes with M6 and the tool table's offsets (G43, G43 H, G49), path
     /// blending (G61, G64 P) and incremental arc centres (G91.1). It knows
     /// no cycles here (G70, G71, G76, the drilling cycles), no G32, no G50,
@@ -823,6 +914,10 @@ pub enum Control {
     /// interpolation and no C axis.
     LinuxCnc,
 }
+
+/// LinuxCNC's synchronised tapping (G33.1) as the motion in force, in
+/// tenths as the codes with a decimal are read.
+const TAPPING: u32 = 331;
 
 /// [`check_program_with`] read as `control` does.
 pub fn check_program_as(
@@ -1065,15 +1160,17 @@ pub fn check_program_as(
         // The main spindle, and a tool change or the end in interpolation
         // (mitcad#2067).
         let interpolation = if polar {
-            Some("polar coordinate interpolation")
+            Some(Interpolation::Polar)
         } else if cylindrical {
-            Some("cylindrical interpolation")
+            Some(Interpolation::Cylindrical)
         } else {
             None
         };
         // Neither a tool change nor the end in the tilted working plane
         // (mitcad#2319).
-        let held = interpolation.or(tilted.then_some("the tilted working plane"));
+        let held = interpolation
+            .map(Held::from)
+            .or(tilted.then_some(Held::Tilted));
         // The sub-spindle stopped: it holds the part after the hand-over
         // (mitcad#2375).
         let block: Vec<(char, String)> = ws.iter().filter(|(c, _)| *c != 'N').cloned().collect();
@@ -1088,7 +1185,7 @@ pub fn check_program_as(
                 Ok(6) if lcnc => main_running = false,
                 Ok(2 | 30) => {
                     if let Some(mode) = held {
-                        return Err(fail(n, format!("the program ends in {mode}")));
+                        return Err(fail(n, mode.program_ends().to_owned()));
                     }
                 }
                 _ => {}
@@ -1097,7 +1194,7 @@ pub fn check_program_as(
         if let Some(mode) = held
             && get('T').is_some()
         {
-            return Err(fail(n, format!("a tool change in {mode}")));
+            return Err(fail(n, mode.tool_change().to_owned()));
         }
         if let Some(end) = skip_to {
             if i >= end {
@@ -1268,7 +1365,7 @@ pub fn check_program_as(
                 // program does not say.
                 30 => {
                     if let Some(mode) = held {
-                        return Err(fail(n, format!("G30 in {mode}")));
+                        return Err(fail(n, mode.g30().to_owned()));
                     }
                     if get('X').is_some() || get('Z').is_some() {
                         return Err(fail(
@@ -1326,7 +1423,7 @@ pub fn check_program_as(
                 80 => drilling = None,
                 83 | 87 => {
                     if let Some(mode) = interpolation {
-                        return Err(fail(n, format!("a drilling cycle in {mode}")));
+                        return Err(fail(n, mode.drilling_cycle().to_owned()));
                     }
                     let depth = if g == 83 { 'Z' } else { 'X' };
                     for w in [depth, 'R', 'F'] {
@@ -1418,6 +1515,12 @@ pub fn check_program_as(
                 // Incremental arc centres, LinuxCNC's default (mitcad#2425);
                 // nothing else with a decimal there.
                 911 if lcnc => {}
+                // Its synchronised tapping: a motion of its own.
+                331 if lcnc => {
+                    motion = Some(TAPPING);
+                    drilling = None;
+                    continue;
+                }
                 _ if lcnc => {
                     return Err(fail(
                         n,
@@ -1585,6 +1688,42 @@ pub fn check_program_as(
         let Some(mo) = motion else {
             return Err(fail(n, "a move without a motion (G0 to G3)".to_owned()));
         };
+        // Tapping (G33.1): in along Z to the thread's end and back out to
+        // where it started, both in this one block.
+        if mo == TAPPING {
+            if let Some((w, _)) = ws
+                .iter()
+                .find(|(w, _)| !matches!(*w, 'N' | 'G' | 'Z' | 'K'))
+            {
+                return Err(fail(
+                    n,
+                    format!("{w} with G33.1, which taps along Z alone here (Z and K)"),
+                ));
+            }
+            if css {
+                return Err(fail(n, "tapping at a constant surface speed".to_owned()));
+            }
+            if !main_running {
+                return Err(fail(n, "tapping with the spindle stopped".to_owned()));
+            }
+            let (Some(z), Some(pitch)) = (z, num('K')?) else {
+                return Err(fail(n, "G33.1 needs its Z and its pitch (K)".to_owned()));
+            };
+            let (Some(fx), Some(fz)) = (at[0], at[1]) else {
+                return Err(fail(
+                    n,
+                    "tapping from where the tool is not known".to_owned(),
+                ));
+            };
+            let pitch = pitch * scale;
+            for to in [[fx, z * scale], [fx, fz]] {
+                check.moves.push(ReadMove {
+                    line: n,
+                    motion: TurnMove::Tap { to, pitch },
+                });
+            }
+            continue;
+        }
         // X as a diameter (mitcad#2425): LinuxCNC reads it as a radius
         // until G7.
         if x.is_some() && !diameter {
@@ -1675,18 +1814,14 @@ pub fn check_program_as(
             continue;
         }
         // A live tool's move: in interpolation, or with the C axis.
-        if let Some(mode) = interpolation.or(c.map(|_| "")) {
-            if mo == 0 && !mode.is_empty() {
-                return Err(fail(
-                    n,
-                    format!("a rapid (G0) in {mode}, which the control does not take"),
-                ));
-            }
-            if main_running && !mode.is_empty() {
-                return Err(fail(
-                    n,
-                    format!("{mode} while the main spindle turns: stop it (M5) first"),
-                ));
+        if interpolation.is_some() || c.is_some() {
+            if let Some(mode) = interpolation {
+                if mo == 0 {
+                    return Err(fail(n, mode.rapid().to_owned()));
+                }
+                if main_running {
+                    return Err(fail(n, mode.while_turning().to_owned()));
+                }
             }
             let kind = if polar {
                 LiveMode::Polar
@@ -1717,7 +1852,7 @@ pub fn check_program_as(
             };
             match (mo, kind) {
                 (2 | 3, LiveMode::Polar) if num('I')?.is_none() || num('J')?.is_none() => {
-                    return Err(fail(n, "an arc without its centre (I and J)".to_owned()));
+                    return Err(fail(n, "an arc without its center (I and J)".to_owned()));
                 }
                 (2 | 3, LiveMode::Cylindrical) if num('R')?.is_none() => {
                     return Err(fail(n, "an arc without its radius (R)".to_owned()));
@@ -1777,7 +1912,7 @@ pub fn check_program_as(
             },
             2 | 3 => {
                 let (Some(i_), Some(k_)) = (num('I')?, num('K')?) else {
-                    return Err(fail(n, "an arc without its centre (I and K)".to_owned()));
+                    return Err(fail(n, "an arc without its center (I and K)".to_owned()));
                 };
                 let (Some(fx), Some(fz)) = (at[0], at[1]) else {
                     return Err(fail(

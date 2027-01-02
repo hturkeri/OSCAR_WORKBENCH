@@ -1,0 +1,17 @@
+[
+  {"comment": "SPDX-License-Identifier: MIT. Fillet on a gear's end face (mitcad#5452, MitCad Cloud report #2086): a spur gear of module 1.5 and 34 teeth (tip diameter 54 mm, tip land about 1.12 mm), 10 mm wide, its end face picked whole (every edge of the face: tips, flanks, root fillets and roots), rounded 1 mm. The rounds of a tooth's two flanks overlap across its tip, which is narrower than twice the radius. Both side faces of a gear: cli.fillet_gear_side_faces."},
+  {"comment": "Gear1 F1: the gear, 10 mm wide on XY from z = 0. Tooth 1 is centred on +x, its tip at x = 27; with 34 teeth the y axis passes through a space, so the box's y extent is the tip corners' of the teeth beside it, 26.9308 mm."},
+  {"cmd": "add_feature", "def": {"type": "gear", "kind": "spur", "plane": "xy", "module": 1.5, "teeth": 34,
+    "face_width": 10, "operation": "new_body"}},
+  {"expect": {"feature": "Gear1", "status": "ok", "body": "F1.b0", "has_face": "F1:end"}},
+  {"expect": {"body": "F1.b0", "bbox": {"min": [-27, -26.930787, 0], "max": [27, 26.930787, 10]}, "tolerance": 1e-3}},
+  {"comment": "The gear's volume as the OCCT lab's case of port patch 5452 builds its outline (20266.0990): the same body that case rounds."},
+  {"expect": {"body": "F1.b0", "volume": 20266.099, "tolerance": 1e-5}},
+
+  {"comment": "Fillet1 F2: Gear1's end face (z = 10) picked whole, 1 mm: 204 edges, 34 tips and 34 chains from tip to tip. Its volume is the lab case's (20199.8147). Before port patch 5452 the kernel's rounding alone took 35 to 57 s in the OCCT lab (this test gave it up at a 30 s limit), with it 12 to 18 s; the limit here is 120 s, well within the kernel's 300 s (geometry.port.5380 checks the kernel's time on such a gear)."},
+  {"cmd": "add_feature", "def": {"type": "fillet", "body": "F1.b0", "sets": [
+    {"faces": ["F1:end"], "size": {"type": "constant", "radius": 1}}]}},
+  {"expect": {"feature": "Fillet1", "status": "ok", "bodies": 1}},
+  {"expect": {"body": "F1.b0", "bbox": {"min": [-27, -26.930787, 0], "max": [27, 26.930787, 10]}, "tolerance": 1e-3}},
+  {"expect": {"body": "F1.b0", "volume": 20199.8147, "tolerance": 1e-4}}
+]

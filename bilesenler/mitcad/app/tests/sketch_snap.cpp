@@ -19,9 +19,22 @@
 // circle, only with the switch on; a sketch point there wins; parallel
 // lines meet nowhere. A line tool's end snapped onto a sketch line with a
 // level or plumb direction near (mitcad#2771): moved to where the
-// direction crosses the line's segment.
+// direction crosses the line's segment. Level and plumb with acquired
+// points (mitcad#4282): onto a point's horizontal and vertical guides, to
+// where two points' guides cross and where a guide crosses a curve, only
+// with the switch on and points acquired; the sketch's own points,
+// midpoints and curves win ties. The midpoints of lines and arcs as
+// acquired points (mitcad#5755): their guides, crossings, a deleted source
+// and the pixel limits at several zoom levels, and the reported setup with
+// Line Extensions, Point Alignment or both. The control polygon segments of
+// Control Point Splines and their middles (mitcad#6573) as lines, left out
+// where the spline or a control point is, and the constraints for them.
+// The snap that holds a point which landed elsewhere than the snapped place
+// (mitcad#7597). The object snaps unchecked in the Object snap menu and the
+// Temporary Track Point (mitcad#8194).
 #include "UnitTests.hpp"
 #include "sketch/SketchSnap.hpp"
+#include "sketch/SnapChoices.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -358,7 +371,7 @@ void axisSnapTests() {
   s = snapAt(settings, V2{-0.3, 41.7});
   CHECK(s.kind == Snap::Kind::OnCurve && s.axis == QStringLiteral("y") && sameAt(s.at, V2{0.0, 40.0}));
   s = snapAt(settings, V2{-61.4, -0.2});
-  CHECK(s.axis == QStringLiteral("x") && sameAt(s.at, V2{-60.0, 0.0}));
+  CHECK(s.axis == QStringLiteral("x") && sameAt(s.at, V2{-60.0, 0.0}) && sameAt(s.unrounded, V2{-61.4, 0.0}));
   CHECK(!std::signbit(s.at.y));
   s = snapAt(settings, V2{-61.4, 3.0});
   CHECK(s.kind == Snap::Kind::Grid && sameAt(s.at, V2{-60.0, 5.0}));
@@ -600,6 +613,9 @@ void autoConstraintTests() {
   CHECK(autoConstraintReason(QStringLiteral("something else")) == QStringLiteral("something else"));
 }
 
+// The reported setup with each switch (mitcad#5755), below.
+void reportedSetupTests();
+
 // The extensions of acquired lines (mitcad#2035): a vertical line c1 from
 // (0, 0) to (0, 20), a level line c4 from (30, 40) to (45, 40) (their
 // extensions meet at (0, 40)), a circle c7 about (3, 50) of radius 5 that
@@ -711,6 +727,10 @@ void extensionSnapTests() {
   // A curve the tool leaves out is no extension.
   settings.skipCurves.insert(QStringLiteral("c1"));
   CHECK(!snapAt(settings, V2{0.3, 30.0}).onExtension());
+
+  // The reported setup with Line Extensions, Point Alignment or both
+  // (mitcad#5755).
+  reportedSetupTests();
 }
 
 // Lines, circles and ellipses of the model's curve JSON, for the section
@@ -1074,6 +1094,610 @@ void projectedPointSnapTests() {
   CHECK(s.projected && !s.sharesPoint());
 }
 
+// Level and plumb with acquired points (mitcad#4282): free points p1 at
+// (10, 10) and p2 at (40, 30); a vertical line c3 from (60, 0) to (60, 50)
+// that p1's level guide crosses at (60, 10); a level line c8 from (0, 40)
+// to (20, 40) whose middle p1's plumb guide passes; a point p9 at (10, 70)
+// on p1's plumb guide; a level line c10 from (70, 30) to (90, 30) along
+// p2's level guide; a point p13 at (90, 90).
+namespace {
+
+// The midpoints of lines and arcs as acquired points (mitcad#5755, GitHub
+// mitcad/Mitcad#1808), on the reported setup: a sloping line c1 from (10,
+// 10) to (30, 20), its midpoint at (20, 15), and a sketch point p4 at (50,
+// 40); with an arc c5 (centre p8 at (80, 0), radius 10, its midpoint at
+// (80, 10)), a plumb line c9 from (60, 0) to (60, 40) and a circle c12
+// about (25, 100) of radius 5, halfway along it at (20, 100).
+SketchModel midpointAlignmentModel() {
+  SketchModel model;
+  addPoint(model, "p2", V2{10.0, 10.0});
+  addPoint(model, "p3", V2{30.0, 20.0});
+  addCurve(model, "c1", "line", Curve2::line(V2{10.0, 10.0}, V2{30.0, 20.0}), "p2", "p3", "");
+  addPoint(model, "p4", V2{50.0, 40.0});
+  addPoint(model, "p6", V2{90.0, 0.0});
+  addPoint(model, "p7", V2{70.0, 0.0});
+  addPoint(model, "p8", V2{80.0, 0.0});
+  addCurve(model, "c5", "arc", Curve2::arc(V2{80.0, 0.0}, 10.0, 0.0, kPi), "p6", "p7", "p8");
+  addPoint(model, "p10", V2{60.0, 0.0});
+  addPoint(model, "p11", V2{60.0, 40.0});
+  addCurve(model, "c9", "line", Curve2::line(V2{60.0, 0.0}, V2{60.0, 40.0}), "p10", "p11", "");
+  addCurve(model, "c12", "circle", Curve2::circle(V2{25.0, 100.0}, 5.0), "", "", "");
+  return model;
+}
+
+void midpointAlignmentTests() {
+  const SketchModel model = midpointAlignmentModel();
+  SnapSettings settings;
+  settings.model = &model;
+  settings.toScreen = screenOf;
+  settings.grid = false;
+  settings.alignment = true;
+  const QString mid1 = QStringLiteral("c1:mid");
+  const QString mid5 = QStringLiteral("c5:mid");
+
+  // The line's midpoint acquired: onto its plumb guide and its level one,
+  // as for a point; the guide runs from the midpoint.
+  settings.alignPoints = QStringList{mid1};
+  Snap s = snapAt(settings, V2{20.3, 30.0});
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == mid1 && s.level.isEmpty());
+  CHECK(sameAt(s.at, V2{20.0, 30.0}));
+  CHECK(s.describe() == QStringLiteral("plumb with c1:mid"));
+  CHECK(snapPlaces(model, s) == QStringList{QStringLiteral("alignment")});
+  auto guides = alignmentGuides(model, s);
+  CHECK(guides.size() == 1);
+  if (guides.size() == 1) {
+    CHECK(sameAt(guides[0].first, V2{20.0, 15.0}) && sameAt(guides[0].second, V2{20.0, 30.0}));
+  }
+  s = snapAt(settings, V2{40.0, 15.3});
+  CHECK(s.kind == Snap::Kind::Aligned && s.level == mid1 && sameAt(s.at, V2{40.0, 15.0}));
+  // At the midpoint itself the direct midpoint snap stays.
+  s = snapAt(settings, V2{20.2, 15.2});
+  CHECK(s.kind == Snap::Kind::Midpoint && s.curve == QStringLiteral("c1") && !s.aligned());
+
+  // The reported corner: plumb with the midpoint, level with p4, where the
+  // two guides cross at (20, 40).
+  settings.alignPoints = QStringList{mid1, QStringLiteral("p4")};
+  s = snapAt(settings, V2{20.3, 39.7});
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == mid1 && s.level == QStringLiteral("p4"));
+  CHECK(s.at.x == 20.0 && s.at.y == 40.0);
+  CHECK(s.describe() == QStringLiteral("level with p4 and plumb with c1:mid"));
+  guides = alignmentGuides(model, s);
+  CHECK(guides.size() == 2);
+  if (guides.size() == 2) {
+    CHECK(sameAt(guides[0].first, V2{50.0, 40.0}) && sameAt(guides[1].first, V2{20.0, 15.0}));
+  }
+
+  // The arc's midpoint, halfway along it.
+  settings.alignPoints = QStringList{mid5};
+  s = snapAt(settings, V2{80.3, 30.0});
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == mid5 && sameAt(s.at, V2{80.0, 30.0}));
+  guides = alignmentGuides(model, s);
+  CHECK(guides.size() == 1 && sameAt(guides[0].first, V2{80.0, 10.0}));
+  // Two midpoints: the line's level guide across the arc's plumb one, and
+  // the arc's level guide across the line's plumb one.
+  settings.alignPoints = QStringList{mid1, mid5};
+  s = snapAt(settings, V2{80.3, 15.3});
+  CHECK(s.kind == Snap::Kind::Aligned && s.level == mid1 && s.plumb == mid5 && sameAt(s.at, V2{80.0, 15.0}));
+  s = snapAt(settings, V2{20.3, 10.3});
+  CHECK(s.kind == Snap::Kind::Aligned && s.level == mid5 && s.plumb == mid1 && sameAt(s.at, V2{20.0, 10.0}));
+  // An end point and a centre point as before.
+  settings.alignPoints = QStringList{QStringLiteral("p3")};
+  s = snapAt(settings, V2{30.3, 45.0});
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == QStringLiteral("p3") && sameAt(s.at, V2{30.0, 45.0}));
+  settings.alignPoints = QStringList{QStringLiteral("p8")};
+  s = snapAt(settings, V2{79.7, -20.0});
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == QStringLiteral("p8") && sameAt(s.at, V2{80.0, -20.0}));
+
+  // The midpoint's level guide across the plumb line c9: on c9, level with
+  // the midpoint, exactly so.
+  settings.alignPoints = QStringList{mid1};
+  s = snapAt(settings, V2{60.3, 15.3});
+  CHECK(s.kind == Snap::Kind::OnCurve && s.curve == QStringLiteral("c9") && s.level == mid1);
+  CHECK(s.at.y == 15.0 && sameAt(s.at, V2{60.0, 15.0}));
+  CHECK(snapPlaces(model, s) == (QStringList{QStringLiteral("curve"), QStringLiteral("alignment")}));
+
+  // A midpoint of the curve the tool leaves out (its own) gives none.
+  settings.skipCurves.insert(QStringLiteral("c1"));
+  CHECK(snapAt(settings, V2{20.3, 30.0}).kind == Snap::Kind::None);
+  settings.skipCurves.clear();
+  // The switch off: none.
+  settings.alignment = false;
+  CHECK(snapAt(settings, V2{20.3, 30.0}).kind == Snap::Kind::None);
+  settings.alignment = true;
+  // A deleted source: no guide, and no stale one drawn.
+  SketchModel without = model;
+  without.curves.erase(std::remove_if(without.curves.begin(), without.curves.end(),
+                                      [](const CurveData& c) { return c.id == QStringLiteral("c1"); }),
+                       without.curves.end());
+  settings.model = &without;
+  CHECK(snapAt(settings, V2{20.3, 30.0}).kind == Snap::Kind::None);
+  Snap stale;
+  stale.kind = Snap::Kind::Aligned;
+  stale.at = V2{20.0, 30.0};
+  stale.plumb = mid1;
+  CHECK(alignmentGuides(without, stale).empty());
+  settings.model = &model;
+  // A midpoint id of a curve the sketch never had, or of a curve without
+  // one (a circle has no midpoint), gives none.
+  settings.alignPoints = QStringList{QStringLiteral("c99:mid")};
+  CHECK(snapAt(settings, V2{20.3, 30.0}).kind == Snap::Kind::None);
+  settings.alignPoints = QStringList{QStringLiteral("c12:mid")};
+  CHECK(snapAt(settings, V2{20.3, 30.0}).kind == Snap::Kind::None);
+
+  // The tolerances in pixels at three zoom levels: 6 pixels onto a guide,
+  // 8 to a crossing of two (else the guide the cursor is on alone).
+  for (const double k : {2.0, 10.0, 40.0}) { // pixels per millimetre
+    settings.toScreen = [k](const V2& p) { return QPointF(p.x * k, -p.y * k); };
+    const auto at = [&settings](const V2& p) { return snap(settings, p, settings.toScreen(p)); };
+    settings.alignPoints = QStringList{mid1};
+    s = at(V2{20.0 + 5.8 / k, 30.0});
+    CHECK(s.kind == Snap::Kind::Aligned && s.plumb == mid1);
+    CHECK(at(V2{20.0 + 6.2 / k, 30.0}).kind == Snap::Kind::None);
+    settings.alignPoints = QStringList{mid1, QStringLiteral("p4")};
+    s = at(V2{20.0 + 7.8 / k, 40.0});
+    CHECK(s.kind == Snap::Kind::Aligned && s.plumb == mid1 && s.level == QStringLiteral("p4"));
+    CHECK(sameAt(s.at, V2{20.0, 40.0}));
+    s = at(V2{20.0 + 8.2 / k, 40.0});
+    CHECK(s.kind == Snap::Kind::Aligned && s.level == QStringLiteral("p4") && s.plumb.isEmpty());
+  }
+}
+
+// The reported setup (the sloping line c1 from (10, 10) to (30, 20), the
+// point p4 at (50, 40)) with Line Extensions only, Point Alignment only and
+// both, the line acquired for its extension and its midpoint and p4 for
+// their guides: the sloping extension beyond the end (30, 20) is Line
+// extensions' alone, the guides plumb with the midpoint and level with p4
+// Point Alignment's alone, and with both each place gets its own.
+void reportedSetupTests() {
+  const SketchModel model = midpointAlignmentModel();
+  SnapSettings settings;
+  settings.model = &model;
+  settings.toScreen = screenOf;
+  settings.grid = false;
+  settings.acquired = QStringList{QStringLiteral("c1")};
+  settings.alignPoints = QStringList{QStringLiteral("c1:mid"), QStringLiteral("p4")};
+  // Beyond the end along the slope (2.7 pixels off it), and above the
+  // midpoint where the two guides cross.
+  const V2 beyond{40.0, 25.3};
+  const V2 corner{20.3, 39.7};
+  const auto onSlope = [](const V2& p) { return std::abs(p.y - (0.5 * p.x + 5.0)) <= 1e-9; };
+
+  // Line Extensions only.
+  settings.extensions = true;
+  settings.alignment = false;
+  Snap s = snapAt(settings, beyond);
+  CHECK(s.kind == Snap::Kind::OnCurve && s.curve == QStringLiteral("c1") && s.extended && !s.aligned());
+  CHECK(onSlope(s.at) && s.at.x > 30.0);
+  auto guides = extensionGuides(model, s);
+  CHECK(guides.size() == 1 && sameAt(guides[0].first, V2{30.0, 20.0}));
+  CHECK(snapAt(settings, corner).kind == Snap::Kind::None);
+
+  // Point Alignment only.
+  settings.extensions = false;
+  settings.alignment = true;
+  CHECK(snapAt(settings, beyond).kind == Snap::Kind::None);
+  s = snapAt(settings, corner);
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == QStringLiteral("c1:mid") && s.level == QStringLiteral("p4"));
+  CHECK(sameAt(s.at, V2{20.0, 40.0}) && !s.onExtension());
+
+  // Both: each place its own target; the midpoint and the line itself as
+  // before.
+  settings.extensions = true;
+  s = snapAt(settings, beyond);
+  CHECK(s.kind == Snap::Kind::OnCurve && s.extended && !s.aligned());
+  s = snapAt(settings, corner);
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == QStringLiteral("c1:mid") && s.level == QStringLiteral("p4"));
+  s = snapAt(settings, V2{20.2, 15.2});
+  CHECK(s.kind == Snap::Kind::Midpoint && s.curve == QStringLiteral("c1"));
+  s = snapAt(settings, V2{15.0, 12.7});
+  CHECK(s.kind == Snap::Kind::OnCurve && s.curve == QStringLiteral("c1") && !s.extended && !s.aligned());
+}
+
+} // namespace
+
+void alignmentSnapTests() {
+  SketchModel model;
+  addPoint(model, "p1", V2{10.0, 10.0});
+  addPoint(model, "p2", V2{40.0, 30.0});
+  addPoint(model, "p4", V2{60.0, 0.0});
+  addPoint(model, "p5", V2{60.0, 50.0});
+  addCurve(model, "c3", "line", Curve2::line(V2{60.0, 0.0}, V2{60.0, 50.0}), "p4", "p5", "");
+  addPoint(model, "p6", V2{0.0, 40.0});
+  addPoint(model, "p7", V2{20.0, 40.0});
+  addCurve(model, "c8", "line", Curve2::line(V2{0.0, 40.0}, V2{20.0, 40.0}), "p6", "p7", "");
+  addPoint(model, "p9", V2{10.0, 70.0});
+  addPoint(model, "p11", V2{70.0, 30.0});
+  addPoint(model, "p12", V2{90.0, 30.0});
+  addCurve(model, "c10", "line", Curve2::line(V2{70.0, 30.0}, V2{90.0, 30.0}), "p11", "p12", "");
+  addPoint(model, "p13", V2{90.0, 90.0});
+  SnapSettings settings;
+  settings.model = &model;
+  settings.toScreen = screenOf;
+  settings.grid = false;
+  settings.alignment = true;
+
+  // Nothing acquired: no guide 3 pixels off p1's plumb line.
+  CHECK(snapAt(settings, V2{10.3, 25.0}).kind == Snap::Kind::None);
+  // p1 acquired: onto its plumb guide, and onto its level one.
+  settings.alignPoints = QStringList{QStringLiteral("p1")};
+  Snap s = snapAt(settings, V2{10.3, 25.0});
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == QStringLiteral("p1") && s.level.isEmpty());
+  CHECK(s.aligned() && s.onGeometry() && !s.alongCurve() && !s.onExtension());
+  CHECK(sameAt(s.at, V2{10.0, 25.0}));
+  CHECK(s.describe() == QStringLiteral("plumb with p1"));
+  CHECK(snapPlaces(model, s) == QStringList{QStringLiteral("alignment")});
+  auto guides = alignmentGuides(model, s);
+  CHECK(guides.size() == 1);
+  if (guides.size() == 1) {
+    CHECK(sameAt(guides[0].first, V2{10.0, 10.0}) && sameAt(guides[0].second, V2{10.0, 25.0}));
+  }
+  CHECK(extensionGuides(model, s).empty());
+  s = snapAt(settings, V2{25.0, 9.6});
+  CHECK(s.kind == Snap::Kind::Aligned && s.level == QStringLiteral("p1") && s.plumb.isEmpty());
+  CHECK(sameAt(s.at, V2{25.0, 10.0}));
+  CHECK(s.describe() == QStringLiteral("level with p1"));
+  // The curves' tolerance (6 pixels): 5.5 pixels on, 6.5 off.
+  CHECK(snapAt(settings, V2{10.55, 25.0}).plumb == QStringLiteral("p1"));
+  CHECK(snapAt(settings, V2{10.65, 25.0}).kind == Snap::Kind::None);
+  // Along the guide the point keeps to the grid while it is on.
+  settings.grid = true;
+  settings.gridStep = 5.0;
+  s = snapAt(settings, V2{10.3, 23.1});
+  CHECK(s.kind == Snap::Kind::Aligned && sameAt(s.at, V2{10.0, 25.0}));
+  settings.grid = false;
+
+  // The switch off: an acquired point gives no guide.
+  settings.alignment = false;
+  CHECK(snapAt(settings, V2{10.3, 25.0}).kind == Snap::Kind::None);
+  CHECK(snapAt(settings, V2{25.0, 9.6}).kind == Snap::Kind::None);
+  settings.alignment = true;
+  // A point the tool leaves out (its own) gives none either.
+  settings.skipPoints.insert(QStringLiteral("p1"));
+  CHECK(snapAt(settings, V2{10.3, 25.0}).kind == Snap::Kind::None);
+  settings.skipPoints.clear();
+
+  // A line's direction near a guide (mitcad#7599): the end goes to where
+  // they cross, exactly on both, the guide's point kept. Level from
+  // (-20, 25.13) onto p1's plumb guide, the pointer 1 pixel below it, and
+  // plumb from (25.07, 40) onto its level one.
+  const V2 west{-20.0, 25.13};
+  s = snapAt(settings, V2{10.3, 25.03});
+  auto met = alignedGuideSnap(s, west, V2{10.0, west.y}, 0.6);
+  CHECK(met && met->at.x == 10.0 && met->at.y == west.y);
+  CHECK(met && met->kind == Snap::Kind::Aligned && met->plumb == QStringLiteral("p1") && met->level.isEmpty());
+  // Exactly level already: where it snapped.
+  met = alignedGuideSnap(s, V2{-20.0, s.at.y}, s.at, 0.6);
+  CHECK(met && sameAt(met->at, s.at));
+  // Farther than the tolerance, and away from the guide: none.
+  CHECK(!alignedGuideSnap(s, west, V2{10.0, west.y}, 0.05));
+  CHECK(!alignedGuideSnap(s, west, V2{-50.0, west.y}, 0.6));
+  const V2 north{25.07, 40.0};
+  s = snapAt(settings, V2{25.17, 9.6});
+  met = alignedGuideSnap(s, north, V2{north.x, 10.0}, 0.6);
+  CHECK(met && met->at.x == north.x && met->at.y == 10.0 && met->level == QStringLiteral("p1"));
+  met = alignedGuideSnap(s, V2{s.at.x, 40.0}, s.at, 0.6);
+  CHECK(met && sameAt(met->at, s.at));
+  // Along the guide they cross nowhere; a sloping direction (parallel or
+  // perpendicular to another line) crosses it off the snapped place.
+  CHECK(!alignedGuideSnap(s, V2{5.0, 10.1}, V2{25.0, 10.1}, 0.6));
+  met = alignedGuideSnap(s, V2{5.17, 30.1}, V2{25.17, 10.1}, 0.6);
+  CHECK(met && met->at.y == 10.0 && sameAt(met->at, V2{25.27, 10.0}));
+
+  // Two acquired points: where p1's level guide crosses p2's plumb one,
+  // and p2's level guide p1's plumb one; both guides drawn.
+  settings.alignPoints = QStringList{QStringLiteral("p1"), QStringLiteral("p2")};
+  s = snapAt(settings, V2{40.3, 10.3});
+  CHECK(s.kind == Snap::Kind::Aligned && s.level == QStringLiteral("p1") && s.plumb == QStringLiteral("p2"));
+  CHECK(sameAt(s.at, V2{40.0, 10.0}));
+  CHECK(s.describe() == QStringLiteral("level with p1 and plumb with p2"));
+  guides = alignmentGuides(model, s);
+  CHECK(guides.size() == 2);
+  if (guides.size() == 2) {
+    CHECK(sameAt(guides[0].first, V2{10.0, 10.0}) && sameAt(guides[1].first, V2{40.0, 30.0}));
+    CHECK(sameAt(guides[0].second, V2{40.0, 10.0}) && sameAt(guides[1].second, V2{40.0, 10.0}));
+  }
+  // No line tool's direction moves the end off either (mitcad#7599).
+  CHECK(!alignedGuideSnap(s, V2{0.0, 10.1}, V2{40.0, 10.1}, 1.0));
+  s = snapAt(settings, V2{10.3, 30.2});
+  CHECK(s.kind == Snap::Kind::Aligned && s.level == QStringLiteral("p2") && s.plumb == QStringLiteral("p1"));
+  CHECK(sameAt(s.at, V2{10.0, 30.0}));
+  // Only p1 acquired: no crossing there, only p1's plumb guide.
+  settings.alignPoints = QStringList{QStringLiteral("p1")};
+  s = snapAt(settings, V2{40.3, 10.3});
+  CHECK(s.kind == Snap::Kind::Aligned && s.level == QStringLiteral("p1") && s.plumb.isEmpty());
+
+  // A guide across a curve near the cursor: on c3, level with p1, exactly.
+  s = snapAt(settings, V2{60.3, 10.3});
+  CHECK(s.kind == Snap::Kind::OnCurve && s.curve == QStringLiteral("c3") && s.level == QStringLiteral("p1"));
+  CHECK(s.at.y == 10.0 && sameAt(s.at, V2{60.0, 10.0}));
+  CHECK(s.describe() == QStringLiteral("on c3, level with p1"));
+  CHECK(snapPlaces(model, s) == (QStringList{QStringLiteral("curve"), QStringLiteral("alignment")}));
+  CHECK(alignmentGuides(model, s).size() == 1);
+  // No line tool's direction moves it off the guide (mitcad#2771).
+  CHECK(!alignedLineSnap(model, s, V2{50.0, 10.0}, V2{55.0, 10.0}, 1.0).has_value());
+  CHECK(!alignedGuideSnap(s, V2{50.0, 10.1}, V2{60.0, 10.1}, 1.0));
+
+  // The sketch's own snaps win: c8's middle on p1's plumb guide, the point
+  // p9 on it, the line c10 along p2's level guide.
+  s = snapAt(settings, V2{10.2, 40.2});
+  CHECK(s.kind == Snap::Kind::Midpoint && s.curve == QStringLiteral("c8") && !s.aligned());
+  s = snapAt(settings, V2{10.3, 70.2});
+  CHECK(s.kind == Snap::Kind::Point && s.point == QStringLiteral("p9") && !s.aligned());
+  settings.alignPoints = QStringList{QStringLiteral("p2")};
+  s = snapAt(settings, V2{75.0, 30.3});
+  CHECK(s.kind == Snap::Kind::OnCurve && s.curve == QStringLiteral("c10") && !s.aligned());
+  // At the acquired point itself, the point.
+  s = snapAt(settings, V2{40.2, 30.2});
+  CHECK(s.kind == Snap::Kind::Point && s.point == QStringLiteral("p2"));
+
+  // At most two points: a third is left out.
+  settings.alignPoints = QStringList{QStringLiteral("p1"), QStringLiteral("p2"), QStringLiteral("p13")};
+  CHECK(snapAt(settings, V2{90.3, 60.0}).kind == Snap::Kind::None);
+  settings.alignPoints = QStringList{QStringLiteral("p13")};
+  CHECK(snapAt(settings, V2{90.3, 60.0}).plumb == QStringLiteral("p13"));
+
+  // The origin by its pick, where the sketch has no point.
+  settings.alignPoints = QStringList{originPick()};
+  s = snapAt(settings, V2{0.3, 25.0});
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == originPick() && sameAt(s.at, V2{0.0, 25.0}));
+  guides = alignmentGuides(model, s);
+  CHECK(guides.size() == 1 && sameAt(guides[0].first, V2{0.0, 0.0}));
+  // An id that is no point of the sketch gives nothing.
+  settings.alignPoints = QStringList{QStringLiteral("p99")};
+  CHECK(snapAt(settings, V2{0.3, 25.0}).kind == Snap::Kind::None);
+
+  midpointAlignmentTests();
+}
+
+// The Object snap menu's checks (mitcad#8194): a snap that does not run is
+// left out before the ranking, so what lies there else wins; a point is what
+// its curves make it. The Temporary Track Point's guides.
+void objectSnapChoiceTests() {
+  SketchModel model;
+  addPoint(model, "p1", V2{10.0, 10.0});
+  addPoint(model, "p2", V2{50.0, 10.0});
+  addCurve(model, "c3", "line", Curve2::line(V2{10.0, 10.0}, V2{50.0, 10.0}), "p1", "p2", "");
+  addPoint(model, "p4", V2{50.0, 60.0});
+  addCurve(model, "c5", "line", Curve2::line(V2{50.0, 10.0}, V2{50.0, 60.0}), "p2", "p4", "");
+  addPoint(model, "p6", V2{80.0, 30.0});
+  addCurve(model, "c7", "circle", Curve2::circle(V2{50.0, 60.0}, 20.0), "", "", "p4");
+  SnapSettings settings;
+  settings.model = &model;
+  settings.toScreen = screenOf;
+  settings.grid = false;
+  SnapChoices choices;
+  const auto without = [&settings](const QStringList& kinds, const V2& at) {
+    settings.off = QSet<QString>(kinds.begin(), kinds.end());
+    return snapAt(settings, at);
+  };
+
+  // Every snap runs until one is unchecked, and again once it is forgotten.
+  CHECK(choices.off(false).isEmpty() && choices.off(true).size() == objectSnapKinds().size());
+  choices.set(QStringLiteral("midpoint"), false);
+  CHECK(choices.off(false) == QSet<QString>{QStringLiteral("midpoint")});
+  choices.forget(QStringLiteral("midpoint"));
+  CHECK(choices.off(false).isEmpty() && !choices.runs(QStringLiteral("extension"), false));
+
+  // Beside a middle: the middle, else the line there, else nothing.
+  const V2 beside{30.3, 10.2};
+  CHECK(without({}, beside).kind == Snap::Kind::Midpoint);
+  Snap s = without({QStringLiteral("midpoint")}, beside);
+  CHECK(s.kind == Snap::Kind::OnCurve && sameAt(s.at, V2{30.3, 10.0}));
+  CHECK(without({QStringLiteral("midpoint"), QStringLiteral("nearest")}, beside).kind == Snap::Kind::None);
+  CHECK(without(objectSnapKinds(), beside).kind == Snap::Kind::None);
+
+  // At a corner the crossing of its lines wins once Endpoint is out.
+  const V2 corner{50.2, 10.2};
+  CHECK(without({}, corner).kind == Snap::Kind::Point);
+  s = without({QStringLiteral("endpoint")}, corner);
+  CHECK(s.kind == Snap::Kind::Intersection && sameAt(s.at, V2{50.0, 10.0}));
+  // An end that is a center too is taken for either, as what still runs.
+  const V2 both{50.2, 60.2};
+  CHECK(without({QStringLiteral("endpoint")}, both).kind == Snap::Kind::Center);
+  CHECK(without({QStringLiteral("center")}, both).kind == Snap::Kind::Point);
+  CHECK(!without({QStringLiteral("endpoint"), QStringLiteral("center")}, both).atPoint());
+  // A point of no curve is a node.
+  CHECK(without({QStringLiteral("endpoint")}, V2{80.2, 30.2}).point == QStringLiteral("p6"));
+  CHECK(without({QStringLiteral("node")}, V2{80.2, 30.2}).kind == Snap::Kind::None);
+
+  // What the bodies' snaps are; a guide and a placed point are none.
+  const auto runs = [&model](Snap::Kind kind, const char* off) {
+    Snap snapped;
+    snapped.kind = kind;
+    return snapRuns(model, snapped, QSet<QString>{QLatin1String(off)});
+  };
+  CHECK(!runs(Snap::Kind::BodyVertex, "endpoint") && !runs(Snap::Kind::BodySectionVertex, "endpoint"));
+  CHECK(!runs(Snap::Kind::BodyMidpoint, "midpoint") && !runs(Snap::Kind::BodyEdgeCenter, "center"));
+  CHECK(!runs(Snap::Kind::BodySectionCenter, "center") && !runs(Snap::Kind::BodyOnEdge, "nearest"));
+  CHECK(!runs(Snap::Kind::BodySection, "nearest") && runs(Snap::Kind::BodySection, "endpoint"));
+  settings.off = QSet<QString>(objectSnapKinds().begin(), objectSnapKinds().end());
+  Snap guide;
+  guide.kind = Snap::Kind::Aligned;
+  Snap placed;
+  placed.kind = Snap::Kind::Placed;
+  CHECK(snapRuns(model, guide, settings.off) && snapRuns(model, placed, settings.off));
+
+  // A track point off every point, with the alignment guides off: plumb with
+  // it, and the guide drawn from it.
+  settings.track = V2{20.0, 40.0};
+  s = snapAt(settings, V2{20.3, 25.0});
+  CHECK(s.kind == Snap::Kind::Aligned && s.plumb == trackPick() && sameAt(s.at, V2{20.0, 25.0}));
+  const auto guides = alignmentGuides(model, s);
+  CHECK(guides.size() == 1 && sameAt(guides[0].first, V2{20.0, 40.0}));
+  // At a point of the sketch: that point, which the constraint takes.
+  settings.track = V2{80.0, 30.0};
+  settings.trackId = QStringLiteral("p6");
+  CHECK(snapAt(settings, V2{25.0, 30.3}).level == QStringLiteral("p6"));
+}
+
+// A cubic Control Point Spline c5 by p1 (0, 60), p2 (10, 90), p3 (30, 90)
+// and p4 (40, 60): its span p2-p3 runs level, well above the curve.
+SketchModel splineSketch() {
+  SketchModel model;
+  addPoint(model, "p1", V2{0.0, 60.0});
+  addPoint(model, "p2", V2{10.0, 90.0});
+  addPoint(model, "p3", V2{30.0, 90.0});
+  addPoint(model, "p4", V2{40.0, 60.0});
+  Curve2 cubic;
+  cubic.type = Curve2::Type::Spline;
+  cubic.degree = 3;
+  cubic.control = {V2{0.0, 60.0}, V2{10.0, 90.0}, V2{30.0, 90.0}, V2{40.0, 60.0}};
+  cubic.knots = {0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0};
+  addCurve(model, "c5", "spline", cubic, "", "", "");
+  model.curves.back().points = QStringList{QStringLiteral("p1"), QStringLiteral("p2"), QStringLiteral("p3"),
+                                           QStringLiteral("p4")};
+  return model;
+}
+
+// Onto the control polygon segments of a Control Point Spline and to their
+// middles (mitcad#6573, GitHub mitcad/Mitcad#1920), as onto a line, and the
+// constraint that holds a point placed there.
+void polygonSegmentSnapTests() {
+  const QString span = QStringLiteral("c5:p2-p3");
+  const V2 onto{14.0, 90.3};
+  SketchModel model = splineSketch();
+  SnapSettings settings;
+  settings.model = &model;
+  settings.toScreen = screenOf;
+  settings.grid = false;
+
+  Snap s = snapAt(settings, onto);
+  CHECK(s.kind == Snap::Kind::OnCurve && s.segment && s.curve == span && sameAt(s.at, V2{14.0, 90.0}));
+  CHECK(s.onGeometry() && s.alongCurve() && !s.atPoint());
+  auto hold = segmentHold(QStringLiteral("p9"), s);
+  CHECK(hold.has_value());
+  if (hold) {
+    CHECK(hold->value(QStringLiteral("type")).toString() == QStringLiteral("segment_coincident"));
+    CHECK(hold->value(QStringLiteral("point")).toString() == QStringLiteral("p9"));
+    CHECK(hold->value(QStringLiteral("segment")).toString() == span);
+  }
+  // Not the segment's own control point, and not without a point.
+  CHECK(!segmentHold(QStringLiteral("p2"), s) && !segmentHold(QString(), s));
+
+  // The middle, within its larger distance; past it, along the segment.
+  s = snapAt(settings, V2{20.3, 90.6});
+  CHECK(s.kind == Snap::Kind::Midpoint && s.segment && s.curve == span && sameAt(s.at, V2{20.0, 90.0}));
+  hold = segmentHold(QStringLiteral("p9"), s);
+  CHECK(hold && hold->value(QStringLiteral("type")).toString() == QStringLiteral("segment_midpoint"));
+  CHECK(snapAt(settings, V2{21.0, 90.3}).kind == Snap::Kind::OnCurve);
+  // A control point wins over the segments that end there.
+  s = snapAt(settings, V2{10.4, 90.0});
+  CHECK(s.kind == Snap::Kind::Point && s.point == QStringLiteral("p2") && !s.segment);
+  // Farther than a line's distance (6 px), nothing.
+  CHECK(snapAt(settings, V2{14.0, 90.7}).kind == Snap::Kind::None);
+
+  // Left out: the spline, a single segment and those at a control point
+  // that moves.
+  settings.skipCurves = {QStringLiteral("c5")};
+  CHECK(snapAt(settings, onto).kind == Snap::Kind::None);
+  settings.skipCurves = {span};
+  CHECK(snapAt(settings, onto).kind == Snap::Kind::None);
+  settings.skipCurves.clear();
+  settings.skipPoints = {QStringLiteral("p3")};
+  CHECK(snapAt(settings, onto).kind == Snap::Kind::None);
+  settings.skipPoints.clear();
+
+  // A line's level or plumb end goes to where it crosses the segment.
+  s = snapAt(settings, V2{14.1, 90.1});
+  const V2 start{14.0, 50.0};
+  const auto moved = alignedLineSnap(model, s, start, V2{14.0, 90.1}, 0.6);
+  CHECK(moved.has_value());
+  if (moved) {
+    CHECK(moved->segment && moved->curve == span && sameAt(moved->at, V2{14.0, 90.0}));
+  }
+
+  // A line drawn along the segment wins, and the sketch's axis does not.
+  SketchModel covered = splineSketch();
+  addCurve(covered, "c7", "line", Curve2::line(V2{10.0, 90.0}, V2{30.0, 90.0}), "p2", "p3", "");
+  settings.model = &covered;
+  s = snapAt(settings, onto);
+  CHECK(s.kind == Snap::Kind::OnCurve && !s.segment && s.curve == QStringLiteral("c7"));
+  CHECK(!segmentHold(QStringLiteral("p9"), s));
+
+  // None on a projected spline, by its flag or its projection, nor at a
+  // control point the model computes.
+  SketchModel reference = splineSketch();
+  reference.curves.back().reference = true;
+  settings.model = &reference;
+  CHECK(snapAt(settings, onto).kind == Snap::Kind::None);
+  SketchModel projected = splineSketch();
+  ProjectionData projection;
+  projection.entities << QStringLiteral("c5");
+  projected.projections.push_back(projection);
+  settings.model = &projected;
+  CHECK(snapAt(settings, onto).kind == Snap::Kind::None);
+  SketchModel derived = splineSketch();
+  derived.points[1].derived = true;
+  settings.model = &derived;
+  CHECK(snapAt(settings, onto).kind == Snap::Kind::None);
+}
+
+// A Center Point Arc's end lies at the start's radius, not where its click
+// snapped (mitcad#7597, GitHub mitcad/Mitcad#2050): held on the curve of a
+// snap along one only where the end itself lies on it, and never by a snap
+// to a particular place the end missed.
+void snapHeldAtTests() {
+  SketchModel model = splineSketch();
+  // A line away from (0, 0), 50 long, and a circle the x axis crosses at
+  // (10, 0) and (30, 0).
+  addPoint(model, "p6", V2{0.0, 0.0});
+  addPoint(model, "p7", V2{30.0, 40.0});
+  addCurve(model, "c8", "line", Curve2::line(V2{0.0, 0.0}, V2{30.0, 40.0}), "p6", "p7", "");
+  addPoint(model, "p9", V2{20.0, 0.0});
+  addCurve(model, "c10", "circle", Curve2::circle(V2{20.0, 0.0}, 10.0), "", "", "p9");
+  const auto on = [](Snap::Kind kind, const char* curve, const V2& at) {
+    Snap s;
+    s.kind = kind;
+    s.curve = QLatin1String(curve);
+    s.at = at;
+    return s;
+  };
+
+  // Along the line, the end nearer the center and farther than the click.
+  Snap along = on(Snap::Kind::OnCurve, "c8", V2{18.0, 24.0});
+  along.level = QStringLiteral("p2");
+  for (const V2& end : {V2{6.0, 8.0}, V2{27.0, 36.0}}) {
+    const auto held = snapHeldAt(model, along, end);
+    CHECK(held && held->kind == Snap::Kind::OnCurve && held->curve == QStringLiteral("c8") && sameAt(held->at, end));
+    CHECK(held && !held->aligned());
+  }
+  // Beside it and beyond its end: no contact; beyond its end on the line's
+  // extension, when that is what the click snapped onto.
+  CHECK(!snapHeldAt(model, along, V2{6.0, 8.00001}));
+  CHECK(!snapHeldAt(model, along, V2{36.0, 48.0}));
+  Snap extension = on(Snap::Kind::OnCurve, "c8", V2{33.0, 44.0});
+  extension.extended = true;
+  auto held = snapHeldAt(model, extension, V2{36.0, 48.0});
+  CHECK(held && held->extended);
+  held = snapHeldAt(model, extension, V2{6.0, 8.0});
+  CHECK(held && !held->extended);
+
+  // The circle's other crossing, and a place off the circle.
+  const Snap circle = on(Snap::Kind::OnCurve, "c10", V2{30.0, 0.0});
+  CHECK(snapHeldAt(model, circle, V2{10.0, 0.0}).has_value());
+  CHECK(!snapHeldAt(model, circle, V2{15.0, 0.0}));
+
+  // A sketch axis without a line yet, a control polygon segment and a body
+  // edge.
+  Snap axis = on(Snap::Kind::OnCurve, "y_axis", V2{0.0, 5.0});
+  axis.axis = QStringLiteral("y");
+  CHECK(snapHeldAt(model, axis, V2{0.0, -70.0}).has_value() && !snapHeldAt(model, axis, V2{1.0, 5.0}));
+  Snap segment = on(Snap::Kind::OnCurve, "c5:p2-p3", V2{14.0, 90.0});
+  segment.segment = true;
+  CHECK(snapHeldAt(model, segment, V2{25.0, 90.0}).has_value() && !snapHeldAt(model, segment, V2{35.0, 90.0}));
+  Snap edge = on(Snap::Kind::BodyOnEdge, "", V2{50.0, 2.0});
+  edge.bodyItem.type = QStringLiteral("line");
+  edge.bodyItem.curve = Curve2::line(V2{50.0, 0.0}, V2{50.0, 10.0});
+  CHECK(snapHeldAt(model, edge, V2{50.0, 7.0}).has_value() && !snapHeldAt(model, edge, V2{50.0, 12.0}));
+
+  // A midpoint holds the end that landed there, none elsewhere on its line.
+  const Snap middle = on(Snap::Kind::Midpoint, "c8", V2{15.0, 20.0});
+  held = snapHeldAt(model, middle, V2{15.0, 20.0});
+  CHECK(held && held->kind == Snap::Kind::Midpoint);
+  CHECK(!snapHeldAt(model, middle, V2{6.0, 8.0}));
+  CHECK(!snapHeldAt(model, on(Snap::Kind::Grid, "", V2{6.0, 8.0}), V2{6.0, 8.0}));
+}
+
 int sketchSnapTests() {
   failures = 0;
   bodyTargetTests();
@@ -1085,6 +1709,10 @@ int sketchSnapTests() {
   snapPlaceTests();
   alignedLineSnapTests();
   projectedPointSnapTests();
+  alignmentSnapTests();
+  objectSnapChoiceTests();
+  polygonSegmentSnapTests();
+  snapHeldAtTests();
   return failures;
 }
 MITCAD_UNIT_TEST(sketchSnapTests);

@@ -60,6 +60,8 @@ pub const OWN_FIELDS: &[&str] = &[
     "length",
     "cutting",
     "cutting_data",
+    "insert",
+    "min_bore",
 ];
 
 /// A tool of a standard library.
@@ -125,9 +127,11 @@ pub fn valid_tool_id(id: &str) -> bool {
 }
 
 /// A tool as a library keeps it: no number, no source, nothing of its own
-/// and no lathe mount or offset.
+/// and no lathe mount or offset, nor its rows for a design's own materials
+/// (mitcad#7215: another design has not got them).
 pub fn as_library_tool(tool: &CamTool) -> CamTool {
     let mut kept = tool.clone();
+    kept.design_cutting_data.clear();
     kept.number = 0;
     kept.source = None;
     kept.own.clear();
@@ -137,13 +141,10 @@ pub fn as_library_tool(tool: &CamTool) -> CamTool {
 }
 
 /// What is wrong with a library tool, in words (checked as a numbered
-/// milling tool).
+/// tool, milling or lathe).
 pub fn check_library_tool(tool: &LibraryTool) -> Result<(), String> {
     if !valid_tool_id(&tool.id) {
         return Err(format!("“{}” is not a tool id.", tool.id));
-    }
-    if tool.tool.shape.is_turning() {
-        return Err("A standard library holds milling tools only.".to_owned());
     }
     let mut numbered = tool.tool.clone();
     numbered.number = 1;
@@ -239,7 +240,8 @@ pub fn read_tool_libraries(library: CamLibrary, folder: &Path) -> (Vec<ToolLibra
 
 /// The version of the file at `path` as it is now (0 when there is none or
 /// it cannot be read), read by `parse`.
-pub(crate) fn current_version(path: &Path, parse: impl Fn(&str) -> Option<u32>) -> u32 {
+#[doc(hidden)]
+pub fn current_version(path: &Path, parse: impl Fn(&str) -> Option<u32>) -> u32 {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|text| parse(&text))
@@ -249,7 +251,8 @@ pub(crate) fn current_version(path: &Path, parse: impl Fn(&str) -> Option<u32>) 
 /// Refuses a save of a file another save changed since it was read: the
 /// version read (`expected`, 0 for a file that must be new) and the
 /// version the file has now.
-pub(crate) fn check_expected(what: &str, expected: Option<u32>, now: u32) -> Result<(), String> {
+#[doc(hidden)]
+pub fn check_expected(what: &str, expected: Option<u32>, now: u32) -> Result<(), String> {
     match expected {
         Some(0) if now > 0 => Err(format!("{what} exists already.")),
         Some(e) if e != now => Err(format!(
@@ -288,6 +291,168 @@ pub fn write_tool_library(
     crate::file::write_atomically(&path, tool_library_text(name, version, tools).as_bytes())
         .map_err(|e| format!("The tool library cannot be written: {e}"))?;
     Ok((path, version))
+}
+
+/// MitCad's default tool libraries (`resources/cam/tools`, made by
+/// `tools/cam-default-libraries`): copied into the user's library folder
+/// once, then the user's own to change or delete.
+pub const DEFAULT_TOOL_LIBRARIES: &[(&str, &str)] = &[
+    (
+        "mitcad-milling-metric",
+        include_str!("../../../../resources/cam/tools/mitcad-milling-metric.json"),
+    ),
+    (
+        "mitcad-drills-metric",
+        include_str!("../../../../resources/cam/tools/mitcad-drills-metric.json"),
+    ),
+    (
+        "mitcad-turning-metric",
+        include_str!("../../../../resources/cam/tools/mitcad-turning-metric.json"),
+    ),
+];
+
+/// Every form a default library's tools had before the one they have now,
+/// each with the version it had then (`tools/cam-default-libraries` adds to
+/// them): what tells a tool of a copy that nobody changed from one the user
+/// did ([`default_tools_for`]).
+const EARLIER_DEFAULT_TOOLS: &[(&str, &str)] = &[
+    (
+        "mitcad-milling-metric",
+        include_str!("../../../../resources/cam/tools/earlier/mitcad-milling-metric.json"),
+    ),
+    (
+        "mitcad-drills-metric",
+        include_str!("../../../../resources/cam/tools/earlier/mitcad-drills-metric.json"),
+    ),
+    (
+        "mitcad-turning-metric",
+        include_str!("../../../../resources/cam/tools/earlier/mitcad-turning-metric.json"),
+    ),
+];
+
+/// The list, in a library folder's `cam/tools`, of the default libraries
+/// copied there once: one listed is never copied again (deleted, it stays
+/// deleted; changed, it is never overwritten).
+pub const DEFAULTS_INSTALLED: &str = ".mitcad-default-libraries";
+
+/// Whether the default libraries are copied: on unless
+/// `MITCAD_DEFAULT_TOOL_LIBRARIES` is 0 (the UI tests' empty libraries).
+pub fn default_tool_libraries_used() -> bool {
+    std::env::var("MITCAD_DEFAULT_TOOL_LIBRARIES").map_or(true, |v| v.trim() != "0")
+}
+
+/// Copies the default tool libraries the folder has never had into its
+/// `cam/tools` and lists them in [`DEFAULTS_INSTALLED`]; a file of the
+/// same id already there is left as it is (and listed). Returns the ids
+/// copied.
+pub fn install_default_tool_libraries(folder: &Path) -> Result<Vec<String>, String> {
+    let dir = folder.join(TOOL_LIBRARIES_DIR);
+    let list = dir.join(DEFAULTS_INSTALLED);
+    let done: Vec<String> = std::fs::read_to_string(&list)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut listed = done.clone();
+    let mut copied = Vec::new();
+    for (id, text) in DEFAULT_TOOL_LIBRARIES {
+        if done.iter().any(|d| d == id) {
+            continue;
+        }
+        let path = dir.join(format!("{id}.json"));
+        if !path.exists() {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            copied.push((*id).to_owned());
+        }
+        listed.push((*id).to_owned());
+    }
+    if listed.len() != done.len() {
+        let mut text = listed.join("\n");
+        text.push('\n');
+        std::fs::write(&list, text).map_err(|e| format!("{}: {e}", list.display()))?;
+    }
+    Ok(copied)
+}
+
+/// A tool of a default library that the user's copy of it can still get
+/// ([`default_tools_for`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DefaultTool {
+    /// The default library's tool as MitCad has it now.
+    pub tool: LibraryTool,
+    /// Where the copy's tool differs; none: the copy has no such tool.
+    pub changes: Option<Vec<FieldChange>>,
+    /// The copy's tool is none that MitCad ever gave: the user changed it,
+    /// and would lose that.
+    pub edited: bool,
+}
+
+/// What MitCad's default library has that `library`, the user's copy of it
+/// (by its id), has not: tools added since it was copied (or deleted from
+/// it), and tools of a later version than the copy's, whose edits there
+/// count as versions too. Empty for any other library.
+pub fn default_tools_for(library: &ToolLibrary) -> Vec<DefaultTool> {
+    let Some((_, text)) = DEFAULT_TOOL_LIBRARIES
+        .iter()
+        .find(|(id, _)| *id == library.id)
+    else {
+        return Vec::new();
+    };
+    let Ok((_, _, defaults)) = parse_tool_library(text) else {
+        return Vec::new();
+    };
+    offered(library, defaults, &earlier_default_tools(&library.id))
+}
+
+/// The forms the tools of the default library `id` had before.
+fn earlier_default_tools(id: &str) -> Vec<LibraryTool> {
+    EARLIER_DEFAULT_TOOLS
+        .iter()
+        .find(|(known, _)| *known == id)
+        .and_then(|(_, text)| serde_json::from_str(text).ok())
+        .unwrap_or_default()
+}
+
+/// Those of the default tools `defaults` that `library` has not, or in an
+/// older version. One there is as MitCad gave it when it has the version and
+/// the values of one of the forms in `earlier`: an edit counts the version
+/// up, also one back to older values.
+fn offered(
+    library: &ToolLibrary,
+    defaults: Vec<LibraryTool>,
+    earlier: &[LibraryTool],
+) -> Vec<DefaultTool> {
+    let as_given = |have: &LibraryTool| {
+        earlier.iter().any(|e| {
+            e.id == have.id
+                && e.version == have.version
+                && differences(&have.tool, &e.tool).is_empty()
+        })
+    };
+    defaults
+        .into_iter()
+        .filter_map(|tool| {
+            let (changes, edited) = match library.get(&tool.id) {
+                None => (None, false),
+                Some(have) if have.version < tool.version => {
+                    let changes = differences(&have.tool, &tool.tool);
+                    if changes.is_empty() {
+                        return None;
+                    }
+                    (Some(changes), !as_given(have))
+                }
+                Some(_) => return None,
+            };
+            Some(DefaultTool {
+                tool,
+                changes,
+                edited,
+            })
+        })
+        .collect()
 }
 
 /// Takes a standard library's file out of a library folder.
@@ -375,8 +540,8 @@ pub fn differences(now: &CamTool, then: &CamTool) -> Vec<FieldChange> {
 }
 
 /// The fields a library tool gives as a default a crib usually has its
-/// own of: a library tool without one leaves the crib's as it is (user
-/// 2026-12-07: holder and stick-out are library defaults that cribs
+/// own of: a library tool without one leaves the crib's as it is
+/// (holder and stick-out are library defaults that cribs
 /// usually own; speeds and feeds alike).
 pub const MACHINE_DEFAULTS: &[&str] = &["holder", "cutting", "cutting_data"];
 
@@ -413,7 +578,7 @@ pub fn crib_status(
 
 /// A crib entry updated from its library tool: every field it does not
 /// keep as its own takes the library's value (a field the library tool has
-/// not got is taken away, but for the [`MACHINE_DEFAULTS`]); the number, mount, offset, insert and own
+/// not got is taken away, but for the [`MACHINE_DEFAULTS`]); the number, mount, offset and own
 /// fields stay; the source names the library tool's version.
 pub fn updated_entry(entry: &CamTool, library_tool: &LibraryTool) -> Result<CamTool, String> {
     let mut value = serde_json::to_value(entry).map_err(|e| e.to_string())?;
@@ -537,6 +702,7 @@ pub const SAME_TOOL_FIELDS: &[&str] = &[
     "flute_length",
     "flutes",
     "neck",
+    "insert",
 ];
 
 /// A crib's tool by its machine and number.

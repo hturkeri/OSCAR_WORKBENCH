@@ -4,12 +4,14 @@
 // or a binding; the question lists what the bodies are made of, each
 // material once, and what the pick replaces, hidden bodies included; a
 // linked design's bodies under the Assembly policy go to the source, with
-// what it gives each once; the Material tool's material is kept once.
+// what it gives each once and the component edited there (mitcad#7209); the Material tool's material is kept once;
+// several components' question and their bodies named (mitcad#4398).
 #include "UnitTests.hpp"
 #include "print/MaterialTargets.hpp"
 
 #include <cstdio>
 
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -143,10 +145,61 @@ void linkedTests() {
   CHECK(assembly.routesToSource());
   CHECK(assembly.sourceLink == QStringLiteral("C2"));
   CHECK(mitcad::sourceMaterialNames(assembly) == QStringList{QStringLiteral("Nylon")});
+  // Edit in Place and Open Linked Design take the bodies' component
+  // (mitcad#7209): here one inside the linked design C2.
+  CHECK(assembly.sourceComponent() == QStringLiteral("C1"));
+  // Bodies of several components, in either order: the linked design.
+  second.insert(QStringLiteral("component"), QStringLiteral("C3"));
+  value.insert(QStringLiteral("bodies"), QJsonArray{first, second});
+  CHECK(mitcad::readMaterialTargets(value).sourceComponent() == QStringLiteral("C2"));
+  value.insert(QStringLiteral("bodies"), QJsonArray{second, first});
+  CHECK(mitcad::readMaterialTargets(value).sourceComponent() == QStringLiteral("C2"));
+  // The bodies of a plain linked design: that component.
+  first.insert(QStringLiteral("component"), QStringLiteral("C2"));
+  value.insert(QStringLiteral("bodies"), QJsonArray{first});
+  CHECK(mitcad::readMaterialTargets(value).sourceComponent() == QStringLiteral("C2"));
+  // A body whose component is not known: the linked design.
+  first.insert(QStringLiteral("component"), QJsonValue());
+  value.insert(QStringLiteral("bodies"), QJsonArray{first});
+  CHECK(mitcad::readMaterialTargets(value).sourceComponent() == QStringLiteral("C2"));
   // A local component under the Assembly policy: edited here.
   QJsonObject local = answer({body("F2.b0", "pla", "PLA")}, false, "pla", 0);
   local.insert(QStringLiteral("source_edits"), true);
   CHECK(!mitcad::readMaterialTargets(local).routesToSource());
+}
+
+// Several components chosen together (mitcad#4398): the question names
+// the selected components, and the bodies it changes are named with their
+// components, the first ones and then how many more.
+void severalTests() {
+  QJsonObject lid = body("F4.b0", "water", "Water");
+  lid.insert(QStringLiteral("name"), QStringLiteral("Body1"));
+  lid.insert(QStringLiteral("component"), QStringLiteral("C2"));
+  QJsonObject base = body("F2.b0", "nylon", "Nylon");
+  base.insert(QStringLiteral("name"), QStringLiteral("Body1"));
+  QJsonObject value = answer({base, lid}, true, nullptr, 0);
+  value.insert(QStringLiteral("component"), QJsonValue());
+  const mitcad::MaterialTargets mixed = mitcad::readMaterialTargets(value);
+  CHECK(mixed.asksFirst());
+  CHECK(mitcad::askAssignTextForComponents(mixed) ==
+        QStringLiteral("The bodies of the selected components are made of different materials."));
+  const QHash<QString, QString> names{{QStringLiteral("C1"), QStringLiteral("Base")},
+                                      {QStringLiteral("C2"), QStringLiteral("Lid")}};
+  CHECK(mitcad::targetBodiesLine(mixed, names) == QStringLiteral("Bodies: Body1 in Base, Body1 in Lid."));
+  CHECK(mitcad::targetBodiesLine(mixed, names, 1) == QStringLiteral("Bodies: Body1 in Base, 1 more."));
+  // A component not named: its uid stands in.
+  CHECK(mitcad::targetBodiesLine(mixed, {}) == QStringLiteral("Bodies: Body1 in C1, Body1 in C2."));
+  const mitcad::MaterialTargets bound = mitcad::readMaterialTargets(
+      answer({body("F2.b0", "pla", "PLA"), body("F3.b0", "pla", "PLA", true, "'pla'")}, false, "pla", 1));
+  CHECK(mitcad::askAssignTextForComponents(bound) ==
+        QStringLiteral("A material binding drives bodies of the selected components."));
+  const QStringList several{QStringLiteral("F2.b0"), QStringLiteral("F3.b0"), QStringLiteral("F4.b0")};
+  QJsonArray rows;
+  for (const QString& uid : several) {
+    rows.append(body(uid.toLatin1().constData(), "pla", "PLA"));
+  }
+  const mitcad::MaterialTargets three = mitcad::readMaterialTargets(answer(rows, false, "pla", 0));
+  CHECK(mitcad::targetBodiesLine(three, names, 1) == QStringLiteral("Bodies: F2.b0 in Base, 2 more."));
 }
 
 void presetTests() {
@@ -162,6 +215,7 @@ void presetTests() {
 int materialTargetsTests() {
   readTests();
   linkedTests();
+  severalTests();
   presetTests();
   return failures;
 }

@@ -202,7 +202,7 @@ CommandDef boundaryFillCommand(const CommandContext& context) {
 
   InputDef cells =
       textInput(kCells, QObject::tr("Cells"), QString())
-          .withTooltip(QObject::tr("The closed regions to fill, by number (1, 3): click their dots in the view"))
+          .withTooltip(QObject::tr("The closed regions to fill, by number, like 1, 3: click their dots in the view"))
           .withToggles([cache](const CommandState& state, const CommandContext& model, const QJsonObject&) {
             std::vector<Manipulator> toggles;
             const Regions& regions = regionsOf(state.items(kTools), model, *cache);
@@ -243,6 +243,11 @@ CommandDef boundaryFillCommand(const CommandContext& context) {
   def.inputs += {
       checkInput(kRemoveTools, QObject::tr("Remove Tools"), false)
           .withTooltip(QObject::tr("Takes the tool bodies out of the design")),
+      // The faces the tools bound the cells with keep the tools' looks
+      // (mitcad#5763), as Combine's Keep Appearances (mitcad#5759).
+      checkInput(QStringLiteral("keep_appearances"), QObject::tr("Keep Appearances"), false)
+          .withTooltip(QObject::tr("The faces the tools bound the cells with keep their appearances; off: the "
+                                   "result's")),
   };
   def.enabled = [&context] { return hasBodies(context); };
 
@@ -272,9 +277,15 @@ CommandDef boundaryFillCommand(const CommandContext& context) {
                             kCells);
     }
     definition.insert(QStringLiteral("cells"), points);
-    addOperation(definition, state);
+    // Tools that the fill removes are no targets: the model refuses them.
+    addOperation(definition, state,
+                 state.checked(kRemoveTools) ? definition.value(QStringLiteral("tools")).toArray() : QJsonArray());
     if (state.checked(kRemoveTools)) {
       definition.insert(QStringLiteral("remove_tools"), true);
+    }
+    // Off, it is left out (mitcad#5763).
+    if (state.checked(QStringLiteral("keep_appearances"))) {
+      definition.insert(QStringLiteral("keep_appearances"), true);
     }
     return Built::of(definition);
   };
@@ -293,6 +304,7 @@ CommandDef boundaryFillCommand(const CommandContext& context) {
     state.setObject(kKept, {{QStringLiteral("points"), feature.value(QStringLiteral("cells"))}});
     loadOperation(feature, state);
     state.setChecked(kRemoveTools, feature.value(QStringLiteral("remove_tools")).toBool());
+    state.setChecked(QStringLiteral("keep_appearances"), feature.value(QStringLiteral("keep_appearances")).toBool());
     placeLoaded(state, model, *cache);
   };
   // The regions of the tools as they are before the feature.

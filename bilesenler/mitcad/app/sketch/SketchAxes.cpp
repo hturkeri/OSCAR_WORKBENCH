@@ -21,7 +21,9 @@ namespace mitcad::sketch {
 
 QString SketchModel::originPoint() const {
   for (const PointData& p : points) {
-    if (p.fixed && p.axis.isEmpty() && norm(p.at) < 1e-9) {
+    // The coordinates first (mitcad#7744): no length worked out for each of
+    // the thousands of fixed points a body's edges add.
+    if (std::abs(p.at.x) < 1e-9 && std::abs(p.at.y) < 1e-9 && p.fixed && p.axis.isEmpty() && norm(p.at) < 1e-9) {
       return p.id;
     }
   }
@@ -38,10 +40,10 @@ QString SketchModel::axisLine(const QString& axis) const {
 }
 
 QString SketchModel::axisOf(const QString& id) const {
-  for (const CurveData& c : curves) {
-    if (c.id == id) {
-      return c.axis;
-    }
+  // By the index (mitcad#7744): the tools ask for each pick near the pointer,
+  // among the thousands of body edges a dimension can take.
+  if (const CurveData* c = curve(id)) {
+    return c->axis;
   }
   if (id == axisPick(QStringLiteral("x"))) {
     return QStringLiteral("x");
@@ -159,7 +161,7 @@ QString SketchModel::pointAxes(const QString& id) const {
   bool onX = false;
   bool onY = false;
   for (const ConstraintData& k : constraints) {
-    if (!k.active || k.type != QStringLiteral("coincident") || !k.refs.contains(id)) {
+    if (!k.active || k.type != QStringLiteral("coincident") || k.holdsTip() || !k.refs.contains(id)) {
       continue;
     }
     for (const QString& ref : k.refs) {

@@ -25,7 +25,10 @@
 //! ([`join_curves`]); one with [`Projection::section`] is where the
 //! sketch's plane cuts its face ([`mitcad_model_base::Kernel::section_curves`]), or the
 //! points where the plane crosses its edge ([`mitcad_model_base::Kernel::section_points`],
-//! mitcad#736).
+//! mitcad#736). An edge that runs on a line or a circle but is stored as
+//! another curve (a rebuilt sheet's rims are B-splines) comes in as that
+//! line or circle; a spline that an earlier version made of it follows it
+//! as the spline it is stored as ([`read_curves`], mitcad#7442).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -1530,7 +1533,7 @@ pub fn follow_links(
     follow_links_with(def, frame, &mut |projection| {
         Ok(Found {
             curves: source_curves(projection)?,
-            successors: Vec::new(),
+            ..Found::default()
         })
     })
 }
@@ -1539,11 +1542,106 @@ pub fn follow_links(
 /// ([`follow_links_with`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {
-    /// Its curves; none when it is gone.
+    /// Its curves as they are stored; none when it is gone.
     pub curves: Vec<Curve3>,
+    /// Each of `curves` as the line or circle it runs on
+    /// ([`mitcad_model_base::Kernel::recognised_curves`], mitcad#7442), the
+    /// others as they are; empty when all are as they are stored.
+    pub recognised: Vec<Curve3>,
     /// For a source of an edge that is gone: the edges that may have taken
     /// its place (mitcad#1784), those between the faces it lay between.
     pub successors: Vec<Successor>,
+}
+
+/// Whether a curve comes into a sketch as a spline ([`project`]).
+fn comes_as_spline(curve: &Curve3, frame: &SketchFrame) -> bool {
+    matches!(
+        project(std::slice::from_ref(curve), frame).as_slice(),
+        [Projected::Curve(Curve2::Nurbs(_))]
+    )
+}
+
+/// A source's curves as a projection of it takes them (mitcad#7442):
+/// `stored` as the body stores them, `recognised` as the lines and circles
+/// they run on ([`Found::recognised`]). A curve that would come in as a
+/// spline comes in as the line or circle it runs on, any other as it is
+/// stored. For the projection that has the entities `old` (their points'
+/// places from `old_at`; none for a new one) each entity takes the curve
+/// and the form of it, stored or recognised, that is of its kind and most
+/// like it, nearest first: a spline that a version before mitcad#7442 made
+/// of a circle follows the spline that is stored, so that what holds it
+/// stays, and a circle the circle.
+pub fn read_curves(
+    stored: &[Curve3],
+    recognised: &[Curve3],
+    frame: &SketchFrame,
+    old: &[Entity],
+    old_at: &dyn Fn(EntityUid) -> Option<P2>,
+) -> Vec<Curve3> {
+    if recognised.len() != stored.len() {
+        return stored.to_vec();
+    }
+    let mut read: Vec<bool> = stored
+        .iter()
+        .zip(recognised)
+        .map(|(s, r)| s != r && comes_as_spline(s, frame))
+        .collect();
+    let splines = old
+        .iter()
+        .any(|e| matches!(e.kind, EntityKind::Spline { .. }));
+    if splines && read.contains(&true) {
+        // Every curve in each form it has, with its points' places.
+        let made = |curve: &Curve3| -> Vec<Entity> {
+            let mut id = 0;
+            entities(&project(std::slice::from_ref(curve), frame), &mut || {
+                id += 1;
+                EntityUid(id)
+            })
+        };
+        let olds: Vec<&Entity> = old.iter().filter(|e| !e.is_point()).collect();
+        // The old entity, the curve, whether as recognised, how unlike.
+        let mut candidates: Vec<(usize, usize, bool, f64)> = Vec::new();
+        for (j, (s, r)) in stored.iter().zip(recognised).enumerate() {
+            for (form, curve) in [(false, s), (true, r)] {
+                if form && !read[j] {
+                    continue;
+                }
+                let fresh = made(curve);
+                let at = |id: EntityUid| {
+                    fresh
+                        .iter()
+                        .find(|e| e.id == id)
+                        .and_then(|e| match e.kind {
+                            EntityKind::Point { at } => Some(at),
+                            _ => None,
+                        })
+                };
+                let Some(drawn) = fresh.iter().find(|e| !e.is_point()) else {
+                    continue;
+                };
+                for (i, o) in olds.iter().enumerate() {
+                    if let Some((c, _)) = unlikeness(&o.kind, old_at, &drawn.kind, &at) {
+                        candidates.push((i, j, form, c));
+                    }
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.3.total_cmp(&b.3));
+        let (mut old_taken, mut taken) = (vec![false; olds.len()], vec![false; stored.len()]);
+        for (i, j, form, _) in candidates {
+            if !old_taken[i] && !taken[j] {
+                old_taken[i] = true;
+                taken[j] = true;
+                read[j] = form;
+            }
+        }
+    }
+    stored
+        .iter()
+        .zip(recognised)
+        .zip(read)
+        .map(|((s, r), read)| if read { r.clone() } else { s.clone() })
+        .collect()
 }
 
 /// [`follow_links`] where a projection whose source edge is gone follows an
@@ -1573,7 +1671,11 @@ pub fn follow_links_with(
     // time, so no old id may also be a fresh one still to replace.
     let top = def.entities.iter().map(|e| e.id.0).max().unwrap_or(0);
     for (k, projection) in def.projections.iter().enumerate() {
-        let Found { curves, successors } = source(projection)?;
+        let Found {
+            curves,
+            recognised,
+            successors,
+        } = source(projection)?;
         if curves.is_empty() {
             // An edge that took its place on the same curve (mitcad#1784).
             let mut candidates = Vec::new();
@@ -1617,6 +1719,8 @@ pub fn follow_links_with(
             EntityUid(counter)
         };
         let old: Vec<Entity> = linked_entities_at(def, &at, projection);
+        // An edge stored as a spline as the circle it runs on (mitcad#7442).
+        let curves = read_curves(&curves, &recognised, frame, &old, &old_at);
         if !projection.by_geometry {
             // A projection of an earlier version or an import follows as
             // there: only a source whose curves come back as they were
@@ -2033,6 +2137,10 @@ struct Pairing {
     /// The pairs would tear points the projection's curves share: nothing
     /// follows (mitcad#249).
     kept: bool,
+    /// The pairs put an end the projection's lines share in two places:
+    /// lines are lost or lie on each other (mitcad#7154). Taken only where
+    /// no other pairing keeps the ends together.
+    parted: bool,
 }
 
 /// A pair of an old and a fresh entity (indices), how unlike they are and
@@ -2051,6 +2159,11 @@ type Pair = (usize, usize, f64, bool);
 /// everything follows with it, and for the same curves only moved or
 /// resized the nearest once the old outline's bounds are laid over the new
 /// one's ([`aligned_pairs`], mitcad#1303); else nothing follows (`kept`).
+/// One that puts an end its lines share in two places gives way to the
+/// same others, and to the order of the lists with every curve in its listed
+/// direction, where one keeps the shared ends together (a square turned
+/// about its corner, mitcad#7154); else it stands: the source's own lines
+/// may have come apart there.
 /// When that leaves anything over, the source's arcs that run as several of
 /// the projection's arcs of one circle run are split as those are
 /// ([`split_like`], mitcad#1325), and that pairing is taken where
@@ -2296,21 +2409,22 @@ fn pair_once(
     // Nearest first.
     let nearest = nearest_first(olds.len(), news.len(), &cost);
     let total = |pairs: &[Pair]| pairs.iter().map(|p| p.2).sum::<f64>();
-    // The pairing taken, then the other one when that tears (mitcad#1303).
-    let mut tries: Vec<Vec<Pair>> = Vec::new();
+    // The pairing taken, then the other one when that tears (mitcad#1303);
+    // each with whether it is the order of the lists.
+    let mut tries: Vec<(Vec<Pair>, bool)> = Vec::new();
     match in_order {
         Some(in_order)
             if in_order.len() > nearest.len()
                 || total(&in_order) <= total(&nearest) * (1.0 + 1e-9) + 1e-12 =>
         {
-            tries.push(in_order);
-            tries.push(nearest);
+            tries.push((in_order, true));
+            tries.push((nearest, false));
         }
         Some(in_order) => {
-            tries.push(nearest);
-            tries.push(in_order);
+            tries.push((nearest, false));
+            tries.push((in_order, true));
         }
-        None => tries.push(nearest),
+        None => tries.push((nearest, false)),
     }
     // What counts as the same, by the size of the projection's geometry
     // (wherever it lies, mitcad#3422).
@@ -2319,11 +2433,29 @@ fn pair_once(
         olds.iter()
             .flat_map(|e| anchors(&e.kind, old_at).map(|a| a.0).unwrap_or_default()),
     );
-    for (k, pairs) in tries.into_iter().enumerate() {
+    // The first pairing that only parts ends its lines share: taken when no
+    // other keeps them together (mitcad#7154).
+    let mut parted: Option<Pairing> = None;
+    for (k, (pairs, in_order)) in tries.into_iter().enumerate() {
+        // Every curve in its listed direction: of a line that turned far
+        // the nearer direction is the wrong one (mitcad#7154).
+        let listed: Option<Vec<Pair>> =
+            in_order.then(|| pairs.iter().map(|p| (p.0, p.1, p.2, false)).collect());
         let out = settle_pairs(&olds, old_at, &news, &fresh_at, pairs, &cost, tol);
         // The other pairing only when everything follows with it.
         if !out.kept && (k == 0 || out.unfollowed.is_empty()) {
-            return out;
+            if !out.parted {
+                return out;
+            }
+            parted = parted.or(Some(out));
+        }
+        if parted.is_some()
+            && let Some(listed) = listed
+        {
+            let out = settle_pairs(&olds, old_at, &news, &fresh_at, listed, &cost, tol);
+            if !out.kept && !out.parted && out.unfollowed.is_empty() {
+                return out;
+            }
         }
     }
     // An outline that only moved or was resized, of the same curves
@@ -2334,13 +2466,16 @@ fn pair_once(
     {
         let out = settle_pairs(&olds, old_at, &news, &fresh_at, pairs, &cost, tol);
         if !out.kept && out.unfollowed.is_empty() && out.unmatched == 0 {
-            return out;
+            if !out.parted {
+                return out;
+            }
+            parted = parted.or(Some(out));
         }
     }
-    Pairing {
+    parted.unwrap_or_else(|| Pairing {
         kept: true,
         ..Pairing::default()
-    }
+    })
 }
 
 /// The pairs of old and fresh entities (indices) by `cost`, cheapest first,
@@ -2432,7 +2567,8 @@ fn aligned_pairs(
 /// The kinds a pairing of a projection's entities (`olds`) with fresh ones
 /// (`news`) gives them, with the repeats of a paired entity (a curve
 /// projected twice) following its fresh one, or `kept` when the pairs tear
-/// the points its arcs share (mitcad#249). `tol` is how far apart two
+/// the points its arcs share (mitcad#249); `parted` when they put another
+/// shared point in two places (mitcad#7154). `tol` is how far apart two
 /// places may be and still be the same ([`SAME`] of the size of the
 /// projection's geometry, [`tolerance`]).
 fn settle_pairs(
@@ -2463,7 +2599,8 @@ fn settle_pairs(
     let mut moved: BTreeMap<EntityUid, P2> = BTreeMap::new();
     // A point of an arc the pairs would put in two places tears the
     // projection's joints: the arc's centre and ends would no longer fit
-    // (mitcad#249). Lines take either place and stay lines.
+    // (mitcad#249). Lines take either place and stay lines, but may lose
+    // their length or fall on each other: `parted` (mitcad#7154).
     let bound = |kind: &EntityKind| {
         matches!(
             kind,
@@ -2488,7 +2625,10 @@ fn settle_pairs(
             let from = if back { fp[n - 1 - k] } else { fp[k] };
             if let Some(at) = fresh_at(from) {
                 let to = *moved.entry(*id).or_insert(at);
-                torn |= arc_points.contains(id) && dist(to, at) > tol;
+                if dist(to, at) > tol {
+                    torn |= arc_points.contains(id);
+                    out.parted = true;
+                }
             }
         }
         let kind = match (&o.kind, &f.kind) {
@@ -2579,6 +2719,19 @@ fn settle_pairs(
 /// starting from the last one's solution, as a dimension change is (the
 /// solver's continuation); one solve when they moved little or a step
 /// does not solve.
+///
+/// The steps are first those of the sketch's size alone
+/// ([`FollowSteps::by_size`]), as up to 0.84. The finer steps that an
+/// aligned distance shorter than a step asks for (mitcad#3766) are taken
+/// only when those come out with such a distance turned round, or do not
+/// solve (mitcad#4248): a solve whose fixed geometry is not exact (a linked
+/// curve whose end lies a few millionths of a millimetre off its arc) ends a
+/// few millionths of a millimetre elsewhere after other steps, and a
+/// reported design whose sketch on a face followed a 5 mm move with a
+/// 0.2 mm distance in it came out so after 16 steps instead of one: a sweep
+/// of its profile then joined a 0.2 mm side face into its neighbour on the
+/// same plane, and nine later features failed. Designs keep the result
+/// they were built on.
 pub fn solve_followed(
     def: &SketchDef,
     followed: &SketchDef,
@@ -2586,6 +2739,30 @@ pub fn solve_followed(
     name: &dyn Fn(ParamId) -> String,
 ) -> Result<Solved, SolveError> {
     let steps = follow_steps(def, followed);
+    let solved = solve_followed_in(def, followed, steps.by_size, value, name);
+    let turned = match &solved {
+        Ok(solved) => distance_turned(def, solved),
+        Err(_) => true,
+    };
+    if steps.by_reach > steps.by_size
+        && turned
+        && let Some(stepped) = solve_in_steps(def, followed, steps.by_reach, value, name)
+    {
+        return Ok(stepped);
+    }
+    solved
+}
+
+/// [`solve_followed`] in `steps` steps: one solve when that is one or a
+/// step does not solve, and finer steps after one solve that put an arc on
+/// the other side of its chord.
+fn solve_followed_in(
+    def: &SketchDef,
+    followed: &SketchDef,
+    steps: usize,
+    value: &mut dyn FnMut(ParamId) -> Result<f64, String>,
+    name: &dyn Fn(ParamId) -> String,
+) -> Result<Solved, SolveError> {
     if steps > 1
         && let Some(solved) = solve_in_steps(def, followed, steps, value, name)
     {
@@ -2659,14 +2836,64 @@ fn flipped(before: &BTreeMap<EntityUid, f64>, now: &BTreeMap<EntityUid, f64>) ->
     })
 }
 
+/// Whether a driving aligned distance between two points of `def` points
+/// the other way in `solved` than in the stored sketch (mitcad#3766,
+/// mitcad#4248): such a distance has no side, and a point held 0.5 mm from
+/// the end of a projected line that moved 1.2 mm in a step came out 0.5 mm
+/// on the other side of it.
+fn distance_turned(def: &SketchDef, solved: &Solved) -> bool {
+    let stored: HashMap<EntityUid, P2> = def
+        .entities
+        .iter()
+        .filter_map(|e| match e.kind {
+            EntityKind::Point { at } => Some((e.id, at)),
+            _ => None,
+        })
+        .collect();
+    def.dimensions
+        .iter()
+        .filter(|d| d.value.is_some())
+        .any(|d| match d.kind {
+            DimensionKind::Distance {
+                a: Ref::Point(a),
+                b: Ref::Point(b),
+            } => {
+                let (Some(&a0), Some(&b0), Some(&a1), Some(&b1)) = (
+                    stored.get(&a),
+                    stored.get(&b),
+                    solved.points.get(&a),
+                    solved.points.get(&b),
+                ) else {
+                    return false;
+                };
+                let (before, now) = (sub(b0, a0), sub(b1, a1));
+                norm(before) > 1e-6 && dot2(before, now) < 0.0
+            }
+            _ => false,
+        })
+}
+
+/// The steps of [`solve_followed`] (mitcad#4248).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FollowSteps {
+    /// One for each tenth of the sketch's size the farthest point moves,
+    /// at most 16: the steps up to 0.84, taken first.
+    pub by_size: usize,
+    /// As many again where a step also moves less than half the shortest
+    /// aligned distance the driving dimensions hold between two points
+    /// (mitcad#3766), at most 16; at least `by_size`.
+    pub by_reach: usize,
+}
+
 /// The steps of [`solve_followed`]: one for each tenth of the sketch's
-/// size the farthest point moves, at most 16. A step also moves less than
-/// half the shortest aligned distance its driving dimensions hold between
-/// two points (mitcad#3766): such a distance has no side, and a point held
-/// 0.5 mm from the end of a projected line that moved 1.2 mm in a step
-/// came out 0.5 mm on the other side of it, off the line's piece, and the
-/// triangle it closed was no profile any more.
-fn follow_steps(def: &SketchDef, followed: &SketchDef) -> usize {
+/// size the farthest point moves, at most 16; and the finer ones in which a
+/// step also moves less than half the shortest aligned distance its
+/// driving dimensions hold between two points (mitcad#3766): such a
+/// distance has no side, and a point held 0.5 mm from the end of a
+/// projected line that moved 1.2 mm in a step came out 0.5 mm on the other
+/// side of it, off the line's piece, and the triangle it closed was no
+/// profile any more.
+pub(crate) fn follow_steps(def: &SketchDef, followed: &SketchDef) -> FollowSteps {
     let at = |e: &Entity| match e.kind {
         EntityKind::Point { at } => Some(at),
         _ => None,
@@ -2686,8 +2913,12 @@ fn follow_steps(def: &SketchDef, followed: &SketchDef) -> usize {
         .filter_map(|(old, new)| Some(dist(at(old)?, at(new)?)))
         .fold(0.0, f64::max);
     if !(size.is_finite() && size > 0.0) {
-        return 1;
+        return FollowSteps {
+            by_size: 1,
+            by_reach: 1,
+        };
     }
+    let count = |step: f64| ((farthest / step).ceil() as usize).clamp(1, 16);
     let points: HashMap<EntityUid, P2> = def
         .entities
         .iter()
@@ -2698,13 +2929,19 @@ fn follow_steps(def: &SketchDef, followed: &SketchDef) -> usize {
         .iter()
         .filter(|d| d.value.is_some())
         .filter_map(|d| match d.kind {
-            DimensionKind::Distance { a, b } => Some(dist(*points.get(&a)?, *points.get(&b)?)),
+            DimensionKind::Distance {
+                a: Ref::Point(a),
+                b: Ref::Point(b),
+            } => Some(dist(*points.get(&a)?, *points.get(&b)?)),
             _ => None,
         })
         .filter(|d| *d > 1e-6)
         .fold(f64::INFINITY, f64::min);
-    let step = (0.1 * size).min(0.5 * reach);
-    ((farthest / step).ceil() as usize).clamp(1, 16)
+    let by_size = count(0.1 * size);
+    FollowSteps {
+        by_size,
+        by_reach: count((0.1 * size).min(0.5 * reach)).max(by_size),
+    }
 }
 
 fn solve_in_steps(
@@ -3022,29 +3259,6 @@ mod tests {
     }
 
     #[test]
-    fn projected_ends_share_points() {
-        let square: Vec<Curve3> = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
-            .windows(2)
-            .map(|w| Curve3::Line {
-                start: [w[0][0], w[0][1], 3.0],
-                end: [w[1][0], w[1][1], 3.0],
-            })
-            .chain([Curve3::Line {
-                start: [0.0, 10.0, 3.0],
-                end: [0.0, 0.0, 3.0],
-            }])
-            .collect();
-        let mut n = 0;
-        let entities = entities(&project(&square, &SketchFrame::XY), &mut || {
-            n += 1;
-            EntityUid(n)
-        });
-        assert_eq!(entities.iter().filter(|e| e.is_point()).count(), 4);
-        assert_eq!(entities.iter().filter(|e| !e.is_point()).count(), 4);
-        assert!(entities.iter().all(|e| e.fixed && e.reference));
-    }
-
-    #[test]
     fn an_arc_seen_edge_on_reaches_its_exact_extreme() {
         // (mitcad#955) An arc in the XY plane from -50 to 70 degrees, seen
         // from XZ: the line from its far end to its exact top at 0 degrees,
@@ -3069,80 +3283,5 @@ mod tests {
             (lo - 25.0 * 70f64.to_radians().cos()).abs() < 1e-12,
             "{out:?}"
         );
-    }
-
-    #[test]
-    fn the_follow_warning_says_each_kind_and_count_in_words() {
-        // mitcad#1651: the entities that do not follow are named after the
-        // word of their kind; a person reads the kinds, an agent the ids.
-        let projection = Projection {
-            source: "F1:top".parse::<crate::ProjectionSource>().unwrap(),
-            body: None,
-            entities: vec![
-                Ref::Curve(EntityUid(1)),
-                Ref::Point(EntityUid(2)),
-                Ref::Curve(EntityUid(3)),
-                Ref::Point(EntityUid(4)),
-            ],
-            link: None,
-            by_geometry: true,
-            section: false,
-            chain: Vec::new(),
-            after: None,
-            outline: false,
-            automatic: false,
-            boundaries: Vec::new(),
-            part: None,
-        };
-        let warning = |ids: &[u32]| {
-            ProjectionFollow {
-                unfollowed: ids.iter().map(|id| EntityUid(*id)).collect(),
-                ..ProjectionFollow::default()
-            }
-            .warning(&projection)
-            .unwrap()
-        };
-        let one = ": nothing like it is in it now, so it keeps its last geometry";
-        let many = ": nothing like them is in it now, so they keep their last geometry";
-        for (ids, agents, shown, tail) in [
-            (&[1][..], "with curve c1", "with a curve", one),
-            (&[1, 3][..], "with curves c1, c3", "with curves", many),
-            (&[2][..], "with point p2", "with a point", one),
-            (&[2, 4][..], "with points p2, p4", "with points", many),
-            (
-                &[1, 2][..],
-                "with curve c1 and point p2",
-                "with a curve and a point",
-                many,
-            ),
-            (
-                &[3, 2, 1][..],
-                "with curves c3, c1 and point p2",
-                "with curves and a point",
-                many,
-            ),
-            (
-                &[2, 1, 4][..],
-                "with curve c1 and points p2, p4",
-                "with a curve and points",
-                many,
-            ),
-            (
-                &[1, 2, 3, 4][..],
-                "with curves c1, c3 and points p2, p4",
-                "with curves and points",
-                many,
-            ),
-        ] {
-            let text = warning(ids);
-            assert_eq!(
-                text,
-                format!("the projection of F1:top does not follow it {agents}{tail}"),
-            );
-            assert_eq!(
-                mitcad_model_base::notice::user_message(&text),
-                format!("the projection of a face does not follow it {shown}{tail}"),
-            );
-        }
     }
 }

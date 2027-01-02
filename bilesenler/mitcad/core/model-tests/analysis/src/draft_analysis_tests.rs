@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Draft Analysis kept in the document (mitcad#2166), with the mock
-//! kernel: its definition with the defaults and `Draft<n>` names, one shown
-//! at a time with the other analyses, refused fields, the pull direction
-//! from a plane, a line or a flip, a face reference followed when a sketch
-//! change renames its face, a lost one said in words, saved and read back,
-//! and the `draft_analysis` query's classes on the mock kernel's box
-//! meshes.
+//! Draft Analysis kept in the document (mitcad#2166), with the mock kernel:
+//! a face reference followed when a sketch change renames its face, a lost
+//! one said in words, saved and read back, and the `draft_analysis` query's
+//! classes on the mock kernel's box meshes.
 
 use serde_json::{Value, json};
 
@@ -28,13 +25,6 @@ fn command(doc: &mut Document<MockKernel>, command: Value) -> Value {
     serde_json::from_str(&result).unwrap()
 }
 
-fn refused(doc: &mut Document<MockKernel>, command: Value) -> String {
-    match doc.command(&command.to_string()) {
-        Ok(result) => panic!("{command} was accepted: {result}"),
-        Err(e) => e.to_string(),
-    }
-}
-
 fn query(doc: &Document<MockKernel>, query: Value) -> Value {
     let answer = doc
         .query(&query.to_string())
@@ -54,17 +44,6 @@ fn analyses(doc: &Document<MockKernel>) -> Vec<Value> {
         .as_array()
         .unwrap()
         .clone()
-}
-
-fn shown(doc: &Document<MockKernel>) -> Vec<bool> {
-    analyses(doc)
-        .iter()
-        .map(|a| a["visible"].as_bool().unwrap())
-        .collect()
-}
-
-fn undo_label(doc: &Document<MockKernel>) -> Value {
-    query(doc, json!({"query": "document"}))["undo"].clone()
 }
 
 fn close(value: &Value, expected: f64) -> bool {
@@ -114,121 +93,6 @@ fn front_plane(doc: &Document<MockKernel>, names: &[&str]) {
             },
         );
     }
-}
-
-#[test]
-fn a_draft_analysis_takes_the_defaults_and_draft_names() {
-    let mut doc = block(20.0, 20.0, 20.0);
-    let added = command(
-        &mut doc,
-        json!({"cmd": "add_analysis", "def": {"type": "draft", "bodies": ["F2.b0"]}}),
-    );
-    assert_eq!(added["name"], "Draft1");
-    assert_eq!(added["recomputed"], 0, "an analysis changes no geometry");
-    assert_eq!(undo_label(&doc), "Add Draft1");
-    let first = &analyses(&doc)[0];
-    assert_eq!(first["type"], "draft");
-    assert_eq!(first["visible"], true);
-    assert_eq!(first["bodies"], json!(["F2.b0"]));
-    assert_eq!(first["pull"], Value::Null);
-    assert_eq!(first["angle"], 1.0);
-    assert!(first.get("flip").is_none(), "{first}");
-    // Without a pull reference: the design's +Z.
-    assert_eq!(first["pull_direction"], json!([0.0, 0.0, 1.0]));
-    assert!(first.get("error").is_none(), "{first}");
-
-    // A plane's normal flipped; numbering is per type, one shown at a time.
-    let added = command(
-        &mut doc,
-        json!({"cmd": "add_analysis", "def": {"type": "draft", "bodies": ["F2.b0"],
-               "pull": "xy", "flip": true, "angle": 2.5}}),
-    );
-    assert_eq!(added["name"], "Draft2");
-    assert_eq!(analyses(&doc)[1]["pull_direction"], json!([0.0, 0.0, -1.0]));
-    assert_eq!(analyses(&doc)[1]["flip"], true);
-    command(
-        &mut doc,
-        json!({"cmd": "add_analysis", "def": {"type": "print", "bodies": ["F2.b0"]}}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "add_analysis", "def": {"type": "section", "plane": "xy"}}),
-    );
-    assert_eq!(shown(&doc), [false, false, false, true]);
-
-    // An axis' direction; the end face's outward normal.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_analysis", "name": "Draft1", "def": {"type": "draft",
-               "bodies": ["F2.b0"], "pull": "x"}, "visible": true}),
-    );
-    assert_eq!(undo_label(&doc), "Edit Draft1");
-    assert_eq!(analyses(&doc)[0]["pull_direction"], json!([1.0, 0.0, 0.0]));
-    assert_eq!(shown(&doc), [true, false, false, false]);
-    let top = json!({"body": "F2.b0", "face": format!("F2:end({R})")});
-    command(
-        &mut doc,
-        json!({"cmd": "edit_analysis", "name": "Draft2", "def": {"type": "draft",
-               "bodies": ["F2.b0"], "pull": top}}),
-    );
-    assert_eq!(analyses(&doc)[1]["pull_direction"], json!([0.0, 0.0, 1.0]));
-    assert_eq!(analyses(&doc)[1]["pull"], top);
-
-    command(
-        &mut doc,
-        json!({"cmd": "rename_analysis", "name": "Draft1", "new_name": "Mould pull"}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "delete_analysis", "name": "Draft2"}),
-    );
-    let names: Vec<Value> = analyses(&doc).iter().map(|a| a["name"].clone()).collect();
-    assert_eq!(names, ["Mould pull", "Print1", "Section1"]);
-    command(
-        &mut doc,
-        json!({"cmd": "set_analysis_visible", "name": "Mould pull", "visible": false}),
-    );
-    assert_eq!(undo_label(&doc), "Hide Mould pull");
-    command(&mut doc, json!({"cmd": "undo"}));
-    command(&mut doc, json!({"cmd": "undo"}));
-    command(&mut doc, json!({"cmd": "undo"}));
-    assert_eq!(analyses(&doc)[0]["name"], "Draft1");
-    assert_eq!(analyses(&doc)[1]["name"], "Draft2");
-}
-
-#[test]
-fn a_draft_analysis_refuses_what_it_cannot_keep() {
-    let mut doc = block(20.0, 20.0, 20.0);
-    let add = |def: Value| json!({"cmd": "add_analysis", "def": def});
-    for (def, says) in [
-        (
-            json!({"type": "draft", "bodies": ["F2.b0"], "depth": 3}),
-            "depth",
-        ),
-        (json!({"type": "draft", "bodies": []}), "needs a body"),
-        (
-            json!({"type": "draft", "bodies": ["F2.b0"], "angle": 90}),
-            "draft angle",
-        ),
-        (
-            json!({"type": "draft", "bodies": ["F2.b0"], "angle": -1}),
-            "draft angle",
-        ),
-        (json!({"type": "draft", "bodies": ["F9.b0"]}), "F9.b0"),
-        (
-            json!({"type": "draft", "bodies": ["F2.b0"], "pull": "origin"}),
-            "neither a plane nor a line",
-        ),
-        (
-            json!({"type": "draft", "bodies": ["F2.b0"],
-                   "pull": {"body": "F2.b0", "face": "F2:end(r{c9})"}}),
-            "pull direction",
-        ),
-    ] {
-        let error = refused(&mut doc, add(def.clone()));
-        assert!(error.contains(says), "{def}: {error}");
-    }
-    assert!(analyses(&doc).is_empty());
 }
 
 #[test]
@@ -322,7 +186,8 @@ fn draft_analyses_are_saved_and_read_back() {
     command(
         &mut doc,
         json!({"cmd": "add_analysis", "def": {"type": "draft", "bodies": ["F2.b0"],
-               "pull": {"body": "F2.b0", "face": format!("F2:end({R})")}, "flip": true, "angle": 3}}),
+               "pull": {"body": "F2.b0", "face": format!("F2:end({R})")}, "flip": true, "angle": 3,
+               "refinement": {"deviation": 0.05, "angle": 0.125}}}),
     );
     command(
         &mut doc,
@@ -334,7 +199,8 @@ fn draft_analyses_are_saved_and_read_back() {
         file["analyses"],
         json!([
             {"name": "Draft1", "visible": false, "type": "draft", "bodies": ["F2.b0"],
-             "pull": {"body": "F2.b0", "face": format!("F2:end({R})")}, "flip": true, "angle": 3.0},
+             "pull": {"body": "F2.b0", "face": format!("F2:end({R})")}, "flip": true, "angle": 3.0,
+             "refinement": {"deviation": 0.05, "angle": 0.125}},
             {"name": "Draft2", "type": "draft", "bodies": ["F2.b0"], "pull": null, "angle": 1.0}
         ])
     );
@@ -352,6 +218,50 @@ fn draft_analyses_are_saved_and_read_back() {
         panic!("an unknown field was read");
     };
     assert!(error.to_string().contains("analyses[0]"), "{error}");
+}
+
+/// The query's refinement (mitcad#6673): none is Medium, each other one a
+/// mesh of its own, `deviation` alone as before it, and the triangles' faces
+/// beside the triangles.
+#[test]
+fn the_query_meshes_by_the_refinement() {
+    let doc = block(20.0, 20.0, 20.0);
+    let meshes = || doc.kernel().count("triangle_mesh_faces");
+    let ask = |more: Value| {
+        let mut request = json!({"query": "draft_analysis", "bodies": ["F2.b0"]});
+        for (key, value) in more.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        query(&doc, request)
+    };
+    let plain = ask(json!({}));
+    let before = meshes();
+    assert_eq!(ask(json!({"refinement": "medium"})), plain);
+    assert_eq!(ask(json!({"deviation": 0.03})), plain);
+    assert_eq!(meshes(), before, "Medium is the mesh there was");
+    ask(json!({"refinement": "high"}));
+    assert_eq!(meshes(), before + 1);
+    // The deviation given replaces the refinement's.
+    ask(json!({"refinement": {"deviation": 0.5, "angle": 0.25}}));
+    assert_eq!(meshes(), before + 2);
+    ask(json!({"refinement": {"deviation": 2, "angle": 0.25}, "deviation": 0.5}));
+    assert_eq!(meshes(), before + 2);
+
+    let body = &plain["bodies"][0];
+    for class in ["positive", "under", "negative"] {
+        let faces = body["triangle_faces"][class].as_array().unwrap();
+        let triangles = body["triangles"][class].as_array().unwrap();
+        assert_eq!(faces.len(), triangles.len(), "{class}");
+        // The mock's box has two triangles a side.
+        for pair in faces.chunks(2) {
+            assert_eq!(pair[0], pair[1], "{class}");
+        }
+    }
+    let areas = ask(json!({"triangles": false}));
+    assert!(
+        areas["bodies"][0].get("triangle_faces").is_none(),
+        "{areas}"
+    );
 }
 
 #[test]

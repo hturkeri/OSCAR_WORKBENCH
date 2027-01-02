@@ -160,18 +160,43 @@ int navigationPreferencesTests() {
     CHECK(slider && reset);
     if (!slider || !reset) continue;
     CHECK(slider->value() == 100);
+    const int before = changes;
     slider->setValue(235);
-    CHECK(changes > 0);
+    CHECK(changes > before);
     reset->click();
     CHECK(slider->value() == 100);
   }
   auto* zoom = form.findChild<QSlider*>(QStringLiteral("navigationZoomSpeed"));
-  auto* constrained = form.findChild<QCheckBox*>(QStringLiteral("navigationConstrainedOrbit"));
-  CHECK(zoom && constrained);
+  // The orbit style (mitcad#5956, GitHub mitcad/Mitcad#1845) in place of
+  // Constrained orbit: Free first and chosen, then Turntable (Z stays up),
+  // Trackball Classic, Trackball and Rounded Arcball, each with a tooltip.
+  auto* orbitStyle = form.findChild<QComboBox*>(QStringLiteral("navigationOrbitStyle"));
+  CHECK(zoom && orbitStyle && !form.findChild<QCheckBox*>(QStringLiteral("navigationConstrainedOrbit")));
+  if (orbitStyle) {
+    CHECK(orbitStyle->count() == 5 && orbitStyle->currentData().toInt() == int(OrbitStyle::Free));
+    const QStringList texts{QStringLiteral("Free"), QStringLiteral("Turntable (Z stays up)"),
+                            QStringLiteral("Trackball Classic"), QStringLiteral("Trackball"),
+                            QStringLiteral("Rounded Arcball")};
+    for (int i = 0; i < orbitStyle->count() && i < texts.size(); ++i) {
+      CHECK(orbitStyle->itemText(i) == texts[i]);
+      CHECK(orbitStyle->itemData(i).toInt() == int(kOrbitStyles[i]));
+      CHECK(!orbitStyle->itemData(i, Qt::ToolTipRole).toString().isEmpty());
+    }
+    CHECK(!orbitStyle->toolTip().isEmpty());
+    // The page's guide names the style it shows.
+    for (const OrbitStyle style : kOrbitStyles) {
+      orbitStyle->setCurrentIndex(orbitStyle->findData(int(style)));
+      CHECK(form.chosen().orbitStyle == style);
+      CHECK(form.chosen().constrainedOrbit() == (style == OrbitStyle::Turntable));
+      auto* shown = dynamic_cast<NavigationGuide*>(guide);
+      CHECK(shown != nullptr && shown->navigation().orbitStyle == style);
+    }
+    CHECK(navigationGuideOrbitText(OrbitStyle::TrackballClassic).contains(QStringLiteral("Trackball Classic")));
+  }
   if (zoom) zoom->setValue(150);
-  if (constrained) constrained->setChecked(true);
+  if (orbitStyle) orbitStyle->setCurrentIndex(orbitStyle->findData(int(OrbitStyle::Turntable)));
   CHECK(form.chosen().zoomSpeed == 1.5);
-  CHECK(form.chosen().constrainedOrbit);
+  CHECK(form.chosen().constrainedOrbit());
   // The arrow keys' step (mitcad#1211): 15 degrees by default, 1 to 90.
   auto* turnStep = form.findChild<QSpinBox*>(QStringLiteral("navigationTurnStep"));
   CHECK(turnStep && turnStep->value() == 15 && turnStep->minimum() == 1 && turnStep->maximum() == 90);
@@ -222,6 +247,36 @@ int navigationPreferencesTests() {
     CHECK(changes > before);
   }
   CHECK(form.chosen().keepZoomOnFaces);
+
+  // Middle click accepts (mitcad#4136): off by default, beside the mouse
+  // mapping, its tooltip one short line.
+  auto* middleAccepts = form.findChild<QCheckBox*>(QStringLiteral("navigationMiddleClickAccepts"));
+  CHECK(middleAccepts);
+  if (middleAccepts) {
+    CHECK(!middleAccepts->isChecked() && middleAccepts->text() == QStringLiteral("Middle click accepts"));
+    CHECK(middleAccepts->toolTip().contains(QStringLiteral("sketch tool")) && middleAccepts->toolTip().size() <= 100);
+    CHECK(!form.chosen().middleClickAccepts);
+    const int before = changes;
+    middleAccepts->setChecked(true);
+    CHECK(changes > before);
+  }
+  CHECK(form.chosen().middleClickAccepts);
+
+  // Roll near the edge (mitcad#5006): off by default, beside the orbit
+  // center; its tooltip names the band and the orbit style it does not
+  // work with, Turntable (mitcad#5956).
+  auto* edgeRoll = form.findChild<QCheckBox*>(QStringLiteral("navigationOrbitEdgeRoll"));
+  CHECK(edgeRoll);
+  if (edgeRoll) {
+    CHECK(!edgeRoll->isChecked() && edgeRoll->text() == QStringLiteral("Roll near the edge"));
+    CHECK(edgeRoll->toolTip().contains(QStringLiteral("outer fifth")) &&
+          edgeRoll->toolTip().contains(QStringLiteral("Turntable style")) && edgeRoll->toolTip().size() <= 100);
+    CHECK(!form.chosen().orbitEdgeRoll);
+    const int before = changes;
+    edgeRoll->setChecked(true);
+    CHECK(changes > before);
+  }
+  CHECK(form.chosen().orbitEdgeRoll);
 
   // The 3D mouse's tab (mitcad#951): its speed, a reversed axis, an axis
   // off, a lock and a button's command go into the settings.
@@ -290,10 +345,10 @@ int navigationPreferencesTests() {
     spaceMode->setCurrentIndex(spaceMode->findData(int(SpaceMouseMode::Camera)));
     CHECK(spaceCenter == nullptr || !spaceCenter->isEnabled());
     lockHorizon->setChecked(true);
-    if (constrained) constrained->setChecked(false);
+    if (orbitStyle) orbitStyle->setCurrentIndex(orbitStyle->findData(int(OrbitStyle::TrackballClassic)));
   }
   CHECK(form.chosen().spaceMouse.mode == SpaceMouseMode::Camera && form.chosen().spaceMouse.lockHorizon &&
-        !form.chosen().constrainedOrbit);
+        !form.chosen().constrainedOrbit() && form.chosen().orbitStyle == OrbitStyle::TrackballClassic);
 
   // Save and reload the widget's actual choices in an isolated settings file.
   QTemporaryDir folder;
@@ -330,6 +385,36 @@ int navigationPreferencesTests() {
     CHECK(reopenedY && reopenedY->isChecked() && reopenedX && !reopenedX->isChecked());
     auto* reopenedKeepZoom = reopened.findChild<QCheckBox*>(QStringLiteral("navigationKeepZoomOnFaces"));
     CHECK(reopened.chosen().keepZoomOnFaces && reopenedKeepZoom && reopenedKeepZoom->isChecked());
+    auto* reopenedAccepts = reopened.findChild<QCheckBox*>(QStringLiteral("navigationMiddleClickAccepts"));
+    CHECK(reopened.chosen().middleClickAccepts && reopenedAccepts && reopenedAccepts->isChecked()); // mitcad#4136
+    auto* reopenedRoll = reopened.findChild<QCheckBox*>(QStringLiteral("navigationOrbitEdgeRoll"));
+    CHECK(reopened.chosen().orbitEdgeRoll && reopenedRoll && reopenedRoll->isChecked()); // mitcad#5006
+    // The orbit style is kept (mitcad#5956), and Constrained orbit off beside it.
+    auto* reopenedStyle = reopened.findChild<QComboBox*>(QStringLiteral("navigationOrbitStyle"));
+    CHECK(reopened.chosen().orbitStyle == OrbitStyle::TrackballClassic && reopenedStyle &&
+          reopenedStyle->currentData().toInt() == int(OrbitStyle::TrackballClassic));
+    {
+      QSettings store(path, QSettings::IniFormat);
+      CHECK(store.value(QStringLiteral("view/orbitStyle")).toString() == QStringLiteral("trackballClassic") &&
+            !store.value(QStringLiteral("view/constrainedOrbit")).toBool());
+    }
+    // Settings from before the orbit style: Constrained orbit on opens with
+    // Turntable (Z stays up), off with Free.
+    for (const bool constrainedBefore : {true, false}) {
+      const QString older = folder.filePath(constrainedBefore ? QStringLiteral("older-on.ini")
+                                                              : QStringLiteral("older-off.ini"));
+      NavigationSettings upgraded;
+      {
+        QSettings store(older, QSettings::IniFormat);
+        store.setValue(QStringLiteral("view/constrainedOrbit"), constrainedBefore);
+        loadNavigationDetails(store, upgraded);
+      }
+      const OrbitStyle expected = constrainedBefore ? OrbitStyle::Turntable : OrbitStyle::Free;
+      CHECK(upgraded.orbitStyle == expected && upgraded.constrainedOrbit() == constrainedBefore);
+      NavigationPreferences upgradedPage(upgraded, schemes);
+      auto* upgradedStyle = upgradedPage.findChild<QComboBox*>(QStringLiteral("navigationOrbitStyle"));
+      CHECK(upgradedStyle && upgradedStyle->currentData().toInt() == int(expected));
+    }
     CHECK(reopened.chosen().spaceMouse.speed == 2.0 && reopened.chosen().spaceMouse.reversed[0] &&
           !reopened.chosen().spaceMouse.axisOn[5] && reopened.chosen().spaceMouse.lockRotation);
     CHECK(reopened.chosen().spaceMouse.buttons == (QStringList{QStringLiteral("view.home"), QString()}));
@@ -653,6 +738,120 @@ int navigationPreferencesTests() {
     CHECK(customPage.chosen().scheme == NavigationScheme::Custom &&
           customPage.chosen().preset == NavigationPreset::None);
     CHECK(customTable && customTable->rowCount() == custom.customBindings.size());
+  }
+  // Ignore weaker axes at Off and Dominant axis only unticked (mitcad#5095,
+  // GitHub mitcad/Mitcad#1689): both reach the settings at once, hold
+  // through a save and a reload (a restart), and the reopened tab shows
+  // them so.
+  {
+    NavigationSettings saved;
+    saved.spaceMouse.dominantAxis = true;
+    saved.spaceMouse.crossTalk = 85;
+    NavigationPreferences page(saved, schemes);
+    int pageChanges = 0;
+    page.changed = [&pageChanges] { ++pageChanges; };
+    auto* pageCrossTalk = page.findChild<QSpinBox*>(QStringLiteral("navigationSpaceMouseCrossTalk"));
+    auto* pageDominant = page.findChild<QCheckBox*>(QStringLiteral("navigationSpaceMouseDominant"));
+    CHECK(pageCrossTalk && pageDominant);
+    if (pageCrossTalk && pageDominant) {
+      CHECK(pageDominant->isChecked() && !pageCrossTalk->isEnabled());
+      pageDominant->setChecked(false);
+      CHECK(pageCrossTalk->isEnabled() && !page.chosen().spaceMouse.dominantAxis);
+      pageCrossTalk->setValue(0);
+      CHECK(pageCrossTalk->text() == QStringLiteral("Off") && page.chosen().spaceMouse.crossTalk == 0);
+      CHECK(pageChanges >= 2);
+    }
+    QTemporaryDir offFolder;
+    CHECK(offFolder.isValid());
+    if (offFolder.isValid()) {
+      const QString path = offFolder.filePath(QStringLiteral("off.ini"));
+      {
+        QSettings store(path, QSettings::IniFormat);
+        saveNavigationDetails(store, page.chosen());
+        store.sync();
+        CHECK(store.value(QStringLiteral("view/spaceMouseCrossTalk")).toInt() == 0);
+        CHECK(!store.value(QStringLiteral("view/spaceMouseDominantAxis")).toBool());
+      }
+      NavigationSettings restarted;
+      {
+        QSettings store(path, QSettings::IniFormat);
+        loadNavigationDetails(store, restarted);
+      }
+      CHECK(restarted.spaceMouse.crossTalk == 0 && !restarted.spaceMouse.dominantAxis);
+      NavigationPreferences reopenedOff(restarted, schemes);
+      auto* offCrossTalk = reopenedOff.findChild<QSpinBox*>(QStringLiteral("navigationSpaceMouseCrossTalk"));
+      auto* offDominant = reopenedOff.findChild<QCheckBox*>(QStringLiteral("navigationSpaceMouseDominant"));
+      CHECK(offCrossTalk && offCrossTalk->value() == 0 && offCrossTalk->text() == QStringLiteral("Off") &&
+            offCrossTalk->isEnabled());
+      CHECK(offDominant && !offDominant->isChecked());
+    }
+    // The driver's own Dominant hint: only while the driver's Dominant
+    // could not be turned off for MitCad.
+    CHECK(page.findChild<QLabel*>(QStringLiteral("navigationSpaceMouseDriverDominantHint")) == nullptr);
+    spaceMouseStatus().driverDominant = true;
+    NavigationPreferences hinted(saved, schemes);
+    auto* hint = hinted.findChild<QLabel*>(QStringLiteral("navigationSpaceMouseDriverDominantHint"));
+    spaceMouseStatus().driverDominant = false;
+    CHECK(hint && hint->text().contains(QStringLiteral("turn off Dominant")) && hint->wordWrap());
+  }
+  // The 3D Mouse tab's Action column (mitcad#6563): a list per axis with
+  // the view's six motions, each axis its own by default; a choice is a
+  // change at once, leaves On and Reverse alone, and holds through a save
+  // and a reload.
+  {
+    const QStringList motions{QStringLiteral("Pan left and right"),   QStringLiteral("Pan up and down"),
+                              QStringLiteral("Zoom (pull and push)"), QStringLiteral("Tilt forward and back"),
+                              QStringLiteral("Spin"),                 QStringLiteral("Roll sideways")};
+    const auto actionOf = [](const NavigationPreferences& page, int axis) {
+      return page.findChild<QComboBox*>(QStringLiteral("navigationSpaceMouseAction%1").arg(axis));
+    };
+    NavigationPreferences page(NavigationSettings(), schemes);
+    int pageChanges = 0;
+    page.changed = [&pageChanges] { ++pageChanges; };
+    bool heading = false;
+    const QList<QLabel*> labels = page.findChildren<QLabel*>();
+    for (const QLabel* label : labels) {
+      heading = heading || label->text() == QStringLiteral("Action");
+    }
+    CHECK(heading);
+    for (int axis = 0; axis < 6; ++axis) {
+      const QComboBox* action = actionOf(page, axis);
+      CHECK(action != nullptr);
+      if (action == nullptr) continue;
+      QStringList offered;
+      for (int row = 0; row < action->count(); ++row) offered << action->itemText(row);
+      CHECK(offered == motions && action->currentText() == motions.at(axis));
+      CHECK(action->accessibleName() == motions.at(axis) + QStringLiteral(" action"));
+      CHECK(!action->toolTip().isEmpty() && action->toolTip().size() <= 100);
+    }
+    CHECK(actionOf(page, 6) == nullptr && page.chosen().spaceMouse.actions == kSpaceMouseOwnMotions);
+    // The cap's roll set to pan.
+    if (QComboBox* roll = actionOf(page, 5)) roll->setCurrentIndex(roll->findText(motions.at(0)));
+    SpaceMouseActions expected = kSpaceMouseOwnMotions;
+    expected[5] = SpaceMouseMotion::PanX;
+    CHECK(pageChanges == 1 && page.chosen().spaceMouse.actions == expected);
+    CHECK(page.chosen().spaceMouse.axisOn == SpaceMouseSettings().axisOn &&
+          page.chosen().spaceMouse.reversed == SpaceMouseSettings().reversed);
+    QTemporaryDir actionFolder;
+    CHECK(actionFolder.isValid());
+    if (actionFolder.isValid()) {
+      const QString path = actionFolder.filePath(QStringLiteral("action.ini"));
+      {
+        QSettings store(path, QSettings::IniFormat);
+        saveNavigationDetails(store, page.chosen());
+      }
+      NavigationSettings restarted;
+      {
+        QSettings store(path, QSettings::IniFormat);
+        loadNavigationDetails(store, restarted);
+      }
+      NavigationPreferences reopenedPage(restarted, schemes);
+      CHECK(reopenedPage.chosen().spaceMouse.actions == expected);
+      for (int axis = 0; axis < 6; ++axis) {
+        const QComboBox* action = actionOf(reopenedPage, axis);
+        CHECK(action && action->currentText() == motions.at(axis == 5 ? 0 : axis));
+      }
+    }
   }
   return failures;
 }

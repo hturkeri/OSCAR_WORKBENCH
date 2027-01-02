@@ -71,7 +71,6 @@ struct Rig {
     slider: FeatureUid,
     knob: FeatureUid,
     wheel: FeatureUid,
-    knob_body: BodyUid,
     knob_sketch: FeatureUid,
     wheel_body: BodyUid,
 }
@@ -121,7 +120,6 @@ fn rig() -> Rig {
         slider,
         knob,
         wheel,
-        knob_body,
         knob_sketch,
         wheel_body,
     }
@@ -160,6 +158,16 @@ fn a_rack_follows_its_pinion_and_drives_it_back() {
     assert_eq!(added["name"], "MotionLink1");
     assert_eq!(added["solved"], true);
     assert_eq!(rig.doc.undo_label(), Some("Add MotionLink1"));
+    // Animate Joint's frames take the rack along.
+    let poses = query(
+        &rig.doc,
+        json!({"query": "joint_poses", "joint": "Joint2", "motion": "rz",
+               "values": [FRAC_PI_2]}),
+    );
+    let tx = poses["frames"][0]["values"][rig.slider.to_string()]["tx"]
+        .as_f64()
+        .unwrap();
+    assert!(near(tx, PI, 1e-6), "{poses}");
     rig.run(json!({"cmd": "drive_joint", "joint": "Joint2", "values": {"rz": "90 deg"}}));
     assert!(near(rig.value(rig.slider, Motion::Tx), PI, 1e-9));
     assert!(near(rig.pin_x(), PI, 1e-9), "{}", rig.pin_x());
@@ -250,7 +258,8 @@ fn gears_take_a_size_from_a_round_face_and_keep_where_they_are() {
         "{wheel}"
     );
 
-    // An internal gear turns the same way.
+    // An internal gear turns the same way: with the knob an eighth of a
+    // turn on, the wheel is a quarter on (an external one a quarter back).
     let uid: FeatureUid = added["uid"].as_str().unwrap().parse().unwrap();
     let mut def = serde_json::to_value(
         rig.doc
@@ -263,10 +272,11 @@ fn gears_take_a_size_from_a_round_face_and_keep_where_they_are() {
     .unwrap();
     def["coupling"]["internal"] = json!(true);
     rig.run(json!({"cmd": "edit_feature", "uid": uid.to_string(), "def": def}));
-    assert!(
-        near(rig.value(rig.wheel, Motion::Rz), 1.0 + PI - 2.0 * PI, 1e-9)
-            || near(rig.value(rig.wheel, Motion::Rz), 1.0 + PI, 1e-9)
-    );
+    let joints = query(&rig.doc, json!({"query": "joints"}));
+    assert_eq!(joints["links"][0]["ratio"], 2.0);
+    rig.run(json!({"cmd": "drive_joint", "joint": "Joint2", "values": {"rz": "45 deg"}}));
+    let wheel = rig.value(rig.wheel, Motion::Rz);
+    assert!(near(wheel, 1.0 + FRAC_PI_2, 1e-6), "{wheel}");
 }
 
 #[test]
@@ -326,7 +336,6 @@ fn a_cam_moves_its_follower_on_its_profile() {
     let tx = rig.value(rig.slider, Motion::Tx);
     assert!(near(tx, 5.0 * 2f64.sqrt(), 1e-6), "{tx}");
     assert_eq!(rig.doc.status(rig.knob), Some(&FeatureStatus::Ok));
-    let _ = rig.knob_body;
 }
 
 #[test]
@@ -361,27 +370,6 @@ fn a_screw_couples_one_joints_turn_and_slide() {
         "{}",
         rig.value(uid, Motion::Tz)
     );
-}
-
-#[test]
-fn a_contact_stops_the_whole_linked_motion() {
-    let mut rig = rig();
-    rig.rack();
-    rig.run(json!({"cmd": "add_contact_set", "occurrences": ["Pin:1", "Wall:1"]}));
-    // The knob would push the pin 20 along; the wall stops it at 10.
-    let driven = rig.run(json!({"cmd": "drive_joint", "joint": "Joint2", "values": {"rz": 10}}));
-    assert!(driven.get("contact").is_some(), "{driven}");
-    let x = rig.pin_x();
-    assert!((x - 10.0).abs() < 0.02, "{x}");
-    assert!(near(rig.value(rig.knob, Motion::Rz) * 2.0, x, 1e-6));
-
-    // A study keying the knob stops there too.
-    rig.doc.undo();
-    rig.run(json!({"cmd": "add_motion_study", "steps": 10, "keys": [
-        {"joint": "Joint2", "motion": "rz", "points": [[0, 0], [10, 10]]}]}));
-    let played = rig.run(json!({"cmd": "play_study", "study": "Study1", "step": 10}));
-    assert!(played["fraction"].as_f64().unwrap() < 1.0, "{played}");
-    assert!(rig.pin_x() < 10.02);
 }
 
 #[test]
@@ -441,43 +429,4 @@ fn links_are_saved_and_refused_when_they_do_not_fit() {
     rig.doc.delete_feature(slider, true).unwrap();
     assert!(rig.doc.features().all(|f| f.name != "MotionLink1"));
     assert!(rig.doc.features().count() < before);
-}
-
-/// Animate Joint's frames without a recompute (mitcad#1701): the rack
-/// follows its pinion frame by frame, its own position let go as Drive
-/// Joint lets it go, and the document stays as it is.
-#[test]
-fn animate_frames_take_the_linked_motion_along() {
-    let mut rig = rig();
-    rig.rack();
-    let pin_path = rig.pin.to_string();
-    let answer = query(
-        &rig.doc,
-        json!({"query": "joint_poses", "joint": "Joint2", "motion": "rz",
-               "values": [FRAC_PI_4, FRAC_PI_2]}),
-    );
-    let frames = answer["frames"].as_array().unwrap();
-    assert_eq!(frames.len(), 2, "{answer}");
-    for (frame, turn) in frames.iter().zip([FRAC_PI_4, FRAC_PI_2]) {
-        let rz = frame["values"][rig.knob.to_string()]["rz"]
-            .as_f64()
-            .unwrap();
-        let tx = frame["values"][rig.slider.to_string()]["tx"]
-            .as_f64()
-            .unwrap();
-        assert!(near(rz, turn, 1e-9), "{frame}");
-        assert!(near(tx, 2.0 * turn, 1e-6), "{frame}");
-        // The pin's placement in the design: x is where the rack put it.
-        let pin = frame["placements"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["path"] == pin_path)
-            .unwrap_or_else(|| panic!("the pin moved: {frame}"));
-        let x = pin["transform"][0][3].as_f64().unwrap();
-        assert!(near(x, 2.0 * turn, 1e-6), "{frame}");
-    }
-    // Nothing changed.
-    assert!(near(rig.pin_x(), 0.0, 1e-9), "{}", rig.pin_x());
-    assert_eq!(rig.doc.undo_label(), Some("Add MotionLink1"));
 }

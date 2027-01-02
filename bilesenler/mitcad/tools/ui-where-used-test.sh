@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/framework/WhereUsedDialog.cpp app/framework/WhereUsedDialog.hpp
 # check-all sources: app/framework/ParameterField.cpp app/browser/ParametersDialog.cpp app/MainWindow.cpp
-# check-all sources: core/model/src/document/parameter_uses.rs core/model-api/src/parameter_uses.rs
+# check-all sources: core/model-commands/src/document/parameter_uses.rs core/model-api/src/parameter_uses.rs
 # check-all sources: app/framework/TestDriver.cpp tools/cli
 # check-all sources: tools/ui-scripts/where-used.mitcad-ui tools/ui-scripts/where-used.json
 # Where Used… of a parameter (mitcad#3112, GitHub mitcad/Mitcad#955)
@@ -23,9 +23,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-where-used.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-where-used.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/where-used.mitcad-ui
 "$cli" run "$here/ui-scripts/where-used.json" --save "$work/where-used.mitcad" || exit 1
 ui_start_display
@@ -47,5 +47,7 @@ run_layout() {
 }
 
 run_layout floating
-run_layout docked
+if ui_layout_part docked; then
+  run_layout docked
+fi
 ui_finish 'UI Where Used of a parameter'

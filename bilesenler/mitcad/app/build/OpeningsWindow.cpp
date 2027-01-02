@@ -22,9 +22,12 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "framework/DesignWindows.hpp"
+#include "framework/Diagnostics.hpp"
 #include "framework/TestSync.hpp"
 #include "framework/Theme.hpp"
 
+#include "../mcp/LogNames.hpp"
 #include "../platform/MacDialogs.hpp"
 
 namespace mitcad {
@@ -70,6 +73,7 @@ OpeningsWindow* OpeningsWindow::of(QWidget* window) {
 
 OpeningsWindow::OpeningsWindow(QWidget* parent) : QDialog(parent) {
   setObjectName(QStringLiteral("openingsWindow"));
+  markDesignWindow(this, QStringLiteral("openings")); // goes with its design's tab (mitcad#6691)
   setWindowTitle(tr("Openings"));
   setModal(false);
   resize(640, 320);
@@ -146,7 +150,7 @@ void OpeningsWindow::open(const Target& target) {
   QString problem;
   m_rows = build::openingRows(target.text, target.floor, &problem);
   if (!problem.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Openings text not read: %1").arg(problem);
+    qInfo().noquote() << QStringLiteral("Openings text not read: %1").arg(logname::text(problem));
   }
   m_written = target.text;
   m_selected = 0;
@@ -222,9 +226,9 @@ void OpeningsWindow::follow(const Target& target) {
 }
 
 void OpeningsWindow::commandEnded(const QString& command) {
-  if (command == m_target.command && isVisible()) {
+  if (command == m_target.command && (isVisible() || hiddenWithDesign(this))) {
     qInfo().noquote() << QStringLiteral("Openings window closed with %1").arg(command);
-    hide();
+    closeDesignWindow(this);
   }
 }
 
@@ -382,7 +386,7 @@ void OpeningsWindow::check() {
     }
     if (!problems[i].isEmpty()) {
       any = true;
-      qInfo().noquote() << QStringLiteral("Openings row %1: %2").arg(i + 1).arg(problems[i]);
+      qInfo().noquote() << QStringLiteral("Openings row %1: %2").arg(i + 1).arg(logname::text(problems[i]));
     }
   }
   if (!any) {
@@ -519,6 +523,9 @@ void OpeningsWindow::logPlacesLater() {
 }
 
 void OpeningsWindow::logPlaces() const {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible()) {
     return;
   }

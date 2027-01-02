@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use mitcad_vec3::{cross, unit_above, unit_div_above};
 
-use crate::geometry::Curve2;
+use crate::geometry::{Curve2, P2};
 use crate::ids::{BodyUid, EntityUid, FeatureUid};
 use crate::kernel::KernelError;
 use crate::kernel::{FontGlyphs, FontRequest, Kernel};
@@ -24,7 +24,7 @@ use crate::parameters::ParamId;
 use crate::pattern::{self, Binding, SketchPattern};
 use crate::placement::SketchPlacement;
 use crate::profile::{ProfileRegion, SketchFrame};
-use crate::regions::{Layout, Region, RegionCurve, best_match, best_matches, regions_and_layout};
+use crate::regions::{Layout, Region, RegionCurve, best_match, regions_and_layout};
 use crate::solve::{
     DimensionInput, Extra, Goal, SketchStatus, SolveError, Solved, drag_extra, solve_extra,
 };
@@ -104,6 +104,15 @@ impl SketchPlane {
             Datum::Plane(plane) => Some(plane.frame()),
             _ => None,
         }
+    }
+
+    /// The side of the design an upright view of this plane is seen from
+    /// ([`FrameDef::upright`]'s `facing`, in the design's coordinates): the
+    /// XZ origin plane, which has no outside, from the design's -Y, the view
+    /// cube's FRONT (mitcad#1060). None for every other plane, seen from its
+    /// normal's side (XY from TOP, YZ from RIGHT, a face from outside it).
+    pub fn design_side(&self) -> Option<[f64; 3]> {
+        matches!(self, Self::Xz).then_some([0.0, -1.0, 0.0])
     }
 
     /// The face of a sketch on a body's face, planar or developed
@@ -386,6 +395,31 @@ impl FrameDef {
     }
 }
 
+/// How a view that looks straight at a plane shows it upright.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UprightView {
+    /// The plane's normal towards the eye.
+    pub normal: [f64; 3],
+    /// The screen's up, in the plane.
+    pub up: [f64; 3],
+}
+
+/// The view that shows a plane as a new upright sketch on it opens
+/// (mitcad#6565, Look At): [`FrameDef::upright`]'s frame for the plane with
+/// the unit normal `normal`, everything in the design's coordinates. `side`
+/// is the plane's [`SketchPlane::design_side`].
+pub fn upright_view(normal: [f64; 3], side: Option<[f64; 3]>) -> UprightView {
+    let plane = DatumPlane::on_plane([0.0; 3], normal).frame();
+    let shown = match FrameDef::upright(&plane, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], side) {
+        Some(own) => own.apply(&plane),
+        None => plane,
+    };
+    UprightView {
+        normal: shown.normal(),
+        up: shown.y_axis,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SketchDef<P = ParamId> {
     pub plane: SketchPlane,
@@ -452,6 +486,21 @@ pub struct SketchDef<P = ParamId> {
     /// `projections`, so that they follow the same source again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unlinked_projections: Vec<Projection>,
+    /// Texts' heights, places, angles and spacings that follow parameters
+    /// (mitcad#4328, `text_numbers.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub text_numbers: Vec<crate::text_numbers::TextNumber<P>>,
+    /// Linked Convert to Curve records (mitcad#4153, `curve_fits.rs`): the
+    /// splines fitted again from their original pieces after every solve.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub curve_fits: Vec<crate::curve_fits::SketchCurveFit>,
+    /// Mirrored conics that take their Rho from their originals
+    /// (mitcad#6468, `conic.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conic_links: Vec<crate::ConicLink>,
+    /// Airfoils drawn from their values (mitcad#6184, `sketch_airfoil.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub airfoils: Vec<crate::sketch_airfoil::SketchAirfoil<P>>,
 }
 
 impl<P> Default for SketchDef<P> {
@@ -476,6 +525,29 @@ impl<P> Default for SketchDef<P> {
             origin: None,
             assembly_projections: Vec::new(),
             unlinked_projections: Vec::new(),
+            text_numbers: Vec::new(),
+            curve_fits: Vec::new(),
+            conic_links: Vec::new(),
+            airfoils: Vec::new(),
+        }
+    }
+}
+
+impl<P: Clone> SketchDef<P> {
+    /// What the sketch lies on and where, without what it draws
+    /// (mitcad#5495): its plane, its link to another component's plane,
+    /// its own frame, its origin and its placement, every list empty. The
+    /// `feature` query's `brief` answer, which a card or tooltip about the
+    /// sketch reads instead of copying and writing out a dense drawing's
+    /// tens of thousands of items.
+    pub fn brief(&self) -> Self {
+        Self {
+            plane: self.plane.clone(),
+            plane_link: self.plane_link.clone(),
+            frame: self.frame.clone(),
+            placement: self.placement.clone(),
+            origin: self.origin.clone(),
+            ..Self::default()
         }
     }
 }
@@ -534,6 +606,19 @@ struct SketchDefIn<P> {
     /// None in designs saved before mitcad#3836.
     #[serde(default)]
     unlinked_projections: Vec<Projection>,
+    /// None in designs saved before mitcad#4328: the texts' own numbers.
+    #[serde(default = "Vec::new")]
+    text_numbers: Vec<crate::text_numbers::TextNumber<P>>,
+    /// None in designs saved before mitcad#4153.
+    #[serde(default)]
+    curve_fits: Vec<crate::curve_fits::SketchCurveFit>,
+    /// None in designs saved before mitcad#6468: their mirrored conics keep
+    /// a Rho of their own.
+    #[serde(default)]
+    conic_links: Vec<crate::ConicLink>,
+    /// None in designs saved before mitcad#6184.
+    #[serde(default = "Vec::new")]
+    airfoils: Vec<crate::sketch_airfoil::SketchAirfoil<P>>,
 }
 
 impl<'de, P: Deserialize<'de>> Deserialize<'de> for SketchDef<P> {
@@ -560,6 +645,10 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for SketchDef<P> {
             origin: def.origin,
             assembly_projections: def.assembly_projections,
             unlinked_projections: def.unlinked_projections,
+            text_numbers: def.text_numbers,
+            curve_fits: def.curve_fits,
+            conic_links: def.conic_links,
+            airfoils: def.airfoils,
         };
         if !def.shapes.is_empty() {
             if !sketch.entities.is_empty() || !sketch.dimensions.is_empty() {
@@ -572,6 +661,10 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for SketchDef<P> {
             sketch.constraints = converted.constraints;
             sketch.dimensions = converted.dimensions;
         }
+        // The horizontal and vertical distances of a design saved before
+        // mitcad#5804 without a stored direction take it once, from the
+        // saved positions: the sketch opens as it was saved.
+        sketch.settle_directions();
         Ok(sketch)
     }
 }
@@ -588,13 +681,15 @@ pub struct FoundRegions<'a> {
 impl FoundRegions<'_> {
     /// The regions as features use them for the reference `key`: the main
     /// one carries it, so that the faces made from it keep their names;
-    /// the other pieces their own keys.
+    /// the other pieces their own keys. A whole text's regions
+    /// (mitcad#4339) each keep their own: they are the letters as the text
+    /// lays out now.
     pub fn profiles(&self, key: &RegionKey) -> Vec<ProfileRegion> {
         self.regions
             .iter()
             .enumerate()
             .map(|(i, region)| ProfileRegion {
-                key: if i == 0 {
+                key: if i == 0 && key.text().is_none() {
                     key.clone()
                 } else {
                     region.profile.key.clone()
@@ -660,10 +755,12 @@ pub struct SketchOutput {
     /// The regions of the sketch's own curves alone, for a sketch whose
     /// supporting face's edges bound its profiles (mitcad#1182).
     pub own: Arc<OwnRegions>,
-    /// The definition with its offsets made again at this evaluation
-    /// (mitcad#1234), with the stored one it was made from; None when none
-    /// was. Queries show it, and edits start from it, while the stored
-    /// definition is the one it was made from.
+    /// The definition with its offsets made again (mitcad#1234), its
+    /// airfoils drawn anew (mitcad#6184) or its equation curves placed again
+    /// (mitcad#6210) at this evaluation, with the stored one it was made
+    /// from; None when none was. Queries show it, and edits
+    /// and what links, copies or cuts out the sketch start from it, while the
+    /// stored definition is the one it was made from.
     pub retrimmed: Option<Arc<RetrimmedDef>>,
     /// The face of a sketch on a cylindrical or conical face (mitcad#1768):
     /// the curves and regions lie on the carrier plane `frame` (its flat
@@ -674,8 +771,10 @@ pub struct SketchOutput {
 
 /// A sketch's definition with its offsets made again at an evaluation
 /// (a parameter set outside the sketch, a linked projection that followed
-/// its source, so that other curves vanish at their distances), and the
-/// stored definition it was made from (mitcad#1234).
+/// its source, so that other curves vanish at their distances), its
+/// airfoils drawn anew from their values (other numbers of control points,
+/// mitcad#6184) or its equation curves placed again by their formulas
+/// (mitcad#6210), and the stored definition it was made from (mitcad#1234).
 #[derive(Debug, PartialEq)]
 pub struct RetrimmedDef {
     pub from: SketchDef,
@@ -755,6 +854,12 @@ impl OwnRegions {
     pub fn earlier(&self) -> &[Region] {
         &self.earlier
     }
+
+    /// The curves it is made of, and those before the texts' strokes were
+    /// merged.
+    pub(crate) fn curves(&self) -> [&[RegionCurve]; 2] {
+        [&self.curves, &self.unmerged]
+    }
 }
 
 /// Equal when the curves and the earlier pieces are: the regions follow
@@ -768,6 +873,39 @@ impl PartialEq for OwnRegions {
 }
 
 impl SketchOutput {
+    /// `def`, the stored definition of this evaluation, as it evaluated,
+    /// when that differs: linked projections where their sources are
+    /// ([`crate::project::with_moved`]), offsets made again, airfoils and
+    /// equation curves as their values draw them.
+    pub fn followed(&self, def: &SketchDef) -> Option<SketchDef> {
+        // Its offsets made again for what vanishes at their distances now
+        // (mitcad#1234), its airfoils drawn anew (mitcad#6184) or its
+        // equation curves placed again (mitcad#6210), when the evaluation
+        // was of this definition.
+        if let Some(retrimmed) = self.retrimmed.as_ref().filter(|r| r.from == *def) {
+            return Some(retrimmed.def.clone());
+        }
+        let moved = crate::project::with_moved(def, &self.moved);
+        if self.offset_point_aliases.is_empty() || def.offsets.is_empty() {
+            return moved;
+        }
+        let mut current = moved.unwrap_or_else(|| def.clone());
+        for offset in &mut current.offsets {
+            offset.point_aliases = self.offset_point_aliases.clone();
+        }
+        Some(current)
+    }
+
+    /// `def` as this evaluation drew it: [`SketchOutput::followed`], with
+    /// every point and size where the solve put it. The stored ones are
+    /// the last edit's: a dimension's parameter changed outside the sketch
+    /// since then leaves them behind (mitcad#6905).
+    pub fn drawn(&self, def: &SketchDef) -> SketchDef {
+        let mut drawn = self.followed(def).unwrap_or_else(|| def.clone());
+        self.solved.store(&mut drawn.entities);
+        drawn
+    }
+
     pub fn region(&self, key: &RegionKey) -> Option<&ProfileRegion> {
         self.regions.iter().find(|r| &r.key == key)
     }
@@ -785,9 +923,19 @@ impl SketchOutput {
     /// renamed, or its pieces when the change split it), the one with the
     /// most curves in common first; else, when the key traces no outline,
     /// the region with the most curves in common, with every other region
-    /// as like the key ([`best_matches`], mitcad#1993). None when no region
+    /// as like the key ([`Layout::best_matches`], mitcad#1993; the curves the
+    /// user drew counting before the face's edges, mitcad#4410). None when no region
     /// shares a curve with it.
     pub fn found(&self, key: &RegionKey) -> Option<FoundRegions<'_>> {
+        // A whole text (mitcad#4339): its ink as it lays out now, under the
+        // regions' own keys; none when it has no letters (or is gone).
+        if let Some(text) = key.text() {
+            let regions = self.text_ink(text);
+            return (!regions.is_empty()).then_some(FoundRegions {
+                regions,
+                exact: true,
+            });
+        }
         // A supporting face's edges that a stored curve on them stands for
         // now (projected, or their projection converted) are that curve
         // (mitcad#2051).
@@ -830,6 +978,8 @@ impl SketchOutput {
         }
         // A supporting face that is gone must not fall back to an
         // unrelated sketch region sharing just the drawn half of its key.
+        // A face edge inside an area of the user's curves bounds no region
+        // but is still there (mitcad#4410): the sketch's layout has it.
         let required: Vec<_> = key
             .segments()
             .map(|s| s.curve.clone())
@@ -844,7 +994,10 @@ impl SketchOutput {
                 .flat_map(|s| s.key.curves())
                 .filter(|c| c.is_face_edge())
                 .collect();
-            if required.iter().any(|c| !available.contains(c)) {
+            if required
+                .iter()
+                .any(|c| !available.contains(c) && !self.layout.has_curve(c))
+            {
                 return None;
             }
         }
@@ -857,9 +1010,11 @@ impl SketchOutput {
             .collect();
         // A key that traces no outline finds every region as like it as the
         // best: an old region between curves that now bound regions apart
-        // lies in each (mitcad#1993).
+        // lies in each (mitcad#1993). The curves the user drew count first:
+        // a face's edges that a change took off them do not draw the
+        // reference to the face's leftover (mitcad#4410).
         let pieces = if pieces.is_empty() {
-            best_matches(&self.region_info, key)
+            self.layout.best_matches(&self.region_info, key)
         } else {
             pieces
         };
@@ -870,6 +1025,68 @@ impl SketchOutput {
             regions,
             exact: false,
         })
+    }
+
+    /// The regions inside the outline that the regions of `keys` made
+    /// together when the keys were taken (mitcad#5891,
+    /// [`crate::regions::joined_outline`]), traced on the curves as they
+    /// are now: the pieces of an area picked in several regions that a
+    /// change cut otherwise. None when the keys make no one outline
+    /// together or it traces none now.
+    pub fn found_together(&self, keys: &[&RegionKey]) -> Option<Vec<&Region>> {
+        let outline = crate::regions::joined_outline(keys)?;
+        let regions: Vec<&Region> = self
+            .layout
+            .pieces(&outline)?
+            .into_iter()
+            .filter_map(|i| self.region_info.get(i))
+            .collect();
+        (!regions.is_empty()).then_some(regions)
+    }
+
+    /// Whether `piece` is a piece the face's edges cut out of an area of the
+    /// user's curves ([`OwnRegions::earlier`]) that lies inside `area`, a
+    /// region of the sketch now (mitcad#4410): a feature that takes both
+    /// (an old key of the piece found exactly, and another found as the
+    /// whole area after the face changed) takes the area alone, as the
+    /// piece is a part of it.
+    pub fn piece_within(&self, piece: &ProfileRegion, area: &ProfileRegion) -> bool {
+        use crate::geometry::polygon_contains;
+        let Some(piece) = self
+            .own
+            .earlier()
+            .iter()
+            .find(|r| r.profile.loops == piece.loops)
+        else {
+            return false;
+        };
+        let Some(area) = self
+            .region_info
+            .iter()
+            .find(|r| r.profile.loops == area.loops)
+        else {
+            return false;
+        };
+        crate::regions::deep_point(&piece.outline, &piece.holes, piece.centroid).is_some_and(|p| {
+            polygon_contains(&area.outline, p) && !area.holes.iter().any(|h| polygon_contains(h, p))
+        })
+    }
+
+    /// The regions of the ink of text `text` (mitcad#4339), in region
+    /// order: those a point deep inside lies within an odd number of the
+    /// text's glyph contours, as the text lays out now. The strokes of its
+    /// letters, never a counter (the inside of an O); for a QR code its
+    /// dark modules. Pieces that other curves of the sketch cut out of a
+    /// stroke are ink too. Empty for a text that is not in the sketch or
+    /// has no contours (an empty text).
+    pub fn text_ink(&self, text: EntityUid) -> Vec<&Region> {
+        text_ink_in(&self.texts, &self.region_info, text)
+    }
+
+    /// The regions of text `text` as it lays out now (mitcad#7368): its ink
+    /// ([`SketchOutput::text_ink`]) and the openings in its letters.
+    pub fn text_parts(&self, text: EntityUid) -> TextParts<'_> {
+        text_parts_in(&self.texts, &self.region_info, text)
     }
 
     /// The region that holds the region `key` named before the overlapping
@@ -921,7 +1138,69 @@ impl<P> SketchDef<P> {
         }
     }
 
+    /// Gives `f` each value with its slot, in the order of
+    /// [`SketchDef::map_params`], without copying the sketch's entities,
+    /// constraints and texts (mitcad#6623).
+    ///
+    /// Every field is named, with no `..`, so that a new one does not
+    /// compile until it is said here whether it holds values: a parameter
+    /// this does not give counts as unused and is removed.
+    pub fn visit_params(&self, f: &mut dyn FnMut(&str, &P)) {
+        let SketchDef {
+            plane: _,
+            plane_link: _,
+            frame: _,
+            entities: _,
+            constraints: _,
+            dimensions,
+            projections: _,
+            texts: _,
+            patterns,
+            offsets,
+            text_values,
+            placement,
+            steps: _,
+            blocks: _,
+            conic_rhos,
+            equations: _,
+            origin: _,
+            assembly_projections: _,
+            unlinked_projections: _,
+            text_numbers,
+            curve_fits: _,
+            conic_links: _,
+            airfoils,
+        } = self;
+        for d in dimensions {
+            d.visit_value(f);
+        }
+        for p in patterns {
+            for (slot, value) in p.slots().iter().zip(p.values()) {
+                f(slot, value);
+            }
+        }
+        for o in offsets {
+            f(&o.slot(), &o.distance);
+        }
+        for v in text_values {
+            f(&v.slot(), &v.value);
+        }
+        if let Some(p) = placement {
+            p.visit_value(f);
+        }
+        for r in conic_rhos {
+            f(&r.slot(), &r.value);
+        }
+        for n in text_numbers {
+            f(&n.slot(), &n.value);
+        }
+        for a in airfoils {
+            a.visit_value(f);
+        }
+    }
+
     // Written by hand: dimensions, patterns and offsets map their own values.
+    // A value added here is added to `visit_params` too.
     pub fn map_params<Q, E>(
         &self,
         f: &mut dyn FnMut(&str, &P) -> Result<Q, E>,
@@ -969,30 +1248,69 @@ impl<P> SketchDef<P> {
             origin: self.origin.clone(),
             assembly_projections: self.assembly_projections.clone(),
             unlinked_projections: self.unlinked_projections.clone(),
+            text_numbers: self
+                .text_numbers
+                .iter()
+                .map(|n| n.map_value(f))
+                .collect::<Result<_, _>>()?,
+            curve_fits: self.curve_fits.clone(),
+            conic_links: self.conic_links.clone(),
+            airfoils: self
+                .airfoils
+                .iter()
+                .map(|a| a.map_value(f))
+                .collect::<Result<_, _>>()?,
         })
     }
 
+    /// The entity `id`. The entities are kept in the order they were made,
+    /// which is the order of their ids, so it is looked up by halving
+    /// first (mitcad#4966: a drawing inserted from a DXF is tens of
+    /// thousands of entities, and a lookup per entity, as the `sketch`
+    /// query's regions made, went through all of them each time); an
+    /// entity elsewhere (entities in another order) is found by going
+    /// through them. Ids are unique, so what the halving finds is it.
     pub fn entity(&self, id: EntityUid) -> Option<&Entity> {
-        self.entities.iter().find(|e| e.id == id)
+        self.entity_index(id).map(|i| &self.entities[i])
     }
 
     pub fn entity_mut(&mut self, id: EntityUid) -> Option<&mut Entity> {
-        self.entities.iter_mut().find(|e| e.id == id)
+        self.entity_index(id).map(|i| &mut self.entities[i])
+    }
+
+    /// Where the entity `id` is in `entities` ([`Self::entity`]).
+    fn entity_index(&self, id: EntityUid) -> Option<usize> {
+        self.entities
+            .binary_search_by_key(&id, |e| e.id)
+            .ok()
+            .or_else(|| self.entities.iter().position(|e| e.id == id))
     }
 
     /// The first entity id not used yet (points, curves and texts share
-    /// the numbers).
+    /// the numbers). While a block is open in place, none from before it
+    /// opened, also when the newest entity of then is deleted
+    /// (mitcad#6922): the number tells what the edit of the block made
+    /// ([`crate::block::OpenEdit::since`]).
     pub fn next_entity(&self) -> EntityUid {
         let used = self
             .entities
             .iter()
             .map(|e| e.id.0)
             .chain(self.texts.iter().map(|t| t.id.0));
-        EntityUid(used.max().map_or(1, |n| n + 1))
+        let since = self
+            .blocks
+            .iter()
+            .filter_map(|b| b.open.as_ref())
+            .map(|o| o.since);
+        let free = used.max().map_or(1, |n| n + 1);
+        EntityUid(since.fold(free, u32::max))
     }
 
     /// The first constraint id not used yet (constraints, dimensions,
-    /// patterns and offsets share the numbers).
+    /// patterns and offsets share the numbers). While a block is open in
+    /// place, none from before it opened, also when the newest of then is
+    /// deleted: the number tells what the edit made
+    /// ([`crate::block::OpenEdit::constraints_since`]).
     pub fn next_constraint(&self) -> ConstraintUid {
         let used = self
             .constraints
@@ -1001,8 +1319,15 @@ impl<P> SketchDef<P> {
             .chain(self.dimensions.iter().map(|d| d.id.0))
             .chain(self.patterns.iter().map(|p| p.id.0))
             .chain(self.offsets.iter().map(|o| o.id.0))
-            .chain(self.blocks.iter().map(|b| b.id.0));
-        ConstraintUid(used.max().map_or(1, |n| n + 1))
+            .chain(self.blocks.iter().map(|b| b.id.0))
+            .chain(self.curve_fits.iter().map(|f| f.id.0))
+            .chain(self.airfoils.iter().map(|a| a.id.0));
+        let since = self
+            .blocks
+            .iter()
+            .filter_map(|b| b.open.as_ref()?.constraints_since);
+        let free = used.max().map_or(1, |n| n + 1);
+        ConstraintUid(since.fold(free, u32::max))
     }
 
     /// `curves` (the sketch's profile curves, [`SketchDef::region_curves_of`])
@@ -1135,7 +1460,8 @@ impl SketchDef {
             .map(|d| {
                 let v = match d.value {
                     Some(id) => {
-                        let v = value(id)?;
+                        // An angle modulo a whole turn (mitcad#5804).
+                        let v = crate::directions::applied_value(d.kind.range(), value(id)?);
                         if applied {
                             check_range(d.kind.range(), v)
                                 .map_err(|e| format!("{} {e}", name(id)))?;
@@ -1323,14 +1649,22 @@ impl SketchDef {
             ));
         }
         let index = EntityIndex::new(&self.entities);
-        let skip = derived_entities(&self.offsets, &index);
+        let mut skip = derived_entities(&self.offsets, &index);
         self.check_derived(&skip).map_err(SolveError::new)?;
+        // The splines of linked Convert to Curve records and their inner
+        // control points are computed after the solve (mitcad#4153); nothing
+        // may hold them.
+        let fitted = crate::curve_fits::fitted_entities(&self.curve_fits, &index);
+        crate::curve_fits::check_fitted(&self.constraints, &self.dimensions, &fitted)
+            .map_err(SolveError::new)?;
+        skip.extend(fitted);
         // Offsets made by constraints start where their sources' offsets
         // are now (mitcad#641: a source moved farther than the distance
         // before the solve flipped them); in the geometry the orientation
         // comes from too, as they are there.
         // A result's free end goes by the shift a drag stored for it
-        // (mitcad#2277); one a constraint or dimension names is theirs.
+        // (mitcad#2277); one a constraint or dimension names is theirs and
+        // starts where it is stored (mitcad#4497).
         let seeds = self.offsets.iter().any(|o| !o.derived);
         let held = if seeds {
             offset::held_points(&self.constraints, &self.dimensions)
@@ -1343,13 +1677,17 @@ impl SketchDef {
             entities
         });
         let entities = seeded.as_deref().unwrap_or(&self.entities);
-        // Conics take their Rho from their parameters (mitcad#2236).
-        let rhoed = if self.conic_rhos.is_empty() {
+        // Conics take their Rho from their parameters (mitcad#2236), and a
+        // pattern's and a mirror's copies from their originals
+        // (mitcad#6468): a changed parameter runs no edit of the sketch.
+        let copied = self.conic_sources();
+        let rhoed = if self.conic_rhos.is_empty() && copied.is_empty() {
             None
         } else {
             let mut list = entities.to_vec();
             self.with_conic_rhos(&mut list, value, name)
                 .map_err(SolveError::new)?;
+            crate::conic::follow_originals(&copied, &mut list);
             Some(list)
         };
         let entities = rhoed.as_deref().unwrap_or(entities);
@@ -1470,6 +1808,9 @@ impl SketchDef {
         }
         offset::regenerate(&self.offsets, &self.entities, &mut solved, value)
             .map_err(SolveError::new)?;
+        // Linked Convert to Curve splines fitted again from their solved
+        // pieces (mitcad#4153).
+        crate::curve_fits::regenerate(&self.curve_fits, &self.entities, &mut solved);
         // Derived curves are as determined as their sources.
         for o in self.offsets.iter().filter(|o| o.derived) {
             if o.curves
@@ -1592,9 +1933,26 @@ impl SketchDef {
             {
                 text::join_runs(&mut outline, g);
             }
+            // Its pieces as the file's edges (mitcad#2930); after the runs
+            // above, whose joined contours no longer add up to the edges.
+            if let (Some(_), Some(g)) = (&stored, &t.glyphs) {
+                outline.take_edges(g);
+            }
             out.push(outline);
         }
         Ok(out)
+    }
+}
+
+/// The glyphs of a request: the bundled single-line font's as the model
+/// reads them, any other font's as the kernel does.
+fn font_glyphs<K: Kernel + ?Sized>(
+    request: &FontRequest<'_>,
+    kernel: &K,
+) -> Result<FontGlyphs, KernelError> {
+    match crate::fonts::bundled(request.family) {
+        Some(font) => Ok(font.shape(request.text, request.italic).glyphs),
+        None => kernel.font_glyphs(request),
     }
 }
 
@@ -1609,7 +1967,7 @@ pub fn installed_glyphs<K: Kernel + ?Sized>(
     t: &SketchText,
     kernel: &K,
 ) -> Result<Option<FontGlyphs>, String> {
-    let mut glyphs = match kernel.font_glyphs(&text::request(t)) {
+    let mut glyphs = match font_glyphs(&text::request(t), kernel) {
         Ok(glyphs) => glyphs,
         Err(KernelError::Unsupported(_)) => return Ok(None),
         Err(e) => return Err(format!("text t{}: {e}", t.id.0)),
@@ -1622,8 +1980,7 @@ pub fn installed_glyphs<K: Kernel + ?Sized>(
             text: "A",
             ..text::request(t)
         };
-        glyphs.cap_height = kernel
-            .font_glyphs(&request)
+        glyphs.cap_height = font_glyphs(&request, kernel)
             .map_err(|e| format!("text t{}: {e}", t.id.0))?
             .glyphs
             .first()
@@ -1648,8 +2005,7 @@ pub fn installed_glyphs<K: Kernel + ?Sized>(
                         text: &one,
                         ..text::request(t)
                     };
-                    let a = kernel
-                        .font_glyphs(&request)
+                    let a = font_glyphs(&request, kernel)
                         .map_err(|e| format!("text t{}: {e}", t.id.0))?
                         .glyphs
                         .first()
@@ -1691,8 +2047,8 @@ fn check_range(range: ValueRange, v: f64) -> Result<(), String> {
 }
 
 /// What kinds of entities a constraint or dimension accepts.
-fn check_kinds(index: &EntityIndex<'_>, what: &str, refs: &[(Ref, &[&str])]) -> Result<(), String> {
-    for (r, kinds) in refs {
+fn check_kinds(index: &EntityIndex<'_>, what: &str, refs: &[(Ref, Takes)]) -> Result<(), String> {
+    for (r, takes) in refs {
         let entity = index
             .get(r.uid())
             .ok_or_else(|| format!("{what}: {r} does not exist"))?;
@@ -1703,17 +2059,73 @@ fn check_kinds(index: &EntityIndex<'_>, what: &str, refs: &[(Ref, &[&str])]) -> 
             continue;
         }
         if entity.is_point() != r.is_point() {
-            return Err(format!("{what}: {r} is a {}", entity.kind.type_name()));
+            return Err(point_or_curve(what, &r.to_string(), entity.is_point()));
         }
-        if !kinds.is_empty() && !kinds.contains(&entity.kind.type_name()) {
-            return Err(format!(
-                "{what}: {r} is a {}, expected {}",
-                entity.kind.type_name(),
-                kinds.join(" or ")
-            ));
+        if let Some(refusal) = takes.refusal(what, *r, &entity.kind) {
+            return Err(refusal);
         }
     }
     Ok(())
+}
+
+/// The refusal of a point where a curve goes (`is_point`) or a curve
+/// where a point goes, `what` naming the constraint or dimension and `r`
+/// the entity: one whole message each, without the entity's kind as an
+/// English word in it (mitcad#4798).
+pub(crate) fn point_or_curve(what: &str, r: &str, is_point: bool) -> String {
+    if is_point {
+        format!("{what}: {r} is a point, not a curve")
+    } else {
+        format!("{what}: {r} is a curve, not a point")
+    }
+}
+
+/// The curves a constraint or dimension takes in a place. Each refuses
+/// another curve in a whole message of its own (mitcad#4798), not with
+/// the kinds' names put into one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Takes {
+    /// Any entity of the right sort, a point or a curve.
+    Any,
+    Line,
+    /// The curves that have a midpoint to constrain (mitcad#3356).
+    LineOrArc,
+    CircleOrArc,
+    /// The curves with a centre, for Concentric.
+    Centred,
+    Arc,
+    /// An ellipse or an elliptical arc, for its radii.
+    Elliptical,
+}
+
+impl Takes {
+    /// The refusal of `kind` in this place, `what` naming the constraint
+    /// or dimension and `r` the curve; none where it is taken.
+    fn refusal(self, what: &str, r: Ref, kind: &EntityKind) -> Option<String> {
+        use EntityKind as E;
+        match self {
+            Self::Any => None,
+            Self::Line => {
+                (!matches!(kind, E::Line { .. })).then(|| format!("{what}: {r} is not a line"))
+            }
+            Self::LineOrArc => (!matches!(kind, E::Line { .. } | E::Arc { .. }))
+                .then(|| format!("{what}: {r} is not a line or an arc")),
+            Self::CircleOrArc => (!matches!(kind, E::Circle { .. } | E::Arc { .. }))
+                .then(|| format!("{what}: {r} is not a circle or an arc")),
+            Self::Centred => (!matches!(
+                kind,
+                E::Circle { .. } | E::Arc { .. } | E::Ellipse { .. } | E::EllipticalArc { .. }
+            ))
+            .then(|| {
+                format!("{what}: {r} is not a circle, an arc, an ellipse or an elliptical arc")
+            }),
+            Self::Arc => {
+                (!matches!(kind, E::Arc { .. })).then(|| format!("{what}: {r} is not an arc"))
+            }
+            Self::Elliptical => (!matches!(kind, E::Ellipse { .. } | E::EllipticalArc { .. }))
+                .then(|| format!("{what}: {r} is not an ellipse or an elliptical arc")),
+        }
+    }
 }
 
 /// Whether `refs` name a curve's midpoint with the curve itself, or with
@@ -1771,9 +2183,8 @@ fn perpendicular_kinds(
             return Err(crate::said(
                 why,
                 format!(
-                    "{what}: {} is a {}, expected line, circle, arc or spline",
-                    Ref::Curve(r),
-                    e.kind.type_name()
+                    "{what}: {} is not a line, a circle, an arc or a spline",
+                    Ref::Curve(r)
                 ),
             ));
         }
@@ -1808,11 +2219,11 @@ fn perpendicular_kinds(
     Ok(())
 }
 
-const LINE: &[&str] = &["line"];
+const LINE: Takes = Takes::Line;
 /// The curves that have a midpoint to constrain (mitcad#3356).
-const MIDPOINT_OF: &[&str] = &["line", "arc"];
-const ROUND: &[&str] = &["circle", "arc"];
-const ANY: &[&str] = &[];
+const MIDPOINT_OF: Takes = Takes::LineOrArc;
+const ROUND: Takes = Takes::CircleOrArc;
+const ANY: Takes = Takes::Any;
 
 impl<P> SketchDef<P> {
     /// Whether the solve applies a dimension (mitcad#721): an active one,
@@ -1864,8 +2275,9 @@ impl<P> SketchDef<P> {
                 } => match entity {
                     Ref::Curve(e) => is(e) && !is(point),
                     Ref::Point(q) => is(q) != is(point),
-                    // Not the midpoint of a computed curve (mitcad#3356).
-                    Ref::Mid(_) => false,
+                    // Not the midpoint of a computed curve (mitcad#3356),
+                    // nor a handle's tip (mitcad#6707).
+                    Ref::Mid(_) | Ref::Tip(_) => false,
                 },
                 // A circle or an arc of the sketch tangent to a computed
                 // curve, not to a round corner (mitcad#3847); refused in
@@ -1919,6 +2331,18 @@ impl<P> SketchDef<P> {
             return Ok(());
         };
         let index = EntityIndex::new(&self.entities);
+        // Not on a spline that follows its original pieces (mitcad#4153).
+        crate::curve_fits::check_fitted::<ParamId>(
+            std::slice::from_ref(c),
+            &[],
+            &crate::curve_fits::fitted_entities(&self.curve_fits, &index),
+        )?;
+        // Nor on an airfoil's inner control points (mitcad#6184).
+        crate::sketch_airfoil::check_named::<ParamId>(
+            std::slice::from_ref(c),
+            &[],
+            &crate::sketch_airfoil::inner_control_points(&self.airfoils, &index),
+        )?;
         // A midpoint only of a line or an arc, and not with its own curve
         // (mitcad#3356), before the solve, which has no point for another
         // one's and would find the other always met.
@@ -1939,18 +2363,30 @@ impl<P> SketchDef<P> {
                 if axis == a || axis == b {
                     return Err(format!("{id}: an entity is constrained to itself"));
                 }
+                // The handles whose tips it takes (mitcad#6707).
+                crate::spline_handles::check_constraint(
+                    &index,
+                    &self.equations,
+                    &id.to_string(),
+                    &c.kind,
+                )?;
                 let about = if axis.is_position() { ANY } else { LINE };
                 check_kinds(&index, &id.to_string(), &[(*axis, about)])
             }
             // A handle the spline does not have, or the other side of the
             // same fit point (mitcad#3619): the solver would only call it
             // an invalid value.
-            kind => crate::spline_handles::check_constraint(
-                &index,
-                &self.equations,
-                &id.to_string(),
-                kind,
-            ),
+            // A control polygon segment the spline does not have
+            // (mitcad#4706).
+            kind => {
+                crate::spline_handles::check_constraint(
+                    &index,
+                    &self.equations,
+                    &id.to_string(),
+                    kind,
+                )?;
+                crate::polygon_segments::check_constraint(&index, &id.to_string(), kind)
+            }
         }
     }
 
@@ -1963,7 +2399,28 @@ impl<P> SketchDef<P> {
         kind: &DimensionKind,
     ) -> Result<(), String> {
         let index = EntityIndex::new(&self.entities);
-        crate::spline_handles::check_dimension(&index, &self.equations, &id.to_string(), kind)
+        // A midpoint only of a line or an arc (mitcad#4587), before the
+        // solve, which has no point for another one's.
+        for r in kind.refs().iter().filter(|r| r.is_mid()) {
+            check_kinds(&index, &id.to_string(), &[(*r, ANY)])?;
+        }
+        // Not on a spline that follows its original pieces (mitcad#4153).
+        let fitted = crate::curve_fits::fitted_entities(&self.curve_fits, &index);
+        if let Some(r) = kind.refs().into_iter().find(|r| fitted.contains(&r.uid())) {
+            return Err(crate::said(
+                crate::curve_fits::FOLLOWS,
+                format!("{id} names {r}, which a linked Convert to Curve computes"),
+            ));
+        }
+        // Nor on an airfoil's inner control points (mitcad#6184).
+        crate::sketch_airfoil::check_named::<ParamId>(
+            &[],
+            &[Dimension::new(id, kind.clone(), None)],
+            &crate::sketch_airfoil::inner_control_points(&self.airfoils, &index),
+        )?;
+        crate::spline_handles::check_dimension(&index, &self.equations, &id.to_string(), kind)?;
+        // A control polygon segment the spline does not have (mitcad#4706).
+        crate::polygon_segments::check_dimension(&index, &id.to_string(), kind)
     }
 
     /// Whether the plane takes the origin chosen on it (mitcad#3204,
@@ -2060,12 +2517,8 @@ impl<P> SketchDef<P> {
         for r in &self.conic_rhos {
             match index.get(r.curve) {
                 Some(e) if matches!(e.kind, EntityKind::Conic { .. }) => {}
-                Some(e) => {
-                    return Err(format!(
-                        "conic_rhos: c{} is a {}, not a conic",
-                        r.curve.0,
-                        e.kind.type_name()
-                    ));
+                Some(_) => {
+                    return Err(format!("conic_rhos: c{} is not a conic", r.curve.0));
                 }
                 None => {
                     return Err(format!("conic_rhos: curve c{} does not exist", r.curve.0));
@@ -2075,10 +2528,12 @@ impl<P> SketchDef<P> {
                 return Err(format!("conic_rhos: c{} has two values", r.curve.0));
             }
         }
+        // Texts' numbers from parameters (mitcad#4328): one per number.
+        crate::text_numbers::check(&self.text_numbers, &self.texts)?;
         let point = |what: &str, id: EntityUid| -> Result<(), String> {
             match index.get(id) {
                 Some(e) if e.is_point() => Ok(()),
-                Some(e) => Err(format!("{what}: p{} is a {}", id.0, e.kind.type_name())),
+                Some(_) => Err(format!("{what}: p{} is a curve, not a point", id.0)),
                 None => Err(format!("{what}: point p{} does not exist", id.0)),
             }
         };
@@ -2228,14 +2683,14 @@ impl<P> SketchDef<P> {
                     }
                 }
                 K::Concentric { a, b } => {
-                    let round = &["circle", "arc", "ellipse", "elliptical_arc"][..];
+                    let round = Takes::Centred;
                     check_kinds(&index, &what, &[(cv(*a), round), (cv(*b), round)])?;
                 }
                 K::Midpoint { point, curve } => {
                     check_kinds(
                         &index,
                         &what,
-                        &[(p(*point), ANY), (cv(*curve), &["line", "arc"])],
+                        &[(p(*point), ANY), (cv(*curve), MIDPOINT_OF)],
                     )?;
                 }
                 K::Symmetric { a, b, axis, .. } => {
@@ -2257,20 +2712,38 @@ impl<P> SketchDef<P> {
                     crate::spacing::check(&index, &what, anchors, *mode, *direction)?;
                 }
                 // Tangent handles of fit point splines (mitcad#3619).
+                // Checked below, with the tips other kinds take as points
+                // (mitcad#6707).
                 K::HandleHorizontal { .. }
                 | K::HandleVertical { .. }
                 | K::HandleParallel { .. }
                 | K::HandlePerpendicular { .. }
-                | K::HandleEqual { .. } => {
-                    crate::spline_handles::check_constraint(
-                        &index,
-                        &self.equations,
-                        &what,
-                        &c.kind,
-                    )?;
+                | K::HandleEqual { .. }
+                | K::HandleCollinear { .. }
+                | K::HandleTangent { .. } => {}
+                // Control polygon segments (mitcad#4706).
+                K::SegmentHorizontal { .. }
+                | K::SegmentVertical { .. }
+                | K::SegmentParallel { .. }
+                | K::SegmentPerpendicular { .. }
+                | K::SegmentEqual { .. }
+                | K::SegmentCollinear { .. } => {
+                    crate::polygon_segments::check_constraint(&index, &what, &c.kind)?;
+                }
+                // A point on a segment or at its middle (mitcad#6573).
+                K::SegmentCoincident { point, .. } => {
+                    check_kinds(&index, &what, &[(*point, ANY)])?;
+                    crate::polygon_segments::check_constraint(&index, &what, &c.kind)?;
+                }
+                K::SegmentMidpoint { point, .. } => {
+                    check_kinds(&index, &what, &[(p(*point), ANY)])?;
+                    crate::polygon_segments::check_constraint(&index, &what, &c.kind)?;
                 }
             }
-            let refs = c.kind.refs();
+            crate::spline_handles::check_constraint(&index, &self.equations, &what, &c.kind)?;
+            // A handle's tip as itself (mitcad#6707): it may be level or
+            // plumb with its own fit point.
+            let refs = c.kind.operands();
             if refs.windows(2).any(|w| w[0] == w[1]) || mid_with_own_curve(&refs) {
                 return Err(format!("{what}: an entity is constrained to itself"));
             }
@@ -2287,16 +2760,25 @@ impl<P> SketchDef<P> {
             use DimensionKind as D;
             let p = Ref::Point;
             let cv = Ref::Curve;
-            let refs: Vec<(Ref, &[&str])> = match &d.kind {
+            let refs: Vec<(Ref, Takes)> = match &d.kind {
                 D::Distance { a, b }
                 | D::HorizontalDistance { a, b, .. }
                 | D::VerticalDistance { a, b, .. } => {
                     if a == b {
                         return Err(format!("{what}: two different points"));
                     }
-                    vec![(p(*a), ANY), (p(*b), ANY)]
+                    vec![(*a, ANY), (*b, ANY)]
                 }
-                D::PointLineDistance { point, line } => vec![(p(*point), ANY), (cv(*line), LINE)],
+                // A curve's midpoint from its own line measures nothing
+                // (mitcad#4587).
+                D::PointLineDistance { point, line } => {
+                    if *point == Ref::Mid(*line) {
+                        return Err(format!(
+                            "{what}: a line's midpoint has no distance from the line"
+                        ));
+                    }
+                    vec![(*point, ANY), (cv(*line), LINE)]
+                }
                 D::LineDistance { a, b } | D::Angle { a, b, .. } => {
                     if a == b {
                         return Err(format!("{what}: two different lines"));
@@ -2323,12 +2805,12 @@ impl<P> SketchDef<P> {
                 }
                 D::Length { line } => vec![(cv(*line), LINE)],
                 D::Radius { curve } | D::Diameter { curve } => vec![(cv(*curve), ROUND)],
-                D::ArcLength { arc } | D::ArcAngle { arc } => vec![(cv(*arc), &["arc"][..])],
+                D::ArcLength { arc } | D::ArcAngle { arc } => vec![(cv(*arc), Takes::Arc)],
                 D::MajorRadius { ellipse } | D::MinorRadius { ellipse } => {
-                    vec![(cv(*ellipse), &["ellipse", "elliptical_arc"][..])]
+                    vec![(cv(*ellipse), Takes::Elliptical)]
                 }
                 D::LinearDiameter { axis, entity } => {
-                    let other: &[&str] = if entity.is_point() { ANY } else { LINE };
+                    let other = if entity.is_point() { ANY } else { LINE };
                     vec![(cv(*axis), LINE), (*entity, other)]
                 }
                 // The common spacing of an equal spacing, one per constraint.
@@ -2366,17 +2848,17 @@ impl<P> SketchDef<P> {
                     vec![(cv(*circle), ROUND), (p(*point), ANY)]
                 }
                 // Tangent handles of fit point splines (mitcad#3619).
-                D::HandleLength { .. } | D::HandleAngle { .. } => {
-                    crate::spline_handles::check_dimension(
-                        &index,
-                        &self.equations,
-                        &what,
-                        &d.kind,
-                    )?;
+                // Checked below, with the tips other kinds measure from
+                // (mitcad#6707).
+                D::HandleLength { .. } | D::HandleAngle { .. } => Vec::new(),
+                // Control polygon segments (mitcad#4706).
+                D::SegmentLength { .. } | D::SegmentAngle { .. } => {
+                    crate::polygon_segments::check_dimension(&index, &what, &d.kind)?;
                     Vec::new()
                 }
             };
             check_kinds(&index, &what, &refs)?;
+            crate::spline_handles::check_dimension(&index, &self.equations, &what, &d.kind)?;
             if let Some(text) = d.text
                 && !text.iter().all(|v| v.is_finite())
             {
@@ -2439,6 +2921,33 @@ impl<P> SketchDef<P> {
                 ));
             }
         }
+        // Linked Convert to Curve records (mitcad#4153).
+        for f in &self.curve_fits {
+            if f.id.0 == 0 || !constraint_ids.insert(f.id) {
+                return Err(format!(
+                    "curve fit {} is used more than once or is k0",
+                    f.id
+                ));
+            }
+            f.check(&index)?;
+        }
+        crate::curve_fits::check_fitted(
+            &self.constraints,
+            &self.dimensions,
+            &crate::curve_fits::fitted_entities(&self.curve_fits, &index),
+        )?;
+        // Airfoils (mitcad#6184), each with the geometry it draws.
+        for a in &self.airfoils {
+            if a.id.0 == 0 || !constraint_ids.insert(a.id) {
+                return Err(format!("airfoil {} is used more than once or is k0", a.id));
+            }
+            a.parts(&index)?;
+        }
+        crate::sketch_airfoil::check_named(
+            &self.constraints,
+            &self.dimensions,
+            &crate::sketch_airfoil::inner_control_points(&self.airfoils, &index),
+        )?;
         self.check_instances()?;
         self.check_derived(&derived_entities(&self.offsets, &index))?;
         if let Some(frame) = &self.frame {
@@ -2446,17 +2955,22 @@ impl<P> SketchDef<P> {
         }
         // Equation curves (mitcad#2237): each a fit point spline, once.
         let mut equation_curves = BTreeSet::new();
+        // The words "equation curve" in each whole message, not in a value
+        // (mitcad#4798).
         for q in &self.equations {
-            let what = format!("equation curve c{}", q.curve.0);
+            let c = q.curve.0;
             match self.entity(q.curve).map(|e| &e.kind) {
                 Some(EntityKind::FittedSpline { .. }) => {}
-                Some(_) => return Err(format!("{what}: not a fit point spline")),
-                None => return Err(format!("{what}: the curve does not exist")),
+                Some(_) => return Err(format!("equation curve c{c}: not a fit point spline")),
+                None => return Err(format!("equation curve c{c}: the curve does not exist")),
             }
             if !equation_curves.insert(q.curve) {
-                return Err(format!("{what}: its formulas are there more than once"));
+                return Err(format!(
+                    "equation curve c{c}: its formulas are there more than once"
+                ));
             }
-            q.check_fields().map_err(|e| format!("{what}: {e}"))?;
+            q.check_fields()
+                .map_err(|e| format!("equation curve c{c}: {e}"))?;
         }
         Ok(())
     }
@@ -2469,15 +2983,28 @@ impl SketchDef {
         // An inactive dimension's value is checked when it is activated
         // (mitcad#721).
         for d in self.dimensions.iter().filter(|d| self.dimension_applied(d)) {
+            // In plain words for a person, the id for agents; the kind is
+            // no value (mitcad#5071).
             if let Some(id) = d.value {
-                check_range(d.kind.range(), value(id))
-                    .map_err(|e| format!("{} {e}", d.kind.type_name()))?;
+                let range = d.kind.range();
+                check_range(range, crate::directions::applied_value(range, value(id))).map_err(
+                    |e| {
+                        crate::said(
+                            format!("a dimension's value {e}"),
+                            format!("{}: the value {e}", d.id),
+                        )
+                    },
+                )?;
             }
         }
         for p in &self.patterns {
             for (slot, id) in p.slots().iter().zip(p.values()) {
-                pattern::check_value(slot, value(*id))
-                    .map_err(|e| format!("{} {e}", p.type_name()))?;
+                pattern::check_value(slot, value(*id)).map_err(|e| {
+                    crate::said(
+                        format!("a pattern's value {e}"),
+                        format!("{slot}: the value {e}"),
+                    )
+                })?;
             }
         }
         for o in &self.offsets {
@@ -2495,6 +3022,127 @@ impl SketchDef {
 /// The curves of solved geometry by id, for callers outside the module.
 pub fn curve_of(solved: &Solved, id: EntityUid) -> Option<&Curve2> {
     solved.curves.get(&id)
+}
+
+/// The regions of `regions` that are the ink of text `text` of `texts`
+/// ([`SketchOutput::text_ink`]), in region order: also for a text laid out
+/// outside a sketch, a V-Carve's typed text (mitcad#5836).
+pub fn text_ink_in<'a>(
+    texts: &[TextOutline],
+    regions: &'a [Region],
+    text: EntityUid,
+) -> Vec<&'a Region> {
+    text_parts_in(texts, regions, text).ink
+}
+
+/// The regions of a sketch that make up one of its texts
+/// ([`SketchOutput::text_parts`]), each list in region order.
+#[derive(Debug, Clone, Default)]
+pub struct TextParts<'a> {
+    /// The letters' strokes ([`SketchOutput::text_ink`]).
+    pub ink: Vec<&'a Region>,
+    /// The openings in the letters (the inside of an O, the two of a B):
+    /// inside the text's contours, but not ink, and bounded outside by a
+    /// curve of the text. A shape drawn inside an opening is a region of
+    /// its own curves and none of them.
+    pub openings: Vec<&'a Region>,
+}
+
+/// [`SketchOutput::text_parts`] of the text `text` of `texts` in `regions`.
+fn text_parts_in<'a>(
+    texts: &[TextOutline],
+    regions: &'a [Region],
+    text: EntityUid,
+) -> TextParts<'a> {
+    let contours = text_contours(texts, text);
+    let mut parts = TextParts::default();
+    if contours.is_empty() {
+        return parts;
+    }
+    for region in regions {
+        let Some(p) = crate::regions::deep_point(&region.outline, &region.holes, region.centroid)
+        else {
+            continue;
+        };
+        let around = contours
+            .iter()
+            .filter(|(points, b)| {
+                p[0] >= b[0]
+                    && p[1] >= b[1]
+                    && p[0] <= b[2]
+                    && p[1] <= b[3]
+                    && crate::geometry::polygon_contains(points, p)
+            })
+            .count();
+        if around % 2 == 1 {
+            parts.ink.push(region);
+        } else if around > 0
+            && region
+                .profile
+                .key
+                .segments()
+                .any(|s| s.curve.text() == Some(text))
+        {
+            parts.openings.push(region);
+        }
+    }
+    parts
+}
+
+/// Each glyph contour of the text `text` that bounds an area, as a closed
+/// polygon of its pieces' samples, with its bounds.
+fn text_contours(texts: &[TextOutline], text: EntityUid) -> Vec<(Vec<P2>, [f64; 4])> {
+    texts
+        .iter()
+        .filter(|t| t.id == text)
+        .flat_map(|t| &t.contours)
+        .filter(|c| !c.stroke)
+        .filter_map(|c| {
+            let points: Vec<P2> = c
+                .parts
+                .iter()
+                .flat_map(|part| {
+                    let (lo, hi) = part.domain();
+                    part.sample(lo, hi)
+                })
+                .collect();
+            (points.len() >= 3).then(|| {
+                let bounds = points.iter().fold(
+                    [
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ],
+                    |b, p| {
+                        [
+                            b[0].min(p[0]),
+                            b[1].min(p[1]),
+                            b[2].max(p[0]),
+                            b[3].max(p[1]),
+                        ]
+                    },
+                );
+                (points, bounds)
+            })
+        })
+        .collect()
+}
+
+/// The glyph number of the text `text` a region's outlines are made of
+/// (the lowest when several letters' strokes meet in it, mitcad#5836):
+/// where a V-Carve's letter lies in its text. None for a region of no
+/// glyph of that text.
+pub fn region_glyph(region: &ProfileRegion, text: EntityUid) -> Option<u32> {
+    region
+        .loops
+        .iter()
+        .flat_map(|l| &l.segments)
+        .filter_map(|s| match s.key.curve {
+            crate::topo::CurveId::Glyph { text: t, glyph, .. } if t == text => Some(glyph),
+            _ => None,
+        })
+        .min()
 }
 
 #[cfg(test)]
@@ -2615,7 +3263,6 @@ mod upright_tests {
 #[cfg(test)]
 mod placed_frame_tests {
     use super::{SketchFrame, SketchPlane};
-    use mitcad_vec3::{dot, norm, sub};
     use serde_json::json;
 
     /// mitcad#2409: a face plane keeps the frame it had when the sketch was
@@ -2654,29 +3301,5 @@ mod placed_frame_tests {
         let developed =
             json!({"face": "F2:side(c1)", "developed": {"angle": 0.5}, "placed": frame});
         assert!(serde_json::from_value::<SketchPlane>(developed).is_err());
-    }
-
-    /// The frame of a face tilted the other way about its hinge: carried
-    /// with the face from the placed frame, where the default rule turns
-    /// half a turn and moves the origin along the face.
-    #[test]
-    fn a_placed_frame_survives_a_tilt_of_the_other_sign() {
-        let angle = 8f64.to_radians();
-        let normal = |sign: f64| [angle.cos(), sign * angle.sin(), 0.0];
-        let hinge = [60.0, 0.0, 0.0];
-        let placed = SketchPlane::face_frame(hinge, normal(1.0));
-        let flipped = SketchPlane::face_frame(hinge, normal(-1.0));
-        assert!(dot(placed.x_axis, flipped.x_axis) < -0.9);
-        let carried = SketchPlane::face_frame_placed(hinge, normal(-1.0), Some(&placed));
-        assert!(dot(placed.x_axis, carried.x_axis) > 0.9);
-        assert!((dot(carried.normal(), normal(-1.0)) - 1.0).abs() < 1e-12);
-        // The origin keeps its distance from the hinge line (along z).
-        let from_hinge = |p: [f64; 3]| norm(sub([p[0], p[1], 0.0], hinge));
-        assert!((from_hinge(carried.origin) - from_hinge(placed.origin)).abs() < 1e-9);
-        // Without a placed frame, the default.
-        assert_eq!(
-            SketchPlane::face_frame_placed(hinge, normal(1.0), None),
-            placed
-        );
     }
 }

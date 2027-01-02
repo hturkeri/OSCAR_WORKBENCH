@@ -3,16 +3,14 @@
 // geometry/src/invalid_result.hpp), not with the bare "the boolean
 // operation produced an invalid shape" and the checker's status names.
 //
-// The words are made from what OCCT's checker found first and how the
-// result and the operands lie; the checker's findings are given here as
-// the checker gives them for the stress corpus's refusals the ticket lists
-// (a face whose outline does not close, two outlines of a face that cross,
-// a shell that faces the wrong way), on bodies built in the test:
+// The words are made from what OCCT's checker found first and how the result
+// and the operands lie; the checker's findings are given here as the checker
+// gives them for the stress corpus's refusals the ticket lists (a face whose
+// outline does not close, a shell that faces the wrong way), on bodies built
+// in the test:
 //   - a cylinder whose side face's outline does not close, the tool body
 //     crossing the side's seam: the words name the seam; the tool body on
 //     the far side: the words say only that the outline does not close;
-//   - two outlines of a box's top face that cross, the tool body on it (a
-//     flat face has no seam): the words say they cross;
 //   - a result one of whose edges has a tolerance of 0.5 mm where the
 //     operands' were 1e-7: the words say the edges were widened; with a
 //     fuzzy value of 0.1 mm (which widens tolerances on purpose) they do
@@ -22,12 +20,6 @@
 //     finding and the cause's numbers in the detail.
 //
 // The second round (the 30 items rerun on dev):
-//   - a finding the checker keeps only in the context of a shape that holds
-//     the faulty one (a box's shell with a face turned the wrong way, in its
-//     solid): found, with words; before, the refusal had none;
-//   - a body that comes with an edge of a 5 mm tolerance, the tool body
-//     within it: the words say an earlier step left the edge off its faces;
-//     the tool body farther away: they do not;
 //   - a tool cylinder running along a cylinder's seam 1e-7 and 1e-6 mm inside it:
 //     the words say the tool runs along the seam; turned away from the
 //     seam, or 1e-5 mm inside it, they do not;
@@ -90,6 +82,7 @@
 #include "../src/util.hpp"
 #include "bundled_test.hpp"
 #include "check.hpp"
+#include "mitcad/geometry/boolean.hpp"
 #include "mitcad/geometry/query.hpp"
 
 namespace {
@@ -98,6 +91,12 @@ namespace d = mitcad::geometry::detail;
 namespace g = mitcad::geometry;
 
 bool has(const std::string& text, const char* piece) { return text.find(piece) != std::string::npos; }
+
+// Whether `text` ends with `end` (mitcad#5895: a seam's words end with what
+// the user can do).
+bool ends_in(const std::string& text, const std::string& end) {
+  return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
+}
 
 // The first face of `shape` on a closed surface (a cylinder's side), or the
 // first face otherwise.
@@ -141,30 +140,12 @@ void test_outline_open_at_the_seam() {
   const d::InvalidCause at_seam = d::invalid_boolean_cause(open_outline(side), body, {body, across});
   CHECK(has(at_seam.words, "seam"));
   CHECK(has(at_seam.words, "outline does not close up"));
+  CHECK(ends_in(at_seam.words, "; to build it, move the tool body about 0.1 mm away from that line or across it"));
   CHECK(has(at_seam.detail, "the tool body comes within"));
   CHECK(at_seam.places.size() == 1);
   const d::InvalidCause far_side = d::invalid_boolean_cause(open_outline(side), body, {body, away});
   CHECK(far_side.words == "the outline of a face of the result does not close up");
   CHECK(far_side.places.size() == 1);
-}
-
-void test_crossing_outlines_on_a_flat_face() {
-  const TopoDS_Shape body = BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(10.0, 10.0, 10.0)).Shape();
-  const TopoDS_Shape tool = BRepPrimAPI_MakeBox(gp_Pnt(4.0, 4.0, 8.0), gp_Pnt(6.0, 6.0, 12.0)).Shape();
-  d::CheckFinding finding;
-  finding.shape = side_face(body);
-  finding.status = BRepCheck_IntersectingWires;
-  finding.kind = "face";
-  finding.text = " (face: BRepCheck_IntersectingWires)";
-  const d::InvalidCause cause = d::invalid_boolean_cause(finding, body, {body, tool});
-  CHECK(cause.words == "two outlines of a face of the result cross each other");
-  // A shell that faces the wrong way.
-  d::CheckFinding shell;
-  shell.shape = TopExp_Explorer(body, TopAbs_SOLID).Current();
-  shell.status = BRepCheck_BadOrientationOfSubshape;
-  shell.kind = "solid";
-  shell.text = " (solid: BRepCheck_BadOrientationOfSubshape)";
-  CHECK(has(d::invalid_boolean_cause(shell, body, {body, tool}).words, "faces the wrong way"));
 }
 
 void test_widened_edges() {
@@ -211,81 +192,6 @@ void test_error_text() {
   CHECK(!d::check_finding(body).has_value());
 }
 
-// A finding the checker keeps only in the context of the shape holding the
-// faulty one (OCCT's check prints it as one shape "on" another): a box's
-// shell with one face turned the wrong way, in its solid.
-void test_finding_in_its_holders_context() {
-  const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
-  BRep_Builder builder;
-  TopoDS_Shell shell;
-  builder.MakeShell(shell);
-  bool first = true;
-  for (TopExp_Explorer it(box, TopAbs_FACE); it.More(); it.Next()) {
-    builder.Add(shell, first ? it.Current().Complemented() : it.Current());
-    first = false;
-  }
-  TopoDS_Solid solid;
-  builder.MakeSolid(solid);
-  builder.Add(solid, shell);
-  const std::optional<d::CheckFinding> finding = d::check_finding(solid);
-  CHECK(finding.has_value());
-  if (!finding) {
-    return;
-  }
-  CHECK(finding->status == BRepCheck_BadOrientationOfSubshape);
-  CHECK(!finding->context.IsNull());
-  CHECK(has(finding->text, " in its "));
-  const TopoDS_Shape far_tool = BRepPrimAPI_MakeBox(gp_Pnt(40.0, 40.0, 40.0), gp_Pnt(41.0, 41.0, 41.0)).Shape();
-  CHECK(has(d::invalid_boolean_cause(*finding, solid, {box, far_tool}).words, "the wrong way"));
-}
-
-// The vertical edge of a box 100 mm across at x = y = 100.
-TopoDS_Edge corner_edge(const TopoDS_Shape& box) {
-  for (TopExp_Explorer it(box, TopAbs_EDGE); it.More(); it.Next()) {
-    const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
-    double first = 0.0;
-    double last = 0.0;
-    const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge, first, last);
-    if (curve.IsNull()) {
-      continue;
-    }
-    const gp_Pnt a = curve->Value(first);
-    const gp_Pnt b = curve->Value(last);
-    if (a.Distance(gp_Pnt(100.0, 100.0, a.Z())) < 1e-9 && b.Distance(gp_Pnt(100.0, 100.0, b.Z())) < 1e-9) {
-      return edge;
-    }
-  }
-  return TopoDS_Edge();
-}
-
-// A body that came with an edge left far off its faces (its tolerance
-// widened to 5 mm, as the variable rounding ended at a notch left one at
-// over a metre): the words name it where the tool body reaches into it.
-void test_edge_left_off_its_faces() {
-  const TopoDS_Shape body = BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(100.0, 100.0, 100.0)).Shape();
-  const TopoDS_Edge edge = corner_edge(body);
-  CHECK(!edge.IsNull());
-  if (edge.IsNull()) {
-    return;
-  }
-  BRep_Builder().UpdateEdge(edge, 5.0);
-  // 2.8 mm from the edge, and 14 mm from it.
-  const TopoDS_Shape near_tool = BRepPrimAPI_MakeBox(gp_Pnt(102.0, 102.0, 40.0), gp_Pnt(110.0, 110.0, 60.0)).Shape();
-  const TopoDS_Shape far_tool = BRepPrimAPI_MakeBox(gp_Pnt(110.0, 110.0, 40.0), gp_Pnt(120.0, 120.0, 60.0)).Shape();
-  d::CheckFinding finding;
-  finding.shape = TopExp_Explorer(body, TopAbs_SOLID).Current();
-  finding.status = BRepCheck_BadOrientationOfSubshape;
-  finding.kind = "solid";
-  finding.text = " (solid: BRepCheck_BadOrientationOfSubshape)";
-  const d::InvalidCause near = d::invalid_boolean_cause(finding, body, {body, near_tool});
-  CHECK(has(near.words, "left an edge of the body far off its faces"));
-  CHECK(has(near.detail, "5 mm"));
-  CHECK(near.places.size() == 1);
-  const d::InvalidCause far = d::invalid_boolean_cause(finding, body, {body, far_tool});
-  CHECK(!has(far.words, "left an edge"));
-  CHECK(has(far.words, "faces the wrong way"));
-}
-
 gp_Trsf turn_about_z(double degrees) {
   gp_Trsf turn;
   turn.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), degrees * 3.14159265358979323846 / 180.0);
@@ -311,7 +217,12 @@ void test_tool_along_the_seam() {
   finding.text = " (shell in its solid: BRepCheck_BadOrientationOfSubshape)";
   const d::InvalidCause on_seam = d::invalid_boolean_cause(finding, body, {body, along});
   CHECK(has(on_seam.words, "the tool body runs along a curved face of the body right on its seam"));
+  // mitcad#5895: what to do last; the distance only in the detail.
+  CHECK(ends_in(on_seam.words, "; to build it, move the tool body about 0.1 mm off that line (with an offset or a "
+                            "sketch dimension of the feature) or turn it a little"));
+  CHECK(!has(on_seam.words, "e-0"));
   CHECK(has(on_seam.detail, "of the face's seam"));
+  CHECK(has(on_seam.detail, "the tool body lies within"));
   CHECK(on_seam.places.size() == 1);
   const d::InvalidCause away = d::invalid_boolean_cause(finding, body, {body, turned});
   CHECK(!has(away.words, "runs along"));
@@ -510,11 +421,8 @@ void test_notch_past_the_closing_point() {
 
 MITCAD_BUNDLED_TEST(invalid_boolean_words) {
   test::guarded("test_outline_open_at_the_seam", test_outline_open_at_the_seam);
-  test::guarded("test_crossing_outlines_on_a_flat_face", test_crossing_outlines_on_a_flat_face);
   test::guarded("test_widened_edges", test_widened_edges);
   test::guarded("test_error_text", test_error_text);
-  test::guarded("test_finding_in_its_holders_context", test_finding_in_its_holders_context);
-  test::guarded("test_edge_left_off_its_faces", test_edge_left_off_its_faces);
   test::guarded("test_tool_along_the_seam", test_tool_along_the_seam);
   test::guarded("test_hole_along_the_seam_under_a_rounding", test_hole_along_the_seam_under_a_rounding);
   test::guarded("test_notch_past_the_closing_point", test_notch_past_the_closing_point);

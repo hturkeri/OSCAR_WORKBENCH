@@ -169,8 +169,16 @@ fn side_chain(part: &TurnPart, side: TurnSide) -> Result<Vec<PV>, CamError> {
     Ok(chain[first..].to_vec())
 }
 
+/// The operation [`side_tool`] checks, each refused in whole messages of
+/// its own (mitcad#4798).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SideCut {
+    Roughing,
+    Finishing,
+}
+
 /// Checks that the tool cuts the side.
-fn side_tool(side: TurnSide, tool: &TurningTool, what: &str) -> Result<(), CamError> {
+fn side_tool(side: TurnSide, tool: &TurningTool, cut: SideCut) -> Result<(), CamError> {
     let ok = matches!(
         (side, tool.kind),
         (TurnSide::Outside, TurningToolKind::Turning)
@@ -179,9 +187,15 @@ fn side_tool(side: TurnSide, tool: &TurningTool, what: &str) -> Result<(), CamEr
     if ok {
         Ok(())
     } else {
-        Err(err(match side {
-            TurnSide::Outside => format!("{what} of the outside needs a turning tool."),
-            TurnSide::Inside => format!("{what} of the bore needs a boring bar."),
+        Err(err(match (cut, side) {
+            (SideCut::Roughing, TurnSide::Outside) => {
+                "Roughing of the outside needs a turning tool."
+            }
+            (SideCut::Roughing, TurnSide::Inside) => "Roughing of the bore needs a boring bar.",
+            (SideCut::Finishing, TurnSide::Outside) => {
+                "Finishing of the outside needs a turning tool."
+            }
+            (SideCut::Finishing, TurnSide::Inside) => "Finishing of the bore needs a boring bar.",
         }))
     }
 }
@@ -490,11 +504,17 @@ fn finish_contour(
     {
         chain[n - 1].z -= tool.nose_radius;
     }
-    let last = *chain.last().expect("a side's chain has two vertices");
     let out_x = match side {
         TurnSide::Outside => part.stock_radius + clearance,
         TurnSide::Inside => start[0],
     };
+    // A bore's floor going on to the center: nothing is left to cut inside
+    // the stock's own bore, and coming back over the floor from there the
+    // nose would go round the contour's end and cut below the floor.
+    if side == TurnSide::Inside {
+        chain = ended_at(chain, out_x);
+    }
+    let last = *chain.last().expect("a side's chain has two vertices");
     if (last.x - out_x).abs() > 1e-9 {
         chain.push(PV::new(out_x, last.z));
     }
@@ -526,6 +546,29 @@ fn finish_contour(
         return Err(err("The boring bar is too thick for the stock's bore."));
     }
     Ok(path)
+}
+
+/// A bore's contour up to where it first comes down to the radius `x`; one
+/// that stays above it comes back as it is.
+fn ended_at(chain: Vec<PV>, x: f64) -> Vec<PV> {
+    if chain.last().is_none_or(|v| v.x >= x - 1e-9) {
+        return chain;
+    }
+    let mut kept: Vec<Piece> = Vec::new();
+    for p in pieces(&chain) {
+        if p.a[0] > x + 1e-9
+            && p.b[0] < x - 1e-9
+            && let Some(q) = piece_at(&p, 0, x)
+        {
+            kept.push(Piece { b: q, ..p });
+            return chain_of(&kept);
+        }
+        kept.push(p);
+        if (p.b[0] - x).abs() <= 1e-9 {
+            return chain_of(&kept);
+        }
+    }
+    chain
 }
 
 /// The cycle profile of a contour: a rapid in X alone, a feed in Z to the
@@ -600,7 +643,7 @@ pub fn rough_within(
     limits: &TurnLimits,
 ) -> Result<TurnPath, CamError> {
     part.validate().map_err(err)?;
-    side_tool(op.side, tool, "Roughing")?;
+    side_tool(op.side, tool, SideCut::Roughing)?;
     if !(positive(op.depth) && positive(op.retract) && positive(op.clearance) && positive(op.feed))
     {
         return Err(err(
@@ -728,7 +771,7 @@ pub fn finish_within(
     limits: &TurnLimits,
 ) -> Result<TurnPath, CamError> {
     part.validate().map_err(err)?;
-    side_tool(op.side, tool, "Finishing")?;
+    side_tool(op.side, tool, SideCut::Finishing)?;
     if !(positive(op.clearance) && positive(op.feed)) {
         return Err(err("Finishing needs a clearance and a feed above zero."));
     }
@@ -1330,7 +1373,7 @@ pub fn part_off(part: &TurnPart, op: &PartOp, tool: &TurningTool) -> Result<Turn
     }
     if part.stock_radius - op.to_x > tool.max_depth + 1e-9 {
         return Err(err(
-            "The parting blade does not reach the centre of the stock.",
+            "The parting blade does not reach the center of the stock.",
         ));
     }
     let z = op.z.unwrap_or_else(|| part.back_z()) - width;

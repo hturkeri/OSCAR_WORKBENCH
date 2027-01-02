@@ -28,6 +28,7 @@
 #include "../framework/PanelTree.hpp"
 #include "../mcp/ModalGuard.hpp"
 #include "Autosave.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -66,6 +67,7 @@ void readSession(RecoverableSession& found) {
   }
   found.path = about.value(QStringLiteral("path")).toString();
   found.baseDigest = about.value(QStringLiteral("base_digest")).toString();
+  found.baseSha256 = about.value(QStringLiteral("base_sha256")).toString();
   const QDateTime savedAt = QDateTime::fromString(about.value(QStringLiteral("saved_at")).toString(), Qt::ISODate);
   if (savedAt.isValid()) {
     found.savedAt = savedAt.toUTC();
@@ -152,7 +154,7 @@ QString RecoverableSession::describe() const {
   if (damaged()) {
     parts << QStringLiteral("damaged: ") + damage;
   }
-  return QStringLiteral("%1: %2").arg(document, parts.join(QStringLiteral(", ")));
+  return QStringLiteral("%1: %2").arg(logname::design(document), parts.join(QStringLiteral(", ")));
 }
 
 std::vector<RecoverableSession> findRecoverable(const QString& directory, const QString& own) {
@@ -208,7 +210,7 @@ void discardSession(RecoverableSession& session) {
     session.lock->unlock(); // removes the lock file
     session.lock.reset();
   }
-  qInfo().noquote() << QStringLiteral("Discarded recovery of %1").arg(session.document);
+  qInfo().noquote() << QStringLiteral("Discarded recovery of %1").arg(logname::design(session.document));
 }
 
 std::vector<std::size_t> askRecovery(QWidget* parent, std::vector<RecoverableSession>& sessions, bool atStart) {

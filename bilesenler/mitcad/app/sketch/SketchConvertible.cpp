@@ -18,6 +18,12 @@ bool SketchModel::convertible(const QString& id) const {
   }
   const bool listed = std::any_of(projections.cbegin(), projections.cend(),
                                   [&id](const ProjectionData& p) { return p.entities.contains(id); });
+  // A curve or a point of an airfoil: the airfoil becomes ordinary geometry
+  // whole (mitcad#6184).
+  if (std::any_of(airfoils.cbegin(), airfoils.cend(),
+                  [&id](const AirfoilData& a) { return a.members.contains(id); })) {
+    return true;
+  }
   for (const PointData& p : points) {
     if (p.id == id) {
       return p.reference || listed;
@@ -29,7 +35,11 @@ bool SketchModel::convertible(const QString& id) const {
       // from its source (mitcad#1755).
       const bool offsetCurve =
           std::any_of(offsets.cbegin(), offsets.cend(), [&id](const OffsetData& o) { return o.made.contains(id); });
-      return c.reference || listed || offsetCurve;
+      // So does a spline that follows its original pieces: its record
+      // goes (mitcad#4153).
+      const bool fitted = std::any_of(curveFits.cbegin(), curveFits.cend(),
+                                      [&id](const CurveFitData& f) { return f.splines.contains(id); });
+      return c.reference || listed || offsetCurve || fitted;
     }
   }
   return false;

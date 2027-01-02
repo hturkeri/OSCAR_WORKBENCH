@@ -31,10 +31,6 @@ void appendOnce(QJsonArray& members, const QJsonObject& member) {
 
 QJsonObject setMemberOf(const SelectionItem& item) {
   switch (item.kind) {
-  case SelectKind::Face:
-    return item.owner.isEmpty() || item.name.isEmpty()
-               ? QJsonObject()
-               : placed({{QStringLiteral("body"), item.owner}, {QStringLiteral("face"), item.name}}, item.occurrence);
   case SelectKind::Body:
     return item.owner.isEmpty() ? QJsonObject()
                                 : placed({{QStringLiteral("body"), item.owner}}, item.occurrence);
@@ -54,8 +50,6 @@ QJsonObject setMemberOf(const SelectionItem& item) {
 
 QJsonObject setMemberOf(const BrowserNode& node) {
   switch (node.type) {
-  case BrowserNode::Type::Face:
-    return placed({{QStringLiteral("body"), node.uid}, {QStringLiteral("face"), node.face}}, node.occurrence);
   case BrowserNode::Type::Body:
     return placed({{QStringLiteral("body"), node.uid}}, node.occurrence);
   case BrowserNode::Type::Component:
@@ -128,10 +122,7 @@ QJsonArray setMemberRemovals(const QVector<BrowserNode>& nodes) {
 }
 
 QString setMemberText(const QJsonObject& member) {
-  QString text = member.contains(QStringLiteral("face"))
-                     ? QStringLiteral("face %1/%2").arg(member.value(QStringLiteral("body")).toString(),
-                                                        member.value(QStringLiteral("face")).toString())
-                 : member.contains(QStringLiteral("body"))
+  QString text = member.contains(QStringLiteral("body"))
                      ? QStringLiteral("body ") + member.value(QStringLiteral("body")).toString()
                  : member.contains(QStringLiteral("feature"))
                      ? QStringLiteral("feature ") + member.value(QStringLiteral("feature")).toString()

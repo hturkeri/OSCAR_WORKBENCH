@@ -53,7 +53,9 @@ import subprocess
 import sys
 import threading
 
-TIMEOUT = 600
+import test_time_scale
+
+TIMEOUT = test_time_scale.limit(600)
 PROTOCOL = "2025-11-25"
 INCH = 25.4
 PLACE = 1e-3  # mm: a frame, a dimension's value
@@ -280,7 +282,7 @@ def board_faces(opened, body, feature):
     prefix = f"{feature}:import("
     faces = {}
     holes = []
-    for face in opened.query({"query": "faces", "body": body, "geometry": True}):
+    for face in opened.query({"query": "faces", "body": body, "geometry": True, "most": 100000}):
         name = next((n for n in face["names"] if n.startswith(prefix)), None)
         if name is None:
             continue

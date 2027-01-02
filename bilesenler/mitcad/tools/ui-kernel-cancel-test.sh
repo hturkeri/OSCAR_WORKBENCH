@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: core/ffi/src/kernel/abandon.rs core/ffi/src/kernel/cancel.rs core/ffi/src/kernel/mod.rs
+# check-all sources: core/ffi-kernel/src/kernel/abandon.rs core/ffi-kernel/src/kernel/cancel.rs core/ffi-kernel/src/kernel/mod.rs
 # check-all sources: app/mcp/LiveServer.cpp app/framework/DocumentSession.cpp app/MainWindowJobs.cpp
 # check-all sources: tools/cli
+# check-all alone: a cancelled call and a cancelled open have a second to end
 # A fillet whose geometry kernel call does not return (mitcad#1917), through
 # the real UI on Xvfb and the actual MCP bridge (`mitcad-cli mcp --connect`).
 # Every fillet's kernel call first waits a minute deaf to any cancel
-# (MITCAD_TEST_KERNEL_HANG, core/ffi/src/kernel/abandon.rs), as OCCT's
+# (MITCAD_TEST_KERNEL_HANG, core/ffi-kernel/src/kernel/abandon.rs), as OCCT's
 # fillet did where it never looked at its progress range:
 #   1. MCP: a model_command that adds a fillet runs; the client's
 #      notifications/cancelled of that call ends it within a second with
@@ -200,6 +201,8 @@ ui_focus_main
 [ "$(ui_window_title)" = "block.mitcad - MitCad" ] || ui_fail "the window's design changed: $(ui_window_title)"
 echo "ok   the window keeps the block"
 ui_stop_app
+# Each start writes its log anew.
+ui_finish "kernel cancel: over MCP and from the progress dialog"
 
 echo "--- 3. The kernel's time limit fails the fillet in words"
 export MITCAD_KERNEL_TIME_LIMIT=2
@@ -221,4 +224,4 @@ expect '.applied == true' "the design goes on: undo"
 [ "$(volume)" = 48000 ] || ui_fail "the block changed: $(head -c 2000 "$WORK/result.json")"
 bridge_close
 ui_stop_app
-echo "PASS"
+ui_finish "kernel cancel: the time limit"

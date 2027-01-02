@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "TestDriver.hpp"
 #include "../MainWindow.hpp"
+#include "../agent/ChatPanel.hpp"
 #include "../mcp/AssistantSetup.hpp"
 #include "../mcp/AgentFolders.hpp"
 #include "../mcp/ConnectAssistantDialog.hpp"
@@ -20,6 +21,9 @@
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QGlyphRun>
+#include <QInputMethodEvent>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -31,6 +35,12 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+#include <QTcpSocket>
+#include <QTextCharFormat>
+#include <QTextDocument>
+#include <QTextLayout>
 #include <QTimer>
 
 namespace mitcad {
@@ -235,6 +245,41 @@ void TestDriver::testAssistantSetup(const QString& mode) {
           !status->text().contains(QStringLiteral("[*]")) && !status->text().contains(QStringLiteral(" - MitCad")) &&
           (actionOf(setup) == QStringLiteral("disconnect")) == local;
     }, 6, QStringLiteral("assistant connection did not identify its own window"), [mode] {
+      qInfo().noquote() << QStringLiteral("Assistant setup UI: %1").arg(mode);
+    });
+    return;
+  } else if (mode == QStringLiteral("window-close-probing")) {
+    // Closed while a window probe waits for its answer (mitcad#5867): the
+    // probe's socket, deleted with the dialog, ends its connection then, and
+    // its handlers must not run on the dialog being destroyed (they crashed
+    // it). The stale window of tools/ui-mcp-window-test.py accepts and never
+    // answers, so a probe waits there; the step closes the dialog as soon as
+    // one does, and fails when a probe's handler marked its socket finished
+    // while the socket was deleted.
+    const QPointer<mcp::ConnectAssistantDialog> shown(dialog);
+    const auto waiting = [](const QTcpSocket* socket) {
+      return socket->state() == QAbstractSocket::ConnectedState &&
+          !socket->property("windowProbeFinished").toBool();
+    };
+    whenReady([shown, waiting] {
+      if (!shown) return false;
+      const QList<QTcpSocket*> sockets = shown->findChildren<QTcpSocket*>();
+      return std::any_of(sockets.begin(), sockets.end(), waiting);
+    }, 10, QStringLiteral("no window probe waited for its answer"), [this, shown, waiting, mode] {
+      if (!shown) { fail(m_line, QStringLiteral("Connect AI Assistant dialog missing")); return; }
+      const int line = m_line;
+      const QList<QTcpSocket*> sockets = shown->findChildren<QTcpSocket*>();
+      for (QTcpSocket* socket : sockets) {
+        if (!waiting(socket)) continue;
+        connect(socket, &QObject::destroyed, this, [this, line](QObject* gone) {
+          if (gone->property("windowProbeFinished").toBool()) {
+            fail(line, QStringLiteral("a window probe's handler ran while the dialog was destroyed"));
+          } else {
+            qInfo().noquote() << "Assistant setup UI: a waiting window probe was deleted with the dialog";
+          }
+        });
+      }
+      shown->close(); // the Close button's action; the dialog deletes itself on close
       qInfo().noquote() << QStringLiteral("Assistant setup UI: %1").arg(mode);
     });
     return;
@@ -888,7 +933,7 @@ void TestDriver::testAssistantSetup(const QString& mode) {
         [connected](const QStringList& ids) {
           connected->removeIf([&ids](const mcp::ConnectedAgent& agent) { return ids.contains(agent.id); });
         },
-        work, {}};
+        work, {}, {}};
     std::unique_ptr<mcp::ConnectAssistantDialog> own(new mcp::ConnectAssistantDialog(std::move(host)));
     auto* ownSetup = own->findChild<QPushButton*>(QStringLiteral("assistantSetup"));
     auto* ownStatus = own->findChild<QLabel*>(QStringLiteral("assistantConnectionState"));
@@ -907,11 +952,156 @@ void TestDriver::testAssistantSetup(const QString& mode) {
         actionOf(ownSetup) == QStringLiteral("disconnect")) {
       fail(m_line, QStringLiteral("Other's Disconnect did not end only its own client")); return;
     }
+    // Claude Code let go while idle (mitcad#6605): the line says that it
+    // connects again by itself, not how to reconnect it, and offers nothing.
+    mcp::ConnectAssistantDialog::Host idleHost{[] { return QList<mcp::ConnectedAgent>(); }, {}, work,
+        [] { return QStringList{QStringLiteral("claude-code")}; }, [] { return QStringList{QStringLiteral("claude-code")}; }};
+    std::unique_ptr<mcp::ConnectAssistantDialog> idle(new mcp::ConnectAssistantDialog(std::move(idleHost)));
+    auto* idleSetup = idle->findChild<QPushButton*>(QStringLiteral("assistantSetup"));
+    auto* idleStatus = idle->findChild<QLabel*>(QStringLiteral("assistantConnectionState"));
+    if (!idleSetup || !idleStatus) { fail(m_line, QStringLiteral("the dialog's setup controls missing")); return; }
+    chooseAssistant(idle.get(), mcp::AssistantClient::ClaudeCode);
+    if (stateOf(idleStatus) != QStringLiteral("released") || !actionOf(idleSetup).isEmpty() ||
+        idleStatus->text() != QStringLiteral("Claude Code is idle and connects again by itself when it uses MitCad")) {
+      fail(m_line, QStringLiteral("a Claude Code let go while idle was not said to connect by itself: ") +
+                       idleStatus->text());
+      return;
+    }
+    chooseAssistant(idle.get(), mcp::AssistantClient::Other); // the choice kept, as before
   } else {
     fail(m_line, QStringLiteral("unknown assistant setup test mode")); return;
   }
   qInfo().noquote() << QStringLiteral("Assistant setup UI: %1").arg(mode);
 }
+
+// Korean in the chat panel (mitcad#4011, tools/ui-chat-hangul-test.py).
+namespace {
+
+// The characters of `text` that `font` and Qt's font fallback draw with no
+// glyph (the missing glyph, index 0), as U+XXXX, each once; spaces, control
+// and format characters and the object replacement character (a notice's
+// inline icon in its plain text) are not looked at. Each character is laid
+// out alone, as the fallback chooses a font for it.
+QJsonArray missingGlyphs(const QString& text, const QFont& font) {
+  QJsonArray missing;
+  QSet<uint> seen;
+  const QList<uint> characters = text.toUcs4();
+  for (const uint code : characters) {
+    const char32_t c = static_cast<char32_t>(code);
+    const QChar::Category category = QChar::category(c);
+    if (QChar::isSpace(c) || category == QChar::Other_Control || category == QChar::Other_Format ||
+        code == static_cast<uint>(QChar::ObjectReplacementCharacter) || seen.contains(code)) {
+      continue;
+    }
+    seen.insert(code);
+    QTextLayout layout(QString::fromUcs4(&c, 1), font);
+    layout.beginLayout();
+    layout.createLine();
+    layout.endLayout();
+    bool drawn = false;
+    bool blank = false;
+    for (const QGlyphRun& run : layout.glyphRuns()) {
+      for (const quint32 glyph : run.glyphIndexes()) {
+        drawn = true;
+        blank = blank || glyph == 0;
+      }
+    }
+    if (!drawn || blank) {
+      missing.append(QStringLiteral("U+%1").arg(code, 4, 16, QLatin1Char('0')).toUpper());
+    }
+  }
+  return missing;
+}
+
+// What a chat row shows: a Markdown answer as its document reads, rich text
+// (a problem notice) as its plain text, plain text as it is.
+QString shownText(const QLabel* label) {
+  if (label->textFormat() == Qt::MarkdownText) {
+    QTextDocument document;
+    document.setMarkdown(label->text());
+    return document.toPlainText();
+  }
+  if (label->textFormat() == Qt::RichText) {
+    QTextDocument document;
+    document.setHtml(label->text());
+    return document.toPlainText();
+  }
+  return label->text();
+}
+
+// chat-rows PATH: the shown chat panel's rows of messages, answers, notices
+// and approval cards, in their order, one JSON object a line in UTF-8:
+// `row` (its object name), `text` (the label's text as it was given),
+// `shown` (as it reads) and `missing_glyphs` (missingGlyphs of `shown` in
+// the label's font). Empty when it is fine, else what is wrong.
+QString writeChatRows(const QString& path, int* count) {
+  QWidget* panel = nullptr;
+  const QWidgetList widgets = QApplication::allWidgets();
+  for (QWidget* widget : widgets) {
+    if (widget->objectName() == QLatin1String("chatPanel") && widget->isVisible()) {
+      panel = widget;
+      break;
+    }
+  }
+  if (panel == nullptr) {
+    return QStringLiteral("no chat panel is shown");
+  }
+  // A streamed answer's last pieces as the panel's render timer draws them
+  // a moment later (mitcad#6038: the test waited 500 ms for it).
+  if (auto* chat = qobject_cast<agent::ChatPanel*>(panel)) {
+    chat->drawPendingRows();
+  }
+  static const QStringList kRows{QStringLiteral("chatUser"), QStringLiteral("chatAnswer"), QStringLiteral("chatNotice"),
+                                 QStringLiteral("chatApprovalText")};
+  QByteArray lines;
+  *count = 0;
+  const QList<QLabel*> labels = panel->findChildren<QLabel*>();
+  for (const QLabel* label : labels) {
+    if (!kRows.contains(label->objectName()) || !label->isVisibleTo(panel)) {
+      continue;
+    }
+    const QString shown = shownText(label);
+    const QJsonObject row{{QStringLiteral("row"), label->objectName()},
+                          {QStringLiteral("text"), label->text()},
+                          {QStringLiteral("shown"), shown},
+                          {QStringLiteral("missing_glyphs"), missingGlyphs(shown, label->font())}};
+    lines += QJsonDocument(row).toJson(QJsonDocument::Compact) + '\n';
+    ++*count;
+  }
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly) || file.write(lines) != lines.size() || !file.commit()) {
+    return QStringLiteral("the chat rows could not be written to %1").arg(QDir::toNativeSeparators(path));
+  }
+  return QString();
+}
+
+// input-method COMMIT PREEDIT: what a system input method (a Korean one
+// composing a syllable from its jamo) gives the focused field: COMMIT
+// written into it, PREEDIT shown as the text being composed after it
+// (underlined, the cursor at its end); either may be ''. Empty when it was
+// given, else what is wrong.
+QString sendInputMethod(const QString& commit, const QString& preedit) {
+  QWidget* target = QApplication::focusWidget();
+  if (target == nullptr || !target->testAttribute(Qt::WA_InputMethodEnabled)) {
+    return QStringLiteral("no field that takes an input method has the focus");
+  }
+  QList<QInputMethodEvent::Attribute> attributes;
+  if (!preedit.isEmpty()) {
+    QTextCharFormat composing;
+    composing.setFontUnderline(true);
+    attributes << QInputMethodEvent::Attribute(QInputMethodEvent::TextFormat, 0, static_cast<int>(preedit.size()),
+                                               composing);
+  }
+  attributes << QInputMethodEvent::Attribute(QInputMethodEvent::Cursor, static_cast<int>(preedit.size()), 1);
+  QInputMethodEvent event(preedit, attributes);
+  event.setCommitString(commit);
+  QCoreApplication::sendEvent(target, &event);
+  qInfo().noquote() << QStringLiteral("TestDriver: input method committed '%1', composing '%2' in %3")
+                           .arg(commit, preedit, target->objectName());
+  return QString();
+}
+
+} // namespace
 
 // This file's steps (mitcad#2173): their specs and their chain.
 namespace {
@@ -919,6 +1109,9 @@ namespace {
 const TestDriver::StepSpec kStepSpecs[] = {
     {"expect-assistant-setup", 1, 1, TestDriver::kIdle},
     {"agent-menu", 2, 2, TestDriver::kIdle},
+    // Korean in the chat panel (mitcad#4011).
+    {"chat-rows", 1, 1, TestDriver::kIdle},
+    {"input-method", 2, 2, TestDriver::kInputOfTarget},
 };
 
 } // namespace
@@ -926,11 +1119,24 @@ const TestDriver::StepSpec kStepSpecs[] = {
 const TestDriver::StepArea TestDriver::kAssistantSteps{
     kStepSpecs, std::size(kStepSpecs), &TestDriver::runAssistantStep};
 
-void TestDriver::runAssistantStep(const QString& name, const QStringList& a, int) {
+void TestDriver::runAssistantStep(const QString& name, const QStringList& a, int line) {
   if (name == QLatin1String("expect-assistant-setup")) {
     testAssistantSetup(a.at(0));
   } else if (name == QLatin1String("agent-menu")) {
     agentMenuChoice(a.at(0), a.at(1));
+  } else if (name == QLatin1String("chat-rows")) {
+    int count = 0;
+    const QString problem = writeChatRows(a.at(0), &count);
+    if (!problem.isEmpty()) {
+      fail(line, problem);
+      return;
+    }
+    qInfo().noquote() << QStringLiteral("TestDriver: %1 chat rows written").arg(count);
+  } else if (name == QLatin1String("input-method")) {
+    const QString problem = sendInputMethod(a.at(0), a.at(1));
+    if (!problem.isEmpty()) {
+      fail(line, problem);
+    }
   }
 }
 

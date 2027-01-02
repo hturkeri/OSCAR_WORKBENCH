@@ -11,14 +11,14 @@
 #   2. The view's Scale 1:2: its old lines are shown at half their size,
 #      marked as being updated, while the command's job projects it at 1:2
 #      (its progress dialog); the sheet after it from the cache.
-#   3. A base view placed and its job cancelled: no view added. Placed
+#   3. A base view at Fit the Sheet (it starts at the sheet's scale,
+#      mitcad#6965) placed and its job cancelled: no view added. Placed
 #      again: projected once, inside the command, at the scale that fits;
 #      the sheet after it from the cache.
 #   4. The bodies made higher (a model change): the sheet drawn in a job,
 #      no progress dialog.
-# Run by tools/ui-drawing-large-view-test.sh (Linux),
-# tools/ui-windows-drawing-large-view-test.ps1 (Windows) and
-# tools/ui-macos-drawing-large-view-test.sh (macOS).
+#   5. Changed again and the drawing closed at once: the sheet's job stopped.
+# Run by tools/ui-drawing-large-view-test.sh (Linux).
 wait-idle
 # The 36 bodies' rows do not fit, so the browser opens with its folders
 # folded (on every platform's test screen): the Drawings folder unfolded to
@@ -69,6 +69,9 @@ mark
 command drawing.base_view
 wait-log '^Drawing tool: Base View'
 wait-idle
+qt-choice drawingOption_scale 'Fit the Sheet'
+wait-log '^Drawing option scale: fit$'
+wait-idle
 drawing-sheet-click 300 80
 wait-log '^Progress dialog shown: add_drawing_view'
 qt-cancel-progress add_drawing_view
@@ -99,4 +102,22 @@ wait-log '^Drawing sheet drawn in [0-9]+ ms in a job$' 75
 wait-log '^Drawing note: none$'
 expect-no-log '^Progress dialog shown: drawing sheet'
 wait-idle
+
+# 5. Close Drawing while the sheet is drawn in its job: the job is stopped, not
+#    waited for (3 s for each view), and the next command starts with nothing
+#    drawn late (W-646).
+mark
+model-command '{"cmd":"set_parameter","name":"height","value":35}'
+wait-log '^Drawing sheet drawn in a job: D1 sheet 1$'
+command-now drawing.close
+wait-log '^Computing drawing sheet: cancel requested after [0-9]+ ms$' 10
+wait-log '^Computing drawing sheet cancelled after ' 10
+wait-log '^Drawing closed' 10
+expect-no-log '^Drawing sheet drawn in [0-9]+ ms in a job$'
+mark
+command solid.box
+wait-log '^Command Box started$'
+key Escape
+wait-idle
+expect-no-log '^Drawing sheet drawn in |^Drawing projection of view '
 expect-never 'TestDriver: FAIL'

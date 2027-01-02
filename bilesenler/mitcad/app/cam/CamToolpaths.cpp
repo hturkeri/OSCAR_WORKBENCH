@@ -41,6 +41,21 @@ void addSegment(std::vector<float>& out, const Point3& a, const Point3& b) {
   }
 }
 
+bool sameFrame(const WorkFrame& a, const WorkFrame& b) {
+  return a.valid == b.valid && a.origin == b.origin && a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+QJsonArray movesOf(const QJsonObject& operation) {
+  return operation.value(QStringLiteral("toolpath")).toObject().value(QStringLiteral("moves")).toArray();
+}
+
+QString placeText(const std::optional<Point3>& place) {
+  if (!place) {
+    return QStringLiteral("none");
+  }
+  return QStringLiteral("%1, %2, %3").arg(shortNumber((*place)[0]), shortNumber((*place)[1]), shortNumber((*place)[2]));
+}
+
 // The work points a move passes through after `from`: its end, and an
 // arc's points on the way.
 std::vector<Point3> movePoints(const QJsonObject& move, const Point3& from, const Point3& to) {
@@ -73,6 +88,15 @@ WorkFrame WorkFrame::of(const QJsonObject& work) {
 Point3 WorkFrame::toModel(const Point3& p) const {
   const Point3 d = directionToModel(p);
   return {origin[0] + d[0], origin[1] + d[1], origin[2] + d[2]};
+}
+
+Point3 WorkFrame::toWork(const Point3& p) const {
+  return directionToWork({p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]});
+}
+
+Point3 WorkFrame::directionToWork(const Point3& d) const {
+  const auto dot = [&d](const Point3& a) { return a[0] * d[0] + a[1] * d[1] + a[2] * d[2]; };
+  return {dot(x), dot(y), dot(z)};
 }
 
 Point3 WorkFrame::directionToModel(const Point3& d) const {
@@ -171,15 +195,94 @@ PathLines pathLines(const QJsonArray& moves, const WorkFrame& frame, std::option
       ++lines.feedMoves;
       break;
     }
+    std::vector<float>* const rates = style == MoveStyle::Rapid   ? nullptr
+                                      : style == MoveStyle::Entry ? &lines.entryRates
+                                      : style == MoveStyle::Ramp  ? &lines.rampRates
+                                                                  : &lines.feedRates;
+    const auto rate = static_cast<float>(move.value(QStringLiteral("feed")).toDouble());
     Point3 previous = frame.toModel(from);
     for (const Point3& point : movePoints(move, from, to)) {
       const Point3 here = frame.toModel(point);
       addSegment(out, previous, here);
+      if (rates != nullptr) {
+        rates->push_back(rate);
+      }
       previous = here;
     }
     at = to;
   }
   return lines;
+}
+
+FeedScale FeedScale::of(std::vector<double> rates) {
+  // Nearer than any readout tells apart: one feed.
+  constexpr double kSame = 0.01;
+  std::sort(rates.begin(), rates.end());
+  FeedScale scale;
+  for (const double rate : rates) {
+    if (scale.feeds.empty() || rate - scale.feeds.back() > kSame) {
+      scale.feeds.push_back(rate);
+    }
+  }
+  if (scale.feeds.size() > kColors) {
+    const double low = scale.feeds.front();
+    const double high = scale.feeds.back();
+    scale.feeds.clear();
+    for (std::size_t k = 0; k < kColors; ++k) {
+      scale.feeds.push_back(low + (high - low) * static_cast<double>(k) / static_cast<double>(kColors - 1));
+    }
+  }
+  return scale;
+}
+
+std::size_t FeedScale::stepOf(double rate) const {
+  const auto above = std::lower_bound(feeds.begin(), feeds.end(), rate);
+  if (above == feeds.begin()) {
+    return 0;
+  }
+  const auto step = static_cast<std::size_t>(above - feeds.begin());
+  return above == feeds.end() || rate - feeds.at(step - 1) < *above - rate ? step - 1 : step;
+}
+
+double FeedScale::share(std::size_t step) const {
+  // One feed alone is the fastest.
+  const double range = feeds.empty() ? 0.0 : feeds.back() - feeds.front();
+  return range > 0.0 ? (feeds.at(step) - feeds.front()) / range : 1.0;
+}
+
+void addRates(const PathLines& lines, std::vector<double>& rates) {
+  for (const std::vector<float>* from : {&lines.feedRates, &lines.entryRates, &lines.rampRates}) {
+    std::vector<float> each = *from;
+    std::sort(each.begin(), each.end());
+    each.erase(std::unique(each.begin(), each.end()), each.end());
+    rates.insert(rates.end(), each.begin(), each.end());
+  }
+}
+
+std::vector<ToolpathScene::Group> groupsByFeed(const std::vector<const PathLines*>& lines, const FeedScale& scale) {
+  std::vector<ToolpathScene::Group> groups;
+  if (scale.feeds.empty()) {
+    return groups;
+  }
+  for (std::size_t step = 0; step < scale.feeds.size(); ++step) {
+    groups.push_back({ToolpathScene::Look::ByFeed, {}, scale.share(step)});
+  }
+  const auto add = [&](const std::vector<float>& segments, const std::vector<float>& rates) {
+    for (std::size_t s = 0; s < rates.size() && (s + 1) * 6 <= segments.size(); ++s) {
+      std::vector<float>& to = groups.at(scale.stepOf(static_cast<double>(rates[s]))).segments;
+      const auto from = segments.begin() + static_cast<std::ptrdiff_t>(s * 6);
+      to.insert(to.end(), from, from + 6);
+    }
+  };
+  for (const PathLines* path : lines) {
+    add(path->feeds, path->feedRates);
+    add(path->entries, path->entryRates);
+    add(path->ramps, path->rampRates);
+  }
+  groups.erase(std::remove_if(groups.begin(), groups.end(),
+                              [](const ToolpathScene::Group& group) { return group.segments.empty(); }),
+               groups.end());
+  return groups;
 }
 
 void appendPlayback(const QJsonArray& moves, const WorkFrame& frame, int operation, std::optional<Point3>& at,
@@ -332,8 +435,16 @@ RunTime runTimeOf(const QJsonArray& operations) {
 }
 
 bool ToolpathScene::empty() const {
-  return !tool && machine.empty() &&
+  return !tool && machine.empty() && marks.empty() &&
          std::all_of(groups.begin(), groups.end(), [](const Group& group) { return group.segments.empty(); });
+}
+
+ToolpathScene ToolpathScene::moving() const {
+  ToolpathScene part;
+  part.tool = tool;
+  part.machine = machine;
+  part.marks = marks;
+  return part;
 }
 
 QString ToolpathScene::log() const {
@@ -346,6 +457,7 @@ QString ToolpathScene::log() const {
   int entry = 0;
   int stale = 0;
   int profile = 0;
+  int byFeed = 0;
   int shown = 0;
   for (const Group& group : groups) {
     const int count = static_cast<int>(group.segments.size() / 6);
@@ -375,6 +487,10 @@ QString ToolpathScene::log() const {
     case Look::Profile:
       profile += count;
       break;
+    case Look::ByFeed:
+      feed += count;
+      ++byFeed;
+      break;
     }
   }
   QString line = QStringLiteral("CAM toolpath overlay: %1 groups, %2 segments (rapid %3, feed %4, entry %5, stale %6)")
@@ -387,11 +503,153 @@ QString ToolpathScene::log() const {
   if (profile > 0) {
     line += QStringLiteral("; profile %1").arg(profile);
   }
+  if (byFeed > 0) {
+    line += QStringLiteral("; by feed in %1 colors").arg(byFeed);
+  }
   if (tool) {
     line += QStringLiteral("; tool at %1, %2, %3")
                 .arg(shortNumber(tool->tip[0]), shortNumber(tool->tip[1]), shortNumber(tool->tip[2]));
   }
+  if (marks.size() >= 6) {
+    // The middle of the marks' box: a cross's place.
+    Point3 middle{0.0, 0.0, 0.0};
+    for (std::size_t k = 0; k < 3; ++k) {
+      double low = marks[k];
+      double high = marks[k];
+      for (std::size_t i = k; i < marks.size(); i += 3) {
+        low = std::min(low, static_cast<double>(marks[i]));
+        high = std::max(high, static_cast<double>(marks[i]));
+      }
+      middle[k] = (low + high) / 2.0;
+    }
+    line += QStringLiteral("; marks %1 at %2, %3, %4")
+                .arg(QString::number(static_cast<int>(marks.size() / 6)), shortNumber(middle[0]),
+                     shortNumber(middle[1]), shortNumber(middle[2]));
+  }
   return line;
+}
+
+const KeptToolpath* keptToolpath(const KeptToolpaths& kept, int operation, const QString& generated) {
+  const auto found = kept.constFind(operation);
+  if (found == kept.constEnd()) {
+    return nullptr;
+  }
+  const auto one = std::find_if(found->cbegin(), found->cend(),
+                                [&generated](const KeptToolpath& k) { return k.generated == generated; });
+  return one != found->cend() ? &*one : nullptr;
+}
+
+QList<int> keepToolpaths(const QList<GeneratedOperation>& operations, const WorkFrame& frame,
+                         const std::function<QJsonObject(const QJsonArray& ids)>& read, KeptToolpaths& kept) {
+  // The moves read, by operation; the frame and the look they are drawn in.
+  QHash<int, QJsonArray> moves;
+  WorkFrame drawn = frame;
+  bool ramps = true;
+  const auto ask = [&](const QJsonArray& ids) {
+    if (ids.isEmpty()) {
+      return;
+    }
+    const QJsonObject answer = read(ids);
+    const QJsonObject work = answer.value(QStringLiteral("work")).toObject();
+    drawn = WorkFrame::of(work);
+    // A milling setup's ramps apart from its plunges (mitcad#3017); a
+    // lathe's toolpaths keep their look (going down there is along the
+    // axis).
+    ramps = !answer.value(QStringLiteral("turning")).toBool() && !work.contains(QStringLiteral("turning"));
+    for (const QJsonValue& value : answer.value(QStringLiteral("operations")).toArray()) {
+      const QJsonObject op = value.toObject();
+      moves.insert(op.value(QStringLiteral("id")).toInt(), movesOf(op));
+    }
+  };
+  const auto fits = [&](const GeneratedOperation& op) -> const KeptToolpath* {
+    const KeptToolpath* one = keptToolpath(kept, op.id, op.generated);
+    return one != nullptr && sameFrame(one->frame, frame) ? one : nullptr;
+  };
+
+  QJsonArray missing;
+  for (const GeneratedOperation& op : operations) {
+    if (fits(op) == nullptr) {
+      missing.append(op.id);
+    }
+  }
+  ask(missing);
+  // Where the tool is before each operation, now that every end is known:
+  // the kept lines that start elsewhere are read again. An operation
+  // without moves leaves the tool where it is.
+  QJsonArray relinked;
+  std::optional<Point3> at;
+  for (const GeneratedOperation& op : operations) {
+    const auto found = moves.constFind(op.id);
+    if (found != moves.constEnd()) {
+      if (!found->isEmpty()) {
+        at = pointOf(found->last().toObject().value(QStringLiteral("to")), at.value_or(Point3{0.0, 0.0, 0.0}));
+      }
+    } else if (const KeptToolpath* one = fits(op)) {
+      if (one->start != at) {
+        relinked.append(op.id);
+      }
+      at = one->end;
+    }
+  }
+  ask(relinked);
+
+  QList<int> asked;
+  at.reset();
+  for (const GeneratedOperation& op : operations) {
+    const auto sameToolpath = [&op](const KeptToolpath& k) { return k.generated == op.generated; };
+    const auto found = moves.constFind(op.id);
+    if (found == moves.constEnd()) {
+      if (fits(op) != nullptr) {
+        // The one in use first.
+        QList<KeptToolpath>& mine = kept[op.id];
+        mine.move(std::find_if(mine.cbegin(), mine.cend(), sameToolpath) - mine.cbegin(), 0);
+        at = mine.first().end;
+      }
+      continue;
+    }
+    if (found->isEmpty() || !drawn.valid || op.generated.isEmpty()) {
+      continue;
+    }
+    KeptToolpath entry;
+    entry.generated = op.generated;
+    entry.frame = drawn;
+    entry.start = at;
+    entry.lines = pathLines(*found, drawn, at, ramps);
+    entry.end = at;
+    asked.append(op.id);
+    QList<KeptToolpath>& mine = kept[op.id];
+    mine.erase(std::remove_if(mine.begin(), mine.end(), sameToolpath), mine.end());
+    mine.prepend(std::move(entry));
+    while (mine.size() > 3) {
+      mine.removeLast();
+    }
+  }
+  return asked;
+}
+
+bool playsMillTurn(const QJsonObject& setup) {
+  if (!setup.value(QStringLiteral("turning")).toBool()) {
+    return false;
+  }
+  const QJsonArray operations = setup.value(QStringLiteral("operations")).toArray();
+  return std::any_of(operations.begin(), operations.end(), [](const QJsonValue& value) {
+    const QJsonObject op = value.toObject();
+    const QString type = op.value(QStringLiteral("kind")).toObject().value(QStringLiteral("type")).toString();
+    return !op.value(QStringLiteral("suppressed")).toBool() &&
+           (op.value(QStringLiteral("sub_spindle")).toBool() || !type.startsWith(QStringLiteral("turn_")));
+  });
+}
+
+bool hasMoves(const QJsonObject& operation) {
+  const QJsonValue moves =
+      operation.value(QStringLiteral("toolpath")).toObject().value(QStringLiteral("moves"));
+  return moves.isArray() ? !moves.toArray().isEmpty() : moves.toInteger() > 0;
+}
+
+QString toolpathLinkLog(const QString& name, const KeptToolpath& kept) {
+  return QStringLiteral("%1 from %2 to %3, %4 segments")
+      .arg(name, placeText(kept.start), placeText(kept.end))
+      .arg(kept.lines.segments());
 }
 
 QString pathLinesLog(const QString& name, const PathLines& lines) {

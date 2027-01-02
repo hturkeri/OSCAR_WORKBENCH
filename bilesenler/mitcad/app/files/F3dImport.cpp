@@ -28,6 +28,7 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -48,14 +49,18 @@
 #include "../framework/Diagnostics.hpp"
 #include "../framework/Json.hpp"
 #include "../framework/ResultCache.hpp"
+#include "../framework/WorkerEndText.hpp"
 #include "mitcad_bridge/lib.h"
 
 #include "../framework/Dialogs.hpp"
 #include "FileDialogs.hpp"
+#include "FileFormats.hpp"
 #include "IamImport.hpp"
 #include "IamMissingFiles.hpp"
+#include "ImportHistoryChoice.hpp"
 #include "ImportWorkerFailure.hpp"
 #include "MissingFilesDialog.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -305,6 +310,34 @@ bool isThreeDmFile(const QString& path) {
   return QFileInfo(path).suffix().compare(QStringLiteral("3dm"), Qt::CaseInsensitive) == 0;
 }
 
+// A .sldasm assembly (mitcad#2929): its referenced files listed and asked
+// for as an .iam's are.
+bool isSldasmFile(const QString& path) {
+  return QFileInfo(path).suffix().compare(QStringLiteral("sldasm"), Qt::CaseInsensitive) == 0;
+}
+
+// A .sldprt part or a .sldasm assembly, by import_sldprt (mitcad#2929).
+bool isSldprtFile(const QString& path) {
+  return isSldasmFile(path) ||
+         QFileInfo(path).suffix().compare(QStringLiteral("sldprt"), Qt::CaseInsensitive) == 0;
+}
+
+// An XT file, text (.x_t) or binary (.x_b), by import_xt (mitcad#5979):
+// its bodies, or its assembly's parts as components.
+bool isXtFile(const QString& path) {
+  const QString suffix = QFileInfo(path).suffix().toLower();
+  return suffix == QLatin1String("x_t") || suffix == QLatin1String("x_b");
+}
+
+// An .asm assembly (mitcad#6766): its linked files listed and asked for as
+// an .iam's are.
+bool isAsmFile(const QString& path) {
+  return QFileInfo(path).suffix().compare(QStringLiteral("asm"), Qt::CaseInsensitive) == 0;
+}
+
+// A .par or .psm component or an .asm assembly, by import_par (mitcad#6766).
+bool isParFile(const QString& path) { return fileKind(path) == FileKind::Par; }
+
 // The worker's exit status. While import threads that the hang watchdog
 // gave up still run (their geometry kernel call has not returned), the
 // worker ends here, without the static destructors that would tear down
@@ -331,8 +364,11 @@ int runListing(const QByteArray& path, bool links, const QString& optionsFile, c
       options = QJsonDocument::fromJson(file.readAll()).object();
     }
   }
-  // An .iam assembly's referenced files and how each is found (mitcad#2658).
-  const bool iam = !links && isIamFile(QString::fromUtf8(path));
+  // An .iam assembly's referenced files and how each is found (mitcad#2658),
+  // or a .sldasm (mitcad#2929) or an .asm one's (mitcad#6766).
+  const bool sldasm = !links && isSldasmFile(QString::fromUtf8(path));
+  const bool parAssembly = !links && isAsmFile(QString::fromUtf8(path));
+  const bool iam = !links && (isIamFile(QString::fromUtf8(path)) || sldasm || parAssembly);
   options.insert(links ? QStringLiteral("list_links")
                  : iam ? QStringLiteral("list_files")
                        : QStringLiteral("list_references"),
@@ -340,8 +376,10 @@ int runListing(const QByteArray& path, bool links, const QString& optionsFile, c
   QJsonObject listed;
   try {
     rust::Box<Document> document = new_document();
-    listed = links ? parseObject(document->import_rvt(rustStr(path), rustStr(compactJson(options))))
-             : iam ? parseObject(document->import_iam(rustStr(path), rustStr(compactJson(options))))
+    listed = links    ? parseObject(document->import_rvt(rustStr(path), rustStr(compactJson(options))))
+             : sldasm ? parseObject(document->import_sldprt(rustStr(path), rustStr(compactJson(options))))
+             : parAssembly ? parseObject(document->import_par(rustStr(path), rustStr(compactJson(options))))
+             : iam    ? parseObject(document->import_iam(rustStr(path), rustStr(compactJson(options))))
                    : parseObject(document->import_f3d_timeline(rustStr(path), rustStr(compactJson(options))));
   } catch (const std::exception& e) {
     std::fprintf(stderr, "import-failed %s\n", e.what());
@@ -363,7 +401,8 @@ int runImportWorker(int argc, char* argv[]) {
   QCommandLineParser parser;
   const QCommandLineOption worker(QStringLiteral("import-worker"),
                                   QStringLiteral(".f3d, .f3z, .FCStd, .ipt, .iam, .ifc, .ifczip, .rvt, .rfa, "
-                                                 ".sc, .solidcraft, .dwg or .3dm file"),
+                                                 ".sc, .solidcraft, .dwg, .3dm, .sldprt, .sldasm, .x_t, .x_b, "
+                                                 ".par, .psm or .asm file"),
                                   QStringLiteral("file"));
   const QCommandLineOption output(QStringLiteral("output"), QStringLiteral("Design file to write"),
                                   QStringLiteral("file"));
@@ -425,6 +464,14 @@ int runImportWorker(int argc, char* argv[]) {
   const bool dwg = isDwgFile(QString::fromUtf8(path));
   // A .3dm model's bodies likewise.
   const bool threeDm = isThreeDmFile(QString::fromUtf8(path));
+  // A .sldprt part's bodies or a .sldasm assembly's components likewise
+  // (mitcad#2929).
+  const bool sldprt = isSldprtFile(QString::fromUtf8(path));
+  // An XT file's bodies or assembly likewise (mitcad#5979).
+  const bool xt = isXtFile(QString::fromUtf8(path));
+  // A .par or .psm component's bodies or an .asm assembly's components
+  // likewise (mitcad#6766).
+  const bool par = isParFile(QString::fromUtf8(path));
   QJsonObject moreOptions;
   if (parser.isSet(more)) {
     QFile file(parser.value(more));
@@ -441,7 +488,7 @@ int runImportWorker(int argc, char* argv[]) {
   // imports, once each (mitcad#2635; import_f3d's `count_items` with the
   // import's own options), not the largest design's of a package.
   try {
-    if (!freecad && !ipt && !ifc && !rvt && !solidcraft && !dwg && !threeDm) {
+    if (!freecad && !ipt && !ifc && !rvt && !solidcraft && !dwg && !threeDm && !sldprt && !xt && !par) {
       QJsonObject count = moreOptions;
       count.insert(QStringLiteral("count_items"), true);
       if (!testDump.isEmpty()) {
@@ -471,6 +518,13 @@ int runImportWorker(int argc, char* argv[]) {
       : threeDm
           ? QJsonObject{{QStringLiteral("cmd"), QStringLiteral("import_3dm")},
                         {QStringLiteral("path"), QString::fromUtf8(path)}}
+      : sldprt
+          ? QJsonObject{{QStringLiteral("cmd"), QStringLiteral("import_sldprt")},
+                        {QStringLiteral("path"), QString::fromUtf8(path)}}
+      : xt    ? QJsonObject{{QStringLiteral("cmd"), QStringLiteral("import_xt")},
+                            {QStringLiteral("path"), QString::fromUtf8(path)}}
+      : par   ? QJsonObject{{QStringLiteral("cmd"), QStringLiteral("import_par")},
+                            {QStringLiteral("path"), QString::fromUtf8(path)}}
       : ipt   ? QJsonObject{{QStringLiteral("cmd"), QStringLiteral("import_ipt")},
                             {QStringLiteral("path"), QString::fromUtf8(path)},
                             {QStringLiteral("hang_limit"), kHangLimit}}
@@ -481,7 +535,7 @@ int runImportWorker(int argc, char* argv[]) {
                             // (mitcad#95): the logical cores, at most 8.
                             {QStringLiteral("threads"), importThreads()}};
   // (A building project's: the linked models' files chosen, mitcad#275.)
-  if (!freecad && !ipt && !ifc && !solidcraft && !dwg && !threeDm) {
+  if (!freecad && !ipt && !ifc && !solidcraft && !dwg && !threeDm && !sldprt && !xt && !par) {
     for (auto it = moreOptions.begin(); it != moreOptions.end(); ++it) {
       command.insert(it.key(), it.value());
     }
@@ -491,8 +545,15 @@ int runImportWorker(int argc, char* argv[]) {
   if (isIamFile(QString::fromUtf8(path)) && moreOptions.contains(QStringLiteral("history"))) {
     command.insert(QStringLiteral("history"), moreOptions.value(QStringLiteral("history")).toBool());
   }
-  // Its folders searched and files chosen for missing files (mitcad#2658).
-  if (isIamFile(QString::fromUtf8(path))) {
+  // Preserve parametric history (mitcad#7372; an .f3d design's is in the
+  // options above).
+  if ((freecad || ipt || solidcraft || sldprt) && moreOptions.value(QStringLiteral("preserve_history")).toBool()) {
+    command.insert(QStringLiteral("preserve_history"), true);
+  }
+  // Its folders searched and files chosen for missing files (mitcad#2658),
+  // a .sldasm's (mitcad#2929) and an .asm's (mitcad#6766) too.
+  if (isIamFile(QString::fromUtf8(path)) || isSldasmFile(QString::fromUtf8(path)) ||
+      isAsmFile(QString::fromUtf8(path))) {
     for (const QString& key : {QStringLiteral("search_paths"), QStringLiteral("files")}) {
       if (moreOptions.contains(key)) {
         command.insert(key, moreOptions.value(key));
@@ -500,10 +561,14 @@ int runImportWorker(int argc, char* argv[]) {
     }
   }
   // (For tests, the dump above.)
-  if (!testDump.isEmpty() && !freecad && !ipt && !ifc && !rvt && !solidcraft && !dwg && !threeDm) {
+  if (!testDump.isEmpty() && !freecad && !ipt && !ifc && !rvt && !solidcraft && !dwg && !threeDm && !sldprt &&
+      !xt && !par) {
     command.insert(QStringLiteral("dump"), testDump);
   }
   QJsonObject answer;
+  // The import's time by its parts, for the application's log (mitcad#6084).
+  QElapsedTimer clock;
+  clock.start();
   document->attach_job(**control);
   const auto relayed = std::make_shared<std::atomic<bool>>(false);
   std::thread questions([control, relayed] { relayQuestions(control, relayed); });
@@ -513,36 +578,111 @@ int runImportWorker(int argc, char* argv[]) {
       questions.join();
     }
   };
+  // A drawing whose 3D content does not read may still have 2D content.
+  QString failed3d;
   try {
     answer = parseObject(document->command(rustStr(compactJson(command))));
   } catch (const std::exception& e) {
-    endQuestions();
-    std::fprintf(stderr, "import-failed %s\n", e.what());
-    return endWorker(3);
+    if (!dwg) {
+      endQuestions();
+      std::fprintf(stderr, "import-failed %s\n", e.what());
+      return endWorker(3);
+    }
+    failed3d = QString::fromUtf8(e.what());
   }
   endQuestions();
   // A stop from now on has nothing to stop.
   document->detach_job();
-  const QByteArray label = QFileInfo(QString::fromUtf8(path)).fileName().toUtf8();
-  if (parser.isSet(handOff)) {
-    const QJsonObject handed = parseObject(document->hand_off_results(
-        rustStr(parser.value(handOff).toUtf8()), rustStr(resultStoreBuildId().toUtf8()), rustStr(label)));
-    std::printf("import-handed-over %d\n", handed.value(QStringLiteral("results")).toInt());
-    std::fflush(stdout);
+  // A drawing's 2D content (mitcad#4752): a drawing of the design whose
+  // model space holds it, its layouts sheets, beside the 3D content (none
+  // added for a drawing without 2D content). Its answer goes with the
+  // import's as `drawing_2d`; its notes join the import's warnings.
+  if (dwg) {
+    QJsonObject drawing;
+    QJsonObject command2d{{QStringLiteral("cmd"), QStringLiteral("drafting_import_dwg")},
+                          {QStringLiteral("path"), QString::fromUtf8(path)},
+                          {QStringLiteral("only_with_2d"), true}};
+    // A damaged drawing read with Recover (mitcad#5229): as far as it can
+    // be read, then audited.
+    if (moreOptions.value(QStringLiteral("recover")).toBool()) {
+      command2d.insert(QStringLiteral("recover"), true);
+    }
+    try {
+      drawing = parseObject(document->command(rustStr(compactJson(command2d))));
+    } catch (const std::exception& e) {
+      if (!failed3d.isEmpty()) {
+        std::fprintf(stderr, "import-failed %s\n", failed3d.toUtf8().constData());
+        return endWorker(3);
+      }
+      QJsonArray warnings = answer.value(QStringLiteral("warnings")).toArray();
+      warnings.append(
+          QObject::tr("The drawing's 2D content could not be read: %1").arg(QString::fromUtf8(e.what())));
+      answer.insert(QStringLiteral("warnings"), warnings);
+    }
+    const QJsonValue added = drawing.value(QStringLiteral("drawing"));
+    if (!added.isNull() && !added.isUndefined()) {
+      QJsonArray warnings = answer.value(QStringLiteral("warnings")).toArray();
+      if (!failed3d.isEmpty()) {
+        warnings.append(QObject::tr("The drawing's 3D content could not be read: %1").arg(failed3d));
+      }
+      for (const QJsonValue& note : drawing.value(QStringLiteral("notes")).toArray()) {
+        warnings.append(note);
+      }
+      answer.insert(QStringLiteral("warnings"), warnings);
+      answer.insert(QStringLiteral("drawing_2d"), drawing);
+    } else if (!failed3d.isEmpty()) {
+      std::fprintf(stderr, "import-failed %s\n", failed3d.toUtf8().constData());
+      return endWorker(3);
+    }
   }
+  const QByteArray label = QFileInfo(QString::fromUtf8(path)).fileName().toUtf8();
+  const qint64 imported = clock.restart();
+  const QByteArray build = resultStoreBuildId().toUtf8();
   if (parser.isSet(store)) {
     const QByteArray folder = parser.value(store).toUtf8();
-    document->set_result_store(rustStr(folder), rustStr(resultStoreBuildId().toUtf8()), rustStr(label));
+    document->set_result_store(rustStr(folder), rustStr(build), rustStr(label));
+  }
+  if (parser.isSet(handOff)) {
+    // Both stores at once: each result is read and compressed once, on
+    // several threads (mitcad#6084: a building project has 13,000).
+    const QByteArray folder = parser.value(handOff).toUtf8();
+    const QJsonObject written = parseObject(document->hand_off_and_persist(
+        rustStr(folder), rustStr(build), rustStr(label), parser.value(minMs).toDouble()));
+    const auto results = [&written](const QString& where) {
+      return written.value(where).toObject().value(QStringLiteral("results")).toInt();
+    };
+    std::printf("import-handed-over %d\n", results(QStringLiteral("handed")));
+    if (parser.isSet(store)) {
+      std::printf("import-stored %d\n", results(QStringLiteral("stored")));
+    }
+    std::fflush(stdout);
+  } else if (parser.isSet(store)) {
     const QJsonObject persisted = parseObject(document->persist_results(parser.value(minMs).toDouble()));
     std::printf("import-stored %d\n", persisted.value(QStringLiteral("results")).toInt());
     std::fflush(stdout);
   }
+  const qint64 stored = clock.restart();
   const rust::String design = document->to_json();
   if (!writeFile(parser.value(output), QByteArray(design.data(), static_cast<qsizetype>(design.size()))) ||
       !writeFile(parser.value(result), QJsonDocument(answer).toJson(QJsonDocument::Compact))) {
     std::fprintf(stderr, "import-failed cannot write the result\n");
     return endWorker(3);
   }
+  // (The steps of an import that times them: a building project's.)
+  QStringList steps;
+  const QJsonObject times = answer.value(QStringLiteral("report"))
+                                .toObject()
+                                .value(QStringLiteral("import"))
+                                .toObject()
+                                .value(QStringLiteral("times"))
+                                .toObject();
+  for (auto it = times.begin(); it != times.end(); ++it) {
+    steps << QStringLiteral("%1 %2").arg(it.key()).arg(it.value().toDouble() * 1000.0, 0, 'f', 0);
+  }
+  std::printf("import-times import %lld ms%s, results written %lld ms, design written %lld ms\n",
+              static_cast<long long>(imported),
+              steps.isEmpty() ? "" : qPrintable(QStringLiteral(" (%1)").arg(steps.join(QStringLiteral(", ")))),
+              static_cast<long long>(stored), static_cast<long long>(clock.elapsed()));
   std::printf("import-done\n");
   std::fflush(stdout);
   return endWorker(0);
@@ -593,10 +733,26 @@ void F3dImport::start() {
     m_process->kill();
   });
 
+  // What becomes of the features that do not rebuild (mitcad#7372): asked
+  // by File > Open and Import, before anything of the file is read.
+  if (!m_preset && m_ask && !m_preserveHistory && importAsksHistoryChoice(m_path)) {
+    const QPointer<F3dImport> self(this);
+    const std::optional<bool> preserve = askImportHistory(m_window, m_path, m_batchCount);
+    if (self == nullptr || m_finished) {
+      return;
+    }
+    if (!preserve) {
+      done(false, QString());
+      return;
+    }
+    m_preserveHistory = preserve;
+  }
+
   if (m_preset) {
     // (Run again with the options of the import before, mitcad#379.)
   } else if (!isFreeCadFile(m_path) && !isIptFile(m_path) && !isIfcFile(m_path) && !isRvtFile(m_path) &&
-             !isSolidcraftFile(m_path) && !isDwgFile(m_path) && !isThreeDmFile(m_path)) {
+             !isSolidcraftFile(m_path) && !isDwgFile(m_path) && !isThreeDmFile(m_path) && !isSldprtFile(m_path) &&
+             !isXtFile(m_path) && !isParFile(m_path)) {
     // The documents it refers to, listed by the worker (mitcad#922); the
     // import starts once they are asked for (finishReferences).
     m_folder = QFileInfo(m_path).absolutePath();
@@ -612,23 +768,43 @@ void F3dImport::start() {
     // and Import, else as chosen last.
     bool history = iamPartsHistory(QSettings());
     if (m_ask) {
-      const std::optional<bool> chosen = askIamImport(m_window, m_path);
+      const std::optional<IamImportChoice> chosen = askIamImport(m_window, m_path, m_preserveHistory.value_or(false));
       if (!chosen) {
         done(false, QString());
         return;
       }
-      history = *chosen;
+      history = chosen->history;
+      // (The stored bodies only: nothing said for a batch's other files.)
+      if (history) {
+        m_preserveHistory = chosen->preserveHistory;
+      } else {
+        m_preserveHistory.reset();
+      }
     }
     m_options.insert(QStringLiteral("history"), history);
     qInfo().noquote() << QStringLiteral("Import of %1: parts with their design history %2")
-                             .arg(name, history ? QStringLiteral("on") : QStringLiteral("off"));
+                             .arg(logname::file(name), history ? QStringLiteral("on") : QStringLiteral("off"));
     // The folders searched for missing files before (mitcad#2658), after
     // the assembly's own folder tree; asked (File > Open and Import), the
     // files still missing go to the Missing Files dialog first.
     const QStringList folders = iamSearchFolders(QSettings());
     if (!folders.isEmpty()) {
       m_options.insert(QStringLiteral("search_paths"), QJsonArray::fromStringList(folders));
-      qInfo().noquote() << QStringLiteral("Import of %1: %2 remembered search folders").arg(name).arg(folders.size());
+      qInfo().noquote() << QStringLiteral("Import of %1: %2 remembered search folders").arg(logname::file(name))
+                               .arg(folders.size());
+    }
+    if (m_ask) {
+      m_folder = QFileInfo(m_path).absolutePath();
+      listIamFiles();
+      return;
+    }
+  } else if (isSldasmFile(m_path) || isAsmFile(m_path)) {
+    // A .sldasm assembly's missing files as an .iam's (mitcad#2929), an
+    // .asm's too (mitcad#6766): the remembered folders searched, the files
+    // still missing asked first.
+    const QStringList folders = iamSearchFolders(QSettings());
+    if (!folders.isEmpty()) {
+      m_options.insert(QStringLiteral("search_paths"), QJsonArray::fromStringList(folders));
     }
     if (m_ask) {
       m_folder = QFileInfo(m_path).absolutePath();
@@ -669,13 +845,25 @@ void F3dImport::startWorker(const QStringList& arguments) {
   m_process->start(QCoreApplication::applicationFilePath(), arguments);
 }
 
+bool F3dImport::preservesHistory() const {
+  return m_options.value(QStringLiteral("preserve_history")).toBool();
+}
+
 void F3dImport::startImport() {
   m_phase = Phase::Importing;
   m_listing.clear();
+  if (!m_preset && m_preserveHistory.value_or(false)) {
+    m_options.insert(QStringLiteral("preserve_history"), true);
+  }
+  if (preservesHistory()) {
+    qInfo().noquote() << QStringLiteral("Import of %1: %2").arg(logname::file(QFileInfo(m_path).fileName()),
+                                                                importHistoryChoiceName(true));
+  }
   m_dialog->setStoppable(!isFreeCadFile(m_path) && !isIptFile(m_path) && !isIfcFile(m_path) &&
                          !isRvtFile(m_path) && !isSolidcraftFile(m_path) && !isDwgFile(m_path) &&
-                         !isThreeDmFile(m_path));
-  qInfo().noquote() << QStringLiteral("Import of %1 started").arg(QFileInfo(m_path).fileName());
+                         !isThreeDmFile(m_path) && !isSldprtFile(m_path) && !isXtFile(m_path) &&
+                         !isParFile(m_path));
+  qInfo().noquote() << QStringLiteral("Import of %1 started").arg(logname::file(QFileInfo(m_path).fileName()));
   QStringList arguments{QStringLiteral("--import-worker"), m_path, QStringLiteral("--output"),
                         m_dir.filePath(QStringLiteral("import.mitcad")), QStringLiteral("--result"),
                         m_dir.filePath(QStringLiteral("result.json"))};
@@ -725,7 +913,8 @@ void F3dImport::listReferences() {
   const QString design = QFileInfo(m_path).fileName();
   m_phase = Phase::ListingReferences;
   m_listing = tr("Reading the documents %1 refers to").arg(design);
-  qInfo().noquote() << QStringLiteral("Import references of %1: listed in the import process").arg(design);
+  qInfo().noquote() << QStringLiteral("Import references of %1: listed in the import process")
+                           .arg(logname::file(design));
   QStringList arguments{QStringLiteral("--import-worker"), m_path, QStringLiteral("--list-references"),
                         QStringLiteral("--result"), m_dir.filePath(QStringLiteral("listing.json"))};
   if (!m_referenceFiles.isEmpty()) {
@@ -746,7 +935,7 @@ void F3dImport::listLinks() {
   const QString project = QFileInfo(m_path).fileName();
   m_phase = Phase::ListingLinks;
   m_listing = tr("Reading the linked models of %1").arg(project);
-  qInfo().noquote() << QStringLiteral("Import links of %1: listed in the import process").arg(project);
+  qInfo().noquote() << QStringLiteral("Import links of %1: listed in the import process").arg(logname::file(project));
   // Listed once (mitcad#413: each listing reads the project): a link is
   // found by its own name, so a file chosen for one finds no other.
   m_dialog->setStoppable(false);
@@ -775,7 +964,8 @@ void F3dImport::listingFinished(int exitCode, QProcess::ExitStatus status) {
   } else if (status != QProcess::NormalExit || (exitCode != 0 && m_failure.isEmpty())) {
     // A reader's fault on the file (a crash, a panic, memory): the import
     // would meet it again.
-    qWarning().noquote() << QStringLiteral("Import %1 of %2: the import process stopped").arg(what, name);
+    qWarning().noquote() << QStringLiteral("Import %1 of %2: the import process stopped")
+                                .arg(what, logname::file(name));
     done(false, failure(exitCode, status));
     return;
   } else if (exitCode != 0) {
@@ -792,7 +982,8 @@ void F3dImport::listingFinished(int exitCode, QProcess::ExitStatus status) {
     }
   }
   if (!notListed.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Import %1 of %2 not listed: %3").arg(what, name, notListed);
+    qInfo().noquote() << QStringLiteral("Import %1 of %2 not listed: %3")
+                             .arg(what, logname::file(name), logname::text(notListed));
     if (references) {
       finishReferences();
     } else {
@@ -813,7 +1004,8 @@ void F3dImport::listIamFiles() {
   const QString assembly = QFileInfo(m_path).fileName();
   m_phase = Phase::ListingFiles;
   m_listing = tr("Reading the files %1 refers to").arg(assembly);
-  qInfo().noquote() << QStringLiteral("Import files of %1: listed in the import process").arg(assembly);
+  qInfo().noquote() << QStringLiteral("Import files of %1: listed in the import process")
+                           .arg(logname::file(assembly));
   QStringList arguments{QStringLiteral("--import-worker"), m_path, QStringLiteral("--list-references"),
                         QStringLiteral("--result"), m_dir.filePath(QStringLiteral("listing.json"))};
   // The folders and files chosen so far find what they can.
@@ -843,7 +1035,7 @@ void F3dImport::iamFilesListed(const QJsonObject& listed) {
   }
   if (missing.isEmpty()) {
     qInfo().noquote() << QStringLiteral("Missing Files: none to ask in %1 (%2 files listed)")
-                             .arg(assembly)
+                             .arg(logname::file(assembly))
                              .arg(listed.value(QStringLiteral("files")).toArray().size());
     startImport();
     return;
@@ -914,7 +1106,7 @@ void F3dImport::referencesListed(const QJsonObject& listed) {
     }
     if (missing.isEmpty()) {
       qInfo().noquote() << QStringLiteral("Import references of %1: %2 found, %3 skipped")
-                               .arg(design)
+                               .arg(logname::file(design))
                                .arg(found)
                                .arg(m_skipped.size());
       finishReferences();
@@ -927,9 +1119,9 @@ void F3dImport::referencesListed(const QJsonObject& listed) {
     const QString what = name.isEmpty() ? tr("a Document %1 Refers To").arg(design) : name;
     const QString title = version > 0 ? tr("Find %1, Version %2").arg(what).arg(version) : tr("Find %1").arg(what);
     qInfo().noquote() << QStringLiteral("References dialog: %1 version %2 of %3")
-                             .arg(name.isEmpty() ? QStringLiteral("?") : name)
+                             .arg(name.isEmpty() ? QStringLiteral("?") : logname::file(name))
                              .arg(version)
-                             .arg(design);
+                             .arg(logname::file(design));
     // (The progress dialog comes back with the next process.)
     m_dialog->hide();
     const QPointer<F3dImport> self(this);
@@ -945,7 +1137,7 @@ void F3dImport::referencesListed(const QJsonObject& listed) {
     }
     m_referenceFiles.insert(urn, file);
     m_folder = QFileInfo(file).absolutePath();
-    qInfo().noquote() << QStringLiteral("References dialog: chose %1").arg(QFileInfo(file).fileName());
+    qInfo().noquote() << QStringLiteral("References dialog: chose %1").arg(logname::file(QFileInfo(file).fileName()));
     // Listed again: the chosen file's folder may hold the others, and a
     // document found refers to its own.
     listReferences();
@@ -980,7 +1172,7 @@ void F3dImport::linksListed(const QJsonObject& listed) {
       continue;
     }
     asked.append(missing);
-    qInfo().noquote() << QStringLiteral("Links dialog: %1 of %2").arg(missing, project);
+    qInfo().noquote() << QStringLiteral("Links dialog: %1 of %2").arg(logname::file(missing), logname::file(project));
     // (The progress dialog comes back with the import's process.)
     m_dialog->hide();
     const QPointer<F3dImport> self(this);
@@ -995,7 +1187,7 @@ void F3dImport::linksListed(const QJsonObject& listed) {
     }
     files.insert(missing, file);
     m_folder = QFileInfo(file).absolutePath();
-    qInfo().noquote() << QStringLiteral("Links dialog: chose %1").arg(QFileInfo(file).fileName());
+    qInfo().noquote() << QStringLiteral("Links dialog: chose %1").arg(logname::file(QFileInfo(file).fileName()));
   }
   if (!files.isEmpty()) {
     m_options.insert(QStringLiteral("link_files"), files);
@@ -1040,6 +1232,11 @@ void F3dImport::readProgressLines(QByteArray& pending) {
       qInfo().noquote() << QStringLiteral("Import stored %1 results").arg(line.mid(14).toInt());
       continue;
     }
+    // Where the import process's time went (mitcad#6084).
+    if (line.startsWith(QStringLiteral("import-times "))) {
+      qInfo().noquote() << QStringLiteral("Import times of %1: %2").arg(logname::file(name), line.mid(13));
+      continue;
+    }
     if (line.startsWith(QStringLiteral("import-ask "))) {
       // (Asked once back in the event loop, not inside this read.)
       const QString question = line.mid(11);
@@ -1047,8 +1244,10 @@ void F3dImport::readProgressLines(QByteArray& pending) {
       continue;
     }
     if (line == QStringLiteral("import-stopping")) {
-      qInfo().noquote() << QStringLiteral("Import of %1 stopping: the remaining items take the file's bodies")
-                               .arg(name);
+      qInfo().noquote() << (preservesHistory()
+                                ? QStringLiteral("Import of %1 stopping: the remaining items keep their places")
+                                : QStringLiteral("Import of %1 stopping: the remaining items take the file's bodies"))
+                               .arg(logname::file(name));
       continue;
     }
     // An .iam assembly's part (mitcad#507): its import started or done.
@@ -1060,19 +1259,26 @@ void F3dImport::readProgressLines(QByteArray& pending) {
         // A new part's timeline, if it has one.
         m_progress.startPart();
         qInfo().noquote()
-            << QStringLiteral("Import of %1: part %2 of %3: %4").arg(name).arg(m_part).arg(m_parts).arg(m_partName);
+            << QStringLiteral("Import of %1: part %2 of %3: %4").arg(logname::file(name)).arg(m_part).arg(m_parts)
+                   .arg(logname::component(m_partName));
       } else {
         m_partsDone = std::max(m_partsDone, m_part);
         qInfo().noquote() << QStringLiteral("Import of %1: part %2 of %3: %4: %5 in %6 s")
-                                 .arg(name)
+                                 .arg(logname::file(name))
                                  .arg(m_part)
                                  .arg(m_parts)
-                                 .arg(m_partName, part->outcome)
+                                 .arg(logname::component(m_partName), part->outcome)
                                  .arg(part->seconds, 0, 'f', 2);
       }
       continue;
     }
     if (line == QStringLiteral("import-listed")) {
+      continue;
+    }
+    // Its tries and its peak memory with the phase it was in (mitcad#6684):
+    // a report of an import that took much memory shows them.
+    if (const QString note = importRunNote(line, name); !note.isEmpty()) {
+      qInfo().noquote() << QStringLiteral("Import run of %1: %2").arg(logname::file(name), note);
       continue;
     }
     if (line.startsWith(QStringLiteral("import-failed "))) {
@@ -1090,7 +1296,7 @@ void F3dImport::askRetryBodies(const QString& question) {
     return;
   }
   const QString name = QFileInfo(m_path).fileName();
-  qInfo().noquote() << QStringLiteral("Import of %1 asks: %2").arg(name, question);
+  qInfo().noquote() << QStringLiteral("Import of %1 asks: %2").arg(logname::file(name), question);
   // (On the heap, under the window: the import may end, and this object
   // go, while it asks.)
   QPointer<QMessageBox> box =
@@ -1118,7 +1324,7 @@ void F3dImport::askRetryBodies(const QString& question) {
   m_question = nullptr;
   m_process->write(replacing ? "answer replace\n" : "answer keep\n");
   qInfo().noquote() << QStringLiteral("Import of %1 answer: %2")
-                           .arg(name, replacing ? QStringLiteral("replace") : QStringLiteral("keep"));
+                           .arg(logname::file(name), replacing ? QStringLiteral("replace") : QStringLiteral("keep"));
 }
 
 void F3dImport::tick() {
@@ -1148,8 +1354,11 @@ void F3dImport::tick() {
                              .arg(shown)
                              .arg(m_parts > 0 ? m_parts : m_progress.items());
   }
-  const QString time = m_stopping ? tr("Stopping: the remaining items come in as the file's bodies (%1 s)").arg(seconds)
-                                  : tr("%1 s elapsed").arg(seconds);
+  const QString time =
+      !m_stopping ? tr("%1 s elapsed").arg(seconds)
+      : preservesHistory()
+          ? tr("Stopping: the remaining items keep their places in the timeline without a result (%1 s)").arg(seconds)
+          : tr("Stopping: the remaining items come in as the file's bodies (%1 s)").arg(seconds);
   // A batch's file (mitcad#1894): which of how many.
   const QString file = m_batchCount > 1 ? tr("Importing %1 (file %2 of %3)")
                                               .arg(QFileInfo(m_path).fileName())
@@ -1167,7 +1376,7 @@ void F3dImport::stop() {
   }
   m_stopping = true;
   qInfo().noquote() << QStringLiteral("Import of %1: stop requested after %2 s")
-                           .arg(QFileInfo(m_path).fileName())
+                           .arg(logname::file(QFileInfo(m_path).fileName()))
                            .arg(m_clock.elapsed() / 1000);
   m_process->write("stop\n");
   m_dialog->setStopping();
@@ -1178,7 +1387,7 @@ void F3dImport::cancel() {
   if (m_finished) {
     return;
   }
-  qInfo().noquote() << QStringLiteral("Import of %1 cancelled").arg(QFileInfo(m_path).fileName());
+  qInfo().noquote() << QStringLiteral("Import of %1 cancelled").arg(logname::file(QFileInfo(m_path).fileName()));
   if (m_process != nullptr) {
     m_process->kill();
   }
@@ -1192,10 +1401,13 @@ QString F3dImport::failure(int exitCode, QProcess::ExitStatus status) const {
   }
   // Otherwise it stopped (a crash, a panic of a reader, memory): said in
   // words with the item it was importing (mitcad#2085); its last raw line
-  // goes to the log only.
+  // goes to the log only, as does how the process ended.
+  qWarning().noquote() << QStringLiteral("Import of %1: the import process ended: %2")
+                              .arg(logname::file(QFileInfo(m_path).fileName()),
+                                   workerEndText(exitCode, status == QProcess::CrashExit));
   if (!m_lastLine.isEmpty()) {
     qWarning().noquote() << QStringLiteral("Import of %1: the import process's last line: %2")
-                                .arg(QFileInfo(m_path).fileName(), m_lastLine);
+                                .arg(logname::file(QFileInfo(m_path).fileName()), logname::text(m_lastLine));
   }
   return importWorkerStopped(status == QProcess::CrashExit, exitCode, stoppedItem(), m_lastLine);
 }
@@ -1251,8 +1463,7 @@ void F3dImport::processFinished(int exitCode, QProcess::ExitStatus status) {
   if (m_question != nullptr) {
     m_question->reject(); // (the import no longer waits for the answer)
   }
-  emit finished(true, project, report, QString());
-  deleteLater();
+  tell(true, project, report, QString());
 }
 
 void F3dImport::done(bool ok, const QString& error) {
@@ -1269,8 +1480,19 @@ void F3dImport::done(bool ok, const QString& error) {
   if (m_question != nullptr) {
     m_question->reject();
   }
-  emit finished(ok, QByteArray(), QJsonObject(), error);
-  deleteLater();
+  tell(ok, QByteArray(), QJsonObject(), error);
+}
+
+void F3dImport::tell(bool ok, const QByteArray& design, const QJsonObject& result, const QString& error) {
+  std::function<void()> now = [this, ok, design, result, error] {
+    emit finished(ok, design, result, error);
+    deleteLater();
+  };
+  if (m_delivery) {
+    m_delivery(this, std::move(now));
+  } else {
+    now();
+  }
 }
 
 } // namespace mitcad

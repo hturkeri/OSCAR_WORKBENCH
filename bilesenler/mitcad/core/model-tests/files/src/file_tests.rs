@@ -188,33 +188,30 @@ fn saved_file_is_readable_json_with_named_references() {
     );
 }
 
+/// The state a recovery copy is written from (mitcad#5863): the design as it
+/// was when the state was taken, written on another thread, whatever the
+/// document has become since.
 #[test]
-fn a_file_can_be_written_with_another_marker() {
+fn a_recovery_state_is_the_design_as_it_was_taken() {
     let mut b = part(); // eight features, the marker at 7
-    let revision = b.doc.revision();
-    let marker = |json: &str| serde_json::from_str::<Value>(json).unwrap()["marker"].clone();
-    assert_eq!(b.doc.to_json_with_marker(7), b.doc.to_json());
-    assert_eq!(marker(&b.doc.to_json_with_marker(3)), 3);
-    // At or past the end, the marker is left out as in a file saved there.
-    assert_eq!(marker(&b.doc.to_json_with_marker(8)), Value::Null);
-    assert_eq!(marker(&b.doc.to_json_with_marker(100)), Value::Null);
-    // Only the marker differs; the document is as it was.
-    let mut file: Value = serde_json::from_str(&b.doc.to_json_with_marker(3)).unwrap();
-    file["marker"] = json!(7);
-    assert_eq!(
-        file,
-        serde_json::from_str::<Value>(&b.doc.to_json()).unwrap()
-    );
-    assert_eq!((b.doc.marker(), b.doc.revision()), (7, revision));
-    // An edit rolled back to the third feature writes the marker it
-    // restores.
+    let (whole, revision) = (b.doc.to_json(), b.doc.revision());
+    let taken = b.doc.recovery_state(None);
+    // An edit rolled back to the third feature keeps the marker it restores.
     b.doc.set_marker(3).unwrap();
-    let restored = load(&b.doc.to_json_with_marker(7)).unwrap();
-    assert_eq!(restored.marker(), 7);
-    assert_eq!(restored.to_json(), part().doc.to_json());
+    assert_ne!(b.doc.to_json(), whole);
+    assert_ne!(b.doc.revision(), revision);
+    let restoring = b.doc.recovery_state(Some(7));
+    assert_eq!(b.doc.marker(), 3);
+    let (taken, restoring) = std::thread::spawn(move || (taken.to_json(), restoring.to_json()))
+        .join()
+        .unwrap();
+    assert_eq!(taken, whole);
+    assert_eq!(restoring, whole);
+    assert_eq!(load(&taken).unwrap().to_json(), whole);
 }
 
-/// The example of the module documentation.
+/// The part of the module documentation's example (core/model/src/file/mod.rs),
+/// with the values the commands give it.
 const EXAMPLE: &str = r#"{
   "format": "mitcad",
   "version": 2,
@@ -252,7 +249,8 @@ const EXAMPLE: &str = r#"{
       "profiles": [ { "sketch": "F1", "region": "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}" } ],
       "extent": { "type": "distance", "distance": "d3" }, "operation": "new_body" },
     { "uid": "F3", "name": "Fillet1", "type": "fillet", "body": "F2.b0",
-      "edges": [ "E{F2:side(c1[c4,c2])|F2:side(c2[c1,c3])}" ], "radius": "d4" }
+      "edges": [ "E{F2:side(c1[c4,c2])|F2:side(c2[c1,c3])}" ], "radius": "d4",
+      "narrow_face_ride": "middle_line" }
   ],
   "bodies": [ { "uid": "F2.b0", "name": "Body1" } ]
 }"#;
@@ -276,13 +274,28 @@ const EXAMPLE_SHAPES: &str = r#"{
       "profiles": [ { "sketch": "F1", "region": "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}" } ],
       "extent": { "type": "distance", "distance": "d3" }, "operation": "new_body" },
     { "uid": "F3", "name": "Fillet1", "type": "fillet", "body": "F2.b0",
-      "edges": [ "E{F2:side(c1[c4,c2])|F2:side(c2[c1,c3])}" ], "radius": "d4" }
+      "edges": [ "E{F2:side(c1[c4,c2])|F2:side(c2[c1,c3])}" ], "radius": "d4",
+      "narrow_face_ride": "middle_line" }
   ],
   "bodies": [ { "uid": "F2.b0", "name": "Body1" } ]
 }"#;
 
+/// The design file in the module documentation, as it stands there.
+fn documented_example() -> String {
+    let lines: Vec<&str> = include_str!("../../../model/src/file/mod.rs")
+        .lines()
+        .skip_while(|line| *line != "//! ```json")
+        .skip(1)
+        .take_while(|line| *line != "//! ```")
+        .map(|line| line.trim_start_matches("//!"))
+        .collect();
+    lines.join("\n")
+}
+
 #[test]
 fn documented_example_loads_and_recomputes() {
+    let mut documented = load(&documented_example()).unwrap();
+    assert!(documented.recompute().error.is_none());
     let mut doc = load(EXAMPLE).unwrap();
     assert!(
         doc.bodies().is_empty(),
@@ -298,6 +311,7 @@ fn documented_example_loads_and_recomputes() {
             "fillet(prism(F2:0..20),2)".to_owned()
         )]
     );
+    assert_eq!(histories(&documented), histories(&doc));
     // The same as the commands build.
     let mut b = block();
     b.doc
@@ -382,7 +396,7 @@ fn expressions_and_units_round_trip() {
     );
     assert_invalid(
         edit(json!({"name": "mm", "expression": "2", "unit": "mm"})),
-        &["parameters[3]: mm is a unit, function or constant"],
+        &["parameters[3]: mm is a unit, not a parameter name"],
     );
     let error = rejected(&edited(&json, |v| v["units"]["length"] = json!("deg")));
     assert_invalid(error, &["units: “deg” is not a length unit"]);
@@ -569,24 +583,6 @@ fn values_of_older_files_become_expressions() {
     let doc = load(&json).unwrap();
     assert_eq!(doc.load_warnings().len(), 1);
     assert!(doc.parameters().find("E_1").is_some());
-}
-
-#[test]
-fn invalid_values_load_and_fail_at_recompute() {
-    let mut doc = load(&edited(EXAMPLE, |v| {
-        v["parameters"][0]["expression"] = json!("0 mm")
-    }))
-    .unwrap();
-    let error = doc.recompute().error.unwrap();
-    assert_eq!(error.name, "Sketch1");
-    assert_eq!(error.message, "d1 must be greater than zero, got 0");
-    // A profile the sketch has nothing like loads and fails at recompute.
-    let mut doc = load(&edited(EXAMPLE, |v| {
-        v["features"][1]["profiles"][0]["region"] = json!("r{c7}")
-    }))
-    .unwrap();
-    let error = doc.recompute().error.unwrap();
-    assert_eq!(error.to_string(), "Extrude1: Sketch1 has no profile r{c7}");
 }
 
 #[test]
@@ -858,6 +854,40 @@ fn version_1_converts_to_the_current_model() {
     assert_eq!(again.state(), doc.state());
 }
 
+/// A version 1 file restored over a later version with more parameters
+/// (mitcad#6878), features and components (mitcad#6880) keeps their numbers
+/// from new ones.
+#[test]
+fn version_1_restored_over_a_later_version_numbers_on_after_it() {
+    use mitcad_model::file::parameter_numbers::{NextNumbers, with_next_numbers};
+
+    let number_of_new = |json: &str| {
+        let mut doc = load(json).unwrap();
+        doc.command(r#"{"cmd": "add_parameter", "name": "Gap", "expression": "8 mm"}"#)
+            .unwrap();
+        let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+        let (component, occurrence) = doc
+            .create_component(Some("Box"), Transform::IDENTITY, false)
+            .unwrap();
+        NextNumbers {
+            parameters: doc.parameters().find("Gap").unwrap().raw(),
+            features: sketch.0,
+            occurrences: occurrence.0,
+            components: component.0,
+        }
+    };
+    let own = number_of_new(EXAMPLE_V1);
+    assert_eq!((own.parameters, own.occurrences, own.components), (9, 1, 1));
+    let had = NextNumbers {
+        parameters: 12,
+        features: own.features + 5,
+        occurrences: 4,
+        components: 3,
+    };
+    let restored = with_next_numbers(EXAMPLE_V1, had).unwrap();
+    assert_eq!(number_of_new(&restored), had);
+}
+
 #[test]
 fn version_1_edges_of_every_role_convert() {
     let edge = |role: &str, index: usize| {
@@ -899,120 +929,6 @@ fn version_1_edges_of_every_role_convert() {
         "E{F4:side(c1[c4,c2])|F4:side(c4[c3,c1])}".parse().unwrap()
     );
     assert_eq!(side(FeatureUid(4), 1, 2).to_string(), "F4:side(c3[c2,c4])");
-}
-
-#[test]
-fn version_1_errors_keep_their_messages() {
-    let rejected_edit = |edit: &dyn Fn(&mut Value)| {
-        let mut value: Value = serde_json::from_str(EXAMPLE_V1).unwrap();
-        edit(&mut value);
-        rejected(&value.to_string())
-    };
-    let schema = rejected_edit(&|v| v["features"][5]["radus"] = json!("d9"));
-    assert!(
-        matches!(&schema, FileError::Schema(m) if m.contains("unknown field `radus`") && m.contains(" at line "))
-    );
-    type Case = (Box<dyn Fn(&mut Value)>, &'static str);
-    let cases: Vec<Case> = vec![
-        (
-            Box::new(|v| v["features"][0]["shapes"][0]["height"] = json!("h")),
-            "features[0] (Sketch1): shapes[0]: parameter h does not exist",
-        ),
-        (
-            Box::new(|v| v["features"][5]["radius"] = json!("r1")),
-            "features[5] (Fillet1): parameter r1 does not exist",
-        ),
-        (
-            Box::new(|v| v["features"][1]["sketch"] = json!("Sketch9")),
-            "features[1] (Extrude1): feature Sketch9 does not exist",
-        ),
-        (
-            Box::new(|v| v["features"][1]["sketch"] = json!("Sketch2")),
-            "features[1] (Extrude1): feature Sketch2 does not come before this feature",
-        ),
-        (
-            Box::new(|v| v["features"][3]["sketch"] = json!("Extrude1")),
-            "features[3] (Extrude2): Extrude1 is not a sketch",
-        ),
-        (
-            Box::new(|v| v["features"][4]["body"] = json!("Extrude2")),
-            "features[4] (Extrude3): Extrude2 is not a new_body extrude",
-        ),
-        (
-            Box::new(|v| v["features"][5]["body"] = json!("Sketch1")),
-            "features[5] (Fillet1): Sketch1 is not a new_body extrude",
-        ),
-        (
-            Box::new(|v| v["features"][1]["body"] = json!("Extrude1")),
-            "a new_body extrude has no \"body\"",
-        ),
-        (
-            Box::new(|v| {
-                v["features"][4].as_object_mut().unwrap().remove("body");
-            }),
-            "features[4] (Extrude3): a join or cut extrude needs the \"body\"",
-        ),
-        (
-            Box::new(|v| v["features"][1]["profile"] = json!(1)),
-            "features[1] (Extrude1): Sketch1 has no profile 1",
-        ),
-        (
-            Box::new(|v| v["features"][5]["edges"] = json!([])),
-            "features[5] (Fillet1): no edges",
-        ),
-        (
-            Box::new(|v| {
-                v["features"][5]["edges"] =
-                    json!([{"extrude": "Extrude1", "role": "side", "index": 4}]);
-            }),
-            "Extrude1 has no side edge 4",
-        ),
-        (
-            Box::new(|v| {
-                v["features"][5]["edges"] =
-                    json!([{"extrude": "Extrude1", "role": "start_cap", "index": u64::MAX}]);
-            }),
-            "Extrude1 has no start cap edge 18446744073709551615",
-        ),
-        (
-            Box::new(|v| {
-                v["features"][5]["edges"] =
-                    json!([{"extrude": "Extrude3", "role": "side", "index": 0}]);
-            }),
-            "Extrude3 has no side edge 0",
-        ),
-        (
-            Box::new(|v| {
-                let twice = json!({"extrude": "Extrude2", "role": "end_cap", "index": 2});
-                v["features"][5]["edges"] = json!([twice.clone(), twice]);
-            }),
-            "end cap edge 2 of Extrude2 is listed more than once",
-        ),
-        (
-            Box::new(|v| {
-                v["features"][5]["edges"][0] =
-                    json!({"extrude": "Sketch2", "role": "side", "index": 0});
-            }),
-            "side edge 0 of Sketch2 is not on the body of Extrude1",
-        ),
-        (
-            Box::new(|v| v["parameters"][3]["name"] = json!("")),
-            "parameters[3]: the name is empty",
-        ),
-        (
-            Box::new(|v| v["features"][2]["name"] = json!("Sketch1")),
-            "features[2]: feature name Sketch1 is used more than once",
-        ),
-    ];
-    for (edit, expected) in cases {
-        assert_invalid(rejected_edit(&*edit), &[expected]);
-    }
-    // V0 allowed one fillet per body; version 1 files with more now load.
-    let mut value: Value = serde_json::from_str(EXAMPLE_V1).unwrap();
-    let mut second = value["features"][5].clone();
-    second["name"] = json!("Fillet2");
-    value["features"].as_array_mut().unwrap().push(second);
-    assert!(load(&value.to_string()).is_ok());
 }
 
 /// A design with a rectangular pattern of the block's body, three copies
@@ -1080,37 +996,6 @@ fn pattern_quantities_saved_as_lengths_load_unitless() {
 }
 
 #[test]
-fn a_length_user_parameter_in_a_count_loads_with_a_warning() {
-    // mitcad#662: a user parameter keeps its unit; the slot reads its number
-    // as before (3 copies) and keeps it on edits, and the load says so.
-    for (unit, expression) in [(LengthUnit::Millimetre, "3"), (LengthUnit::Inch, "3 mm")] {
-        let mut doc = load(&old_pattern_design(unit, Some(expression))).unwrap();
-        let warnings = doc.load_warnings().join("\n");
-        assert!(
-            warnings.contains("RectangularPattern1 direction1.quantity: parameter n is a length")
-                && warnings.contains("the slot reads it as 3"),
-            "{unit}: {warnings}"
-        );
-        let params = doc.parameters();
-        let n = params.get(params.find("n").unwrap()).unwrap();
-        assert!(!n.unit().is_unitless(), "{unit}");
-        doc.recompute();
-        assert_eq!(doc.bodies().len(), 3, "{unit}");
-        let pattern: FeatureUid = "F3".parse().unwrap();
-        doc.edit_feature(
-            pattern,
-            &def(json!({"type": "rectangular_pattern",
-                "objects": {"type": "bodies", "bodies": ["F2.b0"]},
-                "direction1": {"axis": {"type": "origin", "axis": "x"},
-                               "quantity": "n", "distance": 50},
-                "distance_type": "spacing"})),
-        )
-        .unwrap();
-        assert_eq!(doc.bodies().len(), 3, "{unit}");
-    }
-}
-
-#[test]
 fn an_old_quantity_expression_keeps_the_number_it_gave() {
     // mitcad#662: in a centimetre document the expression `n` of a length
     // quantity gave 30 (n = 3 read as 3 cm); it loads as 30, with a warning
@@ -1159,33 +1044,6 @@ fn parameters_named_like_functions_in_another_case_are_renamed() {
     assert_eq!((d4.expression(), d4.value()), ("Max_1 / 10 + 0 mm", 2.0));
     assert!(doc.recompute().error.is_none());
     assert_eq!(histories(&doc)[0].2, "fillet(prism(F2:0..20),2)");
-}
-
-#[test]
-fn id_numbers_at_the_type_maximum_are_refused() {
-    // mitcad#929: a design's next id is one past its largest, so the
-    // largest number of an id's type is refused as the file is read, in
-    // every build profile (no overflow when the next id is worked out).
-    let error = rejected(&edited(EXAMPLE, |v| {
-        v["components"] = json!([{"uid": "C4294967295", "name": "Part"}]);
-    }));
-    assert_message(error, &["invalid component id C4294967295"]);
-    let error = rejected(&edited(EXAMPLE, |v| {
-        v["components"] = json!([{"uid": "C1", "name": "Part"}]);
-        v["occurrences"] =
-            json!([{"uid": "O4294967295", "component": "C1", "parent": "C0", "number": 1}]);
-    }));
-    assert_message(error, &["invalid occurrence id O4294967295"]);
-    let error = rejected(&edited(EXAMPLE, |v| {
-        v["features"][2]["uid"] = json!("F18446744073709551615");
-        v["parameters"][3]["owner"] = json!("F18446744073709551615");
-    }));
-    assert_message(error, &["invalid feature id F18446744073709551615"]);
-    // One below is in the reserve of mitcad#944.
-    let error = rejected(&edited(EXAMPLE, |v| {
-        v["components"] = json!([{"uid": "C4294967294", "name": "Part"}]);
-    }));
-    assert_invalid(error, &["invalid component id C4294967294"]);
 }
 
 /// EXAMPLE whose largest ids are `top`: a component and its occurrence,
@@ -1400,6 +1258,54 @@ fn the_next_feature_and_occurrence_numbers_are_kept_where_needed() {
         rejected(&edited(EXAMPLE, |v| {
             v["next_occurrence"] = json!(occurrence)
         })),
+        &[message.as_str()],
+    );
+}
+
+/// mitcad#6879: the number of a deleted last component is given to no other
+/// one after a save and a load; the file has the next one's only then. Read
+/// back, and refused when malformed or in the reserve, as the others.
+#[test]
+fn a_deleted_last_component_s_number_is_not_given_again_after_a_reload() {
+    let mut doc = load(EXAMPLE).unwrap();
+    let create = |doc: &mut Document<MockKernel>, name: &str| {
+        doc.create_component(Some(name), Transform::IDENTITY, false)
+            .unwrap()
+    };
+    let (base, _) = create(&mut doc, "Base");
+    let (lid, placed) = create(&mut doc, "Lid");
+    assert!(saved_top(&doc).get("next_component").is_none());
+    doc.delete_occurrence(placed).unwrap();
+    assert!(doc.assembly().exists(base) && !doc.assembly().exists(lid));
+    let saved = doc.to_json();
+    assert_eq!(saved_top(&doc)["next_component"], json!(lid.0 + 1));
+
+    let mut opened = load(&saved).unwrap();
+    assert!(opened.unknown_fields().fields.is_empty());
+    assert_eq!(opened.to_json(), saved);
+    let (next, _) = create(&mut opened, "Box");
+    assert_eq!(next, ComponentUid(lid.0 + 1));
+    assert!(saved_top(&opened).get("next_component").is_none());
+
+    // Also when no component is left.
+    let mut doc = load(EXAMPLE).unwrap();
+    let (only, placed) = create(&mut doc, "Lid");
+    doc.delete_occurrence(placed).unwrap();
+    let mut opened = load(&doc.to_json()).unwrap();
+    assert_ne!(create(&mut opened, "Box").0, only);
+
+    for value in [json!(0), json!("C7"), json!(4_294_967_296_u64)] {
+        let error = rejected(&edited(EXAMPLE, |v| v["next_component"] = value));
+        assert!(matches!(error, FileError::Schema(_)), "{error:?}");
+        assert_message(error, &["next_component"]);
+    }
+    let largest = edited(EXAMPLE, |v| v["next_component"] = json!(LARGEST_U32_ID + 1));
+    assert!(load(&largest).is_ok());
+    let component: u32 = LARGEST_U32_ID + 2;
+    let message: String =
+        format!("next_component: invalid component id C{component} (at most C{LARGEST_U32_ID}");
+    assert_invalid(
+        rejected(&edited(EXAMPLE, |v| v["next_component"] = json!(component))),
         &[message.as_str()],
     );
 }

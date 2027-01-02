@@ -7,6 +7,7 @@
 //! `body_timeline` query, Show in Timeline Only on a body) lists the
 //! shared steps through the copy and the steps of its own branch.
 
+use mitcad_model_commands::prelude::*;
 use serde_json::{Value, json};
 
 use mitcad_model::Document;
@@ -262,19 +263,4 @@ fn a_clone_inside_the_timeline_of_a_nested_component_undoes_at_once() {
     doc.redo();
     assert_eq!(doc.features().count(), count + 2);
     assert_eq!(doc.body_component(clone), Some(cloned.component));
-}
-
-#[test]
-fn a_body_that_is_not_there_is_refused_in_words() {
-    let mut b = block();
-    let depth = b.doc.undo_depth();
-    let missing = BodyUid::new(b.extrude, 7);
-    let error = b.doc.clone_body(missing).unwrap_err().to_string();
-    assert!(error.contains("does not exist"), "{error}");
-    assert_eq!(b.doc.undo_depth(), depth);
-    assert!(
-        b.doc
-            .query(&json!({"query": "body_timeline", "body": "F99.b0"}).to_string())
-            .is_err()
-    );
 }

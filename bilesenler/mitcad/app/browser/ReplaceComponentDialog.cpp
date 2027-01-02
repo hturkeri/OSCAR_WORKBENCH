@@ -21,6 +21,9 @@
 #include <QtLogging>
 
 #include "../framework/ModelMessages.hpp"
+#include "../framework/NoticeLevel.hpp"
+#include "../library/KeptThreads.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -65,7 +68,7 @@ ReplaceComponentDialog::ReplaceComponentDialog(Run run, LastError lastError, Rep
                                                QWidget* parent)
     : QDialog(parent), m_run(std::move(run)), m_lastError(std::move(lastError)), m_setup(std::move(setup)) {
   setObjectName(QStringLiteral("replaceComponentDialog"));
-  setWindowTitle(tr("Replace Component"));
+  setWindowTitle(tr("Replace %1").arg(m_setup.occurrenceName)); // mitcad#7662
   auto* layout = new QVBoxLayout(this);
   auto* intro = new QLabel(tr("Replaces %1 with another design, a STEP, IGES or circuit board file, a library part "
                               "or another component. Joints, constraints, sketches and the other features that use "
@@ -239,6 +242,11 @@ QJsonObject ReplaceComponentDialog::command() const {
   if (!out.isEmpty() && m_useName->isChecked() && !own.isEmpty()) {
     out.insert(QStringLiteral("name"), own);
   }
+  // A mounted component's replacement without a mount setup (mitcad#4374)
+  // is previewed in place; OK then asks for its setup picks.
+  if (!out.isEmpty()) {
+    out.insert(QStringLiteral("mount_setup"), QStringLiteral("later"));
+  }
   return out;
 }
 
@@ -283,6 +291,10 @@ QJsonObject ReplaceComponentDialog::choice() const {
     const QJsonObject parameters = m_library.value(QStringLiteral("parameters")).toObject();
     if (!parameters.isEmpty()) {
       out.insert(QStringLiteral("parameters"), parameters);
+    }
+    // Modeled Threads as the browser chose it (mitcad#6716).
+    if (m_library.value(QStringLiteral("modeled_threads")).toBool()) {
+      out.insert(QStringLiteral("modeled_threads"), true);
     }
     return out;
   }
@@ -376,6 +388,7 @@ void ReplaceComponentDialog::takeBack() {
     m_run(restore, nullptr);
   }
   m_replaced = false;
+  m_setupNeeded = false;
   m_result = {};
 }
 
@@ -411,7 +424,8 @@ void ReplaceComponentDialog::preview() {
     const QString reason = m_lastError();
     showName(QString());
     m_details->setText(reason);
-    qDebug().noquote() << QStringLiteral("Replace Component preview refused: %1, %2: %3").arg(label, scope, reason);
+    qDebug().noquote() << QStringLiteral("Replace Component preview refused: %1, %2: %3")
+                              .arg(label, scope, logname::text(reason));
     return;
   }
   m_replaced = true;
@@ -437,6 +451,11 @@ void ReplaceComponentDialog::preview() {
   const int unmatched = answer.value(QStringLiteral("unmatched")).toInt();
   QStringList lines;
   lines << tr("%1 is in its place in %n occurrence(s).", "", occurrences).arg(name);
+  // Its threads that stay cosmetic with Modeled Threads (mitcad#7715).
+  if (const QString kept = keptThreadsText(answer); !kept.isEmpty()) {
+    lines << noticeLevelText(NoticeLevel::Warning, kept);
+    qDebug().noquote() << QStringLiteral("Replace Component preview threads: %1").arg(logname::text(kept));
+  }
   if (references.isEmpty()) {
     lines << tr("No joint, constraint or other feature uses the replaced component's geometry.");
   }
@@ -454,6 +473,14 @@ void ReplaceComponentDialog::preview() {
                 "new geometry.",
                 "", unmatched);
   }
+  // A mounted component's replacement without a mount setup (mitcad#4374).
+  m_setupNeeded = answer.value(QStringLiteral("mount_setup_needed")).toBool();
+  if (m_setupNeeded) {
+    lines << tr("%1 has no mount setup: OK asks for the face it lies on and its mount holes, then replaces it and "
+                "cuts its holes again.")
+                 .arg(name);
+    qDebug().noquote() << QStringLiteral("Replace Component preview: %1 needs its mount setup").arg(name);
+  }
   m_details->setText(lines.join(QLatin1Char('\n')));
   ok->setEnabled(true);
   const QString own = offeredName();
@@ -470,6 +497,15 @@ void ReplaceComponentDialog::preview() {
 
 void ReplaceComponentDialog::accept() {
   if (!m_replaced) {
+    return;
+  }
+  if (m_setupNeeded) {
+    // The preview stays and its checkpoint goes to the mount setup that
+    // follows (mitcad#4374): it replaces again with the picks, or takes
+    // the preview back when it is canceled.
+    m_pendingToken = m_token;
+    m_token.clear();
+    QDialog::accept();
     return;
   }
   release();

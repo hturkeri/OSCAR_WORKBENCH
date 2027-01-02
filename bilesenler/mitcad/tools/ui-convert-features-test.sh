@@ -2,16 +2,14 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/ConvertToFeatures.cpp app/browser/ConvertToFeatures.hpp app/browser/BrowserController.cpp
 # check-all sources: app/MainWindowContextMenu.cpp app/browser/TimelineWidget.cpp app/framework/TestDriver.cpp tools/cli
-# check-all sources: core/model/src/document/convert_derived.rs core/model/src/document/copy.rs core/model-api/src/convert_derived.rs
+# check-all sources: core/model-commands/src/document/convert_derived.rs core/model/src/document/copy.rs core/model-api/src/convert_derived.rs
 # check-all sources: core/model/src/features/derived_part.rs core/model/src/features/bound_length.rs core/model/src/build core/model-build core/vcs/src/library
 # check-all sources: tools/ui-scripts/convert-features.mitcad-ui tools/ui-scripts/convert-features.json
 # check-all sources: tools/ui-scripts/convert-features-member.json tools/ui-scripts/convert-features-library.json
 # Convert to Features (mitcad#1815) through the real UI, the shared input
-# script tools/ui-scripts/convert-features.mitcad-ui (also run by
-# tools/ui-windows-convert-features-test.ps1 and
-# tools/ui-macos-convert-features-test.sh): a library of one synthetic
-# timber member made here with mitcad-cli and fetched from a local git
-# repository (no supplier's files), the member placed from it and joined to
+# script tools/ui-scripts/convert-features.mitcad-ui: a library of one
+# synthetic timber member made here with mitcad-cli and fetched from a local
+# git repository (no supplier's files), the member placed from it and joined to
 # a grounded plate (tools/ui-scripts/convert-features.json); Convert to
 # Features from the member's row menu, its sketch and extrusion in the
 # timeline, the section's width changed, the joint holding.
@@ -24,9 +22,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-convert-features.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-convert-features.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_LIBRARIES_DIR=$work/cache
 g() { git -C "$1" -c user.name=T -c user.email=t@example.invalid "${@:2}" > /dev/null; }
 

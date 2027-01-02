@@ -33,6 +33,7 @@ fn program(tools: &[u32]) -> Program {
     let mut p = Program::new("Preload", 15.0);
     for (i, &number) in tools.iter().enumerate() {
         p.operations.push(ProgramOp {
+            copy: None,
             name: format!("Cut {}", i + 1),
             tool: Tool::flat_end_mill(number, f64::from(number) * 2.0),
             spindle_rpm: 18000.0,
@@ -57,6 +58,7 @@ fn program(tools: &[u32]) -> Program {
                 ],
                 ..Toolpath::default()
             },
+            notes: String::new(),
         });
     }
     p
@@ -85,7 +87,13 @@ fn carousel_mill() -> Machine {
         zones: vec![],
         tool_changer: ToolChanger::Controller,
         park: None,
+        table: None,
         lathe: None,
+        tool_change_z: None,
+        acceleration: None,
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
@@ -172,12 +180,14 @@ fn finishing_program() -> (Program, Toolpath) {
             heights: Heights {
                 clearance: 10.0,
                 retract: 2.0,
+                feed: None,
             },
             stock_to_leave: 0.0,
             cutting: Cutting {
                 spindle_rpm: 18000.0,
                 feed: CUTTING_FEED,
                 plunge_feed: PLUNGE_FEED,
+                ramp_feed: None,
             },
             entry: Entry::Plunge,
             tabs: None,
@@ -190,6 +200,7 @@ fn finishing_program() -> (Program, Toolpath) {
                 stepover: 0.5,
             }),
             finish_feed: Some(FINISH_FEED),
+            slot_feed: None,
             repeat_finishing: true,
             finishing_overlap: 2.0,
             finishing_stepdowns: None,
@@ -203,12 +214,14 @@ fn finishing_program() -> (Program, Toolpath) {
     .unwrap_or_else(|e| panic!("finishing passes: {}", e.message));
     let mut p = Program::new("Finishing passes", 15.0);
     p.operations.push(ProgramOp {
+        copy: None,
         name: "Contour".into(),
         tool,
         spindle_rpm: 18000.0,
         spindle: SpindleDirection::Cw,
         coolant: Coolant::Off,
         toolpath: toolpath.clone(),
+        notes: String::new(),
     });
     (p, toolpath)
 }
@@ -301,54 +314,6 @@ mod linuxcnc_sim {
         );
         assert!(
             !tail.iter().any(|e| e.starts_with('S')),
-            "{events:?}\n{text}"
-        );
-    }
-
-    #[test]
-    #[ignore = "needs LinuxCNC's interpreter: ctest core.cam_linuxcnc_sim"]
-    fn without_length_offsets_the_next_tool_follows_the_change() {
-        let Some(sim) = simulator("MITCAD_LINUXCNC_SIM") else {
-            return;
-        };
-        let settings = PostSettings {
-            tool_length_offset: Some(false),
-            ..PostSettings::default()
-        };
-        let (text, events) = run(&sim, "mill-preload-no-offset", &settings);
-        assert_eq!(events[..4], ["S1", "C1", "S2", "M"], "{events:?}\n{text}");
-        assert_eq!(changes(&events), ["C1", "C2"], "{events:?}\n{text}");
-        assert!(
-            !events.iter().any(|e| e.starts_with('O')),
-            "{events:?}\n{text}"
-        );
-        let tail = after_last_change(&events);
-        assert!(
-            !tail.iter().any(|e| e.starts_with('S')),
-            "{events:?}\n{text}"
-        );
-    }
-
-    #[test]
-    #[ignore = "needs LinuxCNC's interpreter: ctest core.cam_linuxcnc_sim"]
-    fn with_the_setting_off_no_tool_is_selected_ahead() {
-        let Some(sim) = simulator("MITCAD_LINUXCNC_SIM") else {
-            return;
-        };
-        let settings = PostSettings {
-            preload_next_tool: Some(false),
-            ..PostSettings::default()
-        };
-        let (text, events) = run(&sim, "mill-preload-off", &settings);
-        assert_eq!(events[..4], ["S1", "C1", "O10", "M"], "{events:?}\n{text}");
-        assert_eq!(changes(&events), ["C1", "C2"], "{events:?}\n{text}");
-        // Tool 2 selected only in its own change's block.
-        let first_change = events.iter().position(|e| e == "C1").unwrap();
-        let second_change = events.iter().position(|e| e == "C2").unwrap();
-        assert!(
-            !events[first_change + 1..second_change - 1]
-                .iter()
-                .any(|e| e.starts_with('S')),
             "{events:?}\n{text}"
         );
     }

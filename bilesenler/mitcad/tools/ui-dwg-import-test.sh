@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/files app/framework app/view app/OcctViewer.cpp core/dwg core/ffi/src/dwg_import.rs
+# check-all sources: app/files app/framework app/view app/OcctViewer.cpp core/dwg core/ffi-imports/src/dwg_import.rs
+# check-all sources: core/model-api/src/drafting_dwg.rs core/drafting/src/dwg.rs
 # A drawing's import never holds the window (mitcad#589), on the reader's
 # test drawing (mitcad-cli import-dwg --write-test):
 #   - the import process reads the drawing behind its progress dialog, each
@@ -10,7 +11,10 @@
 #   - the window reads the imported design as a job behind its progress
 #     dialog, each feature made slower (truss.dwg=<ms>): the window
 #     answers, and Esc cancels it, the open document as it was;
-#   - once more to its end: the drawing's bodies come in and are shown.
+#   - once more to its end: the report accounts for every entity
+#     (mitcad#453), the drawing's bodies come in, its blocks as components,
+#     and are shown, and no 2D drawing with them, as it has no 2D content
+#     (mitcad#4752).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh); Qt's own file dialogs
 # (--no-native-dialogs), so that paths can be typed.
@@ -102,14 +106,21 @@ ui_mark
 ui_step "open the drawing once more (Ctrl+O)" open_drawing
 ui_expect_new "Progress dialog shown: truss.dwg" "the progress dialog" 120
 answers "the window answers"
-ui_expect_new "Import report: truss.dwg: " "the import's report" 120
+ui_expect_new "Import report: truss.dwg: 2 3DFACE, 2 3DSOLID, 5 INSERT, 1 MESH, 1 MINSERT, 1 POLYLINE (polyface mesh)" \
+  "the import's report: every entity accounted for" 120
+ui_expect_new "Import report summary: truss.dwg (drawing R2018 (AC1032)) 6 bodies (3 solids, 3 meshes), 2 components." \
+  "the report: bodies, components, entities taken and left out"
 ui_focus_dialog '^Import Report$'
 ui_step "close the report (Enter)"         ui_key Return
 ui_focus_main
 ui_expect_new "Imported truss.dwg: 6 bodies" "the drawing's bodies came in"
+ui_expect_new "Imported truss.dwg: components " "its blocks as components"
 ui_expect_new "Bodies shown: F" "and are shown"
 tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -q "faces that could not be meshed" &&
   ui_fail "a face of the test drawing could not be meshed"
+# Only 3D content: no drawing beside the bodies (mitcad#4752).
+tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -q "Opened truss.dwg as the drawing" &&
+  ui_fail "a drawing with only 3D content opened a 2D drawing too"
 expect_title "truss* - MitCad"
 
 ui_finish "UI DWG import test"

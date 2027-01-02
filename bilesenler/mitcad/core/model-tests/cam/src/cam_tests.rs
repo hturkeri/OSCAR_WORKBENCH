@@ -7,9 +7,7 @@
 //! (and up to date again by its undo), the G-code in millimetres and
 //! inches, a pocket on a round face whose arcs stay arcs, refusals in
 //! words, the design file's `cam` section read back (and read tolerantly;
-//! one that cannot be read opens the design without its CAM, mitcad#2581,
-//! and a design recovered from autosave takes it over from its file,
-//! mitcad#2587)
+//! one that cannot be read opens the design without its CAM, mitcad#2581)
 //! and the machine library's files; a setup's eye kept in the design and
 //! undone; inputs picked in each placement of a component placed twice
 //! outlined where that placement puts them; values that name a parameter
@@ -27,6 +25,9 @@ use mitcad_model_api::DocumentApi;
 
 #[path = "auto_bottom_tests.rs"]
 mod auto_bottom_tests;
+
+#[path = "clamp_height_tests.rs"]
+mod clamp_height_tests;
 // Machines and Tools…' libraries and tool tables (mitcad#2839).
 #[path = "tool_library_2839_tests.rs"]
 mod tool_library_2839_tests;
@@ -35,8 +36,33 @@ mod tool_library_2839_tests;
 mod standard_tool_library_tests;
 // Open outlines cut beside the line, away from the part or on its side,
 // with their tangential extension.
+#[path = "heights_from_model_tests.rs"]
+mod heights_from_model_tests;
 #[path = "open_contour_tests.rs"]
 mod open_contour_tests;
+#[path = "work_zero_box_points_tests.rs"]
+mod work_zero_box_points_tests;
+// H2a drilling cycles.
+#[path = "bore_h2c_tests.rs"]
+mod bore_h2c_tests;
+#[path = "drill_cycle_h2a_tests.rs"]
+mod drill_cycle_h2a_tests;
+#[path = "tap_h2b_tests.rs"]
+mod tap_h2b_tests;
+// Toolpath patterns (PT1).
+#[path = "pattern_directions_7227_tests.rs"]
+mod pattern_directions_7227_tests;
+#[path = "pattern_earlier_6477_tests.rs"]
+mod pattern_earlier_6477_tests;
+#[path = "pattern_parameters_6686_tests.rs"]
+mod pattern_parameters_6686_tests;
+#[path = "pattern_pt1_tests.rs"]
+mod pattern_pt1_tests;
+#[path = "sort_pt3_tests.rs"]
+mod sort_pt3_tests;
+// Hole selection: the holes of a setup's bodies (H1a).
+#[path = "holes_h1a_tests.rs"]
+mod holes_h1a_tests;
 
 /// The region of a sketch's first rectangle.
 const R: &str = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
@@ -385,6 +411,20 @@ fn toolpaths_are_generated_and_a_model_change_marks_them_out_of_date() {
         json!("suppressed")
     );
     assert!(states(&doc)[1..].iter().all(|s| s == "up_to_date"));
+    // The facing's rows along Y and One Way change the program.
+    for kind in [
+        json!({"type": "facing", "rows": "along_y"}),
+        json!({"type": "facing", "one_way": true}),
+    ] {
+        let mut doc = machined();
+        let before = query(&doc, json!({"query": "cam_post", "setup": 1}))["text"].clone();
+        command(
+            &mut doc,
+            json!({"cmd": "cam_operation_edit", "operation": 2, "changes": {"kind": kind}}),
+        );
+        let after = query(&doc, json!({"query": "cam_post", "setup": 1}))["text"].clone();
+        assert_ne!(after, before, "{kind}");
+    }
 }
 
 #[test]
@@ -530,7 +570,14 @@ fn a_setup_is_written_in_millimetres_or_inches() {
     assert_eq!(post["extension"], json!("ngc"));
     assert!(post["text"].as_str().unwrap().contains("G20"));
     let dialects = query(&doc, json!({"query": "cam_dialects"}));
-    assert!(dialects["dialects"].as_array().unwrap().len() >= 7);
+    // Each controller as the engine names it, a milling one without `lathe`.
+    assert!(
+        dialects["dialects"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"id": "estlcam", "label": "Estlcam", "extension": "nc"})),
+        "{dialects}"
+    );
 }
 
 #[test]
@@ -595,7 +642,7 @@ fn refusals_say_what_is_wrong_in_words() {
         ),
         (
             json!({"cmd": "cam_operation_add", "setup": 1, "operation": {"tool": 1}}),
-            "An operation needs its kind: Facing, Contour, Pocket, Adaptive Clearing, Rest Machining, Drill, 3D Roughing, Raster Finishing, Waterline Finishing, or on a lathe Turn Facing, Turn Roughing, Turn Finishing, Grooving, Parting Off or Threading.",
+            "An operation needs its kind: Facing, Contour, Trace, Pocket, Adaptive Clearing, Rest Machining, Drill, Helical Bore, Thread Milling, Deburr, Texture, 3D Roughing, Raster Finishing, Waterline Finishing, Horizontal Finishing, Round Finishing, or on a lathe Turn Facing, Turn Roughing, Turn Finishing, Grooving, Parting Off or Threading.",
         ),
         (
             json!({"cmd": "cam_setup_add", "setup": {"machine": "mill"}}),
@@ -678,22 +725,11 @@ fn the_cam_section_is_saved_and_read_back() {
 
     // Fields a newer MitCad adds inside the section are ignored.
     let mut newer = file.clone();
-    newer["cam"]["setups"][0]["fixtures"] = json!([{"name": "vise"}]);
+    newer["cam"]["setups"][0]["clamping_plan"] = json!([{"name": "vise"}]);
     newer["cam"]["setups"][0]["operations"][1]["engagement"] = json!(0.3);
     newer["cam"]["machines"][0]["probe"] = json!({"kind": "touch"});
     let read = Document::from_json(&newer.to_string(), MockKernel::default()).unwrap();
     assert_eq!(read.to_json(), saved);
-
-    // Two operations with one id: the section cannot be read, and the
-    // design opens without it (mitcad#2581, the next test).
-    let mut twice = file.clone();
-    twice["cam"]["setups"][0]["operations"][1]["id"] = json!(2);
-    let read = Document::from_json(&twice.to_string(), MockKernel::default()).unwrap();
-    assert_eq!(
-        read.unknown_fields().unreadable_cam.as_deref(),
-        Some("two setups or operations have the same id")
-    );
-    assert!(!read.to_json().contains("\"cam\""));
 }
 
 /// The open warning of a design whose CAM section could not be read
@@ -890,22 +926,19 @@ fn a_cam_section_that_cannot_be_read_opens_the_design_without_it() {
     ));
 }
 
-/// A design recovered from autosave (mitcad#2587) is read from text that
-/// has neither the CAM section that could not be read nor the fields of a
-/// newer MitCad: it takes them over from the file it will be saved over, so
-/// that saving over that file is flagged as the design opened from it is.
+/// What a design's text has that is not read (mitcad#2587): a CAM section
+/// that cannot be read, with the reason, and the fields of a newer MitCad.
+/// A design recovered from autosave takes them over from its file
+/// (`recovered_fields_not_read_2587_tests.rs` in the files crate); a path
+/// without a file gives it none, though it has fields of its own.
 #[test]
-fn a_recovered_design_takes_what_its_file_has_not_read_from_the_file() {
+fn fields_not_read() {
     let mut doc = machined();
     command(&mut doc, json!({"cmd": "cam_generate"}));
     let mut file: Value = serde_json::from_str(&doc.to_json()).unwrap();
     file["cam"]["setups"][0]["operations"][1]["id"] = json!(2);
     file["future_notes"] = json!([]);
-    let dir = unique_temp_dir("recovered-unreadable-cam");
-    let path = dir.join("design.mitcad");
-    let other = dir.join("copy.mitcad");
     let text = file.to_string();
-    std::fs::write(&path, &text).unwrap();
 
     // Only the top level and the CAM section are read.
     let found = mitcad_model::file::fields_not_read(&text).unwrap();
@@ -926,64 +959,14 @@ fn a_recovered_design_takes_what_its_file_has_not_read_from_the_file() {
         Err(FileError::Syntax(_))
     ));
 
-    // The autosaved text of the design opened from the file has neither.
-    let opened = Document::load_design(&path, MockKernel::default()).unwrap();
-    assert_eq!(
-        opened.fields_dropped_by_saving(&path),
-        ["cam", "future_notes"]
-    );
-    let recovered = Document::from_json(&opened.to_json(), MockKernel::default()).unwrap();
-    assert!(recovered.fields_dropped_by_saving(&path).is_empty());
-
-    // Taken over from the file: a save over it drops them, flagged first;
-    // another file's save drops nothing.
-    let kept = recovered.keep_fields_not_read(&path).unwrap();
-    assert_eq!(kept.not_read(), ["cam", "future_notes"]);
-    assert_eq!(recovered.unknown_fields(), kept);
-    assert_eq!(
-        recovered.fields_dropped_by_saving(&path),
-        ["cam", "future_notes"]
-    );
-    assert!(recovered.fields_dropped_by_saving(&other).is_empty());
-    let answer = query(
-        &recovered,
-        json!({"query": "unknown_fields", "path": path.display().to_string()}),
-    );
-    assert_eq!(answer["fields"], json!(["cam", "future_notes"]));
-    assert_eq!(
-        answer["unreadable"],
-        json!([{"field": "cam", "reason": "two setups or operations have the same id"}])
-    );
-    assert_eq!(
-        answer["message"],
-        "saving over this design drops its CAM (machines, setups and operations), which this \
-         MitCad could not read, and the field `future_notes` that a newer MitCad wrote"
-    );
-    recovered.save_file(&other, FileFormat::Single).unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "Save As");
-    recovered.save_file(&path, FileFormat::Single).unwrap();
-    let written = file_value(&path);
-    assert!(written.get("cam").is_none());
-    assert!(written.get("future_notes").is_none());
-    assert_eq!(written["features"], file["features"]);
-    assert!(recovered.fields_dropped_by_saving(&path).is_empty());
-
-    // A path without a file keeps nothing; a file that is no design is an
-    // error, and what was kept stays.
     let again = Document::from_json(&text, MockKernel::default()).unwrap();
     assert_eq!(again.unknown_fields().not_read(), ["cam", "future_notes"]);
-    let missing = dir.join("missing.mitcad");
+    let missing = std::path::Path::new("no-such-folder/missing.mitcad");
     assert_eq!(
-        again.keep_fields_not_read(&missing).unwrap().not_read(),
+        again.keep_fields_not_read(missing).unwrap().not_read(),
         Vec::<String>::new()
     );
-    assert!(again.fields_dropped_by_saving(&missing).is_empty());
-    let broken = dir.join("broken.mitcad");
-    std::fs::write(&broken, "{\"format\": ").unwrap();
-    let before = recovered.keep_fields_not_read(&other).unwrap();
-    assert!(recovered.keep_fields_not_read(&broken).is_err());
-    assert_eq!(recovered.unknown_fields(), before);
-    remove_temp(&dir);
+    assert!(again.fields_dropped_by_saving(missing).is_empty());
 }
 
 #[test]
@@ -1045,7 +1028,8 @@ fn machines_go_to_and_come_from_the_libraries() {
                 "haas-mini-mill-pre-ngc".to_owned(),
                 1
             ),
-            ("examples".to_owned(), "tormach-1100m".to_owned(), 1)
+            ("examples".to_owned(), "tormach-1100m".to_owned(), 1),
+            ("examples".to_owned(), "twotrees-ttc6050".to_owned(), 1)
         ]
     );
     assert_eq!(library["machines"][1]["in_design"], json!("router"));
@@ -1069,107 +1053,6 @@ fn machines_go_to_and_come_from_the_libraries() {
     set_user_cam_library(None);
     remove_temp(&user);
     remove_temp(&project);
-}
-
-#[test]
-fn rest_machining_follows_the_bigger_tool_and_drilling_writes_canned_cycles() {
-    let mut doc = block();
-    let mut machine = router();
-    machine["tools"]["tools"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!(
-            {"number": 3, "name": "2 mm flat end mill", "shape": {"kind": "flat"}, "diameter": 2,
-             "flute_length": 6, "length": 12,
-             "cutting": {"spindle_rpm": 20000, "feed": 600, "plunge_feed": 150}}
-        ));
-    command(
-        &mut doc,
-        json!({"cmd": "cam_machine_put", "machine": machine}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "cam_setup_add", "setup": {"stock": {"kind": "around_bodies", "top": 1}}}),
-    );
-    let region = json!([{"kind": "region", "sketch": "F3", "region": R}]);
-    for operation in [
-        json!({"kind": {"type": "pocket"}, "tool": 1, "inputs": region,
-               "depths": {"bottom": -3, "step_down": 3}}),
-        json!({"kind": {"type": "rest", "from_tool": 1}, "tool": 3, "inputs": region,
-               "depths": {"bottom": -3, "step_down": 3}}),
-        json!({"kind": {"type": "drill", "peck": true, "chip_break": true}, "tool": 2,
-               "inputs": [{"kind": "point", "at": {"point": [20, 15, 10]}}],
-               "depths": {"bottom": -11, "step_down": 2}}),
-        json!({"kind": {"type": "rest"}, "tool": 3, "inputs": region,
-               "depths": {"bottom": -3, "step_down": 3}}),
-    ] {
-        command(
-            &mut doc,
-            json!({"cmd": "cam_operation_add", "setup": 1, "operation": operation}),
-        );
-    }
-    let generated = command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
-    let ops = generated["setups"][0]["operations"].as_array().unwrap();
-    for op in &ops[..3] {
-        assert_eq!(op["state"], json!("up_to_date"), "{op}");
-    }
-    // The rest cuts the four corners the 6 mm tool rounded.
-    assert!(ops[1]["cut_length"].as_f64().unwrap() > 0.0, "{}", ops[1]);
-    // Without the bigger tool it says what is missing.
-    assert_eq!(ops[3]["state"], json!("failed"));
-    assert_eq!(
-        ops[3]["error"],
-        json!("Choose the bigger tool the rest machining follows.")
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "cam_operation_delete", "operation": ops[3]["id"]}),
-    );
-    // The holes are recorded as one chip-breaking cycle.
-    let paths = query(&doc, json!({"query": "cam_toolpaths", "setup": 1}));
-    let rest_path = paths["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| o["name"] == json!("Rest 1"))
-        .unwrap()["toolpath"]
-        .clone();
-    let plunges = rest_path["moves"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["kind"] == json!("line") && m["feed"] == json!(150.0))
-        .count();
-    assert_eq!(plunges, 4, "one stretch per corner: {rest_path}");
-    let drill = paths["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| o["name"] == json!("Drill 1"))
-        .unwrap()
-        .clone();
-    assert_eq!(drill["toolpath"]["cycles"][0]["kind"], json!("chip_break"));
-    // Written as moves until the setup asks for canned cycles.
-    command(
-        &mut doc,
-        json!({"cmd": "cam_setup_edit", "setup": 1, "changes": {"dialect": "linuxcnc"}}),
-    );
-    let text = query(&doc, json!({"query": "cam_post", "setup": 1}))["text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(!text.contains("G73"), "{text}");
-    command(
-        &mut doc,
-        json!({"cmd": "cam_setup_edit", "setup": 1,
-               "changes": {"post": {"canned_cycles": true}}}),
-    );
-    let text = query(&doc, json!({"query": "cam_post", "setup": 1}))["text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(text.lines().any(|l| l.starts_with("G98 G73 ")), "{text}");
-    assert!(text.contains("\nG80\n"), "{text}");
 }
 
 /// The label of the next undo.
@@ -1583,13 +1466,13 @@ fn three_axis_operations_machine_the_bodies_surfaces() {
             json!({"cmd": "cam_operation_add", "setup": 1, "operation": {
                 "kind": {"type": "pocket"}, "tool": 1,
                 "inputs": [{"kind": "body", "body": "F2.b0"}]}}),
-            "Only the 3D operations take bodies as inputs.",
+            "Only the 3D operations and Deburr take bodies as inputs.",
         ),
         (
             json!({"cmd": "cam_operation_add", "setup": 1, "operation": {
                 "kind": {"type": "raster_finish"}, "tool": 3,
                 "inputs": [{"kind": "point", "at": {"point": [20, 15, 10]}}]}}),
-            "A 3D operation takes bodies, and faces or sketch profiles as its boundary.",
+            "A 3D operation takes bodies, and faces, edges or sketch profiles as its boundary.",
         ),
         (
             json!({"cmd": "cam_operation_add", "setup": 1, "operation": {
@@ -1601,6 +1484,255 @@ fn three_axis_operations_machine_the_bodies_surfaces() {
     for (command, message) in cases {
         assert_eq!(refused(&mut doc, command.clone()), message, "{command}");
     }
+}
+
+/// A tapered mill with a ball tip from the machine's library (2 mm tip, 5
+/// degrees a side, mitcad#8012) on the same block: the finishing operations
+/// and 3D Roughing cut with it, a waterline deep down the block's sides as
+/// far out as the cone on the top edge asks, the default stepovers from the
+/// tip; Horizontal Finishing, which needs a flat end, and Slope Finishing
+/// refuse it in words.
+#[test]
+fn a_tapered_mill_with_a_ball_tip_cuts_the_bodies_surfaces() {
+    let mut doc = block();
+    command(
+        &mut doc,
+        json!({"cmd": "cam_machine_put", "machine": router()}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "cam_tool_put", "machine": "router", "tool": {
+            "number": 3, "shape": {"kind": "tapered", "taper_angle": 5, "tip": "ball", "tip_diameter": 2},
+            "diameter": 6, "flute_length": 20, "length": 40,
+            "cutting": {"spindle_rpm": 18000, "feed": 1500, "plunge_feed": 400}}}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "cam_setup_add", "setup": {"stock": {"kind": "around_bodies", "side": 5, "top": 1}}}),
+    );
+    for kind in ["raster_finish", "round_finish", "roughing_3d"] {
+        let auto = query(
+            &doc,
+            json!({"query": "cam_operation_auto", "setup": 1,
+                   "changes": {"kind": {"type": kind}, "tool": 3}}),
+        );
+        let stepover = &auto["values"]["stepover"];
+        let share = if kind == "roughing_3d" { 0.4 } else { 0.1 };
+        assert_eq!(stepover["of"], json!("tip"), "{kind}: {stepover}");
+        let value = stepover["value"].as_f64().unwrap();
+        assert!((value - 2.0 * share).abs() < 1e-9, "{kind}: {stepover}");
+    }
+    for operation in [
+        json!({"kind": {"type": "waterline_finish", "slope": 30}, "tool": 3, "depths": {"step_down": 2}}),
+        json!({"kind": {"type": "raster_finish"}, "tool": 3, "stepover": 1}),
+        json!({"kind": {"type": "round_finish"}, "tool": 3, "stepover": 1}),
+        json!({"kind": {"type": "roughing_3d"}, "tool": 3}),
+        json!({"kind": {"type": "horizontal_finish"}, "tool": 3}),
+        json!({"kind": {"type": "slope_finish"}, "tool": 3}),
+    ] {
+        command(
+            &mut doc,
+            json!({"cmd": "cam_operation_add", "setup": 1, "operation": operation}),
+        );
+    }
+    let generated = command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
+    let made = generated["setups"][0]["operations"].as_array().unwrap();
+    for op in &made[..4] {
+        assert_eq!(op["state"], json!("up_to_date"), "{op}");
+    }
+    for (op, why) in [(&made[4], "end is not flat"), (&made[5], "tapered mill")] {
+        assert_eq!(op["state"], json!("failed"), "{op}");
+        assert!(op["error"].as_str().unwrap().contains(why), "{op}");
+    }
+    // The block's top edge is at -1: a tip that deep under it has the cone
+    // that wide there.
+    let paths = query(&doc, json!({"query": "cam_toolpaths", "setup": 1}));
+    let waterline = cut_ends(&paths["operations"][0]);
+    let sides: Vec<&[f64; 3]> = waterline.iter().filter(|p| p[2] < -2.5).collect();
+    assert!(sides.len() > 20);
+    let (sin, cos) = 5f64.to_radians().sin_cos();
+    for p in sides {
+        let dx = (5.0 - p[0]).max(p[0] - 45.0).max(0.0);
+        let dy = (5.0 - p[1]).max(p[1] - 35.0).max(0.0);
+        let wide = cos + (-1.0 - p[2] - (1.0 - sin)) * sin / cos;
+        // (Never nearer, and no farther than the tolerance at a corner.)
+        let off = dx.hypot(dy) - wide;
+        assert!(off > -1e-5 && off < 0.02, "{p:?}: {off}");
+    }
+}
+
+/// 3D Roughing's adaptive settings, Stock Contours and Fine Stepdown: kept
+/// as given and used; the fine stepdown a quarter of the step down when
+/// left out; and an older design's Adaptive tick alone cuts as it did.
+#[test]
+fn three_d_roughing_takes_the_adaptive_settings() {
+    let mut doc = block();
+    command(
+        &mut doc,
+        json!({"cmd": "cam_machine_put", "machine": router()}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "cam_setup_add", "setup": {"stock": {"kind": "around_bodies", "side": 25, "top": 1}}}),
+    );
+    let old = json!({"type": "roughing_3d", "adaptive": true});
+    let full = json!({"type": "roughing_3d", "adaptive": true, "optimal_load": "2.5 mm",
+                      "lift_height": 0.5, "both_ways": true, "fine_steps": true});
+    let mut set = full.clone();
+    set["fine_step_down"] = json!("4 mm");
+    // Deepest first without the fine steps, and wide in the skin on top.
+    let floors_only = json!({"type": "roughing_3d", "adaptive": true, "deep_first": true,
+                             "wide_where_shallow": true});
+    for (kind, contours) in [
+        (&old, false),
+        (&full, true),
+        (&set, true),
+        (&floors_only, true),
+    ] {
+        let mut operation = json!({"kind": kind, "tool": 1, "stock_to_leave": 0.5,
+                                   "depths": {"step_down": 6}});
+        if contours {
+            operation["stock_contours"] = json!(true);
+        }
+        command(
+            &mut doc,
+            json!({"cmd": "cam_operation_add", "setup": 1, "operation": operation}),
+        );
+    }
+    let listed = operations(&doc);
+    let names: Vec<&str> = listed.iter().filter_map(|op| op["name"].as_str()).collect();
+    assert_eq!(names[0], "3D Roughing 1");
+    assert!(
+        names[1..]
+            .iter()
+            .all(|n| n.starts_with("3D Adaptive Clearing ")),
+        "{names:?}"
+    );
+    for (op, kind) in listed.iter().zip([&old, &full, &set, &floors_only]) {
+        let mut kept = op["kind"].clone();
+        if kept["lift_height"].is_number() {
+            kept["lift_height"] = json!(kept["lift_height"].as_f64());
+        }
+        assert_eq!(&kept, kind);
+    }
+    let generated = command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
+    for op in generated["setups"][0]["operations"].as_array().unwrap() {
+        assert_eq!(op["state"], json!("up_to_date"), "{op}");
+    }
+    let paths = query(&doc, json!({"query": "cam_toolpaths", "setup": 1}));
+    let floors = |k: usize| -> Vec<f64> {
+        let mut out: Vec<f64> = Vec::new();
+        for w in cut_ends(&paths["operations"][k]).windows(2) {
+            let flat = (w[0][2] - w[1][2]).abs() < 1e-9;
+            if flat && out.last().is_none_or(|z| (z - w[1][2]).abs() > 1e-6) {
+                out.push(w[1][2]);
+            }
+        }
+        out
+    };
+    // The block's top is its one floor, at -0.5; the bottom -11.
+    let old_floors = floors(0);
+    assert!(old_floors.windows(2).all(|w| w[1] < w[0]), "{old_floors:?}");
+    let deep = floors(1);
+    assert!(deep[0] < -4.0, "not deep first: {deep:?}");
+    assert!(deep.iter().any(|z| (z + 11.0).abs() < 1e-9), "{deep:?}");
+    // Two deep ones and the block's top.
+    let mut only = floors(3);
+    only.sort_by(f64::total_cmp);
+    only.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    assert_eq!(only.len(), 3, "{only:?}");
+    assert!((only[0] + 11.0).abs() < 1e-9 && (only[2] + 0.5).abs() < 1e-9);
+    assert!(deep.len() > 3, "{deep:?}");
+    // With Stock Contours it goes down beside the stock, not into it.
+    let work = query(&doc, json!({"query": "cam_setups"}))["setups"][0]["work"].clone();
+    let beside = |p: &[f64; 3]| {
+        (0..2).any(|k| {
+            p[k] < work["stock_min"][k].as_f64().unwrap() - 2.4
+                || p[k] > work["stock_max"][k].as_f64().unwrap() + 2.4
+        })
+    };
+    let ends = cut_ends(&paths["operations"][1]);
+    assert!(ends.iter().any(|p| p[2] < -1.0 && beside(p)));
+    // Refused: what no fine stepdown can be.
+    let bad = json!({"cmd": "cam_operation_add", "setup": 1, "operation":
+        {"kind": {"type": "roughing_3d", "adaptive": true, "fine_steps": true, "fine_step_down": 0},
+         "tool": 1}});
+    let e = doc.command(&bad.to_string()).unwrap_err().to_string();
+    assert!(e.contains("The Fine Stepdown must be more than 0."), "{e}");
+}
+
+/// 3D Adaptive Clearing's Rest Machining: only what the operations before
+/// it left (here all below where the first one stopped), the same source as
+/// Adaptive Clearing's; nothing left and none before are notes.
+#[test]
+fn three_d_adaptive_clearing_takes_what_was_left() {
+    let mut doc = block();
+    command(
+        &mut doc,
+        json!({"cmd": "cam_machine_put", "machine": router()}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "cam_setup_add", "setup": {"stock": {"kind": "around_bodies", "side": 25, "top": 1}}}),
+    );
+    let mut add = |bottom: f64, rest: bool| {
+        let mut kind = json!({"type": "roughing_3d", "adaptive": true, "optimal_load": "2.5 mm",
+                              "fine_steps": true, "fine_step_down": "4 mm"});
+        if rest {
+            kind["rest"] = json!({"kind": "previous_operations"});
+        }
+        command(
+            &mut doc,
+            json!({"cmd": "cam_operation_add", "setup": 1, "operation":
+                {"kind": kind, "tool": 1, "stock_contours": true, "stock_to_leave": 0.5,
+                 "depths": {"step_down": 6, "bottom": bottom}}}),
+        );
+    };
+    // (To where the first level of the others ends.)
+    add(-6.0, true);
+    add(-11.0, false);
+    add(-11.0, true);
+    let listed = operations(&doc);
+    assert_eq!(
+        listed[0]["kind"]["rest"],
+        json!({"kind": "previous_operations"})
+    );
+    assert!(listed[1]["kind"].get("rest").is_none());
+    let generate = |doc: &mut Document<MockKernel>| {
+        let made = command(doc, json!({"cmd": "cam_generate", "setup": 1}));
+        let ops = made["setups"][0]["operations"].as_array().unwrap().clone();
+        assert!(
+            ops.iter().all(|op| op["state"] == json!("up_to_date")),
+            "{ops:?}"
+        );
+        ops
+    };
+    let length = |op: &Value| op["cut_length"].as_f64().unwrap();
+    let ops = generate(&mut doc);
+    let said = |op: &Value, what: &str| op["notes"].to_string().contains(what);
+    assert!(
+        said(&ops[0], "no operation comes before this one"),
+        "{}",
+        ops[0]
+    );
+    assert!(length(&ops[0]) > 0.0);
+    // The second cut it all: nothing left for the third.
+    assert!(said(&ops[2], "left nothing here"), "{}", ops[2]);
+    assert!(length(&ops[2]) < 1e-9);
+    // The second after the first only: less than all of it.
+    let whole = length(&ops[1]);
+    let mut kind = listed[1]["kind"].clone();
+    kind["rest"] = json!({"kind": "operation", "operation": listed[0]["id"]});
+    command(
+        &mut doc,
+        json!({"cmd": "cam_operation_edit", "operation": listed[1]["id"], "changes": {"kind": kind}}),
+    );
+    let less = length(&generate(&mut doc)[1]);
+    assert!(less > 0.0 && less < 0.8 * whole, "{less} of {whole}");
+    kind["rest"] = json!({"kind": "bigger_tool"});
+    let bad = json!({"cmd": "cam_operation_edit", "operation": listed[1]["id"], "changes": {"kind": kind}});
+    let e = doc.command(&bad.to_string()).unwrap_err().to_string();
+    assert!(e.contains("follows the previous operations"), "{e}");
 }
 
 #[test]
@@ -1726,61 +1858,6 @@ fn a_parameter_that_a_cam_value_uses_is_not_deleted() {
     assert_eq!(operations(&doc)[1]["depths"]["bottom"], json!(-3.0));
 }
 
-/// An operation's eye (S4b): kept in the design (written only when off),
-/// one undo step named as a body's eye, no toolpath out of date, and the
-/// program unchanged: a hidden operation still posts.
-#[test]
-fn an_operation_s_eye_is_kept_in_the_design_and_changes_no_program() {
-    let mut doc = machined();
-    command(&mut doc, json!({"cmd": "cam_generate"}));
-    let op = query(&doc, json!({"query": "cam_setups"}))["setups"][0]["operations"][0].clone();
-    let id = op["id"].as_u64().unwrap();
-    let name = op["name"].as_str().unwrap().to_owned();
-    assert!(op.get("visible").is_none_or(|v| v == &json!(true)), "{op}");
-    let posted = query(&doc, json!({"query": "cam_post", "setup": 1}))["text"].clone();
-    assert!(posted.is_string());
-
-    command(
-        &mut doc,
-        json!({"cmd": "cam_operation_edit", "operation": id, "changes": {"visible": false}}),
-    );
-    assert_eq!(undo_label(&doc), json!(format!("Hide {name}")));
-    assert!(states(&doc).iter().all(|s| s == "up_to_date"));
-    let shown = &query(&doc, json!({"query": "cam_setups"}))["setups"][0]["operations"][0];
-    assert_eq!(shown["visible"], json!(false));
-    assert_eq!(
-        query(&doc, json!({"query": "cam_post", "setup": 1}))["text"],
-        posted
-    );
-
-    // Saved and opened again: still hidden, still up to date.
-    let saved = doc.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(
-        file["cam"]["setups"][0]["operations"][0]["visible"],
-        json!(false)
-    );
-    let mut reopened = Document::from_json(&saved, MockKernel::default()).unwrap();
-    reopened.recompute();
-    assert!(states(&reopened).iter().all(|s| s == "up_to_date"));
-
-    // Shown again: the file no longer says so; undone, hidden again.
-    command(
-        &mut doc,
-        json!({"cmd": "cam_operation_edit", "operation": id, "changes": {"visible": true}}),
-    );
-    assert_eq!(undo_label(&doc), json!(format!("Show {name}")));
-    let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
-    assert!(
-        file["cam"]["setups"][0]["operations"][0]
-            .get("visible")
-            .is_none()
-    );
-    command(&mut doc, json!({"cmd": "undo"}));
-    let shown = &query(&doc, json!({"query": "cam_setups"}))["setups"][0]["operations"][0];
-    assert_eq!(shown["visible"], json!(false));
-}
-
 /// Generate computes only what changed (S4b, the owner's wish of
 /// 8.12.2026: an edited 2D operation must not compute a big 3D toolpath
 /// again): the others' toolpaths stay kept by their fingerprints across
@@ -1802,7 +1879,9 @@ fn generate_computes_only_the_operations_that_changed() {
     );
     assert!(drawn.is_object());
 
-    // The pocket's stepover made finer: Generate computes the pocket alone.
+    // The pocket's stepover made finer: Generate computes the pocket and
+    // the drilling after it, whose Auto Top follows what the earlier
+    // operations cut; not the others.
     let pocket =
         query(&doc, json!({"query": "cam_setups"}))["setups"][0]["operations"][1]["id"].clone();
     command(
@@ -1811,11 +1890,11 @@ fn generate_computes_only_the_operations_that_changed() {
     );
     assert_eq!(
         states(&doc),
-        ["up_to_date", "out_of_date", "up_to_date", "up_to_date"]
+        ["up_to_date", "out_of_date", "up_to_date", "out_of_date"]
     );
     let at = computed();
     command(&mut doc, json!({"cmd": "cam_generate"}));
-    assert_eq!(computed() - at, 1, "only the edited pocket");
+    assert_eq!(computed() - at, 2, "the edited pocket and the drilling");
     assert!(states(&doc).iter().all(|s| s == "up_to_date"));
     let edited = query(&doc, json!({"query": "cam_post", "setup": 1}))["text"].clone();
     assert_ne!(edited, posted);
@@ -1840,4 +1919,71 @@ fn generate_computes_only_the_operations_that_changed() {
         posted
     );
     assert_eq!(computed() - at, 0, "undo brings back what was kept");
+}
+
+#[test]
+fn generate_of_one_operation_computes_it_and_the_earlier_ones_only() {
+    // Idea C3: Generate on an operation (its panel's Generate, its row).
+    use mitcad_model::cam::operations_computed_on_this_thread as computed;
+    let mut doc = machined();
+    let ids: Vec<Value> = query(&doc, json!({"query": "cam_setups"}))["setups"][0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].clone())
+        .collect();
+    let before = computed();
+    let result = command(
+        &mut doc,
+        json!({"cmd": "cam_generate", "setup": 1, "operations": [ids[1]]}),
+    );
+    // The first two (the second may follow the first), not the last two.
+    assert_eq!(computed() - before, 2, "{result}");
+    assert_eq!(
+        states(&doc),
+        ["up_to_date", "up_to_date", "not_generated", "not_generated"]
+    );
+    assert_eq!(
+        result["setups"][0]["checks_partial"],
+        json!(true),
+        "{result}"
+    );
+    // The last one next: the earlier ones are kept, only it computes.
+    let at = computed();
+    command(
+        &mut doc,
+        json!({"cmd": "cam_generate", "setup": 1, "operations": [ids[3]]}),
+    );
+    assert_eq!(computed() - at, 2, "the third and the fourth");
+    assert!(states(&doc).iter().all(|s| s == "up_to_date"));
+    // Without the setup: the one the operation is in.
+    let alone = command(
+        &mut doc,
+        json!({"cmd": "cam_generate", "operations": [ids[0]]}),
+    );
+    assert_eq!(alone["setups"][0]["id"], json!(1), "{alone}");
+    // A whole Generate has no partial checks.
+    let whole = command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
+    assert!(
+        whole["setups"][0].get("checks_partial").is_none(),
+        "{whole}"
+    );
+    // Refused in words.
+    for (asked, words) in [
+        (
+            json!({"cmd": "cam_generate", "operations": [999]}),
+            "There is no operation 999.",
+        ),
+        (
+            json!({"cmd": "cam_generate", "setup": 1, "operations": []}),
+            "Name the operations",
+        ),
+        (
+            json!({"cmd": "cam_generate", "setup": 1, "operations": [999]}),
+            "has no operation 999",
+        ),
+    ] {
+        let r = refused(&mut doc, asked);
+        assert!(r.contains(words), "{words}: {r}");
+    }
 }

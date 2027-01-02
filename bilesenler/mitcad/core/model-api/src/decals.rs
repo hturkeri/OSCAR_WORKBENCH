@@ -2,7 +2,7 @@
 //! Commands and queries of decals (mitcad#2244,
 //! `mitcad_model::Decal`): images put on planar, cylindrical and conical
 //! faces of bodies, following the faces, with their size, angle, flip,
-//! opacity and light bulb. See `commands.md`, "Decals".
+//! opacity and light bulb. See `reference/app-and-agents.md`, "Decals".
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,6 +11,7 @@ use super::ApiError;
 use super::dispatch::named_enum;
 use super::image_references::source;
 use mitcad_model::datum::Vec3;
+use mitcad_model::exchange::ExportFormat;
 use mitcad_model::features::OccurrencePath;
 use mitcad_model::features::geom_ref::GeomRef;
 use mitcad_model::kernel::Kernel;
@@ -231,13 +232,35 @@ pub(crate) fn outline_json<K: Kernel>(
     Ok(doc.decal_outline(&target, query.pixels, &settings!(query), width)?)
 }
 
-/// The decals an export of `bodies` leaves out (mitcad#2244): the shown
-/// decals on those bodies' faces, by name. No export format writes decals
-/// yet; the export's report says so.
-pub(crate) fn left_out<K: Kernel>(
+/// What the report of an export of `bodies` says of the decals it leaves
+/// out (mitcad#2244): no format writes them yet. None without a decal on
+/// those bodies, and for a format of shapes alone, which has no colours
+/// either.
+pub(crate) fn not_written<K: Kernel>(
     doc: &Document<K>,
+    format: ExportFormat,
     bodies: &[mitcad_model::ids::BodyUid],
-) -> Vec<String> {
+) -> Option<String> {
+    let name = match format {
+        ExportFormat::Step => "STEP",
+        ExportFormat::Iges => "IGES",
+        ExportFormat::Obj => "OBJ",
+        ExportFormat::ThreeMf => "3MF",
+        ExportFormat::Usdz => "USDZ",
+        ExportFormat::Urdf => "URDF",
+        ExportFormat::Stl | ExportFormat::Brep => return None,
+    };
+    let left_out = left_out(doc, bodies);
+    (!left_out.is_empty()).then(|| {
+        format!(
+            "decals are not written to {name} files: {} left out",
+            left_out.join(", ")
+        )
+    })
+}
+
+/// The shown decals on those bodies' faces, by name.
+fn left_out<K: Kernel>(doc: &Document<K>, bodies: &[mitcad_model::ids::BodyUid]) -> Vec<String> {
     doc.decals()
         .iter()
         .filter(|decal| decal.visible)

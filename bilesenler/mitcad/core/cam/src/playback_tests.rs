@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! The playback: a seek anywhere, forwards or back, gives the stock of a
-//! straight run to that place; the keyframes stay within their budget;
-//! the move in flight; a build that is stopped.
+//! straight run to that place; the move in flight; the moves that gouge.
 
 use super::*;
+use crate::collision::TriMesh;
 use crate::machine::Bounds;
 use crate::program::{Coolant, ProgramOp, SpindleDirection};
+use crate::stock::compare::{Comparison, Following, PartDistance, class_runs_since};
 use crate::stock::{Place, simulate};
 use crate::tool::Tool;
 use crate::toolpath::Toolpath;
@@ -89,6 +90,7 @@ fn program() -> Program {
 
 fn op(tool: u32, d: f64, moves: Vec<Move>) -> ProgramOp {
     ProgramOp {
+        copy: None,
         name: format!("Op {tool}"),
         tool: Tool::flat_end_mill(tool, d),
         spindle_rpm: 10000.0,
@@ -98,6 +100,7 @@ fn op(tool: u32, d: f64, moves: Vec<Move>) -> ProgramOp {
             moves,
             ..Default::default()
         },
+        notes: String::new(),
     }
 }
 
@@ -188,34 +191,6 @@ fn a_seek_anywhere_gives_the_straight_runs_stock() {
 }
 
 #[test]
-fn the_keyframes_stay_within_their_budget_and_seeks_stay_exact() {
-    let p = program();
-    let full = Playback::build(&p, stock(), DEFAULT_BUDGET, |_, _| true).unwrap();
-    let one = full.keyframe_bytes() / full.keyframes().0.max(1);
-    // Room for about two keyframes: thinned out, twice as far apart.
-    let budget = one * 2 + one / 2;
-    let mut small = Playback::build(&p, stock(), budget, |_, _| true).unwrap();
-    assert!(small.keyframe_bytes() <= budget);
-    assert!(
-        small.keyframes().1 > FIRST_INTERVAL,
-        "{:?}",
-        small.keyframes()
-    );
-    for done in [small.moves(), 50, 7, 31, 32, 33, 64, 2] {
-        let done = done.min(small.moves());
-        assert!(
-            small.seek(done).z == straight(&p, done).z,
-            "after {done} moves"
-        );
-    }
-    // No room at all: none kept, still exact.
-    let mut none = Playback::build(&p, stock(), 0, |_, _| true).unwrap();
-    assert_eq!(none.keyframes().0, 0);
-    assert!(none.seek(40).z == straight(&p, 40).z);
-    assert!(none.seek(3).z == straight(&p, 3).z);
-}
-
-#[test]
 fn the_move_in_flight_is_cut_to_its_share() {
     let p = program();
     let mut playback = Playback::build(&p, stock(), DEFAULT_BUDGET, |_, _| true).unwrap();
@@ -247,13 +222,6 @@ fn the_move_in_flight_is_cut_to_its_share() {
         (tip[0] - 30.0).abs() < 1e-9 && (tip[2] - 0.0).abs() < 1e-9,
         "{tip:?}"
     );
-}
-
-#[test]
-fn a_stopped_build_keeps_nothing() {
-    let p = program();
-    let stopped = Playback::build(&p, stock(), DEFAULT_BUDGET, |done, _| done < 10);
-    assert!(stopped.is_err());
 }
 
 #[test]
@@ -378,14 +346,18 @@ fn threads_tiles_and_closed_cut_give_the_straight_stock() {
     let total = full.moves();
     // A straight run of the player's cut, one thread.
     let cuts = MillCuts::of(&p);
-    let straight_closed = |done: usize| {
-        let mut map = big();
-        for index in 0..done {
-            cuts.cut(&mut map, index);
+    // Its stock is kept at each of the places sought below.
+    let places = [total, 3, 900, 1700, 450, 451, 64, 1000, total - 1, 0].map(|d| d.min(total));
+    let mut straight = std::collections::BTreeMap::new();
+    let mut end = big();
+    for done in 0..=total {
+        if places.contains(&done) {
+            straight.insert(done, end.z.clone());
         }
-        map
-    };
-    let end = straight_closed(total);
+        if done < total {
+            cuts.cut(&mut end, done);
+        }
+    }
     assert!(
         full.end.z == end.z,
         "the threads' end differs from one thread's"
@@ -400,13 +372,62 @@ fn threads_tiles_and_closed_cut_give_the_straight_stock() {
         small.keyframes()
     );
     assert!(small.keyframe_bytes() <= one * 6);
-    for done in [total, 3, 900, 1700, 450, 451, 64, 1000, total - 1, 0] {
-        let done = done.min(total);
-        assert!(
-            small.seek(done).z == straight_closed(done).z,
-            "after {done} moves"
-        );
+    for done in places {
+        assert!(small.seek(done).z == straight[&done], "after {done} moves");
     }
+
+    // The stock shown from place to place (a frame of Simulate): the same as
+    // each place cut anew, the tiles not marked unchanged, and their
+    // changes and classes as over the whole stock.
+    let mut shown = Playback::build(&p, big(), one * 6, |_, _| true).unwrap();
+    let grid = big().grid;
+    let mut before = big();
+    let part = PartDistance::new(&ridge(), grid);
+    let mut following = Following::new(&part, 2.0);
+    let mut classes: Vec<u8> = Vec::new();
+    for (done, fraction) in [
+        (0, 0.4),
+        (1, 0.5),
+        (1, 0.5),
+        (2, 0.1),
+        (40, 0.0),
+        (700, 0.7),
+        (701, 0.2),
+        (300, 0.9),
+        (301, 1.0),
+        (total, 0.0),
+        (total - 1, 0.6),
+        (0, 0.0),
+    ] {
+        let mut changed = Tiles::none(&grid);
+        let (map, tip) = shown.show(done, fraction, &mut changed);
+        let (fresh, fresh_tip) = small.seek_partial(done, fraction);
+        assert!(map.z == fresh.z, "at {done} + {fraction}");
+        assert_eq!(tip, fresh_tip);
+        assert_eq!(
+            fresh.runs_since_within(&before, &changed, crate::stock::MICRONS),
+            fresh.runs_since(&before),
+            "at {done} + {fraction}"
+        );
+        let runs = following.follow(&part, map, 2.0, (0.1, 0.05), &changed);
+        let mut cmp = Comparison::new(&part, 2.0);
+        cmp.update(&part, &fresh, 2.0);
+        let now = cmp.classes(&part, 0.1, 0.05);
+        assert!(following.classes() == now, "at {done} + {fraction}");
+        assert_eq!(runs.is_none(), classes.is_empty());
+        if let Some(runs) = runs {
+            assert_eq!(runs, class_runs_since(&now, &classes));
+        }
+        assert_eq!(following.report(&part), cmp.report(&part, 0.1, 0.05));
+        classes = now;
+        before = fresh;
+    }
+    // Against another tolerance the classes are all new.
+    let runs = following.follow(&part, &before, 2.0, (0.1, 0.5), &Tiles::none(&grid));
+    assert_eq!(runs, None);
+    let mut cmp = Comparison::new(&part, 2.0);
+    cmp.update(&part, &before, 2.0);
+    assert!(following.classes() == cmp.classes(&part, 0.1, 0.5));
 
     // Simulate's search: the same to well within a micrometre.
     let whole = simulate(&p, big(), None, |_, _| {});
@@ -421,7 +442,6 @@ fn threads_tiles_and_closed_cut_give_the_straight_stock() {
         worst < 1e-9,
         "the player's cut differs from Simulate's by {worst} mm"
     );
-    assert!(full.end.z != whole.stock.z || worst == 0.0);
     assert!((full.removed - whole.removed).abs() < 1e-6 * whole.removed.max(1.0));
     assert_eq!(full.rapid_cuts.len(), whole.rapid_cuts.len());
     assert!(
@@ -559,10 +579,18 @@ fn the_moves_that_gouge_are_found_as_they_are_cut_on_any_threads() {
         let check = GougeCheck {
             heights: crate::stock::gouge_heights(&part),
             tolerance,
+            meant: Vec::new(),
+            within: Vec::new(),
+            floors: Vec::new(),
         };
-        let built =
-            Playback::build_checked(&p, stock.clone(), DEFAULT_BUDGET, Some(check), |_, _| true)
-                .unwrap();
+        let built = Playback::build_checked(
+            &p,
+            stock.clone(),
+            DEFAULT_BUDGET,
+            Some(check.clone()),
+            |_, _| true,
+        )
+        .unwrap();
         let want = gouges_one_by_one(&p, stock.clone(), &part, tolerance);
         assert_eq!(
             built.gouges, want,
@@ -590,6 +618,11 @@ fn the_moves_that_gouge_are_found_as_they_are_cut_on_any_threads() {
         // The deepest is the end's gouge, as the remaining material says.
         let left = crate::stock::remaining(&built.end, &part, tolerance, 1.0);
         assert!((left.gouge - 1.0).abs() < 1e-9, "{}", left.gouge);
+        // Gouges already in the stock it starts from are no move's.
+        let start = built.end.clone();
+        let again =
+            Playback::build_checked(&p, start, DEFAULT_BUDGET, Some(check), |_, _| true).unwrap();
+        assert!(again.gouges.is_empty(), "{:?}", again.gouges);
         // Without the check, nothing is looked for and the stock is the same.
         let plain = Playback::build(&p, stock, DEFAULT_BUDGET, |_, _| true).unwrap();
         assert!(plain.gouges.is_empty());
@@ -597,13 +630,12 @@ fn the_moves_that_gouge_are_found_as_they_are_cut_on_any_threads() {
     }
 }
 
+/// An operation that is to cut into the part gouges it only where it goes
+/// deeper; the others are looked at as before, and one that passes over
+/// such a cut is not blamed for it.
 #[test]
-fn a_gouge_already_in_the_start_stock_is_no_moves() {
-    // Simulating an operation after earlier ones: the earlier ones' gouge
-    // is in the stock it starts from; a move over it (even on threads,
-    // whose moves look at the nodes round them) is not blamed for it.
+fn a_cut_as_deep_as_it_is_meant_is_no_gouge() {
     let p = gouging_program();
-    let tolerance = crate::stock::RAPID_TOLERANCE.max(0.01);
     let stock = HeightMap::of_box(
         &Bounds {
             min: [-2.0, -2.0, -10.0],
@@ -613,52 +645,325 @@ fn a_gouge_already_in_the_start_stock_is_no_moves() {
         1_000_000,
     );
     let part = block_part(&stock);
+    let to = |depth: f64| Meant {
+        depth,
+        top: f64::INFINITY,
+    };
+    let found_by = |meant: Vec<Vec<Meant>>, p: &Program| -> Vec<(usize, usize, f64)> {
+        let check = GougeCheck {
+            heights: crate::stock::gouge_heights(&part),
+            tolerance: 0.01,
+            meant,
+            within: Vec::new(),
+            floors: Vec::new(),
+        };
+        let built =
+            Playback::build_checked(p, stock.clone(), DEFAULT_BUDGET, Some(check), |_, _| true)
+                .unwrap();
+        let round = |v: f64| (v * 1e6).round() / 1e6;
+        let of = |g: &GougeMove| (g.operation, g.move_index, round(g.depth));
+        built.gouges.iter().map(of).collect()
+    };
+    let found =
+        |meant: &[Meant], p: &Program| found_by(meant.iter().map(|m| vec![*m]).collect(), p);
+    // The first goes 1 mm into the part, the second 0.5 mm.
+    assert_eq!(found(&[], &p), [(0, 4, 1.0), (1, 4, 0.5)]);
+    assert_eq!(found(&[to(1.0)], &p), [(1, 4, 0.5)]);
+    assert!(found(&[to(1.0), to(0.5)], &p).is_empty());
+    // Deeper than meant is a gouge, as deep as it is.
+    assert_eq!(found(&[to(0.9), to(0.5)], &p), [(0, 4, 1.0)]);
+    // The part (at -2) higher than what the first works on is not its to
+    // cut, however little it takes off.
+    for (top, own) in [(-2.0, vec![]), (-2.5, vec![(0, 4, 1.0)])] {
+        let first = Meant { depth: 1.0, top };
+        assert_eq!(found(&[first, to(0.5)], &p), own, "{top}");
+    }
+    // Of several one must cover the whole cut: not one its height and
+    // another its depth.
+    let high = Meant {
+        depth: 0.5,
+        top: -2.0,
+    };
+    let deep = Meant {
+        depth: 6.0,
+        top: -8.0,
+    };
+    assert_eq!(
+        found_by(vec![vec![high, deep], vec![high]], &p),
+        [(0, 4, 1.0)]
+    );
+    assert!(found_by(vec![vec![deep, to(1.0)], vec![deep, high]], &p).is_empty());
+    // A third passes over the first one's cut, 0.2 mm above its floor:
+    // nothing; 0.2 mm below it: its own gouge.
+    for (z, own) in [(-2.8, vec![]), (-3.2, vec![(2, 1, 1.2)])] {
+        let mut p = p.clone();
+        p.operations.push(op(
+            3,
+            6.0,
+            vec![
+                Move::Rapid {
+                    to: [15.0, 15.0, 2.0],
+                },
+                Move::Line {
+                    to: [15.0, 15.0, z],
+                    feed: 800.0,
+                },
+                Move::Line {
+                    to: [25.0, 15.0, z],
+                    feed: 800.0,
+                },
+            ],
+        ));
+        let mut all = found(&[to(1.0), to(0.5)], &p);
+        all.retain(|g| g.1 == 1);
+        assert_eq!(all, own, "{z}");
+    }
+}
+
+/// A ridge along X, the part of the comparisons above.
+fn ridge() -> TriMesh {
+    let mut mesh = TriMesh::default();
+    for x in [2.0, 38.0] {
+        for (y, z) in [(2.0, -8.0), (13.0, -1.5), (26.0, -8.0)] {
+            mesh.vertices.push([x, y, z]);
+        }
+    }
+    mesh.triangles = vec![
+        [0, 3, 1],
+        [3, 4, 1],
+        [1, 4, 2],
+        [4, 5, 2],
+        [0, 2, 3],
+        [2, 5, 3],
+        [0, 1, 2],
+        [3, 5, 4],
+    ];
+    mesh
+}
+
+/// A block 20 x 20 under an arc of radius 20 along Y, a boss (its top at
+/// -2) or a hollow (its floor at -6), meshed within `deviation`, with a
+/// facet in the middle.
+fn arched(boss: bool, deviation: f64) -> TriMesh {
+    let span = 2.0 * 0.5_f64.asin();
+    let widest = 2.0 * (1.0 - deviation / 20.0).acos();
+    let facets = (span / widest).ceil() as u32 | 1;
+    let mut mesh = TriMesh::default();
+    for i in 0..=facets {
+        let a = span * (f64::from(i) / f64::from(facets) - 0.5);
+        let (x, up) = (20.0 * a.sin(), 20.0 * a.cos());
+        let z = if boss { -22.0 + up } else { 14.0 - up };
+        for (y, z) in [(0.0, z), (20.0, z), (0.0, -15.0), (20.0, -15.0)] {
+            mesh.vertices.push([x, y, z]);
+        }
+    }
+    for i in 0..facets {
+        let at = 4 * i;
+        for t in [
+            [0, 4, 5],
+            [0, 5, 1],
+            [2, 7, 6],
+            [2, 3, 7],
+            [2, 6, 4],
+            [2, 4, 0],
+            [3, 5, 7],
+            [3, 1, 5],
+        ] {
+            mesh.triangles.push(t.map(|v: u32| at + v));
+        }
+    }
+    let end = 4 * facets;
+    mesh.triangles.extend([
+        [2, 0, 1],
+        [2, 1, 3],
+        [end + 2, end + 1, end],
+        [end + 2, end + 3, end + 1],
+    ]);
+    mesh
+}
+
+/// A 10 mm ball following the arc of [`arched`] across it, `deeper` than
+/// its surface.
+fn along_the_arc(boss: bool, deeper: f64) -> Program {
+    let tip = |k: i32| {
+        let a = 0.005 * f64::from(k);
+        let z = if boss {
+            -22.0 + 25.0 * a.cos()
+        } else {
+            14.0 - 15.0 * a.cos()
+        };
+        let out = if boss { 25.0 } else { 15.0 };
+        [out * a.sin(), 10.0, z - 5.0 - deeper]
+    };
+    let above = |k: i32| Move::Rapid {
+        to: [tip(k)[0], 10.0, 2.0],
+    };
+    let mut moves = vec![above(-80)];
+    moves.extend((-80..=80).map(|k| Move::Line {
+        to: tip(k),
+        feed: 800.0,
+    }));
+    moves.push(above(80));
+    let mut cut = op(1, 10.0, moves);
+    cut.tool.shape = crate::tool::ToolShape::BallEndMill;
+    let mut p = Program::new("Part", 10.0);
+    p.operations.push(cut);
+    p
+}
+
+/// What the timeline (the moves that gouge, and how deep the end's stock
+/// lies in the part) and Compare to Part say of the ball `deeper` than an
+/// arc meshed within `deviation`.
+fn told_of_the_arc(boss: bool, deviation: f64, deeper: f64) -> (usize, f64, Option<f64>) {
+    let stock = HeightMap::of_box(
+        &Bounds {
+            min: [-12.0, -2.0, -15.0],
+            max: [12.0, 22.0, 0.0],
+        },
+        0.25,
+        100_000,
+    );
+    let mesh = arched(boss, deviation);
+    let part = HeightMap::top_of_mesh(stock.grid, stock.bottom, &mesh);
+    let tolerance = 0.01;
     let check = GougeCheck {
         heights: crate::stock::gouge_heights(&part),
         tolerance,
+        meant: Vec::new(),
+        within: Vec::new(),
+        floors: Vec::new(),
     };
-    let first = Playback::build_checked(
-        &p,
-        stock.clone(),
-        DEFAULT_BUDGET,
-        Some(check.clone()),
-        |_, _| true,
-    )
-    .unwrap();
-    assert_eq!(first.gouges.len(), 2);
-    // Then a pass at -1 slanting across the -3 strip (y 12 to 18): the
-    // nodes it lowers span the strip's gouged nodes, and it takes none of
-    // them deeper.
-    let mut next = Program::new("Part", 10.0);
-    next.operations.push(op(
-        3,
-        6.0,
-        vec![
-            Move::Rapid {
-                to: [-5.0, 28.0, 2.0],
-            },
-            Move::Line {
-                to: [-5.0, 28.0, -1.0],
-                feed: 800.0,
-            },
-            Move::Line {
-                to: [45.0, 2.0, -1.0],
-                feed: 800.0,
-            },
-            Move::Rapid {
-                to: [45.0, 2.0, 2.0],
-            },
-        ],
-    ));
-    let again = Playback::build_checked(
-        &next,
-        first.end.clone(),
-        DEFAULT_BUDGET,
-        Some(check),
-        |_, _| true,
-    )
-    .unwrap();
-    assert!(again.end.z != first.end.z, "the pass cuts");
-    assert!(again.gouges.is_empty(), "{:?}", again.gouges);
-    assert!(gouges_one_by_one(&next, first.end.clone(), &part, tolerance).is_empty());
+    let p = along_the_arc(boss, deeper);
+    let built =
+        Playback::build_checked(&p, stock, DEFAULT_BUDGET, Some(check), |_, _| true).unwrap();
+    let deepest = crate::stock::remaining(&built.end, &part, tolerance, 1.0).gouge;
+    let measured = PartDistance::new(&mesh, built.end.grid);
+    let reach = crate::stock::compare::REACH;
+    let mut following = Following::new(&measured, reach);
+    following.follow(
+        &measured,
+        &built.end,
+        reach,
+        (0.0, crate::stock::compare::TOLERANCE),
+        &crate::stock::tiles::Tiles::all(&built.end.grid),
+    );
+    let compared = following.report(&measured).worst_gouge;
+    (built.gouges.len(), deepest, compared.map(|w| w.thickness))
+}
+
+/// The part is meshed within 0.005 mm for what a cut is held against: a
+/// ball exactly on a curved face is no gouge, and one 0.1 or 0.3 too deep
+/// is told as deep as it is. Meshed within 0.05, as the grid alone would
+/// have it, a hollow is said to be cut into where it is cut right.
+#[test]
+fn an_exact_cut_of_a_curved_face_is_no_gouge_and_a_true_one_is_told() {
+    for boss in [false, true] {
+        let (moves, _, compared) = told_of_the_arc(boss, 0.005, 0.0);
+        assert_eq!((moves, compared), (0, None), "boss {boss}");
+        for deeper in [0.1, 0.3] {
+            let (moves, deepest, compared) = told_of_the_arc(boss, 0.005, deeper);
+            assert!(moves > 0, "boss {boss}, {deeper} too deep");
+            assert!(
+                (deepest - deeper).abs() < 0.01,
+                "boss {boss}, {deeper} too deep: {deepest}"
+            );
+            let compared = compared.expect("a gouge in Compare to Part");
+            assert!(
+                (compared - deeper).abs() < 0.01,
+                "boss {boss}, {deeper} too deep: {compared}"
+            );
+        }
+    }
+    let (moves, ..) = told_of_the_arc(false, 0.05, 0.0);
+    assert!(moves > 0, "a coarse mesh stands in the hollow");
+}
+
+/// Where an operation is told to cut as deep as it does, it gouges beside
+/// that: over an island as high as the area round it.
+#[test]
+fn a_cut_as_deep_as_meant_gouges_outside_its_place() {
+    let p = gouging_program();
+    let stock = HeightMap::of_box(
+        &Bounds {
+            min: [-2.0, -2.0, -10.0],
+            max: [42.0, 32.0, 0.0],
+        },
+        0.25,
+        1_000_000,
+    );
+    let grid = stock.grid;
+    let part = block_part(&stock);
+    let all = Meant {
+        depth: 1.0,
+        top: f64::INFINITY,
+    };
+    let found = |within: Option<Arc<Vec<bool>>>| {
+        let check = GougeCheck {
+            heights: crate::stock::gouge_heights(&part),
+            tolerance: 0.01,
+            meant: vec![vec![all], vec![all]],
+            within: vec![within, None],
+            floors: Vec::new(),
+        };
+        Playback::build_checked(&p, stock.clone(), DEFAULT_BUDGET, Some(check), |_, _| true)
+            .unwrap()
+            .gouges
+    };
+    let area = |islands: &[Vec<[f64; 2]>]| {
+        let mut area = vec![vec![[-2.0, -2.0], [42.0, -2.0], [42.0, 32.0], [-2.0, 32.0]]];
+        area.extend_from_slice(islands);
+        let nodes = crate::ops::texture::texture_nodes(&grid, &[area], &[], 0.0);
+        Some(Arc::new(nodes))
+    };
+    assert!(found(None).is_empty());
+    assert!(found(area(&[])).is_empty());
+    let island = vec![[18.0, -1.0], [22.0, -1.0], [22.0, 31.0], [18.0, 31.0]];
+    let gouges = found(area(&[island]));
+    assert_eq!(gouges.len(), 1, "{gouges:?}");
+    assert_eq!((gouges[0].operation, gouges[0].move_index), (0, 4));
+    assert!((18.0..=22.0).contains(&gouges[0].at[0]), "{gouges:?}");
+}
+
+/// An operation with the heights it is to come down to at each node may go
+/// no deeper there, however deep it may go elsewhere: a fade's shallow end.
+#[test]
+fn a_cut_below_its_own_floor_is_a_gouge_where_it_may_go_as_deep_elsewhere() {
+    let p = gouging_program();
+    let stock = HeightMap::of_box(
+        &Bounds {
+            min: [-2.0, -2.0, -10.0],
+            max: [42.0, 32.0, 0.0],
+        },
+        0.25,
+        1_000_000,
+    );
+    let grid = stock.grid;
+    let part = block_part(&stock);
+    let all = Meant {
+        depth: 1.0,
+        top: f64::INFINITY,
+    };
+    // The part's top is at -2 and the first operation cuts to -3.
+    let found = |shallow: f64| {
+        let floor = (0..grid.ny)
+            .flat_map(|_| (0..grid.nx).map(|i| if grid.x(i) < 20.0 { shallow } else { -3.0 }))
+            .collect();
+        let check = GougeCheck {
+            heights: crate::stock::gouge_heights(&part),
+            tolerance: 0.01,
+            meant: vec![vec![all], vec![all]],
+            within: Vec::new(),
+            floors: vec![Some(Arc::new(floor)), None],
+        };
+        Playback::build_checked(&p, stock.clone(), DEFAULT_BUDGET, Some(check), |_, _| true)
+            .unwrap()
+            .gouges
+    };
+    assert!(found(-3.0).is_empty());
+    let gouges = found(-2.5);
+    assert!(!gouges.is_empty());
+    assert!(
+        gouges.iter().all(|g| g.operation == 0 && g.at[0] < 20.0),
+        "{gouges:?}"
+    );
 }

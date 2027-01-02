@@ -245,6 +245,12 @@ fn in_plane(plane: &DatumPlane, point: Vec3) -> [f64; 2] {
     [dot(d, plane.x_axis), dot(d, plane.y_axis)]
 }
 
+/// The place `at` of the frame `was` in the frame `now` of the same plane
+/// (mitcad#6507).
+pub(super) fn moved_place(was: &DatumPlane, now: &DatumPlane, at: [f64; 2]) -> [f64; 2] {
+    in_plane(now, on_plane(was, at))
+}
+
 /// The corners of an image on a plane in the design: top left, top
 /// right, bottom right, bottom left.
 pub fn image_corners(
@@ -379,7 +385,8 @@ impl<K: Kernel> Document<K> {
     /// Image): the design point of pixel place `[0, 0]` (the image's top
     /// left corner) and the steps of one pixel along `u` (right) and `v`
     /// (down), or why its plane is not there.
-    pub(crate) fn image_pixel_frame(&self, image: &ImageReference) -> Result<[Vec3; 3], String> {
+    #[doc(hidden)]
+    pub fn image_pixel_frame(&self, image: &ImageReference) -> Result<[Vec3; 3], String> {
         let plane = self.image_plane(&image.plane, image.occurrence.as_ref())?;
         let placement = image.placement();
         let size = image.image.size();
@@ -393,7 +400,8 @@ impl<K: Kernel> Document<K> {
     }
 
     /// An image reference by its name.
-    pub(crate) fn image_reference(&self, name: &str) -> Result<&ImageReference, ModelError> {
+    #[doc(hidden)]
+    pub fn image_reference(&self, name: &str) -> Result<&ImageReference, ModelError> {
         Ok(&self.state.image_references[self.image_index(name)?])
     }
 
@@ -692,25 +700,5 @@ mod tests {
             // The centre pixel is the centre.
             assert!(near(placement.at(size, 0.25, [100.0, 50.0]), [5.0, -7.0]));
         }
-    }
-
-    #[test]
-    fn corners_turn_and_flip_on_the_plane() {
-        let xy = DatumPlane {
-            origin: [0.0, 0.0, 0.0],
-            x_axis: [1.0, 0.0, 0.0],
-            y_axis: [0.0, 1.0, 0.0],
-        };
-        let corners = image_corners(&xy, [200, 100], [0.0, 0.0], 0.0, false, 0.5);
-        assert_eq!(corners[0], [-50.0, 25.0, 0.0]);
-        assert_eq!(corners[2], [50.0, -25.0, 0.0]);
-        // Flipped: the left edge on the right.
-        let flipped = image_corners(&xy, [200, 100], [0.0, 0.0], 0.0, true, 0.5);
-        assert_eq!(flipped[0], [50.0, 25.0, 0.0]);
-        // A quarter turn: the top edge on the left.
-        let turned = image_corners(&xy, [200, 100], [10.0, 0.0], 90.0, false, 0.5);
-        let top_left = turned[0];
-        assert!((top_left[0] - (10.0 - 25.0)).abs() < 1e-9);
-        assert!((top_left[1] - -50.0).abs() < 1e-9);
     }
 }

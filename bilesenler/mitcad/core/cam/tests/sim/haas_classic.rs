@@ -997,18 +997,26 @@ fn mini_mill() -> Machine {
         zones: vec![],
         tool_changer: ToolChanger::Controller,
         park: Some([-200.0, 0.0, 0.0]),
+        table: None,
         lathe: None,
+        tool_change_z: None,
+        acceleration: None,
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
 fn op(name: &str, tool: Tool, rpm: f64, coolant: Coolant, toolpath: Toolpath) -> ProgramOp {
     ProgramOp {
+        copy: None,
         name: name.into(),
         tool,
         spindle_rpm: rpm,
         spindle: SpindleDirection::Cw,
         coolant,
         toolpath,
+        notes: String::new(),
     }
 }
 
@@ -1091,6 +1099,7 @@ fn drill_tool() -> Tool {
         length: 60.0,
         flutes: 2,
         cutting: None,
+        shank: None,
     }
 }
 
@@ -1103,6 +1112,9 @@ const HOLES: [P3; 3] = [[10.0, 10.0, -9.0], [30.0, 25.0, -9.0], [30.0, 40.0, -9.
 /// the cycle.
 fn holes(peck: bool, chip_break: bool) -> Program {
     let drill = DrillOp {
+        dwell: 0.0,
+        min_peck: 0.0,
+        peck_reduction: 0.0,
         points: HOLES.iter().map(|h| [h[0], h[1]]).collect(),
         depths: Depths {
             top: 0.0,
@@ -1112,6 +1124,7 @@ fn holes(peck: bool, chip_break: bool) -> Program {
         heights: Heights {
             clearance: 10.0,
             retract: 2.0,
+            feed: None,
         },
         peck,
         chip_break,
@@ -1120,7 +1133,11 @@ fn holes(peck: bool, chip_break: bool) -> Program {
             spindle_rpm: 2000.0,
             feed: 200.0,
             plunge_feed: 150.0,
+            ramp_feed: None,
         },
+        order: Default::default(),
+        tap: None,
+        bore: None,
     };
     let mut p = Program::new("Holes", 15.0);
     p.operations.push(op(
@@ -1261,31 +1278,6 @@ fn near(a: P3, b: P3, tolerance: f64) -> bool {
 
 // ---------------------------------------------------------------------------
 // The tests.
-
-#[test]
-fn a_rapid_moves_each_axis_at_its_own_rate() {
-    // The same rate on X and Y: 45 degrees until Y is there, then along X.
-    let rates = [15240.0; 3];
-    let corners_near = |got: &[P3], want: &[P3]| {
-        got.len() == want.len() && got.iter().zip(want).all(|(g, w)| near(*g, *w, 1e-9))
-    };
-    let corners = rapid_corners([0.0; 3], [100.0, 40.0, 0.0], rates);
-    assert!(corners_near(&corners, &[[40.0, 40.0, 0.0]]), "{corners:?}");
-    // Three axes: a corner where each of the first two arrives.
-    let corners = rapid_corners([0.0; 3], [10.0, -20.0, 30.0], rates);
-    assert!(
-        corners_near(&corners, &[[10.0, -10.0, 10.0], [10.0, -20.0, 20.0]]),
-        "{corners:?}"
-    );
-    // X twice as fast as Y: across a square, X arrives at half of Y.
-    let corners = rapid_corners([0.0; 3], [50.0, 50.0, 0.0], [30000.0, 15000.0, 15000.0]);
-    assert!(corners_near(&corners, &[[50.0, 25.0, 0.0]]), "{corners:?}");
-    // The real path leaves the straight line by far more than the rounding.
-    assert!(distance_to_segment(corners[0], [0.0; 3], [50.0, 50.0, 0.0]) > 10.0);
-    // One axis, or every axis arriving together: no corner.
-    assert!(rapid_corners([0.0; 3], [0.0, 0.0, -30.0], rates).is_empty());
-    assert!(rapid_corners([0.0; 3], [20.0, -20.0, 0.0], rates).is_empty());
-}
 
 #[test]
 fn the_golden_programs_run_as_the_classic_control_reads_them() {

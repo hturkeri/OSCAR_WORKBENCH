@@ -29,8 +29,6 @@
 # The panel logs each pick ("Print Regions: region 2 has 2 picks") and a
 # merge ("Print Regions: merged into region 2"); the feature's definition
 # is read back from the model.
-# Run by tools/ui-print-regions-panel-test.sh (Linux, Floating and Docked)
-# and tools/ui-windows-print-regions-panel-test.ps1 (Windows).
 expect-ever 'View area'
 wait-idle
 command view.front
@@ -80,7 +78,6 @@ qt-choice input_result 'Split into Pieces'
 expect-choice-text result '^Split into Pieces$'
 wait-log '^Preview Print Regions: ok' 60
 wait-idle 60
-screenshot '${MITCAD_TEST_WORK}/print-regions-split-preview.png'
 mark
 click-logged '^Panel Print Regions OK at '
 wait-log '^Added print regions of F2[.]b0: 1 regions, split$' 60
@@ -95,10 +92,15 @@ expect-model-text '{"query":"mesh_stats","body":"${split}.b0"}' closed '^true$'
 expect-model-text '{"query":"mesh_stats","body":"${split}.b1"}' closed '^true$'
 expect-model-text '{"query":"mesh_stats","body":"${split}.b2"}' closed '^true$'
 # No fourth piece: six bodies in all (the hidden cube, the two small
-# boxes, the three pieces). A body that is not there is not asked of
-# mesh_stats, which refuses it.
+# boxes, the three pieces).
 expect-model-text '{"query":"bodies"}' 5.uid '^F[0-9]+[.]b[0-9]+$'
 expect-model-text '{"query":"bodies"}' 6.uid '^null$'
+# mesh_stats refuses a body that is not there: the step reads the refusal
+# as an error value in words, and the app goes on (mitcad#4144).
+expect-model-text '{"query":"mesh_stats","body":"${split}.b3"}' error.message '[a-z]'
+expect-model-text '{"query":"mesh_stats","body":"${split}.b3"}' closed '^null$'
+expect-log '^Query mesh_stats refused: '
+expect-model-text '{"query":"mesh_stats","body":"${split}.b0"}' closed '^true$'
 capture-model-number band '{"query":"mesh_stats","body":"${split}.b0"}' volume
 expect-near ${band} 2000 0.001 0.5
 expect-model-text '{"query":"bodies"}' 'name=cube.visible' '^false$'
@@ -267,7 +269,6 @@ expect-choice-text region '^Region 2$'
 expect-choice-text color '^Blue$'
 wait-log '^Preview Print Regions: ok' 60
 wait-idle 60
-screenshot '${MITCAD_TEST_WORK}/print-regions-colors-preview.png'
 
 # OK: the feature with the two regions.
 mark

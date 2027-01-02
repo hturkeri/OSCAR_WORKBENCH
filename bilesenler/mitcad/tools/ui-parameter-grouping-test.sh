@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/ParametersDialog.cpp app/browser/ParametersDialog.hpp app/browser/ParameterLocations.cpp
+# check-all sources: app/browser/ParameterPathMenu.cpp app/browser/ParameterPathMenu.hpp
 # check-all sources: app/browser/ParameterLocations.hpp app/browser/BrowserController.cpp app/browser/BrowserPanel.cpp
 # check-all sources: app/browser/TimelineWidget.cpp app/framework/TestDriver.cpp tools/cli
-# check-all sources: core/model/src/document/parameter_locations.rs core/model-api/src/parameter_locations.rs
+# check-all sources: core/model-commands/src/document/parameter_locations.rs core/model-api/src/parameter_locations.rs
 # check-all sources: tools/ui-scripts/parameter-grouping.json tools/ui-scripts/parameter-grouping.mitcad-ui
 # check-all sources: tools/ui-scripts/parameter-grouping-second.mitcad-ui tools/ui-scripts/parameter-grouping-reopen.mitcad-ui
 # Edit Parameters grouped by model location or by parameter name
@@ -23,7 +24,7 @@
 #     without a model place offer nothing.
 #   - With Sketch2 and the window open, a value edited and a dimension's
 #     reference replaced and removed move the rows of both groupings.
-#   - A user parameter is added from a grouped view; No grouping shows the
+#   - A user parameter is added from a grouped view; Standard view shows the
 #     user's group as it was.
 #   - After a restart each design reopens with its own grouping and scope.
 #
@@ -35,9 +36,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-parameter-grouping.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-parameter-grouping.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 for design in first second; do
   "$cli" run "$here/ui-scripts/parameter-grouping.json" --save "$work/grouping-$design.mitcad" > "$work/cli-$design.log" 2>&1 ||
     { cat "$work/cli-$design.log"; ui_fail "mitcad-cli: the $design design"; exit 1; }
@@ -60,7 +61,7 @@ run_script() {
 }
 
 run_script parameter-grouping first
-ui_expect_log 'Parameters grouping of the design: none user' 'the default is No grouping'
+ui_expect_log 'Parameters grouping of the design: none user' 'the default is Standard view'
 ui_expect_log 'Parameters grouped by model location (user parameters): [Datum] width; ' 'grouped by model location'
 ui_expect_log 'Parameters grouped by parameter name (user parameters): width: Datum | ' 'grouped by parameter name'
 ui_expect_log 'Parameters sorted by name descending' 'sorted both ways'

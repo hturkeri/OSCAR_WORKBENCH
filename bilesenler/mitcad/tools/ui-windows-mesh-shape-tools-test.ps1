@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/MeshShapeCommands.cpp core/model/src/mesh_tools core/model/src/features/mesh_shape_tools.rs tools/cli
+# check-all sources: app/commands/MeshShapeCommands.cpp core/model-leaves/src/mesh_tools core/model/src/features/mesh_shape_tools.rs tools/cli
 # Mesh tools that change a mesh's shape (mitcad#2515) in the build VM: the
 # shared steps tools/ui-scripts/mesh-shape-tools.mitcad-ui (also run by
 # tools/ui-mesh-shape-tools-test.sh and tools/ui-macos-mesh-shape-tools-test.sh)
@@ -31,7 +31,7 @@ $env:MITCAD_TEST_STEP_MS = '100'
 $env:MITCAD_TEST_INPUT = Join-Path $PSScriptRoot 'ui-scripts/mesh-shape-tools.mitcad-ui'
 Ui-StartApp 'mesh-shape-tools' @('--ui=qt', '--no-mcp', '--open', $design)
 $null = $script:UiProcess.Handle
-if (-not $script:UiProcess.WaitForExit(600000)) { Ui-Fail 'mesh shape tools driver timed out' }
+if (-not $script:UiProcess.WaitForExit(570000)) { Ui-Fail 'mesh shape tools driver timed out' }
 $exitCode = $script:UiProcess.ExitCode
 if ($null -ne $exitCode -and "$exitCode" -ne '' -and $exitCode -ne 0) {
   Ui-Fail "mesh shape tools driver failed (exit code $exitCode)"

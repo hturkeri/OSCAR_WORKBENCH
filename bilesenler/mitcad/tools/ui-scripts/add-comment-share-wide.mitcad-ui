@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# After add-comment-share.mitcad-ui in the Docked layout (mitcad#7113): the
+# Command panel's edge dragged 250 px to the left, Add To-do's three
+# buttons stand on one line, whole.
+#
+# First the last message of that script, an approval that was not saved: the
+# Docked status line still says it.
+expect-widget-property statusLabel text '${told}'
+expect-ever '^Command edge at ' 10
+mark
+drag-from '^Command edge at ' -250 0
+wait-log '^Command panel: dock width [0-9]+ remembered$' 10
+wait-idle
+mark
+command comment.add
+click-logged '^To-do field More at '
+wait-log '^Command Add To-do started'
+wait-log '^Panel Add To-do third button at -?[0-9]+,-?[0-9]+, on one line$'
+wait-idle
+expect-no-log '^Panel Add To-do inputs clipped: .*command(Ok|OkThen|Cancel) '
+expect-widgets-level commandOk commandOkThen top
+expect-widgets-level commandCancel commandOkThen top
+expect-widgets-disjoint commandOk commandOkThen
+expect-widgets-disjoint commandCancel commandOkThen
+screenshot '${MITCAD_TEST_WORK}/add-comment-share-wide.png'
+mark
+key Escape
+wait-log 'Command Add To-do cancelled'
+wait-idle
+expect-never 'TestDriver: FAIL'

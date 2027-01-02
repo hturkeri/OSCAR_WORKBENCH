@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: MIT
+# A threaded pipe fitting with a nut and a seal ring (16 items,
+# mitcad#4160, the fifteenth link of the other chain): two G 1 threads
+# (#4, #9) whose crests and roots the file rounds as a Whitworth
+# profile does, on faces it sizes to the thread's diameter first. Both
+# fell back: the threads came in with flat crests and roots, a chamfer's
+# cone 0.22 mm long past one thread's end left its grooves running out,
+# and the face's sizing moved the cones at its ends too. The thread's
+# `rounded` profile, the end found by a probe a twentieth of a pitch
+# past it and a sizing of the face alone bring both in. Every item
+# parametric but the canvas (#0) and the occurrences (#1, #7, #11),
+# which build nothing. The threads' flanks come in whole, and their
+# rounded crests' and roots' arcs (rational surfaces) whole too since
+# mitcad#5517 (a face a turn before: joined, #9 fell back, mitcad#4833,
+# mitcad#5398, below). The stored bodies' volumes within 2e-5.
+# Final bodies against the stored ones (mitcad#4794, the checks of 14.
+# and 15.12.2026, mitcad#4964, both threads parametric and verified): the
+# threaded body 86 faces against the file's 38 while the rounded crests'
+# and roots' arcs were a face a turn (78 more while all the threads' faces
+# were a face a turn), the surfaces within 0.00007 mm.
+# The probe (mitcad#5261, until mitcad#5517): imported once more with the rounded threads'
+# arcs joined too, so that the bundle check shows where that costs the
+# threads their time (the join itself, the threads' checks of the joined
+# faces, or the offsets after them) without a run of its own; the probe
+# fails nothing.
+# Its first output (bundle-dev-1016, read in mitcad#5395) names none of the
+# three. The join took 0.04 s a thread and the threads' checks 0.0005 s.
+# Each definition of #4 gave the same volume and area to 0.001 with the
+# arcs joined, and the joined faces lay on the file's within 0.01 mm but
+# at the thread's end (definition 1's own 0.18 mm). Only the bodies'
+# measured centres of mass moved, by 0.13 to 0.16 mm across the axis
+# (6.7e-3 of the body's size), past the history's match (1e-3). So #4 fell
+# back to the stored body. #9 then sized the stored body's face by
+# offsets, and its definitions 2 and 3 ran past their time share without
+# finishing a thread: 6 thread lines against 8.
+# The cause (mitcad#5398): the bodies' measure left out the knots of a
+# B-spline of degree 7 (OCCT counts its simple knots as smooth and gives
+# no intervals), so a joined arc, all its turns along the helix, was
+# integrated along the helix in one piece. About the body's vertex mean,
+# off the axis, its moments across the axis were 3 % off. The measure now
+# takes the B-splines' own knots. With the arcs joined (bundle-dev-1066),
+# #4 then comes in parametric and verified, but #9 still falls back. #4's
+# joined arcs are on the body #9 threads. #9's sizing definitions (2, 3)
+# offset a face of it first, and the geometry kernel's offset of the
+# body, which fails within 1.6 s with the arcs a face a turn (then the
+# regions the faces enclose move them in 0.9 s), has not ended when the
+# definitions' 6 s are up. So the arcs stay a face a turn, and the probe
+# stays: it shows that offset's time with the arcs joined.
+# Where that offset's time goes (mitcad#5517): the probe wrote the offset's
+# exact input (`MITCAD_OFFSET_DUMP`), and the OCCT lab ran it alone. Of its
+# 13.9 s, 12.2 s were the search of a crease's corner (OCCT port patch
+# 4164): a whole circle along the thread's crest intersected with a joined
+# arc's whole surface, hundreds of crossings over all the turns, for the
+# one nearest to the corner's vertex. OCCT port patch 5517 searches near
+# the vertex first; the offset then ends in 1 s, with the error it ends
+# with when the arcs are a face a turn, and #9 moves the face by the
+# regions it encloses as before. So the thread joins the arcs by default
+# (`MITCAD_THREAD_JOIN_ARCS=0` leaves them a face a turn), the probe is
+# gone, and the threaded body has the joined arcs' 45 faces fewer: 41
+# against the file's 38 (#4's 27 arcs' pieces 4 faces, #9's 26 also 4).
+# #9 then fell back now and then (mitcad#5946): its sizing definitions 2
+# and 3 offset the cylinder face first, and that takes the kernel's offset
+# of the body (2.4 to 2.9 s, a shape that is not valid), the regions the
+# faces enclose (2.1 to 3.1 s) and the thread (1.3 s): about their 6 s.
+# A probe (mitcad#5946, a second import with `MITCAD_OFFSET_DUMP`) printed
+# those definitions' times and their offsets' steps.
+# Its first output (bundle-dev-1194): of the regions' 2.0 to 2.7 s, 1.5 to
+# 2.1 s went to reading which side of the moved face and of the faces
+# around it the material lies on, by classifiers of the whole body, each
+# working through the thread's faces that run over all the turns. The
+# regions now read it from how the body's solid holds each face.
+# The kernel's offset itself (2.1 to 2.8 s, not valid) went on the thread's
+# faces, none of which moves: since OCCT port patch 5946 only the moved
+# faces and those that meet them are offset, and the offset is valid in the
+# OCCT lab in 0.15 s at most, so the regions are not needed. The checks of
+# 23.12.2026 show definitions 2 and 3 in 2.4 and 3.0 s, and in 3.0 and
+# 1.5 s, on the import's clock, which their 6 s run on: the probe is gone.
+# Those checks' reports give 2 faces more than the file's (#4's and #9's
+# pieces above gave 3).
+face difference: 2
+parametric: #2,#3,#4,#5,#6,#8,#9,#10,#12,#13,#14,#15
+volume tolerance: 1e-4
+check time: 17
+file size: 150574

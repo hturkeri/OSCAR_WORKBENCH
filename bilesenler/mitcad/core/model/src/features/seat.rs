@@ -258,7 +258,7 @@ pub(crate) fn round_of<R: Resolver>(r: &mut R, shaft: &GeomRef) -> Result<Round,
     match shaft {
         GeomRef::Face { body, face } => {
             let shape = r.shape(*body)?;
-            let found = super::renamed::face_for(r, &shape, face)?;
+            let found = super::renamed::face_for(r, (*body, &shape), face)?;
             if matches!(r.kernel().count_faces(&shape, &found), Ok(0)) {
                 return Err(super::geom_ref::placed_at(
                     crate::notice::NoticePlace::face(face.to_string()),
@@ -294,7 +294,7 @@ pub(crate) fn round_of<R: Resolver>(r: &mut R, shaft: &GeomRef) -> Result<Round,
         }
         GeomRef::Edge { body, edge } => {
             let shape = r.shape(*body)?;
-            let found = super::renamed::edge_for(r, &shape, edge)?;
+            let found = super::renamed::edge_for(r, (*body, &shape), edge)?;
             let curve = r.kernel().edge_geometry(&shape, &found).map_err(|e| {
                 crate::notice::about_place(
                     crate::notice::NoticePlace::edge(edge.to_string()),
@@ -327,7 +327,7 @@ pub(crate) fn round_of<R: Resolver>(r: &mut R, shaft: &GeomRef) -> Result<Round,
             })?;
             let tolerance = 1.0e-6 * radius.max(1.0);
             for face in found.faces() {
-                let face = super::renamed::face_for(r, &shape, face)?;
+                let face = super::renamed::face_for(r, (*body, &shape), face)?;
                 let Ok(cylinder) = r.kernel().face_cylinder(&shape, &face) else {
                     continue;
                 };
@@ -401,6 +401,10 @@ impl<R: Resolver> Resolver for OneBody<'_, R> {
         self.inner.datum(uid)
     }
 
+    fn joint_origin(&self, uid: crate::ids::FeatureUid) -> bool {
+        self.inner.joint_origin(uid)
+    }
+
     fn shape(&mut self, body: BodyUid) -> Result<<R::Kernel as Kernel>::Shape, String> {
         if body == self.body {
             Ok(self.shape.clone())
@@ -416,8 +420,12 @@ impl<R: Resolver> Resolver for OneBody<'_, R> {
         self.inner.sketch(uid)
     }
 
-    fn renamed(&mut self, what: &str, stored: &str, found: &str, maker: crate::ids::FeatureUid) {
-        self.inner.renamed(what, stored, found, maker);
+    fn renamed(&mut self, what: &str, stored: &str, found: &str, cause: super::renamed::Cause) {
+        self.inner.renamed(what, stored, found, cause);
+    }
+
+    fn sheets(&self) -> Option<&crate::sheet::SheetStates> {
+        self.inner.sheets()
     }
 
     fn feature_curve(
@@ -487,7 +495,7 @@ impl<K: Kernel> Document<K> {
         let round = match &seat.link {
             Some(link) => {
                 let transform = link.transform(self.assembly(), component, &mut |o| {
-                    self.placement(o).unwrap_or(Transform::IDENTITY)
+                    self.evaluated_placement(o).unwrap_or(Transform::IDENTITY)
                 })?;
                 round.transformed(&transform)
             }
@@ -508,24 +516,10 @@ fn seat_of<P>(def: &FeatureDef<P>) -> Option<&Seat<P>> {
 }
 
 impl<P> FeatureDef<P> {
-    /// A seat's link to another component's shaft, with the shaft's body
-    /// (copies, moves and reparents carry it as the other features'
-    /// links).
+    /// A seat's link to another component's shaft, with the shaft's body.
     pub(crate) fn seat_link(&self) -> Option<(BodyUid, &OccurrenceLink)> {
         let seat = seat_of(self)?;
         Some((seat.body()?, seat.link.as_ref()?))
-    }
-
-    /// The same, to change.
-    pub(crate) fn seat_link_mut(&mut self) -> Option<(BodyUid, &mut OccurrenceLink)> {
-        let seat = match self {
-            FeatureDef::Pulley(p) => p.seat.as_mut(),
-            FeatureDef::Gear(g) => g.seat.as_mut(),
-            FeatureDef::PrintableBearing(b) => b.seat.as_mut(),
-            _ => None,
-        }?;
-        let body = seat.body()?;
-        Some((body, seat.link.as_mut()?))
     }
 }
 

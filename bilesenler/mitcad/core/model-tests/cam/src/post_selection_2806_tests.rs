@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Post Process of some of a setup's operations (mitcad#2806, GitHub
 //! mitcad/Mitcad#875) through the JSON api on the mock kernel: `cam_post`
-//! with `operations`. A milling subset (a rest machining among them) and
-//! a turning subset keep the cutting moves they have in the whole
-//! program, in the setup's order, with their own tool changes and spindle
-//! starts; the program is named for them and for the earlier operations
-//! left out. A lathe finish without its roughing is written as moves, not
-//! as a G70 pointing at a G71 the program does not have. Manual G-code
-//! goes with the operation it follows; a setup handing its part over to
-//! the sub-spindle is posted whole; every operation named is the whole
-//! program; an empty list, an operation of no setup's and suppressed
-//! operations are refused in words.
+//! with `operations`. A milling subset (a rest machining among them) keeps
+//! the cutting moves it has in the whole program, in the setup's order,
+//! with its own tool changes and spindle starts; the program is named for
+//! them and for the earlier operations left out. A lathe finish without its
+//! roughing is written as moves, not as a G70 pointing at a G71 the program
+//! does not have. Manual G-code goes with the operation it follows; every
+//! operation named is the whole program; an empty list, an operation of no
+//! setup's and suppressed operations are refused in words.
 
 use serde_json::{Value, json};
 
@@ -79,7 +77,7 @@ fn operations(doc: &Document<MockKernel>) -> Vec<(u64, String)> {
 /// modal word a program may write or leave out). Rapids, tool changes,
 /// spindle and mode lines are left out: those differ between a whole
 /// program and one operation's.
-fn cutting_moves(text: &str, name: &str, others: &[String]) -> Vec<String> {
+pub(crate) fn cutting_moves(text: &str, name: &str, others: &[String]) -> Vec<String> {
     let start = text
         .find(&format!("{name}\n"))
         .unwrap_or_else(|| panic!("no {name} in\n{text}"))
@@ -301,6 +299,10 @@ fn an_empty_or_wrong_selection_of_operations_is_refused_in_words() {
     let posted = text(&post(&doc, Some(json!([ops[0].0, ops[1].0]))));
     assert!(!posted.contains(&format!("({})\n", ops[0].1)), "{posted}");
     assert!(posted.contains(&format!("({})\n", ops[1].1)), "{posted}");
+    // Some operations of a setup that hands the part over: only the whole.
+    let doc = crate::sub_live_tests::block();
+    let e = refused_post(&doc, json!([operations(&doc)[0].0]));
+    assert!(e.contains("is posted whole"), "{e}");
 }
 
 // ---------------------------------------------------------------------------
@@ -453,51 +455,6 @@ fn a_lathe_finish_alone_is_written_as_moves_without_the_roughing_cycle() {
     assert_eq!(kinds, ["G71", "G70"], "{both}");
 }
 
-/// The roughing and the thread on LinuxCNC, asked out of order: in the
-/// setup's order, each with the moves it has in the whole program; the
-/// finish between them left out and counted; every operation named is
-/// the whole program.
-#[test]
-fn some_operations_of_a_lathe_setup_keep_their_moves_from_the_whole_program() {
-    let doc = turned("linuxcnc_turning", false);
-    let ops = operations(&doc);
-    let comments = turning_comments(&ops);
-    let whole = text(&post(&doc, None));
-    let only = post(&doc, Some(json!([ops[3].0, ops[1].0])));
-    let text_only = text(&only);
-    assert!(
-        text_only.contains(
-            "(SETUP 1: TURN ROUGHING 1, THREADING 1 ONLY [AFTER 2 EARLIER OPERATIONS])\n"
-        ),
-        "{text_only}"
-    );
-    assert!(
-        text_only.find(&comments[1]) < text_only.find(&comments[3]),
-        "{text_only}"
-    );
-    for left_out in [&comments[0], &comments[2], &comments[4]] {
-        assert!(
-            !text_only.contains(left_out.as_str()),
-            "{left_out} in {text_only}"
-        );
-    }
-    assert!(text_only.contains("T1 M6 G43\n"), "{text_only}");
-    assert!(text_only.contains("T3 M6 G43\n"), "{text_only}");
-    for comment in [&comments[1], &comments[3]] {
-        let moves = cutting_moves(&text_only, comment, &comments);
-        assert!(!moves.is_empty(), "{comment} in {text_only}");
-        assert_eq!(
-            moves,
-            cutting_moves(&whole, comment, &comments),
-            "{comment}"
-        );
-    }
-    assert_eq!(only["selection"]["earlier"], json!(2), "{only}");
-
-    let ids: Vec<u64> = ops.iter().map(|(id, _)| *id).collect();
-    assert_eq!(text(&post(&doc, Some(json!(ids)))), whole);
-}
-
 /// Manual G-code goes with the operation it follows: left out with an
 /// operation left out, written after one posted; a block after an
 /// operation the setup does not have is still refused.
@@ -562,16 +519,119 @@ fn manual_code_goes_with_the_operation_it_follows() {
     );
 }
 
-/// A setup that hands its part over to the sub-spindle is posted whole:
-/// some of its operations are refused in words, the whole setup posts.
+/// Manual G-code in a milling setup (PT4): the setup's own `manual_code`,
+/// written before the operation after the one it follows with the
+/// spindle and the coolant off, kept in place when that operation is
+/// deleted, left out with it when posting some operations; grbl writes
+/// it, Estlcam refuses it in words; the setup without blocks posts as
+/// before, and its simulation is unchanged by them.
 #[test]
-fn a_setup_handing_over_to_the_sub_spindle_is_posted_whole() {
-    let doc = crate::sub_live_tests::block();
+fn a_milling_setup_writes_its_manual_g_code_between_the_operations() {
+    let mut doc = milled();
     let ops = operations(&doc);
-    assert_eq!(
-        refused_post(&doc, json!([ops[0].0])),
-        "A setup that hands the part over to the sub-spindle is posted whole: post the setup."
+    let before = text(&post(&doc, None));
+    let simulated =
+        |doc: &Document<MockKernel>| query(doc, json!({"query": "cam_simulate", "setup": 1}));
+    let sim_before = simulated(&doc);
+    command(
+        &mut doc,
+        json!({"cmd": "cam_setup_edit", "setup": 1, "changes": {"manual_code": [
+            {"name": "Clamp change", "after": ops[0].0, "text": "M0 (move the clamp)\n\nG4 P1"},
+            {"name": "Blow off", "after": ops[2].0, "text": "M0 (blow the chips out)"}
+        ]}}),
     );
-    let ids: Vec<u64> = ops.iter().map(|(id, _)| *id).collect();
-    assert_eq!(text(&post(&doc, Some(json!(ids)))), text(&post(&doc, None)));
+    let whole = text(&post(&doc, None));
+    let facing = whole.find(&format!("({})", ops[0].1)).unwrap();
+    let clamp = whole
+        .find("(MANUAL CODE BEGIN: Clamp change, not simulated or read back)")
+        .unwrap();
+    let pocket = whole.find(&format!("({})", ops[1].1)).unwrap();
+    let blow = whole.find("(MANUAL CODE BEGIN: Blow off").unwrap();
+    let end = whole.rfind("M30").unwrap();
+    assert!(
+        facing < clamp && clamp < pocket && pocket < blow && blow < end,
+        "{whole}"
+    );
+    assert!(
+        whole.contains("M5\nM9\n(MANUAL CODE BEGIN: Clamp change"),
+        "{whole}"
+    );
+    assert!(
+        whole.contains("M0 (move the clamp)\nG4 P1\n(MANUAL CODE END)\nG90 G94 G17\nG21\nG54\n"),
+        "{whole}"
+    );
+    // Only the blocks' lines added: every operation cuts as before.
+    assert_eq!(simulated(&doc), sim_before);
+    let comments: Vec<String> = ops.iter().map(|(_, name)| format!("({name})")).collect();
+    for comment in &comments {
+        let moves = cutting_moves(&whole, comment, &comments);
+        assert!(!moves.is_empty(), "{comment} in {whole}");
+        assert_eq!(
+            moves,
+            cutting_moves(&before, comment, &comments),
+            "{comment}"
+        );
+    }
+
+    // The pocket alone: the facing's block left out with the facing.
+    let alone = text(&post(&doc, Some(json!([ops[1].0]))));
+    assert!(!alone.contains("Clamp change"), "{alone}");
+
+    // Estlcam writes none: refused in words.
+    command(
+        &mut doc,
+        json!({"cmd": "cam_setup_edit", "setup": 1, "changes": {"dialect": "estlcam"}}),
+    );
+    let refused_post = doc
+        .query(&json!({"query": "cam_post", "setup": 1}).to_string())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused_post.contains("Estlcam does not write manual G-code here"),
+        "{refused_post}"
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "cam_setup_edit", "setup": 1, "changes": {"dialect": null}}),
+    );
+
+    // The facing deleted: its block comes first.
+    command(
+        &mut doc,
+        json!({"cmd": "cam_operation_delete", "operation": ops[0].0}),
+    );
+    let setup = query(&doc, json!({"query": "cam_setups"}));
+    let manual = &setup["setups"][0]["manual_code"];
+    assert_eq!(manual[0]["name"], "Clamp change", "{setup}");
+    assert!(manual[0].get("after").is_none(), "{setup}");
+
+    // A block after an operation the setup does not have: refused.
+    let wrong = doc
+        .command(
+            &json!({"cmd": "cam_setup_edit", "setup": 1, "changes": {"manual_code": [
+                {"name": "Lost", "after": 999, "text": "M0"}
+            ]}})
+            .to_string(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        wrong.contains("The manual G-code Lost follows an operation the setup does not have."),
+        "{wrong}"
+    );
+    // Cleared: the program as before.
+    command(
+        &mut doc,
+        json!({"cmd": "cam_setup_edit", "setup": 1, "changes": {"manual_code": []}}),
+    );
+    let cleared = text(&post(&doc, None));
+    assert!(!cleared.contains("MANUAL CODE"), "{cleared}");
+    // The program without the blocks posts as before they were set (the
+    // facing deleted: the same as a fresh design without it).
+    let mut fresh = milled();
+    command(
+        &mut fresh,
+        json!({"cmd": "cam_operation_delete", "operation": ops[0].0}),
+    );
+    assert_eq!(cleared, text(&post(&fresh, None)));
 }

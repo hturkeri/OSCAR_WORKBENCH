@@ -11,9 +11,10 @@
 //! sketch's closed loops in its sketch plane bound the same regions with
 //! the same keys (mitcad#1550). Refused as a whole, nothing converted,
 //! naming the features in the way: a later feature that uses the sketch in
-//! a form a 3D sketch cannot supply, a feature or parameter that uses a
-//! driven dimension's reference parameter (a 3D sketch's driven dimensions
-//! have none), and a change that would make an evaluated feature fail.
+//! a form a 3D sketch cannot supply and a change that would make an
+//! evaluated feature fail. A driven dimension keeps its reference
+//! parameter, so the features and parameters that use it keep it
+//! (mitcad#5389).
 //! Later sketches' linked projections of its points and curves keep
 //! following, since a 3D sketch is a projection source too (mitcad#1543).
 //!
@@ -49,11 +50,14 @@ use crate::features::spatial_sketch::{
     SpatialConstraintKind, SpatialCurve, SpatialCurveKind, SpatialReferenceCurve, SpatialSketchDef,
     SpatialSketchOutput, SpatialSketchStatus, SpatialSource,
 };
-use crate::features::{CurvePath, FeatureDef, FeatureEntry, PathRef, SketchCurves, SpatialPath};
+use crate::features::{
+    CurvePath, FeatureDef, FeatureEntry, PathRef, SketchCurves, SketchDef, SpatialPath,
+};
 use crate::ids::{EntityUid, FeatureUid};
 use crate::kernel::{Curve3, Kernel};
 // Refusals in words, the uids and ids for agents (mitcad#1644).
 use crate::notice::{FeatureError, said};
+use crate::parameters::Parameters;
 use crate::profile::SketchFrame;
 use crate::sketch::ConstraintUid;
 use crate::sketch::solve::Solved;
@@ -85,6 +89,13 @@ pub struct SketchConversion {
     pub status: SpatialSketchStatus,
     /// What the 3D sketch keeps in its planar records (mitcad#1550).
     pub kept: Vec<String>,
+    /// What it does not keep, in words with the ids for agents
+    /// (mitcad#6467).
+    pub not_kept: Vec<String>,
+    /// Points made at the midpoints of lines and arcs that dimensions
+    /// measure from, with their curves and Midpoint relations
+    /// (mitcad#4724).
+    pub midpoints: Vec<(EntityUid, EntityUid, ConstraintUid)>,
 }
 
 /// What turning a 3D sketch back into a planar one made (mitcad#1550).
@@ -126,6 +137,15 @@ impl fmt::Display for SketchConversionError {
 }
 
 impl std::error::Error for SketchConversionError {}
+
+/// The sketch with each conic whose Rho follows a parameter, and its
+/// patterns' copies and mirror images, in the shape they have now: the
+/// definition, as stored or as it evaluated, keeps the value of the last
+/// edit (mitcad#6467).
+fn with_rhos_now(mut planar: SketchDef, parameters: &Parameters) -> SketchDef {
+    planar.refresh_conic_rhos(parameters);
+    planar
+}
 
 /// The refusal naming the features in the way; `kind` is `3D` or `2D`.
 fn refused(
@@ -351,43 +371,20 @@ impl<K: Kernel> Document<K> {
             ))
         })?;
 
-        // A driven dimension's reference parameter that something uses: a
-        // 3D sketch's driven dimensions have none.
-        let mut blocking = Vec::new();
-        let params = &self.state.parameters;
-        for id in planar.dimensions.iter().filter_map(|d| d.reference) {
-            let param = params.name(id);
-            for other in self.state.features.iter().filter(|f| f.uid != uid) {
-                if other.def.params().contains(&id) {
-                    blocking.push((
-                        other.uid,
-                        other.name.clone(),
-                        format!(
-                            "uses {param}, a driven dimension's reference, which a 3D sketch's \
-                             driven dimensions do not have"
-                        ),
-                    ));
-                }
-            }
-            let dependents = params.table().dependents(id);
-            if !dependents.is_empty() {
-                let names: Vec<String> = dependents.iter().map(|d| params.name(*d)).collect();
-                // One whole message for one and for several (mitcad#1644).
-                let why = match names.as_slice() {
-                    [one] => format!(
-                        "has the driven dimension reference {param}, which {one} uses; a 3D \
-                         sketch's driven dimensions have no reference parameters"
-                    ),
-                    _ => format!(
-                        "has the driven dimension reference {param}, which the parameters {} \
-                         use; a 3D sketch's driven dimensions have no reference parameters",
-                        names.join(", ")
-                    ),
-                };
-                blocking.push((uid, name.clone(), why));
-            }
-        }
+        // As it evaluated: its airfoils and equation curves as their values
+        // draw them now (mitcad#6184, mitcad#6210), its offsets as made
+        // again (mitcad#1234).
+        let planar = match output.retrimmed.as_ref().filter(|r| r.from == planar) {
+            Some(retrimmed) => retrimmed.def.clone(),
+            None => planar,
+        };
 
+        // A driven dimension's reference parameter that a feature or a
+        // parameter uses is no obstacle: the 3D sketch's driven dimension
+        // keeps it and keeps measuring it (mitcad#1661, mitcad#5389).
+        let mut blocking = Vec::new();
+
+        let planar = with_rhos_now(planar, &self.state.parameters);
         let converted = spatial_from_planar(&planar, Some(&*output.solved))
             .map_err(|e| invalid(format!("{name} cannot become a 3D sketch: {e}")))?;
         let mut def = converted.def.clone();
@@ -491,6 +488,8 @@ impl<K: Kernel> Document<K> {
             rewritten,
             status: solved.status,
             kept: converted.kept,
+            not_kept: converted.not_kept,
+            midpoints: converted.midpoints,
         };
         let label = format!("Convert {name} to 3D Sketch");
         let sketch_name = name.clone();

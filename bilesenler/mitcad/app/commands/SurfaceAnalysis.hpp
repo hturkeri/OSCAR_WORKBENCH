@@ -3,7 +3,7 @@
 
 // Surface quality analyses (mitcad#2517, app/COMMANDS.md "Zebra",
 // "Curvature Map", "Isocurve Analysis", "Environment Map"): the analyses'
-// definitions, the model's `surface_analysis` query (commands.md, "Surface
+// definitions, the model's `surface_analysis` query (reference/construction-measure.md, "Surface
 // quality analyses") and its answer in words, in the log's line and as what
 // the view draws over the faces (the Print Analysis overlay's surface part,
 // PrintAnalysis.hpp). Plain Qt: the commands (InspectCommands.cpp), the
@@ -31,7 +31,7 @@ constexpr double kDefaultZebraWidth = 0.5;
 constexpr int kDefaultIsocurves = 10;
 
 // The analyses' types as the model writes them: "zebra", "curvature",
-// "isocurve", "environment", and those of SurfaceInspections.hpp.
+// "isocurve", "environment".
 QStringList surfaceAnalysisTypes();
 bool isSurfaceAnalysis(const QString& type);
 // Each type's command ("inspect.zebra"), icon ("zebra-analysis"), name in
@@ -42,7 +42,7 @@ QString surfaceAnalysisIcon(const QString& type);
 QString surfaceAnalysisTitle(const QString& type);
 QString surfaceAnalysisKind(const QString& type);
 
-// The definitions (commands.md, "Analyses"): the bodies analysed whole and
+// The definitions (reference/construction-measure.md, "Analyses"): the bodies analysed whole and
 // faces of other bodies (face references), with each type's settings. A
 // limit or an image left out is none.
 QJsonObject zebraAnalysisDef(const QJsonArray& bodies, const QJsonArray& faces, const QJsonValue& direction,
@@ -99,8 +99,6 @@ struct SurfaceColors {
   std::array<QColor, 3> scale;  // hollow, flat, bulging
   QColor isocurve;              // the iso curves without curvature colors
   std::array<QColor, 3> studio; // the studio picture's sky, floor and lights
-  std::array<QColor, 3> deviation; // Surface Deviation: inside, within tolerance, outside
-  QColor unmeasured;               // past an open border
 };
 // The view's colors of the analyses, from the roles (Theme.hpp).
 SurfaceColors surfaceColors();

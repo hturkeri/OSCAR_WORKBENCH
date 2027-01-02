@@ -27,7 +27,7 @@ UI_TIMEOUT=400
 export MITCAD_TEST_WORK=$UI_OUT/files
 rm -rf "$MITCAD_TEST_WORK"
 mkdir -p "$MITCAD_TEST_WORK"
-MITCAD_TEST_INPUT=$here/ui-scripts/form.mitcad-ui MITCAD_TEST_STEP_MS=100 \
+MITCAD_TEST_INPUT=$here/ui-scripts/form.mitcad-ui \
   ui_run_app form --ui=qt --no-recovery --no-mcp
 ui_expect_log 'Form edit Move in Form1: done' 'a face of the cage moved, one undo step'
 ui_expect_log 'Form edit Extrude in Form1: done' 'the face extruded'
@@ -35,7 +35,11 @@ ui_expect_log '"sharpness":1[.]5' 'an edge creased semi-sharp'
 ui_expect_log 'Form edit Symmetry in Form1: done' 'symmetry about the picked plane set'
 ui_expect_log 'halves equal about the symmetry plane' "the symmetric Form's halves are equal"
 ui_expect_log 'Form edit Drag in Form1: done' 'a vertex dragged in the view, one undo step'
+ui_expect_log 'Form edit preview: [0-9]+ lines [(]cage only[)]' 'Display Box previews the cage alone'
+ui_expect_log 'Form edit display Box: the bodies of Form1 not drawn' 'Display Box leaves the body out'
+ui_expect_log 'Form cage look: shaded faces' 'Display Box shades the cage'
 ui_expect_log 'Closed Edit Form after 4' 'Close kept the edits'
+ui_expect_log 'Form edit display Smooth: the bodies of Form1 drawn' 'Smooth and Close draw the body again'
 ui_expect_log 'Form cut: body ' 'a Form cut from a box'
 ui_expect_log '^TestDriver: done' 'a box cage edited into a smooth solid'
 ui_expect_no_log 'TestDriver: FAIL' 'no failed Form assertion'

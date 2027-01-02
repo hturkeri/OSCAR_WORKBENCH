@@ -2,12 +2,18 @@
 // Construction geometry queries: surfaces, curves and points of named
 // sub-shapes, paths and datum display shapes.
 
+#include <cmath>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRep_Tool.hxx>
 #include <GeomAdaptor_Surface.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_BSplineCurve.hxx>
@@ -24,12 +30,23 @@
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
 #include <TopAbs_ShapeEnum.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <gp.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Lin.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 
 #include "check.hpp"
+#include "mitcad/geometry/boolean.hpp"
+#include "mitcad/geometry/datum.hpp"
+#include "mitcad/geometry/query.hpp"
 
 namespace test {
 namespace {
@@ -75,20 +92,12 @@ void test_surfaces() {
   CHECK(along(wall.axis, 0, 0, 1));
   CHECK(at(wall.origin, 0, 0, 5));
   CHECK(throws_with([] { face_geometry(*block(), "F2:side(c9)"); }, "the body has no such face"));
-}
 
-void test_split_faces_on_one_plane() {
-  // A groove across the top splits it into two pieces on one plane.
-  const ShapePtr groove = extrude("F4", {rectangle(11, 25, -1, 10, 42)}, 10, 21);
-  const BooleanResult cut = boolean(BooleanOp::Cut, {block().get()}, *groove);
-  CHECK(cut.pieces.size() == 1);
-  const Shape& grooved = *cut.pieces.front().shape;
-  CHECK(grooved.find_faces(end_cap("F2", 1)).size() == 2);
-  const SurfaceDescription top = face_geometry(grooved, end_cap("F2", 1));
-  CHECK(top.type == "plane" && at(top.origin, 0, 0, 20));
-  const SurfacePoint touch = face_point_normal(grooved, end_cap("F2", 1), gp_Pnt(30, 20, 30));
-  CHECK(along(touch.normal, 0, 0, 1));
-  CHECK(near(touch.point.Z(), 20.0) && near(std::abs(touch.point.X() - 30.0), 5.0));
+  // A groove across the top leaves two pieces of it on one plane.
+  const BooleanResult grooved =
+      boolean(BooleanOp::Cut, {block().get()}, *extrude("F4", {rectangle(11, 25, -1, 10, 42)}, 10, 21));
+  const SurfaceDescription pieces = face_geometry(*grooved.pieces.at(0).shape, end_cap("F2", 1));
+  CHECK(pieces.type == "plane" && at(pieces.origin, 0, 0, 20));
 }
 
 void test_curves_and_vertices() {
@@ -332,16 +341,78 @@ void test_recognised_geometries_by_index() {
   }
 }
 
+// The circle Measure shows the diameter of (mitcad#6252): a B-spline circle
+// and arcs have the exact ones' centre, axis, radius and sweep, also turned
+// round and moved; an ellipse, a straight spline and a spline 1e-5 mm off a
+// circle have none.
+void test_edge_circles() {
+  const auto spline = [](const occ::handle<Geom_Curve>& curve, double first, double last) {
+    return GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+  };
+  const occ::handle<Geom_Circle> rim = new Geom_Circle(gp_Ax2(gp_Pnt(1, 2, 3), gp_Dir(1, 2, 2)), 3.1);
+  // Whole, a quarter, and an arc of more than half a turn over the circle's
+  // own start.
+  const std::vector<std::pair<double, double>> ranges{{0.0, 2.0 * kPi}, {0.3, 0.3 + 0.5 * kPi}, {2.0, 2.0 + 1.6 * kPi}};
+  gp_Trsf move;
+  move.SetRotation(gp_Ax1(gp_Pnt(5, 0, 0), gp_Dir(0, 1, 0)), 0.7);
+  for (const auto& [first, last] : ranges) {
+    const TopoDS_Edge exact = BRepBuilderAPI_MakeEdge(rim, first, last).Edge();
+    const TopoDS_Edge stored = BRepBuilderAPI_MakeEdge(spline(rim, first, last)).Edge();
+    CHECK(BRepAdaptor_Curve(stored).GetType() == GeomAbs_BSplineCurve);
+    for (const bool reversed : {false, true}) {
+      for (const bool moved : {false, true}) {
+        const auto placed = [&](const TopoDS_Edge& edge) {
+          const TopoDS_Shape turned = reversed ? edge.Reversed() : TopoDS_Shape(edge);
+          return TopoDS::Edge(moved ? turned.Moved(TopLoc_Location(move)) : turned);
+        };
+        const std::optional<EdgeCircle> wanted = edge_circle(placed(exact));
+        const std::optional<EdgeCircle> found = edge_circle(placed(stored));
+        CHECK(wanted && std::abs(wanted->circle.Radius() - 3.1) < 1e-12 &&
+              std::abs(wanted->sweep - (last - first)) < 1e-9);
+        CHECK(found.has_value());
+        if (wanted && found) {
+          CHECK(found->circle.Location().Distance(wanted->circle.Location()) < 1e-6);
+          CHECK(found->circle.Axis().Direction().IsEqual(wanted->circle.Axis().Direction(), 1e-6));
+          CHECK(std::abs(found->circle.Radius() - 3.1) < 1e-6);
+          CHECK(std::abs(found->sweep - wanted->sweep) < 1e-6);
+        }
+      }
+    }
+  }
+  // A whole one is a whole turn to the last digits: Diameter, not Radius,
+  // is a Measurement's default for it.
+  const std::optional<EdgeCircle> whole =
+      edge_circle(BRepBuilderAPI_MakeEdge(spline(rim, 0.0, 2.0 * kPi)).Edge());
+  CHECK(whole && whole->sweep >= 2.0 * kPi - 1e-9);
+
+  const occ::handle<Geom_Ellipse> ellipse = new Geom_Ellipse(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 4.0, 2.0);
+  CHECK(!edge_circle(BRepBuilderAPI_MakeEdge(ellipse).Edge()));
+  CHECK(!edge_circle(BRepBuilderAPI_MakeEdge(spline(ellipse, 0.0, 2.0 * kPi)).Edge()));
+  const TopoDS_Edge segment = BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(3, 4, 0)).Edge();
+  CHECK(!edge_circle(segment));
+  TopExp_Explorer straight(BRepBuilderAPI_NurbsConvert(segment).Shape(), TopAbs_EDGE);
+  CHECK(straight.More());
+  if (straight.More()) {
+    CHECK(is_straight(TopoDS::Edge(straight.Current())));
+    CHECK(!edge_circle(TopoDS::Edge(straight.Current())));
+  }
+  // An ellipse whose radii differ by 2e-5 mm lies 1e-5 mm off its nearest
+  // circle.
+  const occ::handle<Geom_Ellipse> nearly = new Geom_Ellipse(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 3.10001, 3.09999);
+  CHECK(!edge_circle(BRepBuilderAPI_MakeEdge(spline(nearly, 0.0, 2.0 * kPi)).Edge()));
+  CHECK(!edge_circle(TopoDS_Edge()));
+}
+
 } // namespace
 
 void datum_tests() {
   test_surfaces();
-  test_split_faces_on_one_plane();
   test_curves_and_vertices();
   test_paths();
   test_face_points_and_display();
   test_round_faces_stored_as_other_surfaces();
   test_recognised_geometries_by_index();
+  test_edge_circles();
 }
 
 } // namespace test

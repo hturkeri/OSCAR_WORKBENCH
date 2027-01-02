@@ -66,6 +66,25 @@ EOF
 # since_mark "text": whether a line logged after the mark has the text.
 since_mark() { tail -n +$((${UI_MARK:-0} + 1)) "$UI_LOG" | grep -qF -- "$1"; }
 
+# click_fx "label" "Panel <command> input <id>": a click on a field's fx
+# button. The field logs the button's place when it gets the keyboard or
+# moves in its row, not when its panel scrolls, as a Command card too short
+# for Extrude's panel does to reveal the error message at its end
+# (mitcad#5991): the button's offset from the field's place logged before
+# it, taken at the field's place now (revealed in the panel's view).
+click_fx() {
+  local n fx fy ix iy at sx sy
+  n=$(grep -n "^Parameter fx $1 at " "$UI_LOG" | tail -1 | cut -d: -f1)
+  [ -n "$n" ] || ui_fail "no place of the fx button of $1"
+  read -r fx fy <<< "$(sed -n "${n}s/.* at \([0-9]*\),\([0-9]*\)$/\1 \2/p" "$UI_LOG")"
+  read -r ix iy <<< "$(head -n "$n" "$UI_LOG" | grep -F "$2 at " | tail -1 |
+    sed -n 's/.* at \([0-9]*\),\([0-9]*\).*/\1 \2/p')"
+  [ -n "$iy" ] || ui_fail "no place of '$2' logged before its fx button's"
+  at=$(ui_logged_at "$2") || ui_failed_within "$at"
+  read -r sx sy <<< "$at"
+  xdotool mousemove $((sx + (fx - ix) * UI_SCALE)) $((sy + (fy - iy) * UI_SCALE)) click 1
+}
+
 # A window high enough that Extrude's panel never scrolls (mitcad#3642: with
 # its Sketch and Manual Profile Selection rows it scrolled when the panel's
 # error message was revealed, after the fx button's place was logged).
@@ -114,7 +133,7 @@ ui_expect_new "Editing F2 with Extrude" "Extrude1 opens for editing again" 30
 ui_step "type 2 * "                      ui_type_in "Panel Extrude input distance" "2 * "
 ui_expect_new "Parameter fx Extrude Distance at" "the field's fx button is logged"
 ui_mark
-ui_step "click fx"                       ui_click_logged "Parameter fx Extrude Distance"
+ui_step "click fx"                       click_fx "Extrude Distance" "Panel Extrude input distance"
 ui_expect_new "Parameter browser opened for Extrude Distance" "the browser opened"
 ui_expect_new 'Parameter suggestions for Extrude Distance "": thickness, thickness2, width, d1, d2' \
   "every parameter, the user's first"
@@ -170,28 +189,35 @@ ui_focus_main
 ui_mark
 ui_step "Edit Parameters (search)"     ui_command "Edit Parameters"
 ui_expect_new "Parameters dialog opened" "the dialog opened"
+ui_expect_new "Parameters tab Model Parameters at" "its tabs are logged"
+ui_focus_dialog '^Parameters( |$)'
+# d3 is a model parameter: on Model Parameters (mitcad#4492).
+ui_parameters_tab "Model Parameters"
 ui_expect_new "Parameters d3 expression at" "its cells are logged"
-ui_focus_dialog '^Parameters$'
 ui_mark
 ui_step "edit d3's expression"           ui_double_click_logged "Parameters d3 expression"
 ui_sync
 ui_key ctrl+a
-ui_step "type 3 * thi"                   xdotool type --delay 60 "3 * thi"
+ui_step "type 3 * thi"                 xdotool type --delay 60 "3 * thi"
 ui_expect_new 'Parameter suggestions for d3 expression "thi": thickness, thickness2' "the cell's editor lists them"
 ui_step "Enter (the list's)"             ui_key Return
 ui_expect_new "Parameter suggestion inserted thickness into d3 expression: 3 * thickness" "thickness put in"
 ui_step "Enter (the cell's)"             ui_key Return
 ui_expect_new "Parameter d3 expression: 3 * thickness = 12 mm" "d3 is 3 * thickness"
+ui_focus_dialog '^Parameters( |$)'
+ui_parameters_tab "User Parameters"
+ui_expect_new "Parameters thickness2 name at" "thickness2's cells are logged"
 ui_mark
-ui_focus_dialog '^Parameters$'
 ui_step "rename thickness2 to rim"       ui_double_click_logged "Parameters thickness2 name"
 ui_sync
 ui_key ctrl+a
 xdotool type --delay 40 "rim"
 ui_key Return
 ui_expect_new "Parameter thickness2 name: rim = 6 mm" "renamed"
+ui_focus_dialog '^Parameters( |$)'
+ui_parameters_tab "Model Parameters"
+ui_expect_new "Parameters d3 expression at" "d3's cells are logged again"
 ui_mark
-ui_focus_dialog '^Parameters$'
 ui_step "edit d3's expression"           ui_double_click_logged "Parameters d3 expression"
 ui_sync
 ui_key ctrl+a

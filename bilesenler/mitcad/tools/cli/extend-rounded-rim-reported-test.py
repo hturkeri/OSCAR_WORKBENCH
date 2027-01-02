@@ -61,11 +61,13 @@ import sys
 import threading
 import zipfile
 
+import test_time_scale
+
 ARCHIVE = "c0abb757"  # the reporter's archive
 DESIGN = "71767a89"  # the design in it
 FOLDER = "github-689"
 SKIP = "extend rounded rim reported: skipped"
-TIMEOUT = 600
+TIMEOUT = test_time_scale.limit(600)
 PROTOCOL = "2025-11-25"
 
 BODY = "F4.b0"  # OffsetSurface1's surface body
@@ -198,8 +200,8 @@ class State:
         check(body is not None, f"{path}: no body {BODY} in {[b.get('uid') for b in bodies]}")
         self.path = path
         self.body = body
-        self.faces = sorted(n for f in query({"query": "faces", "body": BODY}) for n in f["names"])
-        edges = query({"query": "edges", "body": BODY, "geometry": True})
+        self.faces = sorted(n for f in query({"query": "faces", "body": BODY, "most": 100000}) for n in f["names"])
+        edges = query({"query": "edges", "body": BODY, "geometry": True, "most": 100000})
         # A free edge (of one face only) has no name.
         self.free = [e for e in edges if e.get("name") is None]
         check(all(e.get("bbox") for e in self.free), f"{path}: a free edge without a box: {self.free}")

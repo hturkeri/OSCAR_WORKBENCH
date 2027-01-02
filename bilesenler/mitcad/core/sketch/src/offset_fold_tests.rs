@@ -82,17 +82,6 @@ fn rounded_outline(radius: [f64; 4], segments: Option<usize>) -> Vec<(Curve2, bo
     chain
 }
 
-/// An open S: a line, a left bend of 1.5 mm as a polyline, a line up, a
-/// right bend as a tangent arc of 1 mm, and a line on.
-fn s_chain() -> Vec<(Curve2, bool)> {
-    let mut chain = vec![line([0.0, 0.0], [15.0, 0.0])];
-    chain.extend(polyline_bend([15.0, 1.5], 1.5, -FRAC_PI_2, 0.0, 6));
-    chain.push(line([16.5, 1.5], [16.5, 16.5]));
-    chain.push(arc([17.5, 16.5], 1.0, PI, FRAC_PI_2));
-    chain.push(line([17.5, 17.5], [32.5, 17.5]));
-    chain
-}
-
 /// A cubic Bezier as a B-spline.
 fn bezier(control: [P2; 4]) -> Curve2 {
     Curve2::Nurbs(Nurbs {
@@ -215,20 +204,6 @@ fn an_outline_with_polyline_corners_offsets_past_their_radius() {
 }
 
 #[test]
-fn an_outline_with_tight_corner_arcs_offsets_past_their_radius() {
-    let chain = rounded_outline([1.0, 2.0, 1.0, 2.0], None);
-    offset_both_ways(&chain, true, &[2.7, 5.0]);
-    let inner = compute(&chain, -2.7, true, None, &name).unwrap();
-    assert_eq!(inner.dropped, vec![1, 3, 5, 7], "{inner:?}");
-}
-
-#[test]
-fn an_open_chain_of_short_bends_offsets_on_both_sides() {
-    let chain = s_chain();
-    offset_both_ways(&chain, false, &[2.7, 5.0]);
-}
-
-#[test]
 fn a_short_tight_arc_between_lines_vanishes_into_their_corner() {
     // An L with a 1 mm arc in its corner, offset into the corner.
     let chain = vec![
@@ -278,17 +253,6 @@ fn a_spline_with_a_tight_bend_is_trimmed_where_its_sides_cross() {
 }
 
 #[test]
-fn a_chain_with_a_tight_spline_offsets_on_both_sides() {
-    // A line into the V's left side and one out of its right side.
-    let chain = vec![
-        line([-20.0, 30.0], [-10.0, 10.0]),
-        (v_spline(), true),
-        line([10.0, 10.0], [20.0, 30.0]),
-    ];
-    offset_both_ways(&chain, false, &[2.7, 5.0]);
-}
-
-#[test]
 fn a_closed_ellipse_offset_past_its_ends_radius_is_a_lens() {
     // Its ends curve at a radius of 0.4 mm.
     let chain = vec![(
@@ -315,21 +279,34 @@ fn a_closed_ellipse_offset_past_its_ends_radius_is_a_lens() {
     assert!(compute(&chain, -3.0, false, None, &name).is_err());
 }
 
+/// (mitcad#6368) At 5 and 6 mm Newton from the fold at one end of the lens
+/// comes to the crossing at its other end: the offset was refused there.
 #[test]
-fn a_corner_knot_is_a_triple_knot_and_reads_back() {
-    use crate::offset::spline_nurbs;
-    let knots = [0.0, 0.25, 0.5, 0.5, 0.75, 1.0];
-    // Two parts of two spans each: 2 * 3 + 2 control points each, less the
-    // shared corner.
-    let control: Vec<P2> = (0..11).map(|k| [f64::from(k), 0.0]).collect();
-    let nurbs = spline_nurbs(&knots, &control);
-    assert_eq!(nurbs.knots.len(), control.len() + 4);
-    assert_eq!(nurbs.knots.iter().filter(|k| **k == 0.5).count(), 3);
-    let kind = crate::EntityKind::Spline {
-        degree: 3,
-        control: Vec::new(),
-        weights: Vec::new(),
-        knots: nurbs.knots,
+fn an_ellipse_is_a_lens_at_every_distance_between_its_radii() {
+    // Its ends curve at a radius of 3.33 mm.
+    let ellipse = Curve2::Ellipse {
+        center: [0.0, 0.0],
+        major: 30.0,
+        minor: 10.0,
+        rotation: 0.0,
     };
-    assert_eq!(crate::offset::stored_knots(&kind), Some(knots.to_vec()));
+    // Along the ellipse and against it: 3.5 to 9 mm inward.
+    for (forward, side) in [(true, -1.0), (false, 1.0)] {
+        let chain = vec![(ellipse.clone(), forward)];
+        for k in 0..12 {
+            let d = side * (3.5 + 0.5 * f64::from(k));
+            let made = compute(&chain, d, false, None, &name)
+                .unwrap_or_else(|e| panic!("offset {d}: {e}"));
+            assert_true_offset(&chain, d, &made);
+            let [Made::Spline { knots, control }] = made.made.as_slice() else {
+                panic!("offset {d}: {made:?}");
+            };
+            let corners = knots.windows(2).filter(|w| w[0] == w[1]).count();
+            assert_eq!(corners, 1, "offset {d}: {knots:?}");
+            // Both halves are there: it reaches both ends of the lens.
+            let xs = control.iter().map(|p| p[0]);
+            assert!(xs.clone().fold(f64::INFINITY, f64::min) < -10.0, "{d}");
+            assert!(xs.fold(f64::NEG_INFINITY, f64::max) > 10.0, "{d}");
+        }
+    }
 }

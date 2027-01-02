@@ -13,9 +13,7 @@
 # curves gets no Convert in the context menu; with the preference off a
 # new sketch on the face starts empty, and Convert on the face's region
 # frees the outline in one undo step. The steps are
-# tools/ui-scripts/sketch-face-outline.mitcad-ui, which
-# tools/ui-windows-sketch-face-outline-test.ps1 runs on Windows and
-# tools/ui-macos-sketch-face-outline-test.sh on macOS.
+# tools/ui-scripts/sketch-face-outline.mitcad-ui.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-sketch-face-outline-test.sh
@@ -27,9 +25,9 @@ root=$(cd "$here/.." && pwd)
 export MITCAD_SKETCH_PROJECT_FACE=1
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-sketch-face-outline.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-sketch-face-outline.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/sketch-face-outline.mitcad-ui
 "$cli" run "$here/ui-scripts/sketch-face-outline.json" --save "$work/block.mitcad" || exit 1
 ui_start_display

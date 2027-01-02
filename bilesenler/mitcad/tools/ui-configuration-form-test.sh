@@ -24,7 +24,7 @@
 # the panel chosen shown finds the form in the Configuration panel and the
 # Published Parameters panel hidden. A picture of the Configuration panel
 # with the form in each layout stays in the work folder
-# (build/ui-configuration-form, overwritten by the next run).
+# (build/ui-configuration-form${UI_PASS_SUFFIX-}, overwritten by the next run).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-configuration-form-test.sh
@@ -33,13 +33,16 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
-work=$root/build/ui-configuration-form
+# Work folder in the build tree, read after the run: its pictures are for a person
+# to look at.
+work=$root/build/ui-configuration-form${UI_PASS_SUFFIX-}
 mkdir -p "$work"
+# Without the design locks of a run stopped while its design was open (mitcad#6030).
+ui_clear_design_locks "$work"
 trap 'ui_cleanup' EXIT
 file=$work/configuration-form.mitcad
 "$cli" run "$here/ui-scripts/configuration-form.json" --save "$file" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; echo "FAIL: mitcad-cli: the design"; exit 1; }
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_WORK=$work
 ui_start_display
 
@@ -60,6 +63,7 @@ run_script() {
 }
 
 for layout in floating docked; do
+  ui_layout_pass "$layout" || continue
   echo "--- $layout: the form in the Configuration panel, the Published Parameters panel hidden"
   run_script configuration-form.mitcad-ui "$layout" "Configuration form ($layout)"
   ui_expect_log 'Favorite parameters panel: in the Configuration panel' "$layout: one card while the form is in the Configuration panel"

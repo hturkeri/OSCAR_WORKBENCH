@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! A profile tilted on a side (mitcad#444; `commands.md`, "BUILD: profile
+//! A profile tilted on a side (mitcad#444; `reference/build.md`, "BUILD: profile
 //! assemblies", *Tilt*): a brace leaning along its host's length, in the
 //! plane of the host's axis and the side's normal, positive towards the
 //! host's end B. Its foot is cut by the tilt's angle about the axis across
@@ -107,6 +107,7 @@ pub(crate) fn tilt_plan(
             x_axis: Some(x),
             shift: Some(shift),
             relative: None,
+            thread_end: false,
         },
         foot_b,
         foot: (angle, lean),
@@ -294,13 +295,16 @@ impl<K: Kernel> RetiltCrateOps<K> for Document<K> {
                 info.name
             )));
         };
-        let mut values = crate::parts::part_values(def, self.parameters());
+        let mut values = crate::parts::part_option_values(def, self.parameters());
         let mut length_now = info.length.map_or(f64::NAN, |(_, l)| l);
         if let Some(LengthInput::Value(value)) = length {
             length_now = value_in(self, value, Unit::MM)?;
         }
-        values.insert(meta.parameter.clone(), length_now);
-        let values: Vec<(String, f64)> = values.into_iter().collect();
+        values.insert(
+            meta.parameter.clone(),
+            mitcad_model::part_options::PartValue::Number(length_now),
+        );
+        let values: Vec<_> = values.into_iter().collect();
         let label = source.label();
         let state = crate::parts::source_state(source, def.config.as_deref(), &values)
             .map_err(|e| refuse(format!("{label}: {e}")))?;
@@ -340,12 +344,8 @@ impl<K: Kernel> RetiltCrateOps<K> for Document<K> {
         let slot_frame = target
             .frame(slot)
             .ok_or_else(|| refuse(format!("{} has no frame {slot}", target.info.name)))?;
-        let cut = |(angle, tilt): (f64, Tilt)| {
-            Some(EndCut {
-                angle: ValueInput::Number(angle),
-                tilt: Some(tilt),
-            })
-        };
+        let cut =
+            |(angle, tilt): (f64, Tilt)| Some(EndCut::about(ValueInput::Number(angle), Some(tilt)));
         let mut ends = [None, None];
         ends[usize::from(foot_b)] = cut(plan.foot);
         let mut ray = (

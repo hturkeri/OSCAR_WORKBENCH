@@ -13,17 +13,22 @@
 // saved under the Sheet Parts tab's earlier key (SHEET METAL, mitcad#2602) is
 // read under its key now. A layer saved while the Assemble group was on the
 // Solid tab keeps its changes of the group on the Assembly tab (mitcad#2690),
-// and on the Solid tab, whose Assemble group is back (mitcad#2859).
+// and on the Solid tab, whose Assemble group is back (mitcad#2859). What the
+// user did with Motion Study in the Assemble groups goes with it to the
+// Inspect groups once (mitcad#7585).
 #include "UnitTests.hpp"
 #include "framework/CommandLayout.hpp"
+#include "framework/Unfinished.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <initializer_list>
+#include <utility>
 
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -46,6 +51,7 @@ void check(bool condition, const char* expression, int line) {
 
 #define CHECK(expr) check((expr), #expr, __LINE__)
 
+namespace unfinished = mitcad::unfinished;
 using mitcad::CommandLayout;
 using mitcad::CommandLayoutStore;
 using mitcad::LayoutChange;
@@ -124,25 +130,82 @@ void shippedDefaultTests() {
   // The tabs of mitcad#1975: Surface and Sheet Parts (Sheet Metal until
   // mitcad#2602) after Solid, Manage after Make's; the Make tab split into
   // 3D Print, Laser and CNC (the owner, 18.11.2026); the Render workspace's
-  // tab last (mitcad#1990); Assembly after Sheet Parts (mitcad#2690).
+  // tab last (mitcad#1990); Assembly after Sheet Parts (mitcad#2690); Mesh
+  // after Surface (mitcad#5250, tests/mesh_tab.cpp); the Simulate
+  // workspace's study types after Build (mitcad#1335, mitcad#5712); a
+  // drawing's Model tab's DRAFTING after CUT SHEET (mitcad#5348), its
+  // SKETCH MODE after it (mitcad#5926).
   CHECK(tabs == (QStringList{QStringLiteral("START"), QStringLiteral("SOLID"), QStringLiteral("SURFACE"),
-                             QStringLiteral("SHEET PARTS"), QStringLiteral("ASSEMBLY"), QStringLiteral("BUILD"),
-                             QStringLiteral("MAKE_PRINT"), QStringLiteral("MAKE_LASER"), QStringLiteral("MAKE_CNC"),
+                             QStringLiteral("MESH"), QStringLiteral("SHEET PARTS"), QStringLiteral("ASSEMBLY"), QStringLiteral("BUILD"),
+                             QStringLiteral("SIMULATE_STATIC"), QStringLiteral("SIMULATE_MODAL"),
+                             QStringLiteral("SIMULATE_BUCKLING"), QStringLiteral("SIMULATE_THERMAL"),
+                             QStringLiteral("SIMULATE_THERMAL_STRESS"), QStringLiteral("SIMULATE_NONLINEAR"),
+                             QStringLiteral("SIMULATE_FATIGUE"), QStringLiteral("SIMULATE_DROP"),
+                             QStringLiteral("SIMULATE_VIBRATION"),
+                             QStringLiteral("SIMULATE_TOPOLOGY"),
+                             QStringLiteral("SIMULATE_PRINT_STRENGTH"),
+                             QStringLiteral("SIMULATE_AERODYNAMICS"), QStringLiteral("SIMULATE_PROPELLER"),
+                             QStringLiteral("SIMULATE_WIND_TURBINE"), QStringLiteral("SIMULATE_FAN"),
+                             QStringLiteral("SIMULATE_PUMP"), QStringLiteral("SIMULATE_AIRFLOW"),
+                             QStringLiteral("SIMULATE_LOUDSPEAKER"),
+                             QStringLiteral("MAKE_PRINT"), QStringLiteral("MAKE_LASER"), QStringLiteral("MAKE_SAW"),
+                             QStringLiteral("MAKE_CNC"),
                              QStringLiteral("MANAGE"), QStringLiteral("SKETCH"), QStringLiteral("DRAWING"),
-                             QStringLiteral("CUT SHEET"), QStringLiteral("RENDER")}));
+                             QStringLiteral("CUT SHEET"), QStringLiteral("DRAFTING"), QStringLiteral("SKETCH MODE"),
+                             QStringLiteral("RENDER")}));
+  // The Model tab's groups (mitcad#5348): Draw, Modify, Annotate, Layers and
+  // Blocks after Close Drawing; Close Drawing and Write Block… are the
+  // DRAWING tab's, repeated, so that their home stays there. Output last,
+  // with Plot to Sheet (mitcad#5584).
+  {
+    QStringList groups;
+    for (const mitcad::LayoutTab& tab : layout.tabs) {
+      if (tab.key == QStringLiteral("DRAFTING")) {
+        for (const mitcad::LayoutGroup& group : tab.groups) {
+          groups.append(group.key);
+        }
+      }
+    }
+    CHECK(groups == (QStringList{QStringLiteral("CLOSE DRAWING"), QStringLiteral("DRAW"), QStringLiteral("MODIFY"),
+                                 QStringLiteral("ANNOTATE"), QStringLiteral("LAYERS"), QStringLiteral("BLOCKS"),
+                                 QStringLiteral("OUTPUT")}));
+    CHECK(layout.home(QStringLiteral("drawing.close")).tab == QStringLiteral("DRAWING"));
+    CHECK(layout.home(QStringLiteral("drawing.write_block")).tab == QStringLiteral("DRAWING"));
+    CHECK(layout.home(QStringLiteral("drafting.line")).tab == QStringLiteral("DRAFTING"));
+    CHECK(layout.home(QStringLiteral("drafting.plot_to_sheet")).tab == QStringLiteral("DRAFTING"));
+    CHECK(layout.home(QStringLiteral("drawing.model_space_view")).tab == QStringLiteral("DRAWING"));
+  }
+  // The Model tab's Sketch Mode (mitcad#5926): its button in DRAFTING's
+  // Draw group; its tab's groups as the Design sketch's (Create, Modify,
+  // Constraints, Finish Sketch last), the drawing and modify tools the
+  // DRAFTING tab's repeated, so that their homes stay there.
+  {
+    QStringList groups;
+    for (const mitcad::LayoutGroup& group : layout.tab(QStringLiteral("SKETCH MODE"))->groups) {
+      groups.append(group.key);
+    }
+    CHECK(groups == (QStringList{QStringLiteral("CREATE"), QStringLiteral("MODIFY"), QStringLiteral("CONSTRAINTS"),
+                                 QStringLiteral("FINISH SKETCH")}));
+    CHECK(layout.home(QStringLiteral("drafting.sketch_mode")).tab == QStringLiteral("DRAFTING"));
+    CHECK(layout.home(QStringLiteral("drafting.sketch_mode")).group == QStringLiteral("DRAW"));
+    CHECK(layout.home(QStringLiteral("drafting.sketch_dimension")).tab == QStringLiteral("SKETCH MODE"));
+    CHECK(layout.home(QStringLiteral("drafting.constraint_coincident")).tab == QStringLiteral("SKETCH MODE"));
+    CHECK(layout.home(QStringLiteral("drafting.sketch_finish")).group == QStringLiteral("FINISH SKETCH"));
+  }
   // The Assemble group on the Assembly tab (mitcad#2690, GitHub #773),
   // laid out wide there (mitcad#2859): its main commands buttons, the rest
   // in its menu; then Insert, the components put in from files and
   // libraries; the Solid tab's Create menu has no New Component. On Solid
   // the group as in 0.77, after Modify, on by default again (mitcad#2859,
-  // GitHub #910; tests/assemble_on_solid.cpp).
+  // GitHub #910).
   CHECK(layout.group(QStringLiteral("SOLID"), QStringLiteral("ASSEMBLE")) != nullptr);
   const mitcad::LayoutGroup* assemble = layout.group(QStringLiteral("ASSEMBLY"), QStringLiteral("ASSEMBLE"));
   QStringList assembly;
   for (const mitcad::LayoutGroup& group : layout.tab(QStringLiteral("ASSEMBLY"))->groups) {
     assembly << group.key;
   }
-  CHECK(assembly == (QStringList{QStringLiteral("ASSEMBLE"), QStringLiteral("INSERT"), QStringLiteral("SELECT")}));
+  CHECK(assembly == (QStringList{QStringLiteral("ASSEMBLE"), QStringLiteral("INSPECT"), QStringLiteral("INSERT"),
+                                 QStringLiteral("SELECT")}));
   if (assemble != nullptr) {
     QStringList buttons;
     for (const LayoutEntry& entry : assemble->entries) {
@@ -154,14 +217,49 @@ void shippedDefaultTests() {
                                   QStringLiteral("assemble.as_built_joint"), QStringLiteral("assemble.joint_origin"),
                                   QStringLiteral("assemble.rigid_group"), QStringLiteral("assemble.constraint_one"),
                                   QStringLiteral("assemble.drive_joint"), QStringLiteral("assemble.animate_joint"),
-                                  QStringLiteral("assemble.explode")}));
+                                  QStringLiteral("assemble.explode"), QStringLiteral("assemble.mode")}));
     const QStringList ids = idsOf(&assemble->entries);
     for (const char* id : {"assemble.replace_component", "assemble.as_built_joint", "assemble.joint_origin",
                            "assemble.rigid_group", "assemble.constraint", "assemble.drive_joint",
                            "assemble.motion_link", "assemble.contact_set", "assemble.flex_hang",
-                           "assemble.animate_joint", "assemble.motion_study", "assemble.explode"}) {
+                           "assemble.animate_joint", "assemble.explode"}) {
       CHECK(ids.contains(QString::fromLatin1(id)));
     }
+  }
+  // Inspect on the Assembly tab (mitcad#7585): the inspection tools of an
+  // assembly in their sections, Motion Study at home among them; Measure and
+  // Motion Study are its buttons, the ones the tab has room for in every
+  // language (tests/ribbon_label_fit.cpp). Solid's Inspect has Motion Study
+  // after Interference, without a button; the other commands stay at home
+  // there, and neither Assemble group has it.
+  {
+    const QString study = QStringLiteral("assemble.motion_study");
+    const std::vector<LayoutEntry>* inspect = layout.entries(QStringLiteral("ASSEMBLY/INSPECT"));
+    CHECK(inspect != nullptr);
+    if (inspect != nullptr) {
+      QStringList shown;
+      QStringList buttons;
+      for (const LayoutEntry& entry : *inspect) {
+        shown << (entry.kind == LayoutEntry::Kind::Separator ? QStringLiteral("-") : entry.id);
+        if (entry.kind == LayoutEntry::Kind::Command && entry.button) {
+          buttons << entry.id;
+        }
+        if (entry.kind == LayoutEntry::Kind::Command && entry.id != study) {
+          CHECK(layout.home(entry.id).tab == QStringLiteral("SOLID") &&
+                layout.home(entry.id).group == QStringLiteral("INSPECT"));
+        }
+      }
+      CHECK(shown == (QStringList{QStringLiteral("inspect.measure"), QStringLiteral("inspect.interference"), study,
+                                  QStringLiteral("inspect.minimum_distance"), QStringLiteral("inspect.tolerance_stack"),
+                                  QStringLiteral("inspect.manufacturing_check"), QStringLiteral("-"),
+                                  QStringLiteral("inspect.section"), QStringLiteral("-"),
+                                  QStringLiteral("inspect.properties"), QStringLiteral("inspect.center_of_mass"),
+                                  QStringLiteral("-"), QStringLiteral("comment.add")}));
+      CHECK(buttons == (QStringList{QStringLiteral("inspect.measure"), study}));
+    }
+    CHECK(layout.placesOf(study) ==
+          (QStringList{QStringLiteral("ASSEMBLY/INSPECT"), QStringLiteral("SOLID/INSPECT")}));
+    CHECK(!layout.hasButton(QStringLiteral("SOLID/INSPECT"), study));
   }
   CHECK(!idsOf(layout.entries(QStringLiteral("SOLID/CREATE"))).contains(QStringLiteral("solid.new_component")));
   CHECK(layout.group(QStringLiteral("SOLID"), QStringLiteral("CREATE")) != nullptr);
@@ -187,6 +285,14 @@ void shippedDefaultTests() {
   CHECK(layout.home(QStringLiteral("solid.gear")).group == QStringLiteral("CREATE")); // in a submenu
   CHECK(layout.home(QStringLiteral("build.profile")).tab == QStringLiteral("BUILD"));
   CHECK(layout.home(QStringLiteral("file.open")).isEmpty()); // the File menu only
+  // homes(): the same for every command, in one walk (mitcad#7101).
+  const QHash<QString, mitcad::LayoutPlace> homes = layout.homes();
+  for (const QString& id : placed) {
+    const mitcad::LayoutPlace place = layout.home(id);
+    CHECK(homes.contains(id) == !place.isEmpty());
+    CHECK(homes.value(id).tab == place.tab);
+    CHECK(homes.value(id).group == place.group);
+  }
   // Second places (mitcad#1975) leave the home where it was: Thicken also
   // in Solid › Create, Material and
   // Appearance also in Solid › Modify and the Make tabs' Materials, the sheet rules
@@ -213,9 +319,38 @@ void shippedDefaultTests() {
   CHECK(!layout.unplaced.contains(QStringLiteral("insert.mount_part")));
   CHECK(layout.hasButton(QStringLiteral("ASSEMBLY/INSERT"), QStringLiteral("insert.library_component")));
   CHECK(layout.hasButton(QStringLiteral("ASSEMBLY/INSERT"), QStringLiteral("insert.component")));
+  // Solid › Insert (mitcad#4193): Insert from Library its one button, the
+  // menu in five sections: the components, Import and Insert Mesh, the
+  // drawings and points, the references, Decal.
+  if (const std::vector<mitcad::LayoutEntry>* solidInsert = layout.entries(QStringLiteral("SOLID/INSERT"))) {
+    QStringList menu;
+    QStringList buttons;
+    for (const mitcad::LayoutEntry& entry : *solidInsert) {
+      menu << (entry.kind == mitcad::LayoutEntry::Kind::Separator ? QStringLiteral("-") : entry.id);
+      if (entry.button) {
+        buttons << entry.id;
+      }
+    }
+    CHECK(menu == (QStringList{QStringLiteral("insert.library_component"), QStringLiteral("insert.component"),
+                               QStringLiteral("insert.open_design"), QStringLiteral("insert.component_web"),
+                               QStringLiteral("insert.board"), QStringLiteral("-"), QStringLiteral("file.import"),
+                               QStringLiteral("insert.mesh"), QStringLiteral("-"), QStringLiteral("insert.dxf"),
+                               QStringLiteral("insert.svg"), QStringLiteral("insert.points"), QStringLiteral("-"),
+                               QStringLiteral("insert.image_reference"), QStringLiteral("insert.point_cloud"),
+                               QStringLiteral("-"), QStringLiteral("insert.decal")}));
+    CHECK(buttons == QStringList{QStringLiteral("insert.library_component")});
+  } else {
+    CHECK(false);
+  }
   CHECK(home("assemble.joint") == QStringLiteral("ASSEMBLY/ASSEMBLE"));
   CHECK(home("assemble.explode") == QStringLiteral("ASSEMBLY/ASSEMBLE"));
   CHECK(home("surface.thicken") == QStringLiteral("SURFACE/MODIFY"));
+  // Point Along Path (mitcad#8121): at home in Solid › Construct, again in
+  // both Curves menus.
+  CHECK(home("construct.point_along_path") == QStringLiteral("SOLID/CONSTRUCT"));
+  const QStringList alongPath = layout.placesOf(QStringLiteral("construct.point_along_path"));
+  CHECK(alongPath.contains(QStringLiteral("SURFACE/CURVES")));
+  CHECK(!alongPath.filter(QStringLiteral("SOLID/CREATE/")).isEmpty());
   // Boundary Fill (mitcad#2149): at home in Solid › Create, again in
   // Surface › Modify after Thicken.
   CHECK(home("solid.boundary_fill") == QStringLiteral("SOLID/CREATE"));
@@ -234,7 +369,8 @@ void shippedDefaultTests() {
   // and on no other tab (the owner, 18.11.2026: the Solid tab has no Render
   // group); the rendered view and its environment buttons of their own there.
   CHECK(home("file.render_image") == QStringLiteral("RENDER/OUTPUT"));
-  CHECK(!layout.placesOf(QStringLiteral("file.render_image")).contains(QStringLiteral("SOLID/RENDER")));
+  CHECK(layout.placesOf(QStringLiteral("file.render_image")) ==
+        (QStringList{QStringLiteral("RENDER/OUTPUT"), QStringLiteral("menu/VIEW/VISUAL STYLE")}));
   CHECK(home("view.rendered") == QStringLiteral("RENDER/VIEW"));
   // Print on the drawing's toolbar (mitcad#1990), beside its exports.
   CHECK(home("file.print") == QStringLiteral("DRAWING/EXPORT"));
@@ -293,6 +429,21 @@ void shippedDefaultTests() {
     }
     CHECK(groups.indexOf(QStringLiteral("SHARE")) == groups.indexOf(QStringLiteral("LIBRARIES")) + 1);
   }
+  // A static study compares its results (mitcad#8144): the flow studies'
+  // commands in the same groups, rows of their menus, so that the Static tab
+  // keeps fitting a 1024 px window; Aircraft Load beside Propeller Load.
+  for (const auto& [group, id] : {std::pair{"STUDY", "simulate.flow_parameters"}, std::pair{"SOLVE", "simulate.flow_range"},
+                                  std::pair{"SOLVE", "simulate.cancel_range"}, std::pair{"RESULTS", "simulate.keep_result"},
+                                  std::pair{"RESULTS", "simulate.compare_results"}}) {
+    const QString command = QString::fromLatin1(id);
+    CHECK(home(id) == QStringLiteral("SIMULATE_AERODYNAMICS/") + QLatin1String(group));
+    CHECK(idsOf(layout.entries(QStringLiteral("SIMULATE_STATIC/") + QLatin1String(group))).contains(command));
+  }
+  for (const QString& place : layout.placesOf(QStringLiteral("simulate.propeller_load"))) {
+    const QStringList loads = idsOf(layout.entries(place));
+    CHECK(loads.indexOf(QStringLiteral("simulate.aircraft_load")) ==
+          loads.indexOf(QStringLiteral("simulate.propeller_load")) + 1);
+  }
   // Manage › Output after Share (mitcad#3336): BUILD's Output group
   // repeated, Bill of Materials its button and Cut List and Welds rows of
   // its menu (the tab keeps fitting a 1024 px window); the homes stay on
@@ -325,24 +476,33 @@ void shippedDefaultTests() {
   }
   CHECK(home("sheet.export_dxf") == QStringLiteral("MAKE_LASER/EXPORT"));
   CHECK(home("inspect.print_analysis") == QStringLiteral("MAKE_PRINT/PREPARE"));
-  // Draft Analysis in the Inspect group after Print Analysis (mitcad#2166).
-  CHECK(home("inspect.draft_analysis") == QStringLiteral("SOLID/INSPECT"));
-  // Point Cloud Deviation after Draft Analysis, Point Cloud in Insert after
-  // Image Reference; Move Point Cloud from a cloud's row only (mitcad#2240).
-  CHECK(home("inspect.point_cloud_deviation") == QStringLiteral("SOLID/INSPECT"));
-  // Minimum Distance after Continuity Analysis (mitcad#2519).
-  CHECK(home("inspect.minimum_distance") == QStringLiteral("SOLID/INSPECT"));
-  // Thickness Analysis after Minimum Distance (mitcad#2639).
-  CHECK(home("inspect.thickness_analysis") == QStringLiteral("SOLID/INSPECT"));
-  // Symmetry Check right after Draft Analysis (mitcad#3867).
-  CHECK(home("inspect.symmetry_check") == QStringLiteral("SOLID/INSPECT"));
+  // The analyses at home in Solid's Inspect group (mitcad#2166, #2240,
+  // #2517 to #2521, #2638, #2639, #3113, #3867, #5960).
+  for (const char* id :
+       {"inspect.draft_analysis", "inspect.symmetry_check", "inspect.point_cloud_deviation", "inspect.min_radius",
+        "inspect.continuity_analysis", "inspect.minimum_distance", "inspect.accessibility_analysis",
+        "inspect.thickness_analysis", "inspect.zebra", "inspect.curvature_map", "inspect.isocurve_analysis",
+        "inspect.environment_map", "inspect.surface_type_analysis", "inspect.curvature_comb",
+        "inspect.check_geometry", "inspect.tolerance_stack", "inspect.manufacturing_check"}) {
+    CHECK(home(id) == QStringLiteral("SOLID/INSPECT"));
+  }
   {
+    // Symmetry Check right after Draft Analysis (mitcad#3867), Surface Type
+    // Analysis right after Environment Map (mitcad#5960).
     const QStringList inspect = idsOf(layout.entries(QStringLiteral("SOLID/INSPECT")));
     const qsizetype draft = inspect.indexOf(QStringLiteral("inspect.draft_analysis"));
     CHECK(draft >= 0 && inspect.value(draft + 1) == QStringLiteral("inspect.symmetry_check"));
+    const qsizetype environment = inspect.indexOf(QStringLiteral("inspect.environment_map"));
+    CHECK(environment >= 0 && inspect.value(environment + 1) == QStringLiteral("inspect.surface_type_analysis"));
+    // Motion Study right after Interference (mitcad#7585), then Tolerance
+    // Stack (mitcad#7237) and Manufacturing Check (mitcad#7292).
+    const qsizetype interference = inspect.indexOf(QStringLiteral("inspect.interference"));
+    CHECK(interference >= 0 && inspect.value(interference + 1) == QStringLiteral("assemble.motion_study"));
+    CHECK(inspect.value(interference + 2) == QStringLiteral("inspect.tolerance_stack"));
+    CHECK(inspect.value(interference + 3) == QStringLiteral("inspect.manufacturing_check"));
   }
-  // Continuity Analysis after Minimum Radius (mitcad#2521).
-  CHECK(home("inspect.continuity_analysis") == QStringLiteral("SOLID/INSPECT"));
+  // Point Cloud in Insert; Move Point Cloud from a cloud's row only
+  // (mitcad#2240).
   CHECK(home("insert.point_cloud") == QStringLiteral("SOLID/INSERT"));
   CHECK(layout.unplaced.contains(QStringLiteral("insert.move_point_cloud")));
   // The point cloud tools from a cloud's row too (mitcad#2516).
@@ -353,21 +513,6 @@ void shippedDefaultTests() {
   // (mitcad#3363).
   CHECK(layout.unplaced.contains(QStringLiteral("insert.extract_contours")));
   CHECK(layout.unplaced.contains(QStringLiteral("inspect.terrain_volume")));
-  // Minimum Radius after Point Cloud Deviation (mitcad#2518).
-  CHECK(home("inspect.min_radius") == QStringLiteral("SOLID/INSPECT"));
-  // The surface quality analyses in the Inspect group after Minimum Distance
-  // (mitcad#2517).
-  for (const char* id : {"inspect.zebra", "inspect.curvature_map", "inspect.isocurve_analysis",
-                         "inspect.environment_map", "inspect.highlight_lines", "inspect.section_curvature",
-                         "inspect.surface_deviation"}) {
-    CHECK(home(id) == QStringLiteral("SOLID/INSPECT"));
-  }
-  // Curvature Comb after Environment Map (mitcad#2520).
-  CHECK(home("inspect.curvature_comb") == QStringLiteral("SOLID/INSPECT"));
-  // Accessibility Analysis after Minimum Distance (mitcad#2638).
-  CHECK(home("inspect.accessibility_analysis") == QStringLiteral("SOLID/INSPECT"));
-  // Check Geometry after Curvature Comb (mitcad#3113).
-  CHECK(home("inspect.check_geometry") == QStringLiteral("SOLID/INSPECT"));
   // The Make workspace's tabs (the owner, 18.11.2026): each method's
   // commands at home on its own tab, every command of 3D Print's own groups
   // and of Laser's Export a button of its own; Materials, Annotate and
@@ -382,23 +527,40 @@ void shippedDefaultTests() {
   CHECK(home("make.export_face_dxf") == QStringLiteral("MAKE_LASER/EXPORT"));
   // Nesting and the cutting program (mitcad#2553).
   CHECK(home("make.nest_flat_patterns") == QStringLiteral("MAKE_LASER/NEST"));
+  // Solids to sheet parts on both, the saw plan and its cut sheet's tools
+  // (app/command-notes/saw-plan.md).
+  CHECK(home("make.convert_sheet_parts") == QStringLiteral("MAKE_SAW/CONVERT"));
+  CHECK(layout.placesOf(QStringLiteral("make.convert_sheet_parts")).contains(QStringLiteral("MAKE_LASER/CONVERT")));
+  CHECK(home("make.saw_plan") == QStringLiteral("MAKE_SAW/SAW PLAN"));
+  CHECK(home("cut_sheet.saw_edit") == QStringLiteral("CUT SHEET/SAW PLAN"));
   CHECK(home("cut_sheet.nest") == QStringLiteral("CUT SHEET/PARTS"));
   CHECK(home("cut_sheet.post") == QStringLiteral("CUT SHEET/CUTTING"));
   CHECK(home("make.cam_setup") == QStringLiteral("MAKE_CNC/SETUP"));
   CHECK(home("make.cam_machines") == QStringLiteral("MAKE_CNC/SETUP"));
+  // New Pattern beside New Setup (PT2).
+  CHECK(home("make.cam_pattern") == QStringLiteral("MAKE_CNC/SETUP"));
   // Nest Parts… and Export Nest PDF… (mitcad#3362).
   CHECK(home("make.cam_nest_parts") == QStringLiteral("MAKE_CNC/SETUP"));
   CHECK(home("make.cam_nest_pdf") == QStringLiteral("MAKE_CNC/SETUP"));
   CHECK(home("make.cam_contour") == QStringLiteral("MAKE_CNC/2D MILLING"));
   CHECK(home("make.cam_waterline_finish") == QStringLiteral("MAKE_CNC/3D MILLING"));
+  CHECK(home("make.cam_horizontal_finish") == QStringLiteral("MAKE_CNC/3D MILLING"));
+  CHECK(home("make.cam_round_finish") == QStringLiteral("MAKE_CNC/3D MILLING"));
+  CHECK(home("make.cam_slope_finish") == QStringLiteral("MAKE_CNC/3D MILLING"));
+  CHECK(home("make.cam_deburr") == QStringLiteral("MAKE_CNC/3D MILLING"));
+  CHECK(home("make.cam_adaptive_3d") == QStringLiteral("MAKE_CNC/3D MILLING"));
   // Router Edge milling beside the 2D milling (mitcad#2604, step 7).
   CHECK(home("make.cam_router_edge") == QStringLiteral("MAKE_CNC/2D MILLING"));
   CHECK(home("make.cam_turn_thread") == QStringLiteral("MAKE_CNC/TURNING"));
   CHECK(home("make.cam_post") == QStringLiteral("MAKE_CNC/TOOLPATH"));
+  // Send to a manufacturing service (mitcad#2043), in Setup's menu: a ninth
+  // group on the CNC tab does not fit a 1024 px window.
+  CHECK(home("make.send_to_jlccnc") == QStringLiteral("MAKE_CNC/SETUP"));
+  CHECK(home("sheet.send_to_jlccnc") == QStringLiteral("SHEET PARTS/MODIFY"));
   CHECK(home("make.dimension") == QStringLiteral("MAKE_PRINT/ANNOTATE"));
   CHECK(layout.placesOf(QStringLiteral("make.note")) ==
         (QStringList{QStringLiteral("MAKE_PRINT/ANNOTATE"), QStringLiteral("MAKE_LASER/ANNOTATE"),
-                     QStringLiteral("MAKE_CNC/ANNOTATE")}));
+                     QStringLiteral("MAKE_SAW/ANNOTATE"), QStringLiteral("MAKE_CNC/ANNOTATE")}));
   for (const char* group : {"SLICE", "PRINTERS", "PREPARE"}) {
     for (const LayoutEntry& entry : layout.group(QStringLiteral("MAKE_PRINT"), QString::fromLatin1(group))->entries) {
       CHECK(entry.kind != LayoutEntry::Kind::Command || entry.button);
@@ -407,7 +569,7 @@ void shippedDefaultTests() {
   for (const LayoutEntry& entry : layout.group(QStringLiteral("MAKE_LASER"), QStringLiteral("EXPORT"))->entries) {
     CHECK(entry.kind != LayoutEntry::Kind::Command || entry.button);
   }
-  for (const char* tab : {"MAKE_LASER", "MAKE_CNC"}) {
+  for (const char* tab : {"MAKE_LASER", "MAKE_SAW", "MAKE_CNC"}) {
     for (const char* group : {"MATERIALS", "ANNOTATE", "INSPECT"}) {
       const mitcad::LayoutGroup* shared = layout.group(QString::fromLatin1(tab), QString::fromLatin1(group));
       CHECK(shared != nullptr);
@@ -422,9 +584,13 @@ void shippedDefaultTests() {
   CHECK(home("sheet.face") == QStringLiteral("SHEET PARTS/CREATE"));
   CHECK(home("solid.parameters") == QStringLiteral("MANAGE/PARAMETERS"));
   CHECK(home("file.design_properties") == QStringLiteral("MANAGE/DESIGN"));
+  // Optimize Design… beside it (mitcad#5143).
+  CHECK(home("file.optimize_design") == QStringLiteral("MANAGE/DESIGN"));
   // Off the toolbar (mitcad#1975): acted on through their objects' menus.
   for (const char* id : {"inspect.remove_section", "inspect.flip_section", "insert.calibrate_image_reference",
-                         "sketch.edit_text", "sketch.edit_equal_spacing", "sketch.explode_text"}) {
+                         "sketch.edit_text", "sketch.edit_equal_spacing", "sketch.explode_text",
+                         // The Text tool's own panel (mitcad#6990).
+                         "sketch.place_text"}) {
     CHECK(layout.unplaced.contains(QString::fromLatin1(id)));
   }
   // The menus of mitcad#1975 (P4, P7): the sketch's Cut, Copy, Paste and
@@ -457,11 +623,20 @@ void shippedDefaultTests() {
                      QStringLiteral("view.body_cycle_highlight"), QStringLiteral("view.body_cycle_focused_see_through"),
                      QStringLiteral("view.body_cycle_others_see_through")}));
   CHECK(layout.placesOf(QStringLiteral("view.cycle_bodies")) == QStringList{QStringLiteral("menu/VIEW/BODY CYCLE")});
+  // View › Component Colors (mitcad#5523): the toggle, keeping its id, and
+  // its four groupings.
+  CHECK(idsOf(layout.entries(QStringLiteral("menu/VIEW/COMPONENT COLORS"))) ==
+        (QStringList{QStringLiteral("view.component_colors"), QStringLiteral("view.component_colors_by_component"),
+                     QStringLiteral("view.component_colors_by_occurrence"),
+                     QStringLiteral("view.component_colors_by_top_level_component"),
+                     QStringLiteral("view.component_colors_by_top_level_occurrence")}));
+  CHECK(layout.placesOf(QStringLiteral("view.component_colors")) ==
+        QStringList{QStringLiteral("menu/VIEW/COMPONENT COLORS")});
   // The extras the code provides, by key.
   CHECK(layout.extraKeys() ==
         (QStringList{QStringLiteral("solid.selection"), QStringLiteral("sketch.selection"),
-                     QStringLiteral("cut_sheet.close"), QStringLiteral("cut_sheet.export"), QStringLiteral("recent"),
-                     QStringLiteral("panels"),
+                     QStringLiteral("cut_sheet.close"), QStringLiteral("cut_sheet.export"),
+                     QStringLiteral("drafting.layers"), QStringLiteral("recent"), QStringLiteral("panels"),
                      QStringLiteral("window"), QStringLiteral("about"), QStringLiteral("about_qt")}));
   // Written back as read.
   CHECK(CommandLayout::fromJson(layout.toJson(), &error).toJson() == layout.toJson());
@@ -573,6 +748,155 @@ void repeatTests() {
   CHECK(again.home(QStringLiteral("surface.thicken")).tab == QStringLiteral("SURFACE"));
 }
 
+// The group's submenus' keys.
+QStringList submenusOf(const std::vector<LayoutEntry>* entries) {
+  QStringList keys;
+  if (entries != nullptr) {
+    for (const LayoutEntry& entry : *entries) {
+      if (entry.kind == LayoutEntry::Kind::Submenu) {
+        keys.append(entry.id);
+      }
+    }
+  }
+  return keys;
+}
+
+void draftingSpaceTests() {
+  // The DRAFTING tab in both of a drawing's spaces (mitcad#6208), from the
+  // one definition of the shipped default: on the Model tab with Sketch
+  // Mode, the drafting dimensions and Plot to Sheet; on a sheet without
+  // them and with the DRAWING tab's Dimension.
+  QFile file(QStringLiteral(":/layout/default.json"));
+  CHECK(file.open(QIODevice::ReadOnly));
+  QString error;
+  const CommandLayout layout = CommandLayout::fromJson(QJsonDocument::fromJson(file.readAll()).object(), &error);
+  CHECK(error.isEmpty());
+  const CommandLayout model = layout.forSpace(LayoutEntry::kModelSpace);
+  const CommandLayout sheet = layout.forSpace(LayoutEntry::kSheetSpace);
+  const QString draw = QStringLiteral("DRAFTING/DRAW");
+  const QString annotate = QStringLiteral("DRAFTING/ANNOTATE");
+  const QString output = QStringLiteral("DRAFTING/OUTPUT");
+  const QString sketchMode = QStringLiteral("drafting.sketch_mode");
+  const QString dimension = QStringLiteral("drawing.dimension");
+  const QString linear = QStringLiteral("drafting.dim_linear");
+  const QString toSheet = QStringLiteral("drafting.plot_to_sheet");
+
+  CHECK(hasButton(model.entries(draw), sketchMode));
+  CHECK(submenusOf(model.entries(annotate)) == QStringList{QStringLiteral("Dimensions")});
+  CHECK(idsOf(model.entries(annotate)).contains(linear));
+  CHECK(!idsOf(model.entries(annotate)).contains(dimension));
+  CHECK(idsOf(model.entries(output)) == QStringList{toSheet});
+
+  CHECK(!idsOf(sheet.entries(draw)).contains(sketchMode));
+  CHECK(submenusOf(sheet.entries(annotate)).isEmpty());
+  CHECK(hasButton(sheet.entries(annotate), dimension));
+  CHECK(idsOf(sheet.entries(annotate)).filter(QStringLiteral("drafting.dim_")).isEmpty());
+  CHECK(hasButton(sheet.entries(annotate), QStringLiteral("drafting.leader")));
+  CHECK(idsOf(sheet.entries(output)).isEmpty());
+
+  // The groups' commands are otherwise the same in both.
+  for (const char* const group : {"CLOSE DRAWING", "MODIFY", "LAYERS", "BLOCKS"}) {
+    const QString place = QStringLiteral("DRAFTING/") + QLatin1String(group);
+    CHECK(!idsOf(sheet.entries(place)).isEmpty());
+    CHECK(idsOf(sheet.entries(place)) == idsOf(model.entries(place)));
+  }
+  QStringList drawOfModel = idsOf(model.entries(draw));
+  drawOfModel.removeAll(sketchMode);
+  CHECK(idsOf(sheet.entries(draw)) == drawOfModel);
+
+  // The homes stay: the space is where an entry shows, not where it is.
+  CHECK(layout.home(dimension).tab == QStringLiteral("DRAWING"));
+  CHECK(layout.home(sketchMode).group == QStringLiteral("DRAW"));
+  CHECK(layout.spaceOf(sketchMode) == LayoutEntry::kModelSpace);
+  CHECK(layout.spaceOf(linear) == LayoutEntry::kModelSpace); // its submenu's
+  CHECK(layout.spaceOf(QStringLiteral("drafting.line")).isEmpty());
+  CHECK(layout.spaceOf(dimension).isEmpty()); // the DRAWING tab's own entry
+  // No other tab has entries of one space.
+  for (const mitcad::LayoutTab& tab : layout.tabs) {
+    if (tab.key == QStringLiteral("DRAFTING")) {
+      continue;
+    }
+    for (const mitcad::LayoutGroup& group : tab.groups) {
+      const QString place = tab.key + QLatin1Char('/') + group.key;
+      CHECK(idsOf(sheet.entries(place)) == idsOf(layout.entries(place)));
+      CHECK(idsOf(model.entries(place)) == idsOf(layout.entries(place)));
+    }
+  }
+
+  // Written back as read, and a wrong word refused.
+  CHECK(CommandLayout::fromJson(layout.toJson(), &error).toJson() == layout.toJson());
+  CHECK(error.isEmpty());
+  const char* const wrong = R"({
+    "tabs": [{"tab": "DRAFTING", "groups": [
+      {"group": "DRAW", "entries": [{"command": "drafting.line", "space": "paper"}]}]}],
+    "menus": []
+  })";
+  CommandLayout::fromJson(QJsonDocument::fromJson(QByteArray(wrong)).object(), &error);
+  CHECK(!error.isEmpty());
+
+  // A command of the Model tab that the user moved to another group stays
+  // the Model tab's.
+  LayoutUserLayer layer;
+  const QString modify = QStringLiteral("DRAFTING/MODIFY");
+  layer.move(draw, modify, sketchMode);
+  const CommandLayout moved = layer.applied(layout);
+  CHECK(idsOf(moved.forSpace(LayoutEntry::kModelSpace).entries(modify)).contains(sketchMode));
+  CHECK(!idsOf(moved.forSpace(LayoutEntry::kSheetSpace).entries(modify)).contains(sketchMode));
+}
+
+void keepTests() {
+  // A group kept in sight in a narrow window (mitcad#6479): read, written
+  // back, kept through the user's changes; not marked, not written.
+  const char* const json = R"({
+    "tabs": [
+      {"tab": "SOLID", "groups": [
+        {"group": "CREATE", "entries": [{"command": "sketch.create", "button": true}]},
+        {"group": "SOLVE", "keep": true, "entries": [{"command": "simulate.solve", "button": true}]}]}],
+    "menus": []
+  })";
+  QString error;
+  const CommandLayout layout = CommandLayout::fromJson(QJsonDocument::fromJson(QByteArray(json)).object(), &error);
+  CHECK(error.isEmpty());
+  CHECK(layout.tabs.size() == 1 && layout.tabs[0].groups.size() == 2);
+  CHECK(!layout.tabs[0].groups[0].keep && layout.tabs[0].groups[1].keep);
+  const CommandLayout again = CommandLayout::fromJson(layout.toJson(), &error);
+  CHECK(!again.tabs[0].groups[0].keep && again.tabs[0].groups[1].keep);
+  CHECK(QJsonDocument(layout.toJson()).toJson(QJsonDocument::Compact).count("\"keep\"") == 1);
+  // The default layout keeps Solve, with its button, on every Simulate tab,
+  // Delete as the Build tab's last group (mitcad#7845), and no other group.
+  QFile file(QStringLiteral(":/layout/default.json"));
+  CHECK(file.open(QIODevice::ReadOnly));
+  const CommandLayout shipped = CommandLayout::fromJson(QJsonDocument::fromJson(file.readAll()).object(), &error);
+  CHECK(error.isEmpty());
+  int simulateTabs = 0;
+  for (const mitcad::LayoutTab& tab : shipped.tabs) {
+    const bool simulate = tab.key.startsWith(QStringLiteral("SIMULATE_"));
+    simulateTabs += simulate ? 1 : 0;
+    if (tab.key == QStringLiteral("BUILD")) {
+      const mitcad::LayoutGroup& last = tab.groups.back();
+      CHECK(last.key == QStringLiteral("DELETE") && last.keep && last.entries.size() == 1);
+      CHECK(last.entries.back().id == QStringLiteral("build.delete") && last.entries.back().button);
+      CHECK(std::count_if(tab.groups.begin(), tab.groups.end(),
+                          [](const mitcad::LayoutGroup& group) { return group.keep; }) == 1);
+      continue;
+    }
+    int kept = 0;
+    for (const mitcad::LayoutGroup& group : tab.groups) {
+      if (!group.keep) {
+        continue;
+      }
+      ++kept;
+      CHECK(group.key == QStringLiteral("SOLVE"));
+      CHECK(std::any_of(group.entries.begin(), group.entries.end(), [](const LayoutEntry& entry) {
+        return entry.id == QStringLiteral("simulate.solve") && entry.button;
+      }));
+    }
+    CHECK(kept == (simulate ? 1 : 0));
+  }
+  // Some there are; which ones, the list of all tabs above says.
+  CHECK(simulateTabs > 0);
+}
+
 void customizeTests() {
   // The tabs' menu and Customize Toolbar… (mitcad#1975): a hidden tab is
   // kept in the layer and read back; Reset Toolbar drops one tab's changes
@@ -616,9 +940,19 @@ void customizeTests() {
   CHECK(!tabs.pins.contains(QStringLiteral("SOLID")) && tabs.pins.contains(QStringLiteral("MAKE_PRINT")));
   CHECK(tabs.hiddenTabs == QStringList{QStringLiteral("MANAGE")});
   CHECK(tabs.hiddenGroups == QStringList{insert});
-  // "SOLID" is no prefix of another tab's places.
   tabs.resetTab(QStringLiteral("SURFACE"));
   CHECK(tabs.changes.size() == 1);
+
+  // A tab whose name begins another tab's: Sketch's reset leaves Sketch
+  // Mode as it is.
+  LayoutUserLayer sketch;
+  sketch.setButton(QStringLiteral("SKETCH/CREATE"), QStringLiteral("solid.sweep"), true);
+  sketch.setButton(QStringLiteral("SKETCH MODE/CREATE"), QStringLiteral("solid.sweep"), true);
+  sketch.setGroupHidden(insert, true);
+  sketch.setGroupHidden(QStringLiteral("SKETCH MODE/MODIFY"), true);
+  sketch.resetTab(QStringLiteral("SKETCH"));
+  CHECK(sketch.changes.size() == 1 && sketch.changes.front().place == QStringLiteral("SKETCH MODE/CREATE"));
+  CHECK(sketch.hiddenGroups == QStringList{QStringLiteral("SKETCH MODE/MODIFY")});
 
   LayoutUserLayer button;
   button.setButton(QStringLiteral("SOLID/CREATE"), QStringLiteral("solid.sweep"), true);
@@ -802,6 +1136,99 @@ void movedGroupTests(const QTemporaryDir& directory) {
   QSettings().remove(CommandLayoutStore::settingsKey());
 }
 
+// Motion Study from the Assemble groups to the Inspect groups (mitcad#7585):
+// what the user did with it there goes with it once, through the store.
+void motionStudyTests() {
+  const QString study = QStringLiteral("assemble.motion_study");
+  const QString solid = QStringLiteral("SOLID/INSPECT");
+  const QString assembly = QStringLiteral("ASSEMBLY/INSPECT");
+  // The layer of a start on `saved`, then of a second one: the same.
+  const auto started = [](const char* saved) {
+    QSettings().setValue(CommandLayoutStore::settingsKey(), QString::fromUtf8(saved));
+    const CommandLayoutStore store;
+    const QJsonObject once = store.userLayer().toJson();
+    const CommandLayoutStore again;
+    CHECK(again.userLayer().toJson() == once);
+    return store.userLayer();
+  };
+  const CommandLayout defaults = CommandLayoutStore().defaults();
+  logged.clear();
+  const QtMessageHandler previous = qInstallMessageHandler(collect);
+
+  // A button on Solid and one on Assembly, a pin in each group, the button's
+  // place in Assembly's row, a command added after it, and an order of the
+  // Assembly tab's groups.
+  const LayoutUserLayer shown = started(R"({"version": 4,
+    "changes": [{"op": "button", "place": "SOLID/ASSEMBLE", "id": "assemble.motion_study", "on": true},
+                {"op": "button", "place": "ASSEMBLY/ASSEMBLE", "id": "assemble.motion_study", "on": true},
+                {"op": "add", "place": "ASSEMBLY/ASSEMBLE", "id": "solid.move", "after": "assemble.motion_study"},
+                {"op": "group", "place": "ASSEMBLY", "id": "ASSEMBLE", "after": "INSERT"}],
+    "buttonOrder": {"ASSEMBLY/ASSEMBLE": ["assemble.motion_study", "assemble.joint", "solid.new_component"]},
+    "pins": {"SOLID": ["solid.loft", "assemble.motion_study@ASSEMBLE", "solid.sweep"],
+             "ASSEMBLY": ["assemble.motion_study", "assemble.pose"]}})");
+  const CommandLayout applied = shown.applied(defaults);
+  CHECK(applied.hasButton(solid, study));
+  CHECK(applied.hasButton(assembly, study));
+  for (const char* place : {"SOLID/ASSEMBLE", "ASSEMBLY/ASSEMBLE"}) {
+    CHECK(!idsOf(applied.entries(QString::fromLatin1(place))).contains(study));
+  }
+  const QStringList assemble = idsOf(applied.entries(QStringLiteral("ASSEMBLY/ASSEMBLE")));
+  CHECK(assemble.indexOf(QStringLiteral("solid.move")) == assemble.indexOf(QStringLiteral("assemble.animate_joint")) + 1);
+  CHECK(shown.buttonOrder(QStringLiteral("ASSEMBLY/ASSEMBLE")) ==
+        (QStringList{QStringLiteral("assemble.joint"), QStringLiteral("solid.new_component")}));
+  // Its pin on Solid at its place among the others; none on Assembly beside
+  // the button it has there.
+  CHECK(shown.pins.value(QStringLiteral("SOLID")) ==
+        (QStringList{QStringLiteral("solid.loft"), study + QStringLiteral("@INSPECT"), QStringLiteral("solid.sweep")}));
+  CHECK(shown.pins.value(QStringLiteral("ASSEMBLY")) == QStringList{QStringLiteral("assemble.pose")});
+  // Assemble after Insert as the user had it, Inspect after Assemble.
+  CHECK(groupsOf(applied, QStringLiteral("ASSEMBLY")) ==
+        (QStringList{QStringLiteral("INSERT"), QStringLiteral("ASSEMBLE"), QStringLiteral("INSPECT"),
+                     QStringLiteral("SELECT")}));
+  // Logged once for each tab and once for the order, over two starts.
+  for (const char* line : {"Layout: the user's changes of assemble.motion_study in ASSEMBLY/ASSEMBLE applied to "
+                           "ASSEMBLY/INSPECT",
+                           "Layout: the user's changes of assemble.motion_study in SOLID/ASSEMBLE applied to "
+                           "SOLID/INSPECT",
+                           "Layout: the user's order of ASSEMBLY's groups kept with INSPECT"}) {
+    CHECK(logged.filter(QString::fromLatin1(line)).size() == 1);
+  }
+
+  // Hidden on Assembly; on Solid moved by the user from Assemble to Inspect
+  // with a button of its own.
+  const LayoutUserLayer hidden = started(R"({"version": 4,
+    "changes": [{"op": "hide", "place": "ASSEMBLY/ASSEMBLE", "id": "assemble.motion_study"},
+                {"op": "hide", "place": "SOLID/ASSEMBLE", "id": "assemble.motion_study"},
+                {"op": "add", "place": "SOLID/INSPECT", "id": "assemble.motion_study"},
+                {"op": "button", "place": "SOLID/INSPECT", "id": "assemble.motion_study", "on": true}]})");
+  const CommandLayout without = hidden.applied(defaults);
+  CHECK(!idsOf(without.entries(assembly)).contains(study));
+  CHECK(without.hasButton(solid, study));
+  CHECK(hidden.changes.size() == 2);
+  // Shown again by the user: not hidden anew at the next start.
+  LayoutUserLayer back = hidden;
+  back.add(assembly, study);
+  {
+    CommandLayoutStore store;
+    store.setUserLayer(back);
+  }
+  CHECK(CommandLayoutStore().layout().hasButton(assembly, study));
+
+  // Moved within the Assemble group (hidden and added again): shown.
+  const LayoutUserLayer within = started(R"({"version": 4,
+    "changes": [{"op": "hide", "place": "SOLID/ASSEMBLE", "id": "assemble.motion_study"},
+                {"op": "add", "place": "SOLID/ASSEMBLE", "id": "assemble.motion_study", "after": "assemble.joint"}]})");
+  CHECK(within.changes.empty());
+
+  // A layer of this version: the user put it back into Assemble themselves.
+  const LayoutUserLayer own = started(R"({"version": 5,
+    "changes": [{"op": "add", "place": "ASSEMBLY/ASSEMBLE", "id": "assemble.motion_study"}]})");
+  CHECK(own.changes.size() == 1);
+  CHECK(idsOf(own.applied(defaults).entries(QStringLiteral("ASSEMBLY/ASSEMBLE"))).contains(study));
+  qInstallMessageHandler(previous);
+  QSettings().remove(CommandLayoutStore::settingsKey());
+}
+
 void storeTests(const QTemporaryDir& directory) {
   const QString path = writeLayout(directory);
   QSettings().remove(CommandLayoutStore::settingsKey());
@@ -811,6 +1238,14 @@ void storeTests(const QTemporaryDir& directory) {
   CHECK(CommandLayoutStore::loadCount() == before + 1);
   CHECK(store.notice().isEmpty());
   CHECK(store.layout().toJson() == store.defaults().toJson());
+  // A command's home as looked up is the default layout's (mitcad#7101).
+  for (const QString& id : store.defaults().placedCommands()) {
+    CHECK(store.defaultHome(id).tab == store.defaults().home(id).tab);
+    CHECK(store.defaultHome(id).group == store.defaults().home(id).group);
+  }
+  // None for one listed as unplaced, nor for one the layout does not name.
+  CHECK(store.defaultHome(QStringLiteral("solid.hidden_tool")).isEmpty());
+  CHECK(store.defaultHome(QStringLiteral("solid.not_in_layout")).isEmpty());
 
   // Menus opened, groups' menus, tabs switched, the command search: the
   // layout held is asked, nothing is read.
@@ -867,6 +1302,85 @@ void storeTests(const QTemporaryDir& directory) {
   store.reload();
   CHECK(!store.notice().isEmpty());
   CHECK(store.layout().toJson() == store.defaults().toJson());
+  QSettings().remove(CommandLayoutStore::settingsKey());
+}
+
+// Commands not offered on this computer (mitcad#7161): on no toolbar and in
+// no menu, a group of nothing else gone, the user's layer as it was.
+void withheldTests(const QTemporaryDir& directory) {
+  const QString path = writeLayout(directory);
+  QSettings().remove(CommandLayoutStore::settingsKey());
+  CommandLayoutStore store(path);
+  int signals_ = 0;
+  QObject::connect(&store, &CommandLayoutStore::changed, [&signals_] { ++signals_; });
+  const QString solid = QStringLiteral("SOLID");
+  const QString create = QStringLiteral("CREATE");
+  const QString modify = QStringLiteral("MODIFY");
+  LayoutUserLayer layer;
+  layer.move(QStringLiteral("SOLID/CREATE"), QStringLiteral("SOLID/MODIFY"), QStringLiteral("solid.sweep"));
+  store.setUserLayer(layer);
+  CHECK(signals_ == 1);
+
+  store.setWithheld({QStringLiteral("solid.sweep"), QStringLiteral("solid.circular_pattern"),
+                     QStringLiteral("file.old_save")});
+  CHECK(signals_ == 2);
+  CHECK(!store.layout().placedCommands().contains(QStringLiteral("solid.sweep")));
+  CHECK(!store.layout().placedCommands().contains(QStringLiteral("solid.circular_pattern")));
+  CHECK(store.layout().placedCommands().contains(QStringLiteral("solid.rectangular_pattern")));
+  const LayoutEntry* file = store.layout().menu(QStringLiteral("FILE"));
+  CHECK(file != nullptr && !idsOf(&file->entries).contains(QStringLiteral("file.old_save")));
+  CHECK(store.layout().group(solid, modify) != nullptr);
+  // The same again changes nothing; the default and the layer keep them.
+  store.setWithheld(QStringList(store.withheld()));
+  CHECK(signals_ == 2);
+  CHECK(store.defaults().placedCommands().contains(QStringLiteral("solid.sweep")));
+  CHECK(!store.userLayer().changes.empty());
+
+  // Every command of a group: no group.
+  store.setWithheld(idsOf(store.defaults().entries(QStringLiteral("SOLID/CREATE"))));
+  CHECK(store.layout().group(solid, create) == nullptr);
+  CHECK(store.layout().group(solid, modify) != nullptr);
+
+  // Offered again: where the user had put it.
+  store.setWithheld({});
+  CHECK(store.withheld().isEmpty());
+  CHECK(store.layout().home(QStringLiteral("solid.sweep")).group == modify);
+  CHECK(store.layout().group(solid, create) != nullptr);
+  QSettings().remove(CommandLayoutStore::settingsKey());
+}
+
+// An unfinished feature (mitcad#7998), hidden from the start: its tab and its
+// commands gone, also beside others withheld, and there again with the option;
+// the default and the user's layer keep them.
+void unfinishedTests(const QTemporaryDir& directory) {
+  const QString path = writeLayout(directory);
+  QSettings().remove(CommandLayoutStore::settingsKey());
+  const QString solid = QStringLiteral("SOLID");
+  const QString sweep = QStringLiteral("solid.sweep");
+  unfinished::Hidden hidden;
+  hidden.features = QStringList{QStringLiteral("sweep")};
+  hidden.commands = QStringList{sweep};
+  unfinished::state() = hidden;
+  CommandLayoutStore store(path);
+  CHECK(!store.layout().placedCommands().contains(sweep));
+  CHECK(store.layout().placedCommands().contains(QStringLiteral("solid.rectangular_pattern")));
+  store.setWithheld({QStringLiteral("solid.rectangular_pattern")});
+  CHECK(!store.layout().placedCommands().contains(sweep));
+  CHECK(!store.layout().placedCommands().contains(QStringLiteral("solid.rectangular_pattern")));
+  CHECK(store.withheld() == QStringList{QStringLiteral("solid.rectangular_pattern")});
+  CHECK(store.defaults().placedCommands().contains(sweep));
+
+  hidden.tabs = QStringList{solid};
+  unfinished::state() = hidden;
+  store.setWithheld({});
+  CHECK(store.layout().tab(solid) == nullptr);
+  CHECK(store.defaults().tab(solid) != nullptr);
+  CHECK(unfinished::withoutHiddenTabs({solid, QStringLiteral("MESH")}) == QStringList{QStringLiteral("MESH")});
+
+  unfinished::state() = unfinished::Hidden();
+  CommandLayoutStore shown(path);
+  CHECK(shown.layout().placedCommands().contains(sweep));
+  CHECK(shown.layout().tab(solid) != nullptr);
   QSettings().remove(CommandLayoutStore::settingsKey());
 }
 
@@ -960,7 +1474,8 @@ void fileMenuTests() {
   const CommandLayout layout = shippedLayout();
   CHECK(shape(layout.entries(QStringLiteral("menu/FILE"))) ==
         QStringLiteral("file.new_with_preset, file.new_project, file.open, {recent}, file.close, -, file.save, "
-                       "file.save_as, file.save_version, file.version_history, file.design_properties, -, "
+                       "file.save_as, file.revert, file.save_version, file.version_history, file.design_properties, "
+                       "file.design_instructions, file.review_ai_content, file.optimize_design, -, "
                        "[PROJECT: file.sync, file.remote_browser, file.project_settings, file.export_drawing_pack, "
                        "file.close_project], "
                        "[SHARE: cloud.publish_design, file.web_viewer, file.update_web_viewer], -, file.import, "
@@ -976,6 +1491,70 @@ void fileMenuTests() {
   // Create Drawing… is the Drawing tab's, in its Sheet group's menu.
   CHECK(layout.placesOf(QStringLiteral("file.create_drawing")) == QStringList{QStringLiteral("DRAWING/SHEET")});
   CHECK(!layout.hasButton(QStringLiteral("DRAWING/SHEET"), QStringLiteral("file.create_drawing")));
+  // A separator between a drawing sketch's Finish Sketch and Cancel Sketch
+  // (mitcad#6154).
+  CHECK(shape(layout.entries(QStringLiteral("DRAWING/GEOMETRY")))
+            .endsWith(QStringLiteral("drawing.sketch_finish, -, drawing.sketch_cancel")));
+}
+
+// The sketch blocks' commands (mitcad#6569): Edit, Explode, Finish and
+// Cancel Block together in Modify's Blocks, their home; Finish Block and
+// Cancel Block again as buttons of Finish Sketch, after its own two, only
+// while a block is edited in place.
+void sketchBlockTests() {
+  const CommandLayout layout = shippedLayout();
+  CHECK(shape(layout.entries(QStringLiteral("SKETCH/MODIFY")))
+            .contains(QStringLiteral("sketch.create_block, [Blocks: sketch.edit_block, sketch.explode_block, "
+                                     "sketch.finish_block, sketch.cancel_block], sketch.parameters")));
+  const std::vector<LayoutEntry>* finish = layout.entries(QStringLiteral("SKETCH/FINISH SKETCH"));
+  CHECK(shape(finish) ==
+        QStringLiteral("sketch.finish, sketch.cancel, sketch.finish_block, sketch.cancel_block"));
+  if (finish != nullptr) {
+    for (const LayoutEntry& entry : *finish) {
+      const bool block = entry.id.endsWith(QStringLiteral("_block"));
+      CHECK(entry.button);
+      CHECK(entry.repeat == block);
+      CHECK(entry.during == (block ? QStringLiteral("block") : QString()));
+    }
+  }
+  for (const char* id : {"sketch.finish_block", "sketch.cancel_block"}) {
+    CHECK(layout.home(QString::fromLatin1(id)).group == QStringLiteral("MODIFY"));
+  }
+  // "while" is kept as the layout is written and read again.
+  QString error;
+  const CommandLayout again = CommandLayout::fromJson(layout.toJson(), &error);
+  CHECK(error.isEmpty());
+  const std::vector<LayoutEntry>* kept = again.entries(QStringLiteral("SKETCH/FINISH SKETCH"));
+  CHECK(kept != nullptr && kept->size() == 4 && kept->back().during == QStringLiteral("block") &&
+        kept->front().during.isEmpty());
+}
+
+// A drawing sketch's own tools (mitcad#6869): the last of the Sketch tab's
+// Modify group, only while a sketch is edited on its sheet, and no longer
+// on the Drawing tab, which is out of sight meanwhile.
+void sheetSketchTests() {
+  const CommandLayout layout = shippedLayout();
+  const QString modify = QStringLiteral("SKETCH/MODIFY");
+  const QString during = QStringLiteral("sheet_sketch");
+  CHECK(shape(layout.entries(modify))
+            .endsWith(QStringLiteral("sketch.parameters, drawing.sketch_line_type, drawing.sketch_hide, "
+                                     "drawing.sketch_hatch, drawing.sketch_delete")));
+  for (const char* id :
+       {"drawing.sketch_line_type", "drawing.sketch_hide", "drawing.sketch_hatch", "drawing.sketch_delete"}) {
+    const QString tool = QString::fromLatin1(id);
+    CHECK(layout.placesOf(tool) == QStringList{modify});
+    CHECK(layout.duringAt(modify, tool) == during);
+  }
+  CHECK(layout.duringAt(modify, QStringLiteral("sketch.trim")).isEmpty());
+  CHECK(layout.duringAt(modify, QStringLiteral("sketch.finish_block")).isEmpty()); // its submenu's, always there
+  CHECK(layout.duringAt(QStringLiteral("DRAWING/GEOMETRY"), QStringLiteral("drawing.sketch_hide")).isEmpty());
+  // Moved by the user to another group, it still waits for such a sketch.
+  LayoutUserLayer layer;
+  const QString create = QStringLiteral("SKETCH/CREATE");
+  layer.move(modify, create, QStringLiteral("drawing.sketch_hide"));
+  const CommandLayout moved = layer.applied(layout);
+  CHECK(moved.commandPlace(modify, QStringLiteral("drawing.sketch_hide")).isEmpty());
+  CHECK(moved.duringAt(create, QStringLiteral("drawing.sketch_hide")) == during);
 }
 
 LayoutChange change(LayoutChange::Op op, const char* place, const char* id, const char* after = "") {
@@ -1100,12 +1679,19 @@ int commandLayoutTests() {
   resolveTests();
   userLayerTests();
   repeatTests();
+  draftingSpaceTests();
+  keepTests();
   customizeTests();
   renamedTabTests();
   movedGroupTests(directory);
+  motionStudyTests();
   storeTests(directory);
+  withheldTests(directory);
+  unfinishedTests(directory);
   pinMigrationTests(directory);
   fileMenuTests();
+  sketchBlockTests();
+  sheetSketchTests();
   fileMenuMigrationTests(directory);
   QSettings::setDefaultFormat(format);
   QCoreApplication::setOrganizationName(organization);

@@ -2,9 +2,10 @@
 //! Fabrication rules and a base sheet built from named bounded profiles.
 
 use super::mapping::map_params;
+use super::sheet_limits::{self, SheetLimits};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput,
-    ProfileRef, References, SketchOutput,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo,
+    FeatureOutput, ProfileRef, References, SketchOutput,
 };
 use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::Kernel;
@@ -12,12 +13,13 @@ use crate::parameters::ParamId;
 use crate::profile::ProfileRegion;
 use crate::sheet::process::SheetProcess;
 use crate::sheet::*;
+use crate::sheet_rules_library::RulesOrigin;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// How a fold's developed length is worked out (mitcad#1939, commands.md
+/// How a fold's developed length is worked out (mitcad#1939, reference/sheet-metal.md
 /// "Sheet process profiles"). Every method gives the fold an effective
 /// K-factor, the neutral surface's place in the thickness, so that the
 /// fold engine develops each the same way; a measured allowance or
@@ -592,9 +594,87 @@ pub enum ReliefKind {
     Round,
     /// A corner relief, or a legacy square-ended bend relief in a saved file.
     Tear,
+    /// A bend relief that removes no material (mitcad#4052, the panels'
+    /// Tear): a slit through the bend zone beside the bend's end,
+    /// [`TEAR_CLEARANCE`] wide, from just behind the bend's start line out
+    /// through the material beside it; its width and depth are not used.
+    /// The Flat Pattern draws it as one cut line.
+    Slit,
 }
 
-const LEGACY_BEND_RELIEF: &str = "This saved Tear bend relief cuts a rectangular slot. Choose Rectangular or Round to replace it.";
+/// The width of a Tear bend relief's slit, and how far it reaches behind
+/// the bend's start line (mm, mitcad#4052): the smallest gap a sound body
+/// holds, as a half open corner's seam ([`super::sheet_folded::HALF_OPEN_SEAM`],
+/// docs/sheet-metal.md "Corner joints of a closing flange"). Material
+/// beside a bend's end that touched the bend's end over a face would give
+/// no sound solid.
+pub const TEAR_CLEARANCE: f64 = super::sheet_folded::HALF_OPEN_SEAM;
+
+impl Relief<f64> {
+    /// The width a bend relief cuts beside a bend's end: a Tear's
+    /// clearance, else its width.
+    pub fn cut_width(&self) -> f64 {
+        if self.kind == ReliefKind::Slit {
+            TEAR_CLEARANCE
+        } else {
+            self.width
+        }
+    }
+
+    /// How far a bend relief reaches behind the bend's start line: a
+    /// Tear's clearance, else its depth.
+    pub fn cut_depth(&self) -> f64 {
+        if self.kind == ReliefKind::Slit {
+            TEAR_CLEARANCE
+        } else {
+            self.depth
+        }
+    }
+
+    /// How far a flange's end at a concave corner is set in from the
+    /// corner (`relieve_ends`, mitcad#2117): the relief's width, a Tear's
+    /// too (mitcad#4446: the `.f3d` file's tear leaves that much material
+    /// flat beside the flange's end and slits it there), a Tear without a
+    /// width its clearance.
+    pub fn end_set_in(&self) -> f64 {
+        if self.kind == ReliefKind::Slit
+            && !(self.width.is_finite() && self.width > crate::sheet::TOLERANCE)
+        {
+            TEAR_CLEARANCE
+        } else {
+            self.width
+        }
+    }
+
+    /// The refusal of a bend relief that cuts material but has no size
+    /// (mitcad#4052), in words; none for a sized one or a Tear.
+    pub fn size_refusal(&self) -> Option<String> {
+        if self.kind == ReliefKind::Slit
+            || [self.width, self.depth]
+                .iter()
+                .all(|v| v.is_finite() && *v > crate::sheet::TOLERANCE)
+        {
+            return None;
+        }
+        Some(match self.kind {
+            ReliefKind::Round => ROUND_RELIEF_SIZE.to_owned(),
+            _ => RECTANGULAR_RELIEF_SIZE.to_owned(),
+        })
+    }
+}
+
+/// A Rectangular (or a saved Tear slot's) bend relief without a size
+/// (mitcad#4052).
+const RECTANGULAR_RELIEF_SIZE: &str = "A Rectangular bend relief needs a width and a depth above 0. \
+     Give it a size, or choose Tear for a relief that removes no material.";
+/// A Tear given as a corner relief (mitcad#4052).
+pub(crate) const CORNER_SLIT: &str = "A corner relief is Rectangular, Round or Tear: the slit of a \
+     bend relief's Tear does not relieve a corner.";
+/// A Round bend relief without a size (mitcad#4052).
+const ROUND_RELIEF_SIZE: &str = "A Round bend relief needs a width and a depth above 0. Give it a \
+     size, or choose Tear for a relief that removes no material.";
+
+const LEGACY_BEND_RELIEF: &str = "This saved Tear bend relief cuts a rectangular slot. Choose Rectangular, Round or Tear to replace it.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -623,6 +703,7 @@ impl<P> super::FeatureDef<P> {
             Self::SheetBend(bend) => bend.relief.as_ref(),
             Self::SheetFold(fold) => fold.relief.as_ref(),
             Self::SheetContourFlange(contour) => contour.relief.as_ref(),
+            Self::SheetJog(jog) => jog.relief.as_ref(),
             _ => None,
         };
         relief.is_some_and(|relief| relief.kind == ReliefKind::Tear)
@@ -664,6 +745,16 @@ pub struct SheetRulesDef<P = ParamId> {
     /// (`Document::resolve`), unless the command gives `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flange_corner_relief: Option<bool>,
+    /// The library rules these were copied from (mitcad#6984): the place,
+    /// the item and the version. The feature never reads the library to
+    /// rebuild; its values above are the copy. A change of them takes it
+    /// away: the rules are then detached from the library's updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<RulesOrigin>,
+    /// What the shop can cut and bend (mitcad#7292), for the Manufacturing
+    /// Check; rules without it read as the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturing: Option<SheetLimits<P>>,
 }
 
 impl<P> SheetRulesDef<P> {
@@ -691,6 +782,12 @@ impl<P> SheetRulesDef<P> {
             flute: self.flute.clone(),
             standard_box: self.standard_box.clone(),
             flange_corner_relief: self.flange_corner_relief,
+            origin: self.origin.clone(),
+            manufacturing: self
+                .manufacturing
+                .as_ref()
+                .map(|limits| limits.map_params(f))
+                .transpose()?,
             reference_side: self.reference_side,
             bend_relief: Relief {
                 kind: self.bend_relief.kind,
@@ -707,17 +804,37 @@ impl<P> SheetRulesDef<P> {
 }
 
 impl SheetRulesDef<f64> {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        // A Tear (mitcad#4052) is a bend relief's: a corner relief's Tear is
+        // the crossing of the two bends.
+        if self.corner_relief.kind == ReliefKind::Slit {
+            return Err(CORNER_SLIT.into());
+        }
+        let slit = self.bend_relief.kind == ReliefKind::Slit;
         self.map_params(&mut |slot, value| {
             let good = if slot.starts_with("allowance.") {
                 allowance_value_ok(slot, *value)
-            } else if slot == "kerf" {
+            } else if slot == "kerf" || (slit && slot.starts_with("bend_relief.")) {
+                // A Tear's width and depth are not used.
                 value.is_finite() && *value >= 0.0
+            } else if slot.starts_with("manufacturing.") {
+                sheet_limits::limit_value_ok(slot, *value)
             } else {
                 value.is_finite() && *value > TOLERANCE
             };
             if good {
                 Ok(*value)
+            } else if slot.starts_with("manufacturing.") {
+                Err(format!(
+                    "the sheet rules' {} must be more than 0",
+                    sheet_limits::limit_name(slot)
+                ))
+            } else if slot.starts_with("bend_relief.") {
+                // In words: the shape needs a size, or Tear (mitcad#4052).
+                Err(self
+                    .bend_relief
+                    .size_refusal()
+                    .unwrap_or_else(|| format!("invalid sheet rule {slot}: {value}")))
             } else {
                 Err(format!("invalid sheet rule {slot}: {value}"))
             }
@@ -762,11 +879,20 @@ impl FeatureInfo for SheetRulesDef {
         References::default()
     }
     fn check(&self, _ctx: &CheckContext<'_>) -> Result<(), String> {
-        Ok(())
+        self.origin.as_ref().map_or(Ok(()), RulesOrigin::check)
     }
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
         self.map_params(&mut |_, id| Ok::<_, String>(value(*id)))?
             .validate()
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: its value has no stored form.
+        false
     }
 }
 
@@ -993,8 +1119,8 @@ impl SheetFaceDef {
                     loops: region
                         .loops
                         .iter()
-                        .map(|l| SheetLoop {
-                            segments: l
+                        .map(|l| {
+                            let mut segments: Vec<SheetSegment> = l
                                 .segments
                                 .iter()
                                 .map(|s| SheetSegment {
@@ -1004,7 +1130,11 @@ impl SheetFaceDef {
                                     },
                                     geometry: s.geometry.clone(),
                                 })
-                                .collect(),
+                                .collect();
+                            // Ends the sketch's region takes as one vertex
+                            // meet exactly in the sheet (mitcad#4267).
+                            close_loop_gaps(&mut segments);
+                            SheetLoop { segments }
                         })
                         .collect(),
                 },
@@ -1017,15 +1147,9 @@ impl SheetFaceDef {
 
 impl FeatureInfo for SheetFaceDef {
     fn references(&self) -> References {
-        let mut refs = References {
-            features: self
-                .profiles
-                .iter()
-                .map(|p| p.sketch)
-                .chain([self.rules])
-                .collect(),
-            ..References::default()
-        };
+        let mut refs = References::default();
+        super::extrude::profile_references(&self.profiles, &mut refs);
+        refs.features.insert(self.rules);
         if let Some(body) = self.body {
             refs.body(body);
         }
@@ -1056,6 +1180,14 @@ impl FeatureInfo for SheetFaceDef {
     }
     fn profiles(&self) -> &[ProfileRef] {
         &self.profiles
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these(self.body)
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 
@@ -1100,7 +1232,10 @@ fn sketch_uid_of(profiles: &[ProfileRef]) -> Result<FeatureUid, String> {
 /// evaluation that a later edit could hand to another region. A reference
 /// that finds no region fails as Extrude does (`Sketch1 has no profile
 /// r{…}`). Two references that find the same region (an old key and the
-/// current one) use it once, under the one that names it exactly.
+/// current one) use it once, under the one that names it exactly. A stored
+/// piece of a face sketch's area that lies in an area another reference
+/// finds whole now is left out, as Extrude leaves it out (mitcad#4410,
+/// mitcad#4490).
 pub(crate) fn sheet_profile_regions<'a, K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     profiles: &'a [ProfileRef],
@@ -1115,7 +1250,7 @@ pub(crate) fn sheet_profile_regions<'a, K: Kernel>(
     for profile in profiles {
         let regions = sketch
             .found(&profile.region)
-            .ok_or_else(|| format!("{name} has no profile {}", profile.region))?;
+            .ok_or_else(|| super::extrude::no_profile(&name, &profile.region))?;
         all.push((profile, regions));
     }
     if split == SplitProfile::Refuse {
@@ -1160,8 +1295,14 @@ pub(crate) fn sheet_profile_regions<'a, K: Kernel>(
             }
         }
     }
+    // A stored piece of a face sketch's area inside an area another
+    // reference finds whole now is left out, as Extrude leaves it out
+    // (`extrude::without_pieces_within`, mitcad#4410, mitcad#4490).
+    let mut regions: Vec<ProfileRegion> = found.iter().map(|(_, r, _)| r.clone()).collect();
+    super::extrude::without_pieces_within(&sketch, &mut regions);
     let found = found
         .into_iter()
+        .filter(|(_, region, _)| regions.iter().any(|r| r.loops == region.loops))
         .map(|(profile, region, _)| (profile, region))
         .collect();
     Ok((sketch, found))
@@ -1268,6 +1409,8 @@ impl<K: Kernel> Evaluate<K> for SheetFaceDef {
                     overlays: Vec::new(),
                     gaps: Vec::new(),
                     invalidated: None,
+                    cut_walls: Vec::new(),
+                    copiers: Vec::new(),
                     blockers: Vec::new(),
                     approximation: None,
                 }),

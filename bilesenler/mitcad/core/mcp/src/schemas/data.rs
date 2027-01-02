@@ -53,12 +53,12 @@ fn comment() -> Value {
 }
 
 /// Who wrote it: the MCP layer sets its client's name.
-fn author() -> Value {
+pub(super) fn author() -> Value {
     json!({"type": "string", "description": "Set by MCP to the client's name; a value given is replaced"})
 }
 
 /// Images attached to a comment or a reply (mitcad#2011).
-fn attachments() -> Value {
+pub(super) fn attachments() -> Value {
     json!({
         "type": "array",
         "items": {
@@ -75,10 +75,10 @@ fn attachments() -> Value {
 }
 
 /// What a comment is pinned to (`CommentTarget`).
-fn comment_target() -> Value {
+pub(super) fn comment_target() -> Value {
     json!({
         "type": "object",
-        "description": "What the comment is pinned to: {\"feature\"}, {\"body\"} with face, edge or vertex, {\"sketch\"} with curve, point, constraint or dimension, {\"parameter\"}, {\"at\": [x, y, z]} (mm in its component's coordinates) with component, or {\"design\": true} (the whole design, also an empty one); occurrence places a body or a point's component",
+        "description": "What the comment is pinned to: {\"feature\"}, {\"body\"} with face, edge or vertex, {\"sketch\"} with curve, point, constraint or dimension, {\"parameter\"}, {\"at\": [x, y, z]} (mm in its component's coordinates) with component, {\"cam_setup\"}, {\"cam_operation\"} or {\"cam_pattern\"} with an id, or {\"design\": true} (the whole design, also an empty one); occurrence places a body or a point's component",
         "properties": {
             "feature": {"type": "string", "description": "A feature (F3)"},
             "body": {"type": "string", "description": "A body (F2.b0)"},
@@ -94,7 +94,10 @@ fn comment_target() -> Value {
             "at": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}, "description": "A free point, mm"},
             "component": {"type": ["string", "null"], "description": "The component a free point is in; left out, \"\" or null: the root"},
             "occurrence": {"type": "string", "description": "The occurrence that places the body or the point's component (O1/O4); \"\" the root's"},
-            "design": {"type": "boolean", "const": true, "description": "The whole design, alone: no place, never orphaned"}
+            "design": {"type": "boolean", "const": true, "description": "The whole design, alone: no place, never orphaned"},
+            "cam_setup": {"type": "integer", "minimum": 1, "description": "A CAM setup, by its id, alone"},
+            "cam_operation": {"type": "integer", "minimum": 1, "description": "A CAM operation, by its id, alone"},
+            "cam_pattern": {"type": "integer", "minimum": 1, "description": "A toolpath pattern, by the id of one of its operations, alone"}
         },
         "additionalProperties": false
     })
@@ -206,7 +209,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "properties": {"id": comment()},
             "required": ["id"],
             "examples": [{"cmd": "resolve_comment", "id": "C1"}],
-            "restrictions": ["Refused for an MCP client unless Preferences › AI Assistants › Agents may resolve comments is on; mark a comment done with address_comment instead."]
+            "restrictions": ["Refused for an MCP client unless Preferences › AI Assistants › Agents may mark to-dos done is on; mark a comment done with address_comment instead."]
         }),
         "reopen_comment" => json!({
             "description": "Opens a comment again, with an optional reply saying why.",
@@ -234,7 +237,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "remove_comment_attachment", "comment": "C1", "id": "A2"}]
         }),
         "set_property" => json!({
-            "description": "Sets a typed property of a component, occurrence or body. Result: owner, set, key, type, value (as stored), edited.",
+            "description": "Sets a typed property of a component, occurrence or body. Result: owner, set, key, type, value (as stored), edited; warnings when bodies then print 100 % infill in a pattern that does not work at it.",
             "properties": {
                 "owner": owner(),
                 "set": text("The property set (Identity); case does not matter"),
@@ -244,11 +247,13 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "unit": text("A quantity's unit a number or bare text is in; a number's label"),
                 "source": choice(&["user", "rvt", "ifc", "ipt", "f3d", "library", "3mf"], "Where the value came from; default user (never computed)"),
                 "library": choice(&["base", "user", "project"], "The profile of Print Printer or Print Process as a library's item: copied in, or the design's copy reused"),
-                "project": text("The project's folder, when the design is in one")
+                "project": text("The project's folder, when the design is in one"),
+                "decimals": {"type": ["integer", "null"], "minimum": 0, "maximum": 6, "description": "A number's or quantity's own decimals, over the design's wherever its value is shown; null clears them, left out keeps them. Given alone, only the decimals change"}
             },
             "required": ["owner", "set", "key"],
             "examples": [{"cmd": "set_property", "owner": "C0", "set": "Identity", "key": "Mark", "value": "W-12"},
-                         {"cmd": "set_property", "owner": "C0", "set": "Identity", "key": "Width", "value": "1.2 m", "type": "length"}]
+                         {"cmd": "set_property", "owner": "C0", "set": "Identity", "key": "Width", "value": "1.2 m", "type": "length"},
+                         {"cmd": "set_property", "owner": "C0", "set": "Identity", "key": "Width", "decimals": 1}]
         }),
         "remove_property" => json!({
             "description": "Removes a stored property; an occurrence's component value shows again.",
@@ -341,7 +346,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "rename_table_column", "table": "Screws", "name": "dk", "new_name": "head"}]
         }),
         "delete_table" => json!({
-            "description": "Deletes a table; refused while a parameter or a configuration row uses it.",
+            "description": "Deletes a table; refused while something uses it (a parameter, a configuration row, a drawing's dimensional constraint).",
             "properties": {"name": text("The table")},
             "required": ["name"],
             "examples": [{"cmd": "delete_table", "name": "Screws"}]
@@ -372,13 +377,14 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "import_configuration_rows_csv", "csv": "size,d [mm],k [mm]\r\nM3,3,1.86\r\n"}]
         }),
         "set_design_summary" => json!({
-            "description": "Sets the design's summary; a field left out keeps its value, an empty text removes it. Result: changed, summary.",
+            "description": "Sets the design's summary and Component name; a field left out keeps its value, an empty text removes it. Result: changed, summary, component_name.",
             "properties": {
                 "title": text("Its title"),
                 "subject": text("Its subject"),
                 "author": text("Its author"),
                 "keywords": text("Its keywords"),
-                "comments": text("Its comments")
+                "comments": text("Its comments"),
+                "component_name": text("Its Component name, the name of its root component: what an assembly that links the design calls it; empty for none, then the file's name is used")
             },
             "required": [],
             "examples": [{"cmd": "set_design_summary", "title": "Bracket", "keywords": "steel, wall"}]

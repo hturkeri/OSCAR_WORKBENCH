@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/cam/MainWindowCam.cpp app/MainWindow.cpp app/framework/CommandSession.cpp
-# check-all sources: core/model/src/document/cam/chain.rs core/model-api/src/cam.rs
+# check-all sources: core/model-cam/src/document/cam/chain.rs core/model-api/src/cam.rs
 # check-all sources: tools/ui-scripts/cam-select-chain.mitcad-ui tools/ui-scripts/cam-select-chain.json
 # Select Chain in the milling Contour panel (mitcad#3013, GitHub
 # mitcad/Mitcad#1025; app/COMMANDS.md "The CNC group"), the input script
@@ -22,10 +22,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-select-chain.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-select-chain.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-select-chain.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-select-chain.json" --save "$WORK/plate.mitcad" > "$WORK/cli.log" 2>&1 ||

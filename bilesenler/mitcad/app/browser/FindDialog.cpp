@@ -26,9 +26,12 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Icons.hpp"
 #include "../framework/TestSync.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../platform/MacDialogs.hpp"
+#include "../framework/InputTurn.hpp"
 
 namespace mitcad {
 
@@ -171,7 +174,13 @@ FindDialog::FindDialog(QWidget* parent) : QDialog(parent) {
   m_timer->setSingleShot(true);
   m_timer->setInterval(150);
   TestSync::watch(m_timer);
-  connect(m_timer, &QTimer::timeout, this, [this] { search(); });
+  connect(m_timer, &QTimer::timeout, this, [this] {
+    if (modelHeldFor(this)) {
+      m_timer->start(); // a property search reads the design (mitcad#6114)
+      return;
+    }
+    search();
+  });
   connect(m_text, &QLineEdit::textChanged, m_timer, qOverload<>(&QTimer::start));
   connect(m_components, &QCheckBox::toggled, m_timer, qOverload<>(&QTimer::start));
   connect(m_bodies, &QCheckBox::toggled, m_timer, qOverload<>(&QTimer::start));
@@ -237,7 +246,7 @@ void FindDialog::search() {
     std::optional<QSet<QString>> owners = m_propertySearch(options.text.trimmed(), &error);
     options.propertyOwners = owners ? *owners : QSet<QString>();
     if (!owners) {
-      qDebug().noquote() << QStringLiteral("Find in Design property search: %1").arg(error);
+      qDebug().noquote() << QStringLiteral("Find in Design property search: %1").arg(logname::text(error));
     }
   }
   QVector<FindResult> found = findInDesign(m_snapshot, options);
@@ -333,6 +342,9 @@ void FindDialog::moveEvent(QMoveEvent* event) {
 }
 
 void FindDialog::logLayout() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible() || parentWidget() == nullptr) {
     return;
   }

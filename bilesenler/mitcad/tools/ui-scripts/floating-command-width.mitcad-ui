@@ -15,8 +15,7 @@
 # default on Windows and Linux, mitcad#1990, and is the higher for them).
 # The runner prints the card's width. Run by
 # tools/ui-floating-command-width-test.sh (Linux),
-# tools/ui-windows-floating-command-width-test.ps1 (Windows) and
-# tools/ui-macos-floating-command-width-test.sh (macOS), all Floating.
+# all Floating.
 expect-ever '^Text and icon size: Text size 200%, Icon size 200%, ' 30
 expect-ever 'View area' 30
 wait-idle
@@ -28,7 +27,6 @@ mark
 command solid.box
 expect-log '^Command Box started$' 10
 wait-idle
-sleep 300
 expect-log '^Floating cards: .*; commandDock [0-9]+,[0-9]+ ([6-9][0-9][0-9]|[0-9][0-9][0-9][0-9]+)x[0-9]+' 10
 key Escape
 wait-idle
@@ -62,4 +60,7 @@ expect-log '^Floating cards: .*; commandDock [0-9]+,[0-9]+ ([6-9][0-9][0-9]|[0-9
 expect-log '^Palette rows cut: none [(]' 10
 expect-log '^Palette buttons clipped: none ' 10
 expect-log '^Palette Constraints: [0-9]+ buttons in 2 rows of 7$' 10
+# Flip Sketch is among those rows and in sight (mitcad#6971).
+reveal-widget paletteFlipSketch
+expect-log '^Palette Flip Sketch at ' 10
 expect-never 'TestDriver: FAIL'

@@ -64,6 +64,47 @@ expect-native-dialog-gone '^Rename Feature$'
 focus-main
 expect-no-log 'Renamed Base block to'
 
+# A slow second click on the selected timeline cell (mitcad#4576) asks in
+# the same dialog once the double-click interval has passed; Cancel keeps
+# the name.
+mark
+native-pointer-click native.history.F1
+expect-log '^Timeline slow click on Base block$' 10
+expect-log '^Timeline slow click renames Base block$' 10
+expect-log '^Renaming Base block in the timeline$' 10
+focus-dialog '^Rename Feature$'
+button '^Cancel$'
+expect-native-dialog-gone '^Rename Feature$'
+focus-main
+wait-idle
+expect-no-log 'Renamed Base block to'
+
+# A quick double-click on it edits the feature, and no dialog follows.
+mark
+native-pointer-dblclick native.history.F1
+expect-log '^Editing F1 with ' 10
+sleep 1000
+expect-no-log '^Timeline slow click renames |^Renaming '
+key Escape
+expect-log '^Command .* cancelled$' 10
+wait-idle
+
+# New Component in the root's menu (mitcad#7598): the new row has the
+# keyboard, and F2 edits its component's name with no row clicked.
+mark
+native-context-menu native.model.component@ 'New Component'
+focus-dialog '^Hybrid Assembly$'
+button '^Continue as Is$'
+focus-main
+expect-log '^New component in ' 30
+wait-idle
+expect-native-focus native.modelTree
+key F2
+expect-native-focus native.model.component@O1 '^Component1$'
+key Escape
+expect-native-focus native.modelTree
+expect-no-log '^Renamed '
+
 # Saved for the runner's check of the names in the model.
 mark
 native-action file.save

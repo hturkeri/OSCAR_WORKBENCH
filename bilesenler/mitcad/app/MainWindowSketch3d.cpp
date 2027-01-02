@@ -10,6 +10,7 @@
 
 #include "MainWindow.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <memory>
 #include <utility>
@@ -42,14 +43,19 @@
 #include <TopoDS.hxx>
 #include <gp_Ax3.hxx>
 
+#include "commands/Commands.hpp"
 #include "framework/CommandDockWidth.hpp"
 #include "framework/CommandRegistry.hpp"
+#include "framework/CommandKeyTexts.hpp"
+#include "framework/Diagnostics.hpp"
 #include "framework/FloatingLayout.hpp"
 #include "framework/GlassCard.hpp"
 #include "framework/MessageBand.hpp"
 #include "framework/ModelShapes.hpp"
 #include "framework/Ribbon.hpp"
 #include "framework/TestSync.hpp"
+#include "framework/UserText.hpp"
+#include "mcp/LogNames.hpp"
 #include "sketch/Sketch3dController.hpp"
 #include "sketch/Sketch3dModel.hpp"
 #include "sketch/Sketch3dPalette.hpp"
@@ -58,6 +64,7 @@
 #include "sketch/SketchPalette.hpp"
 #include "sketch/SketchSurface.hpp"
 #include "sketch/SketchTool.hpp"
+#include "sketch/SketchToolCycle.hpp"
 #include "view/SpaceMouseController.hpp"
 
 namespace mitcad {
@@ -68,10 +75,13 @@ const QString kRootComponent = QStringLiteral("C0");
 // The commands a 3D sketch keeps of the SKETCH tab's: Finish Sketch,
 // Delete of its own selection (deleteSketch3dSelection), the drawing
 // tools that draw in space (mitcad#1525: Point, Line, 3-Point, Center
-// Point and Tangent Arc, Fit Point and Control Point Spline) and Sketch
-// Fillet (mitcad#1548), which run the 3D sketch's own tools, and the
+// Point and Tangent Arc, Fit Point and Control Point Spline), Sketch
+// Fillet (mitcad#1548), Trim, Extend, Break, Split at Point and Offset
+// (mitcad#6979), which run the 3D sketch's own tools, and the
 // constraints and Sketch Dimension that
-// apply to its selection (mitcad#1526: sketch3dEditCommand).
+// apply to its selection (mitcad#1526: sketch3dEditCommand), and Mirror,
+// Rectangular Pattern, Circular Pattern and Move/Copy, which open their 3D
+// panels (mitcad#4707, mitcad#6144: spatialPatternOf).
 // The SKETCH tab's commands that edit a 3D sketch's selection
 // (mitcad#1526: MainWindow::runSketch3dEdit).
 bool editCommand(const QString& id) {
@@ -94,11 +104,59 @@ bool placementKeyCommand(const QString& id) {
          id == QLatin1String(Sketch3dController::kNormalCommand);
 }
 
+// Mirror, Rectangular Pattern and Circular Pattern (mitcad#4707) and
+// Move/Copy (mitcad#6144), which open their 3D panels there, and those
+// panels' own ids, by the SKETCH tab's id.
+const char* spatialPatternOf(const QString& id) {
+  if (id == QStringLiteral("sketch.mirror")) {
+    return kSketch3dMirrorCommand;
+  }
+  if (id == QStringLiteral("sketch.rectangular_pattern")) {
+    return kSketch3dRectangularPatternCommand;
+  }
+  if (id == QStringLiteral("sketch.circular_pattern")) {
+    return kSketch3dCircularPatternCommand;
+  }
+  if (id == QStringLiteral("sketch.move")) {
+    return kSketch3dMoveCommand;
+  }
+  return nullptr;
+}
+
+bool spatialPatternCommand(const QString& id) {
+  return spatialPatternOf(id) != nullptr || id == QLatin1String(kSketch3dMirrorCommand) ||
+         id == QLatin1String(kSketch3dRectangularPatternCommand) ||
+         id == QLatin1String(kSketch3dCircularPatternCommand) ||
+         // Their Edit Pattern panels (mitcad#5038).
+         id == QLatin1String(kSketch3dEditMirrorCommand) ||
+         id == QLatin1String(kSketch3dEditRectangularPatternCommand) ||
+         id == QLatin1String(kSketch3dEditCircularPatternCommand) ||
+         // Move/Copy's (mitcad#6144).
+         id == QLatin1String(kSketch3dMoveCommand);
+}
+
+// Cycling the drawing-tool families (mitcad#4711): a family with a variant
+// a 3D sketch draws (Lines, Arcs), and Next and Previous Sketch Tool; the
+// variants that do not draw in space are skipped.
+bool toolCycleCommand(const QString& id) {
+  if (id == QLatin1String(sketch::kNextSketchToolCommand) || id == QLatin1String(sketch::kPreviousSketchToolCommand)) {
+    return true;
+  }
+  const QString path = sketch::toolCycleFamilyPath(id);
+  if (path.isEmpty()) {
+    return false;
+  }
+  const QStringList variants = sketch::toolCycleVariants(commandLayout(), path);
+  return std::any_of(variants.cbegin(), variants.cend(), [](const QString& variant) {
+    return sketch::Sketch3dController::toolForCommand(variant) != sketch::Sketch3dTool::None;
+  });
+}
+
 bool keptIn3dSketch(const QString& id) {
   return id == QStringLiteral("sketch.finish") || id == QStringLiteral("sketch.cancel") ||
          id == QStringLiteral("sketch.delete") || id == QStringLiteral("sketch.construction") ||
          sketch::Sketch3dController::toolForCommand(id) != sketch::Sketch3dTool::None || editCommand(id) ||
-         clipboardCommand(id) || placementKeyCommand(id);
+         clipboardCommand(id) || placementKeyCommand(id) || toolCycleCommand(id) || spatialPatternCommand(id);
 }
 
 // A widget that takes typing: a field keeps Tab, Shift+Tab and the arrows
@@ -139,10 +197,14 @@ void MainWindow::setUpSketch3d() {
       scroll->setAutoFillBackground(false);
       scroll->viewport()->setAutoFillBackground(false);
       m_palette3d->setAutoFillBackground(false);
+      // A folded or unfolded list (mitcad#5526): the Command card follows
+      // the palette's height at once.
+      connect(m_palette3d, &sketch::Sketch3dPalette::sectionFolded, m_floating, &FloatingLayout::requestLayout);
     }
     m_palette3dPage = scroll;
   }
   m_commandPages->addWidget(m_palette3dPage);
+  setUpSketchName(); // both palettes' name field (mitcad#6699)
   // The 2D Sketch Palette's 3D Sketch box (mitcad#1544).
   connect(m_palette, &sketch::SketchPalette::convertTo3dRequested, this, [this] { convertOpenSketchTo3d(); });
   // The 3D Sketch Palette's box unchecked (mitcad#1550).
@@ -168,7 +230,8 @@ void MainWindow::setUpSketch3d() {
                         [this](const QString& uid) { return featureName(uid); }, componentOf, names,
                         [this](const QString& source, const QJsonArray& places) {
                           hoverNoticePlaces(source, places, {});
-                        }});
+                        },
+                        [this](bool construction) { return constructionModeHint(*m_registry, construction); }});
   // The manipulator's keys as Keyboard Shortcuts has them now, for the hint
   // line and the palette's tooltips (mitcad#1661).
   m_sketch3d->setKeyText([this](const QString& id) {
@@ -178,6 +241,8 @@ void MainWindow::setUpSketch3d() {
   // A tool takes the view's clicks and snaps to more than the sketch's own
   // geometry: the pick filter and the commands follow.
   connect(m_sketch3d, &sketch::Sketch3dController::toolChanged, this, [this] {
+    // Its family's split button, Next and Previous Sketch Tool (mitcad#4711).
+    noteRunningSketchTool();
     if (m_mode == Mode::Sketch) {
       updateIdleView();
       updateActions();
@@ -187,7 +252,10 @@ void MainWindow::setUpSketch3d() {
     }
   });
   connect(m_sketch3d, &sketch::Sketch3dController::toolStateChanged, this, [this, shown = QString()]() mutable {
-    // The tool's next step on the hint line, when it changes.
+    // The tool's next step on the hint line, when it changes: the only
+    // place it shows since the 3D Sketch Palette's tool name and hint went
+    // (mitcad#5804). It says itself what Esc does at each step
+    // (mitcad#2721), so it takes no withToolKeys tail.
     const QString hint = m_sketch3d->toolActive() ? m_sketch3d->toolHint() : QString();
     if (hint != shown) {
       shown = hint;
@@ -283,6 +351,7 @@ void MainWindow::setUpSketch3d() {
 
 void MainWindow::setSketchKind(bool spatial) {
   m_sketchSpatial = spatial;
+  m_sketchCurve.clear(); // a new start (mitcad#7918: startSketchCurve sets it after)
   if (m_sketchKind2d != nullptr) {
     m_sketchKind2d->setChecked(!spatial);
     m_sketchKind3d->setChecked(spatial);
@@ -295,10 +364,13 @@ void MainWindow::setSketchKind(bool spatial) {
 }
 
 void MainWindow::showSketchKindRow(bool shown) {
-  if (m_sketchKindRow == nullptr || m_sketchKindRow->isHidden() != shown) {
+  if (m_sketchKindRow == nullptr || m_planePickShown == shown) {
     return;
   }
-  m_sketchKindRow->setVisible(shown);
+  m_planePickShown = shown;
+  // A curve of the 3D Curves menus is drawn in a 3D sketch: no choice of
+  // the kind (mitcad#7918). The origin planes are kept clear as always.
+  m_sketchKindRow->setVisible(shown && m_sketchCurve.isEmpty());
   updateCommandCard();
   m_originClearArmed = shown;
   m_originClearMoving = false;
@@ -338,30 +410,14 @@ void MainWindow::createSpatialSketch(const QJsonObject& fields) {
                                  "activate %1 to sketch on it")
                                   .arg(m_snapshot.componentName(component));
       showError(tr("Create Sketch: %1").arg(refused));
-      qInfo().noquote() << QStringLiteral("Create Sketch refused: %1").arg(refused);
+      qInfo().noquote() << QStringLiteral("Create Sketch refused: %1").arg(logname::text(refused));
       return;
     }
   }
   const QJsonObject request{{QStringLiteral("cmd"), QStringLiteral("sketch3d.create")},
                             {QStringLiteral("support"), fields.value(QStringLiteral("plane"))}};
-  const int depth = undoDepth();
-  QJsonObject result;
-  if (!runCommand(request, &result)) {
-    return; // the reason is shown; a plane can still be picked
-  }
-  const QString uid = result.value(QStringLiteral("uid")).toString();
-  // A sketch whose support cannot be found where it is added is taken
-  // back with the reason, as a planar one (mitcad#99).
-  const QString error = featureError(uid);
-  if (!error.isEmpty()) {
-    while (undoDepth() > depth) {
-      if (!runCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}})) {
-        break;
-      }
-    }
-    refreshScene();
-    showError(tr("Create Sketch: %1").arg(error));
-    qDebug().noquote() << QStringLiteral("Create Sketch taken back: %1").arg(error);
+  const QString uid = makeSketch(request);
+  if (uid.isEmpty()) {
     return;
   }
   m_mode = Mode::Idle;
@@ -382,7 +438,9 @@ void MainWindow::enterSketch3d(const QString& uid, bool existing, const QString&
   m_sketchExisting = existing;
   m_mcpSketchEdited = false;
   endAnnotationPick();
+  closeFolding(QStringLiteral("a sketch opened")); // mitcad#6759
   m_mode = Mode::Sketch;
+  updatePlaneNormals(); // a hovered construction plane's goes (mitcad#6564)
   m_viewer->useModelCameraProjection();
   m_documentSession->cancelBackgroundEvaluation(QStringLiteral("a sketch")); // mitcad#1267
   m_selection.clear();
@@ -412,6 +470,7 @@ void MainWindow::enterSketch3d(const QString& uid, bool existing, const QString&
   }
   m_ribbon->setSketchMode(true);
   m_commandPages->setCurrentWidget(m_palette3dPage);
+  keepKeyboardInView(m_palette3d); // mitcad#6699
   m_palette3d->opened();
   updateModeBanner(); // the 3D Sketch banner
   if (m_floating != nullptr) {
@@ -474,7 +533,7 @@ bool MainWindow::editingSketchEmpty() const {
   return model.points.empty() && model.curves.empty() && model.texts.empty();
 }
 
-std::vector<SketchEntityDisplay> MainWindow::sketchDisplay(const QString& uid) const {
+std::vector<SketchEntityDisplay> MainWindow::sketchDisplay(const QString& uid, SketchShapeCache* cache) const {
   if (isSpatialSketch(uid)) {
     return spatialSketchEntities(
         queryObject({{QStringLiteral("query"), QStringLiteral("sketch3d")}, {QStringLiteral("uid"), uid}}));
@@ -486,7 +545,7 @@ std::vector<SketchEntityDisplay> MainWindow::sketchDisplay(const QString& uid) c
   const std::optional<mitcad::sketch::SketchSurface> surface =
       mitcad::sketch::SketchSurface::fromJson(sketch.value(QStringLiteral("surface")));
   if (!surface) {
-    return sketchEntities(sketch);
+    return sketchEntities(sketch, QJsonObject(), cache);
   }
   const QJsonObject onFace = queryObject({{QStringLiteral("query"), QStringLiteral("sketch_surface")},
                                           {QStringLiteral("sketch"), uid},
@@ -507,7 +566,7 @@ std::vector<SketchEntityDisplay> MainWindow::sketchDisplay(const QString& uid) c
     m_loggedFaceCurves.insert(uid, line);
     qDebug().noquote() << line;
   }
-  return sketchEntities(sketch, onFace);
+  return sketchEntities(sketch, onFace, cache);
 }
 
 QString MainWindow::sketch3dRefusal(const CommandDef& def) const {
@@ -596,6 +655,25 @@ bool MainWindow::runSketch3dEdit(const QString& id) {
   return true;
 }
 
+const CommandDef* MainWindow::sketch3dPatternCommand(const QString& id) const {
+  const char* spatial = spatialPatternOf(id);
+  if (spatial == nullptr || m_mode != Mode::Sketch || m_sketch3d == nullptr || !m_sketch3d->isActive()) {
+    return nullptr;
+  }
+  return m_registry->find(QString::fromLatin1(spatial));
+}
+
+const CommandDef* MainWindow::sketch3dPatternEdit(const SelectionItem& item) const {
+  if (m_mode != Mode::Sketch || m_sketch3d == nullptr || !m_sketch3d->isActive() ||
+      item.owner != m_sketch3d->uid() ||
+      (item.kind != SelectKind::SketchCurve && item.kind != SelectKind::SketchPoint)) {
+    return nullptr;
+  }
+  const sketch::Sketch3dPattern* pattern = m_sketch3d->model().patternOf(item.name);
+  const char* edit = pattern != nullptr ? sketch3dEditPatternCommand(pattern->type) : nullptr;
+  return edit != nullptr ? m_registry->find(QString::fromLatin1(edit)) : nullptr;
+}
+
 bool MainWindow::runSketch3dClipboard(const QString& id) {
   if (!clipboardCommand(id) || m_mode != Mode::Sketch || m_sketch3d == nullptr || !m_sketch3d->isActive()) {
     return false;
@@ -673,6 +751,9 @@ void MainWindow::runSketch3dKey(const QString& id) {
 }
 
 void MainWindow::logSketch3dEntities() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (m_sketch3d == nullptr || !m_sketch3d->isActive()) {
     return;
   }
@@ -726,9 +807,9 @@ void MainWindow::convertSketchTo3d(const QString& uid) {
   }
 }
 
-void MainWindow::convertOpenSketchTo3d() {
+QJsonArray MainWindow::convertOpenSketchTo3d() {
   if (m_mode != Mode::Sketch || !m_sketch->isActive()) {
-    return;
+    return {};
   }
   const QString uid = m_sketch->uid();
   const QString name = m_sketch->model().name;
@@ -736,15 +817,15 @@ void MainWindow::convertOpenSketchTo3d() {
     m_lastError = tr("Convert to 3D Sketch: finish or Escape the active tool first");
     showError(m_lastError);
     qInfo().noquote() << QStringLiteral("Convert to 3D Sketch refused: a tool has pending input");
-    return;
+    return {};
   }
   QJsonObject result;
   if (!runCommand({{QStringLiteral("cmd"), QStringLiteral("sketch3d.convert")}, {QStringLiteral("sketch"), uid}},
                   &result)) {
     // The model's refusal is shown; it names the features in the way.
-    qInfo().noquote() << QStringLiteral("Convert to 3D Sketch refused: %1").arg(lastError());
+    qInfo().noquote() << QStringLiteral("Convert to 3D Sketch refused: %1").arg(logname::text(lastError()));
     refreshScene();
-    return;
+    return {};
   }
   switchSketchEditor(true);
   const auto listed = [&result](const char* key) {
@@ -774,6 +855,14 @@ void MainWindow::convertOpenSketchTo3d() {
                             .arg(rewritten.isEmpty() ? QStringLiteral("none") : rewritten.join(QStringLiteral(", ")));
   showHint(tr("%1 is a 3D sketch now: its points and curves can leave its plane; Undo turns it back into 2D.")
                .arg(name));
+  // What the 3D sketch does not keep, in the model's words (mitcad#6467).
+  const QStringList lost = shownTexts(result, QStringLiteral("warnings"), QStringLiteral("warning_messages"));
+  if (!lost.isEmpty()) {
+    showWarning(tr("%1 is a 3D sketch now, but not all of it was kept: %2.").arg(name, lost.join(QStringLiteral("; "))));
+    qInfo().noquote() << QStringLiteral("Convert to 3D Sketch did not keep: %1")
+                             .arg(logname::text(lost.join(QStringLiteral("; "))));
+  }
+  return result.value(QStringLiteral("warnings")).toArray();
 }
 
 void MainWindow::convertSketchTo2d(const QString& uid) {
@@ -810,7 +899,7 @@ void MainWindow::convertOpenSketchTo2d() {
                   &result)) {
     // The model's refusal is shown; it names what lies out of the plane or
     // the features in the way.
-    qInfo().noquote() << QStringLiteral("Convert to 2D Sketch refused: %1").arg(lastError());
+    qInfo().noquote() << QStringLiteral("Convert to 2D Sketch refused: %1").arg(logname::text(lastError()));
     refreshScene();
     return;
   }
@@ -863,6 +952,7 @@ void MainWindow::switchSketchEditor(bool spatial) {
     m_sketch->leave();
     enterSketch3d(uid, existing, occurrence);
   } else {
+    setMultipleViewports(false); // a 2D sketch has one view (mitcad#7663)
     m_sketch3d->stopTool();
     m_sketch3d->leave();
     enterSketch(uid, existing, occurrence);

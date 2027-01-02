@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Copy, Cut and Paste of sketch geometry (mitcad#788,
 //! `mitcad_model::sketch::clipboard`): the `sketch_fragment` query that
-//! copies, and the `sketch.paste` command; see `commands.md`, "Copy and
+//! copies, and the `sketch.paste` command; see `reference/sketch-geometry.md`, "Copy and
 //! paste of sketch geometry". The same query copies a 3D sketch's geometry
 //! (mitcad#1661, `mitcad_model::sketch::spatial_clipboard`), which
 //! `sketch3d.paste` takes.
 
+use mitcad_model_commands::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -72,7 +73,9 @@ pub(super) trait SketchClipboardOps<K: Kernel> {
     /// its lone `points` (sketch coordinates, for the paste's preview), and
     /// how many constraints and dimensions it `kept` and `left_out`, and
     /// `held`: `[x, y]`, the directions its constraints and dimensions hold
-    /// it to the origin and axes in, which a paste cannot move it along.
+    /// it to the origin and axes in, which a paste cannot move it along;
+    /// `clip`: the same curves, points and texts as a drafting clip
+    /// (mitcad#4754), null when none of them is one.
     fn sketch_fragment_json(&self, query: &FragmentQuery) -> Result<Value, ApiError>;
 
     /// `sketch.paste`: a fragment into a sketch, its base point at `at`
@@ -157,6 +160,15 @@ impl<K: Kernel> SketchClipboardOps<K> for Document<K> {
         }
         let kept = fragment.constraints.len() + fragment.dimensions.len();
         let held = held(&fragment);
+        // The same curves, points and texts as a drafting clip, which a
+        // drawing's PasteClip pastes (mitcad#4754).
+        let texts: Vec<_> = fragment.texts.iter().map(|t| t.id).collect();
+        let clip = super::drafting_sketch::fragment_clip(
+            output,
+            &fragment.entities,
+            &texts,
+            fragment.base,
+        );
         Ok(json!({
             "sketch": uid,
             "sketch_name": entry.name,
@@ -169,6 +181,7 @@ impl<K: Kernel> SketchClipboardOps<K> for Document<K> {
             "left_out": fragment.left_out,
             "held": held,
             "fragment": fragment,
+            "clip": clip,
         }))
     }
 
@@ -195,52 +208,47 @@ impl<K: Kernel> SketchClipboardOps<K> for Document<K> {
         // another design's copy brings added (renamed where a block of the
         // name differs); one of a block neither has pastes as geometry.
         let depth = self.undo_depth();
-        let mut added_blocks = false;
-        if !fragment.instances.is_empty() {
-            let (numbers, added) = super::sketch_blocks::resolve_fragment_blocks(self, &fragment);
-            let known = |b: u32| -> Option<u32> {
-                numbers.get(&b).copied().or_else(|| {
-                    self.sketch_blocks()
-                        .iter()
-                        .any(|o| o.id == b && fragment.blocks.is_empty())
-                        .then_some(b)
-                })
-            };
-            let renumbered: Vec<_> = fragment
-                .instances
-                .iter()
-                .filter_map(|i| {
-                    let mut i = i.clone();
-                    i.block = known(i.block)?;
-                    Some(i)
-                })
-                .collect();
-            fragment.instances = renumbered;
-            if !added.is_empty() {
-                self.add_pasted_sketch_blocks(added)
-                    .map_err(|e| ApiError(e.to_string()))?;
-                added_blocks = true;
-            }
-        }
-        let pasted = self.edit_sketch(sketch, "Paste into {sketch}", |edit| {
-            edit.paste(&fragment, by)
-        });
-        let (pasted, report) = match pasted {
-            Ok(done) => done,
-            Err(error) => {
-                if added_blocks {
-                    self.undo();
+        // A paste that fails takes the blocks it added back (mitcad#6778).
+        let (pasted, report) = self.taken_back_if_failed(|doc| {
+            let mut added_blocks = false;
+            if !fragment.instances.is_empty() {
+                let (numbers, added) = doc.bring_sketch_blocks(&fragment.blocks);
+                let known = |b: u32| -> Option<u32> {
+                    numbers.get(&b).copied().or_else(|| {
+                        doc.sketch_blocks()
+                            .iter()
+                            .any(|o| o.id == b && fragment.blocks.is_empty())
+                            .then_some(b)
+                    })
+                };
+                let renumbered: Vec<_> = fragment
+                    .instances
+                    .iter()
+                    .filter_map(|i| {
+                        let mut i = i.clone();
+                        i.block = known(i.block)?;
+                        Some(i)
+                    })
+                    .collect();
+                fragment.instances = renumbered;
+                if !added.is_empty() {
+                    doc.add_pasted_sketch_blocks(added)
+                        .map_err(|e| ApiError(e.to_string()))?;
+                    added_blocks = true;
                 }
-                return Err(error.into());
             }
-        };
-        if added_blocks {
-            let name = self
-                .feature(sketch)
-                .map(|f| f.name.clone())
-                .unwrap_or_default();
-            self.merge_undo(depth, &format!("Paste into {name}"));
-        }
+            let done = doc.edit_sketch(sketch, "Paste into {sketch}", |edit| {
+                edit.paste(&fragment, by)
+            })?;
+            if added_blocks {
+                let name = doc
+                    .feature(sketch)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_default();
+                doc.merge_undo(depth, &format!("Paste into {name}"));
+            }
+            Ok::<_, ApiError>(done)
+        })?;
         let def = match self.feature(sketch).map(|f| &f.def) {
             Some(FeatureDef::Sketch(def)) => Some(def),
             _ => None,

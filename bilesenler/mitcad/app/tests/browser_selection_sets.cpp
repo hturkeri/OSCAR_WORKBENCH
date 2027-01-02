@@ -230,21 +230,14 @@ void memberTests() {
   CHECK(setMemberOf(sketch) == QJsonObject({{QStringLiteral("feature"), QStringLiteral("F1")}}));
   const SelectionItem plane{SelectKind::Plane, QStringLiteral("F4"), QString(), QStringLiteral("plane")};
   CHECK(setMemberOf(plane) == QJsonObject({{QStringLiteral("feature"), QStringLiteral("F4")}}));
-  const SelectionItem face{SelectKind::Face, QStringLiteral("F2.b0"), QStringLiteral("F2:end"),
-                           QStringLiteral("plane"), QStringLiteral("O1")};
-  const QJsonObject faceMember{{QStringLiteral("body"), face.owner}, {QStringLiteral("face"), face.name},
-                               {QStringLiteral("occurrence"), face.occurrence}};
-  CHECK(setMemberOf(face) == faceMember);
-  SelectionItem otherInstance = face;
-  otherInstance.occurrence = QStringLiteral("O2");
-  CHECK(setMembersOf(Selection{face, otherInstance, face}).size() == 2);
-  const SelectionItem edge{SelectKind::Edge, face.owner, QStringLiteral("E{F2:end|F2:side}"), QStringLiteral("line")};
+  // Not taken: faces, edges, the origin's planes, the root.
+  const SelectionItem face{SelectKind::Face, QStringLiteral("F2.b0"), QStringLiteral("F2:end"), QStringLiteral("plane")};
+  CHECK(setMemberOf(face).isEmpty());
   const SelectionItem origin{SelectKind::Plane, QStringLiteral("xy"), QString(), QStringLiteral("plane")};
   CHECK(setMemberOf(origin).isEmpty());
   CHECK(setMemberOf(SelectionItem{SelectKind::Component, QStringLiteral("C0"), QString(), QString()}).isEmpty());
-  // A face and its body stay distinct. An unsupported member still disables creation.
-  CHECK(setMembersOf(Selection{body, face, face}) == QJsonArray({setMemberOf(body), faceMember}));
-  CHECK(setMembersOf(Selection{face, edge}).isEmpty());
+  // A selection with a face offers no set; one without takes each once.
+  CHECK(setMembersOf(Selection{body, face}).isEmpty());
   CHECK(setMembersOf(Selection{body, sketch, body}).size() == 2);
   // Rows: a feature's row as the feature, a member's row as its item.
   BrowserNode feature;
@@ -269,94 +262,6 @@ void memberTests() {
         QJsonArray({QJsonObject{{QStringLiteral("body"), QStringLiteral("F2.b0")}},
                     QJsonObject{{QStringLiteral("feature"), QStringLiteral("F3")}}}));
   CHECK(setMemberText(setMemberOf(body)) == QStringLiteral("body F2.b0 in O1"));
-}
-
-// Two links on one body may have the same label. Each recalls its own
-// current face and removes its stored reference, including after a rename
-// by topology history.
-void faceLinksTests() {
-  DocumentSnapshot snapshot = design(QStringLiteral("Lid"));
-  QJsonObject top = member("face", "body", "F2.b0", "Lid face", true, "", "O1");
-  top.insert(QStringLiteral("face"), QStringLiteral("F2:end"));
-  top.insert(QStringLiteral("resolved_face"), QStringLiteral("F2:end#1"));
-  top.insert(QStringLiteral("geometry"), QStringLiteral("plane"));
-  QJsonObject side = top;
-  side.insert(QStringLiteral("face"), QStringLiteral("F2:side"));
-  side.insert(QStringLiteral("resolved_face"), QStringLiteral("F2:side"));
-  BrowserPanel panel;
-  const QString name = QStringLiteral("Mounting faces");
-  auto* tree = panel.findChild<QTreeWidget*>();
-  CHECK(tree != nullptr);
-  if (tree == nullptr) {
-    return;
-  }
-  const auto rebuildSet = [&](const QJsonArray& members, int children) {
-    snapshot.selectionSets = QJsonArray{QJsonObject{{QStringLiteral("name"), name},
-                                                    {QStringLiteral("members"), members}}};
-    panel.rebuild(snapshot, false);
-    QTreeWidgetItem* row = rowNamed(tree, name);
-    CHECK(row != nullptr);
-    if (row != nullptr) {
-      row->setExpanded(true);
-      CHECK(row->childCount() == children);
-      CHECK(children != 0 || row->childIndicatorPolicy() != QTreeWidgetItem::ShowIndicator);
-    }
-    return row;
-  };
-  rebuildSet({top, side}, 2);
-  const QVector<BrowserNode> links = panel.setMemberNodes(name);
-  CHECK(links.size() == 2);
-  if (links.size() != 2) {
-    return;
-  }
-  const SelectionItem expected{SelectKind::Face, QStringLiteral("F2.b0"), QStringLiteral("F2:end#1"),
-                               QStringLiteral("plane"), QStringLiteral("O1")};
-  CHECK(links[0].item() == expected);
-  CHECK(links[0].item().geometry == expected.geometry);
-  CHECK(links[1].item().name == QStringLiteral("F2:side"));
-  panel.showSelection({expected});
-  const QVector<BrowserNode> selected = panel.selectedNodes();
-  CHECK(selected.size() == 1 && selected.first().item() == expected);
-  const QJsonObject original{{QStringLiteral("body"), expected.owner}, {QStringLiteral("face"), QStringLiteral("F2:end")},
-                             {QStringLiteral("occurrence"), expected.occurrence}};
-  CHECK(setMemberOf(links[0]) == original);
-  const QJsonArray removals = setMemberRemovals({links[0]});
-  CHECK(removals.size() == 1 && removals.first().toObject().value(QStringLiteral("remove")).toArray() ==
-                                    QJsonArray({original}));
-
-  // Removing one face makes the set a leaf. It still selects the resolved
-  // face and its logical member still refers to the original face name.
-  QTreeWidgetItem* single = rebuildSet({top}, 0);
-  const QVector<BrowserNode> logical = panel.setMemberNodes(name);
-  CHECK(logical.size() == 1 && logical.first().item() == expected && setMemberOf(logical.first()) == original);
-  Selection picked;
-  QObject::connect(&panel, &BrowserPanel::rowsPicked, &panel,
-                   [&picked](const Selection& items, const QStringList&) { picked = items; });
-  if (single != nullptr) {
-    tree->clearSelection();
-    single->setSelected(true);
-    CHECK(picked == Selection({expected}));
-  }
-  const QJsonObject lid = member("body", "body", "F2.b0", "Lid", true);
-  rebuildSet({top, lid}, 2);
-  rebuildSet({lid}, 1);
-  rebuildSet({}, 0);
-  CHECK(panel.setMemberNodes(name).isEmpty());
-  QJsonObject missing = top;
-  missing.insert(QStringLiteral("active"), false);
-  missing.remove(QStringLiteral("resolved_face"));
-  rebuildSet({missing}, 0);
-  const QVector<BrowserNode> inactive = panel.setMemberNodes(name);
-  CHECK(inactive.size() == 1 && !inactive.first().item().isValid() && setMemberOf(inactive.first()) == original);
-  bool unavailable = false;
-  for (const auto& row : panel.presentationRows()) {
-    if (row.node.type == BrowserNode::Type::SelectionSet && row.node.name == name) {
-      unavailable = row.tone == QStringLiteral("dimmed") && row.tooltip.contains(QStringLiteral("face"), Qt::CaseInsensitive) &&
-                    row.tooltip.contains(QStringLiteral("suppressed, rolled back or gone")) &&
-                    !row.tooltip.contains(QStringLiteral("F2:end"));
-    }
-  }
-  CHECK(unavailable);
 }
 
 // The row named `name` under the row named `parent`.
@@ -672,7 +577,6 @@ int browserSelectionSetsTests() {
   failures = 0;
   folderTests();
   memberTests();
-  faceLinksTests();
   deleteTests();
   revealTests();
   eyeTests();

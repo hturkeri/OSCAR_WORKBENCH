@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/FilletCommands.cpp app/framework/CommandSession.cpp app/framework/CommandPanel.cpp
-# check-all sources: core/model/src/features/fillet.rs core/ffi/src/kernel/dressup.rs core/cpp/bridge/dressup.cpp
+# check-all sources: core/model/src/features/fillet.rs core/ffi-kernel/src/kernel/dressup.rs core/cpp/bridge/dressup.cpp
 # check-all sources: geometry/src/full_round.cpp geometry/src/dressup.cpp app/framework/TestDriver.cpp
 # check-all sources: tools/ui-scripts/fillet-full-round.mitcad-ui tools/ui-scripts/fillet-full-round.json tools/cli
 # Fillet's Full Round (mitcad#2279) through the real UI, in the Floating and
 # the Docked layout: the shared input script
-# tools/ui-scripts/fillet-full-round.mitcad-ui (also run by
-# tools/ui-windows-fillet-full-round-test.ps1 and
-# tools/ui-macos-fillet-full-round-test.sh) on a design that mitcad-cli makes
-# (tools/ui-scripts/fillet-full-round.json): a block whose top lies between
-# a vertical side and a bevel. Choosing Full Round in Radius Type hides
-# Radius; the top face clicked into Edges is refused, the status bar saying
-# to pick the face's two edges; its two edges picked, the preview builds
-# and OK adds the full round.
+# tools/ui-scripts/fillet-full-round.mitcad-ui on a design that mitcad-cli
+# makes (tools/ui-scripts/fillet-full-round.json): a block whose top lies
+# between a vertical side and a bevel. Choosing Full Round in Radius Type hides
+# Radius; the top face clicked into Edges is refused, the status bar saying to
+# pick the face's two edges; its two edges picked, the preview builds and OK
+# adds the full round.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-fillet-full-round-test.sh
@@ -23,9 +21,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-fillet-full-round.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-fillet-full-round.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/fillet-full-round.mitcad-ui
 "$cli" run "$here/ui-scripts/fillet-full-round.json" --save "$work/fillet-full-round.mitcad" || exit 1
 ui_start_display
@@ -52,6 +50,11 @@ full_round() {
   ui_expect_log 'TestDriver: done' 'Full Round hides Radius and builds'
 }
 
-full_round "Floating" --chrome=floating
-full_round "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  full_round "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  full_round "Docked" --chrome=docked
+fi
 ui_finish 'UI fillet full round'

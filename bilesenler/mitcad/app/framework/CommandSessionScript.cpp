@@ -33,6 +33,7 @@ QJsonValue tutorialQuantity(double value, ValueKind kind) {
   case ValueKind::Angle:
     return plainDecimal(value * 180.0 / kPi, kDecimals) + QStringLiteral(" deg");
   case ValueKind::Unitless:
+  case ValueKind::Ratio:
     break;
   }
   return value;
@@ -69,6 +70,9 @@ bool CommandSession::scriptInputs(const QJsonObject& inputs, const ItemReader& r
     error = tr("%1 has ended").arg(m_def.name);
     return false;
   }
+  // The user's press of the third button never takes what an agent fills in
+  // (mitcad#7113).
+  noteAgentChange();
   for (auto it = inputs.constBegin(); it != inputs.constEnd(); ++it) {
     const QString& key = it.key();
     const QJsonValue value = it.value();
@@ -171,7 +175,12 @@ bool CommandSession::scriptInputs(const QJsonObject& inputs, const ItemReader& r
                   QStringLiteral(" (%1)").arg(item->logDescription());
           return false;
         }
-        items.append(input.takenIn(*item, m_state, m_host));
+        const SelectionItem taken = input.takenIn(*item, m_state, m_host);
+        if (input.wholeThings && !taken.isValid()) { // mitcad#7845
+          error = tr("%1: %2").arg(m_def.name, input.wholeThings->none(*item, m_host));
+          return false;
+        }
+        items.append(taken);
       }
       // One item in an edit where a new feature takes several (mitcad#2670).
       const int max = input.maxWhen(isEditing());
@@ -202,7 +211,8 @@ bool CommandSession::scriptBusy() const {
   // A value waiting for the model to take it (numericInputAction) too: its
   // preview follows its drain (mitcad#2189).
   return !m_done && (m_previewTimer.isActive() || m_asyncPending || m_commitRequested || m_committing ||
-                     m_cancelRequested || m_host.modelBusy() || !m_pendingNumbers.isEmpty());
+                     m_cancelRequested || m_host.modelBusy() || !m_pendingNumbers.isEmpty() ||
+                     !m_inspectionWaits.isEmpty());
 }
 
 QJsonObject CommandSession::scriptState() {
@@ -210,6 +220,13 @@ QJsonObject CommandSession::scriptState() {
   for (const Slot& slot : slotsOf(true)) {
     const InputDef& input = *slot.def;
     QJsonObject entry{{QStringLiteral("label"), input.label}, {QStringLiteral("type"), typeName(input.type)}};
+    if (input.privateFromAgents) {
+      // That it is there, as ui_dialog's read says it (mitcad#6274).
+      entry.insert(QStringLiteral("withheld"), true);
+      entry.insert(QStringLiteral("note"), QStringLiteral("Not shown to AI assistants"));
+      inputs.insert(slot.key, entry);
+      continue;
+    }
     switch (input.type) {
     case InputDef::Type::Value: {
       entry.insert(QStringLiteral("text"), m_state.text(slot.key));
@@ -339,14 +356,31 @@ bool CommandSession::restoreInputs(const QHash<QString, QString>& choices,
       continue;
     }
     const Selection items = selections.value(slot.key);
-    if (!items.isEmpty() && isShown(slot)) {
+    if (!items.isEmpty() && isShown(slot) && !slot.def->standingReference) {
       last = slot.key;
     }
-    if (items == m_state.items(slot.key)) {
+    // The same items where they were clicked: a point on a face is where
+    // its click hit it (mitcad#4114: Measure's Points on Faces), which the
+    // items' == leaves out.
+    const Selection& now = m_state.items(slot.key);
+    const bool sameClicks = std::equal(items.cbegin(), items.cend(), now.cbegin(), now.cend(),
+                                       [](const SelectionItem& a, const SelectionItem& b) { return a.at == b.at; });
+    if (items == now && sameClicks) {
       continue;
     }
     m_state.setItems(slot.key, items);
     selectionChanged(slot.key);
+  }
+  // A pick's reaction may have set a choice back while only some of the
+  // row's picks were in (Measure's Main Distance, mitcad#5597: Selection 1
+  // restored beside the old Selection 2 may offer no Maximum): the row's
+  // choices again, now that all its picks are in.
+  for (auto it = choices.constBegin(); it != choices.constEnd(); ++it) {
+    const auto slot = slotOf(it.key());
+    if (slot && slot->def->type == InputDef::Type::Choice && m_state.choice(it.key()) != it.value() &&
+        actions.choiceChanged) {
+      actions.choiceChanged(it.key(), it.value());
+    }
   }
   if (!last.isEmpty()) {
     activate(last);

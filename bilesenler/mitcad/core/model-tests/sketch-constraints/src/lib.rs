@@ -90,3 +90,66 @@ mod sketch_perpendicular_spline_pick_3946_tests;
 // A full circle's Tangent Near inside depth keeps its cap past the radius
 // (mitcad#3971).
 mod sketch_tangent_inside_circle_3971_tests;
+// Coincident of a point and a circle, an arc or an ellipse: the point at the
+// place on the curve nearest where it stood, the curve kept still
+// (mitcad#4497, GitHub mitcad/Mitcad#1458).
+mod sketch_coincident_round_nearest_4497_tests;
+// Auto Constrain dimensions the free tangents of fit point splines
+// (mitcad#4567, GitHub mitcad/Mitcad#1597).
+mod sketch_auto_constrain_handles_4567_tests;
+// Tangent between a line and a full ellipse, shared and free contact
+// (mitcad#4623, cloud report #1819).
+mod sketch_ellipse_line_tangent_4623_tests;
+// An arc's length and sweep placed by Sketch Dimension on one arc by itself,
+// driving and driven, across 180 degrees (mitcad#4709, GitHub
+// mitcad/Mitcad#1600).
+mod sketch_arc_measures_4709_tests;
+
+// Constraints and dimensions on the control polygon segments of control
+// point splines, planar and 3D (mitcad#4706, GitHub mitcad/Mitcad#1584).
+mod sketch_polygon_segments_4706_tests;
+
+// Driving angles of 0 and 180 degrees on control polygon segments, the
+// segment along or against its line (mitcad#4836).
+mod sketch_polygon_segments_4836_tests;
+
+// The sketch commands refuse an entity or a dimension of the wrong kind in
+// whole messages, the kind no value in them (mitcad#4840).
+mod sketch_kind_messages_4840_tests;
+
+// Midpoint on three points: the third held at the middle of the other two
+// as a Symmetry about it (mitcad#5711, GitHub mitcad/Mitcad#1775).
+mod sketch_midpoint_three_points_5711_tests;
+
+// Symmetry of a line's ends about a point of an ellipse or an elliptical
+// arc, its major point or a point held on it (mitcad#6371, GitHub
+// mitcad/Mitcad#1898).
+mod sketch_symmetry_ellipse_point_6371_tests;
+// Perpendicular of a horizontal line and a fixed one parallel to it: the
+// Horizontal is named, and without it the line turns (mitcad#6365).
+mod sketch_perpendicular_fixed_6365_tests;
+
+// Points on control polygon segments and at their middles, and segments on
+// one line with a line or another segment (mitcad#6573, GitHub
+// mitcad/Mitcad#1920).
+mod sketch_polygon_segments_6573_tests;
+
+// Equal and an angle between the handles of a Fit Point Spline's two ends
+// kept when a line's end joins one of them (mitcad#6584).
+mod sketch_spline_handles_6584_tests;
+
+// An added constraint or dimension solves the sketch twice, its recompute
+// included (mitcad#6627).
+mod sketch_solves_counted_6627_tests;
+
+// A Fit Point Spline handle's tip as a point, and handles with lines,
+// circles and arcs (mitcad#6707, GitHub mitcad/Mitcad#1931).
+mod sketch_handle_tips_6707_tests;
+
+// Dimensions whose value is a parameter's name alone, marked in the sketch
+// query (mitcad#7410).
+mod sketch_parameter_links_7410_tests;
+
+// Tangent between an arc and a spline its end is held on, inside the spline
+// (mitcad#8057, GitHub mitcad/Mitcad#2119).
+mod sketch_tangent_spline_shared_8057_tests;

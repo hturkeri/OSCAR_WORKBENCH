@@ -8,7 +8,11 @@
 //       the ctest repo.translations: every language listed has its .ts file
 //       beside the list and every mitcad_*.ts there is listed; no obsolete
 //       or vanished entries; each finished translation keeps its source's
-//       placeholders (%1, %L2, %n) and its accelerator (&); and the count of
+//       placeholders (%1, %L2, %n) and its accelerator (&), splits no number
+//       of the source with a space ("0. 01"), has no ordinary space
+//       between a quotation mark and a placeholder and keeps a file
+//       filter's patterns ("(*.stl *.obj)"); no Turkish one has a machine
+//       translation's leftovers ("NGC", "NED"); and the count of
 //       unfinished entries is the language's baseline in the list, which
 //       only goes down as the language is completed (a lower count asks for
 //       the lower baseline, a higher one fails)
@@ -25,6 +29,10 @@
 //       translated as its source with accented letters, a third longer and in
 //       brackets, placeholders, accelerators, markup and a trailing ellipsis
 //       or colon kept, to show untranslated and cut texts
+//   mitcad-translations pseudo-messages SOURCE-ROOT OUT.ts
+//       the same for the model's messages: every template of the generated
+//       lists app/framework/ModelMessageTemplates.cpp and
+//       ModelMessagePluralTemplates.h, whether a language has it or not
 //   mitcad-translations messages SOURCE-ROOT [--write]
 //       the ctest repo.model-messages (mitcad#1284): the model's message
 //       templates of core/'s Rust sources, with their cleaned forms as the
@@ -39,6 +47,10 @@
 // A language's model_<code>.ts (the model's messages, mitcad#1284) is
 // checked with its mitcad_<code>.ts and counted in its baseline.
 //
+// The words that a component search takes in each language (mitcad#7930) are
+// search_<code>.ts, for the things that search_en.ts lists: check names each
+// thing without words in a language.
+//
 // English, the source language, has mitcad_en.ts too (mitcad#1756): only
 // the plural messages (%n), with English's two forms, so that the English
 // interface says "1 degree of freedom" and "17 degrees of freedom" where
@@ -51,16 +63,20 @@
 // references and lupdate's <byte value="..."/>), plain C++17.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -347,6 +363,166 @@ bool hasAccelerator(const std::string& text) {
   return false;
 }
 
+// The number of the source that a translation splits with a space after its
+// decimal point, as the source writes it: "0.01" for "0. 01" (mitcad#6785).
+// Empty when there is none. A decimal comma counts as the point; numbers of a
+// list ("20, 2") are split only where the source has "20.2" and does not list
+// them so itself ("99, 99.9 or 99.99" has both).
+std::string splitNumber(const std::string& source, const std::string& text) {
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  // Whether `in` has the number between other digits' ends: "0.01" is not in
+  // "10.01" nor in "0.015".
+  const auto has = [&digit](const std::string& in, const std::string& number) {
+    for (std::size_t at = in.find(number); at != std::string::npos; at = in.find(number, at + 1)) {
+      const std::size_t end = at + number.size();
+      if ((at == 0 || !digit(in[at - 1])) && (end == in.size() || !digit(in[end]))) return true;
+    }
+    return false;
+  };
+  // The length of the space at `at`: ordinary, no-break or narrow no-break.
+  const auto spaceLength = [&text](std::size_t at) -> std::size_t {
+    for (const char* space : {" ", "\xc2\xa0", "\xe2\x80\xaf"}) {
+      const std::size_t length = std::strlen(space);
+      if (text.compare(at, length, space) == 0) return length;
+    }
+    return 0;
+  };
+  for (std::size_t i = 1; i < text.size(); ++i) {
+    if ((text[i] != '.' && text[i] != ',') || !digit(text[i - 1])) continue;
+    std::size_t after = i + 1;
+    while (after < text.size() && spaceLength(after) > 0) after += spaceLength(after);
+    if (after == i + 1 || after >= text.size() || !digit(text[after])) continue;
+    std::size_t begin = i;
+    while (begin > 0 && digit(text[begin - 1])) --begin;
+    std::size_t end = after;
+    while (end < text.size() && digit(text[end])) ++end;
+    const std::string whole = text.substr(begin, i - begin);
+    const std::string decimals = text.substr(after, end - after);
+    const std::string number = whole + "." + decimals;
+    if (has(source, number) && !has(source, whole + ". " + decimals) && !has(source, whole + ", " + decimals)) {
+      return number;
+    }
+  }
+  return std::string();
+}
+
+// Quotation marks and what closes each: a language opens with the mark
+// another closes with (German and Czech close with the English opening one).
+struct QuotationMark {
+  const char* open;
+  std::vector<std::string> close;
+};
+
+// Whether a text has an ordinary space between a quotation mark and a
+// placeholder inside its quotes, "“ %1 ”" (mitcad#6785). French writes
+// no-break spaces there.
+bool hasLooseQuotes(const std::string& text) {
+  static const std::vector<QuotationMark> marks = {
+      {"\"", {"\""}},
+      {"\xe2\x80\x9c", {"\xe2\x80\x9d", "\xe2\x80\x9c"}},             // “ closed by ” or “
+      {"\xe2\x80\x9e", {"\xe2\x80\x9c", "\xe2\x80\x9d"}},             // „ closed by “ or ”
+      {"\xe2\x80\x9d", {"\xe2\x80\x9d"}},                             // ” closed by ”
+      {"\xe2\x80\x98", {"\xe2\x80\x99"}},                             // ‘ closed by ’
+      {"\xe2\x80\x9a", {"\xe2\x80\x98", "\xe2\x80\x99"}},             // ‚ closed by ‘ or ’
+      {"\xc2\xab", {"\xc2\xbb"}},                                     // « closed by »
+      {"\xc2\xbb", {"\xc2\xab", "\xc2\xbb"}},                         // » closed by « or »
+      {"\xe3\x80\x8c", {"\xe3\x80\x8d"}},                             // 「 closed by 」
+      {"\xe3\x80\x8e", {"\xe3\x80\x8f"}},                             // 『 closed by 』
+  };
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  // %1 to %99, with or without L, and %n: one that starts at `at`, one that
+  // ends before `end`.
+  const auto starts = [&](std::size_t at) {
+    if (at >= text.size() || text[at] != '%') return false;
+    ++at;
+    if (at < text.size() && text[at] == 'L') ++at;
+    return at < text.size() && (text[at] == 'n' || (digit(text[at]) && text[at] != '0'));
+  };
+  const auto ends = [&](std::size_t end) {
+    for (std::size_t length = 2; length <= 4 && length <= end; ++length) {
+      const std::size_t at = end - length;
+      if (!starts(at)) continue;
+      std::size_t first = at + 1;
+      if (text[first] == 'L') ++first;
+      if (first < end && (text[first] == 'n' ? first + 1 == end
+                                             : std::all_of(text.begin() + static_cast<std::ptrdiff_t>(first),
+                                                           text.begin() + static_cast<std::ptrdiff_t>(end), digit))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  std::vector<const QuotationMark*> open;
+  for (std::size_t i = 0; i < text.size();) {
+    std::size_t length = 0;
+    if (!open.empty()) {
+      for (const std::string& mark : open.back()->close) {
+        if (text.compare(i, mark.size(), mark) == 0) length = mark.size();
+      }
+    }
+    if (length > 0) {
+      std::size_t before = i;
+      while (before > 0 && text[before - 1] == ' ') --before;
+      if (before < i && ends(before)) return true;
+      open.pop_back();
+      i += length;
+      continue;
+    }
+    for (const QuotationMark& mark : marks) {
+      const std::size_t size = std::strlen(mark.open);
+      if (text.compare(i, size, mark.open) != 0) continue;
+      length = size;
+      std::size_t after = i + size;
+      while (after < text.size() && text[after] == ' ') ++after;
+      if (after > i + size && starts(after)) return true;
+      open.push_back(&mark);
+      break;
+    }
+    i += std::max<std::size_t>(1, length);
+  }
+  return false;
+}
+
+// The patterns of a file filter's text, each in its brackets:
+// "(*.json)" and "(*.txt)" of "JSON (*.json);;Text (*.txt)", "(*)" of
+// "All files (*)" (mitcad#7874).
+std::vector<std::string> filterPatterns(const std::string& text) {
+  std::vector<std::string> found;
+  for (std::size_t at = text.find("(*"); at != std::string::npos; at = text.find("(*", at + 1)) {
+    const std::size_t next = at + 2;
+    if (next >= text.size() || (text[next] != '.' && text[next] != ')')) continue;
+    const std::size_t close = text.find(')', next);
+    if (close == std::string::npos) break;
+    found.push_back(text.substr(at, close + 1 - at));
+  }
+  return found;
+}
+
+// What a machine translation left in a Turkish text that its source does not
+// have: a star catalogue's name or "(in English)" (mitcad#7874). Empty when
+// there is nothing.
+std::string machineLeftover(const std::string& source, const std::string& text) {
+  // Whether `in` has the word on its own, not inside a longer one; a byte of
+  // a letter outside ASCII counts as a letter.
+  const auto hasWord = [](const std::string& in, const std::string& word) {
+    const auto letter = [](char c) {
+      return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+             static_cast<unsigned char>(c) >= 0x80;
+    };
+    for (std::size_t at = in.find(word); at != std::string::npos; at = in.find(word, at + 1)) {
+      const std::size_t end = at + word.size();
+      if ((at == 0 || !letter(in[at - 1])) && (end == in.size() || !letter(in[end]))) return true;
+    }
+    return false;
+  };
+  for (const char* word : {"NGC", "NED"}) {
+    if (hasWord(text, word) && !hasWord(source, word)) return word;
+  }
+  const std::string english = "(\xc4\xb0ngilizce)";
+  if (text.find(english) != std::string::npos && source.find("(English)") == std::string::npos) return english;
+  return std::string();
+}
+
 struct Counts {
   int unfinished = 0;
   int finished = 0;
@@ -356,6 +532,7 @@ struct Counts {
 
 Counts examine(const Catalogue& catalogue) {
   Counts counts;
+  const bool turkish = catalogue.language == "tr";
   for (const Context& context : catalogue.contexts) {
     if (context.name == kAnyContext) {
       counts.problems.push_back("the build's own context " + std::string(kAnyContext) + " in the source file");
@@ -389,6 +566,25 @@ Counts examine(const Catalogue& catalogue) {
                                     (hasAccelerator(message.source) ? "has no" : "has an") +
                                     " accelerator (&), the source " +
                                     (hasAccelerator(message.source) ? "has one" : "has none"));
+        }
+        const std::string split = splitNumber(message.source, text);
+        if (!split.empty()) {
+          counts.problems.push_back(where + ": \"" + text + "\" has a space inside the number " + split);
+        }
+        if (hasLooseQuotes(text) && !hasLooseQuotes(message.source)) {
+          counts.problems.push_back(where + ": \"" + text +
+                                    "\" has a space between a quotation mark and a placeholder (French: a no-break "
+                                    "space, &#xa0;)");
+        }
+        if (filterPatterns(text) != filterPatterns(message.source)) {
+          counts.problems.push_back(where + ": the file filter patterns of \"" + text + "\" differ from the source's");
+        }
+        if (turkish) {
+          const std::string leftover = machineLeftover(message.source, text);
+          if (!leftover.empty()) {
+            counts.problems.push_back(where + ": \"" + text + "\" has " + leftover +
+                                      ", left over from a machine translation");
+          }
         }
       }
     }
@@ -426,6 +622,60 @@ std::vector<std::string> pluralCatalogueProblems(const Catalogue& catalogue) {
         }
       }
     }
+  }
+  return problems;
+}
+
+// What a language's words of the component search (search_<code>.ts,
+// mitcad#7930) lack or have wrong against the things of search_en.ts: a
+// thing without words, words that are not finished, an empty word between
+// two commas, a word twice, a thing that is not in the list. The entries in
+// brackets are no things: the language's small words, the letters between
+// the parts of its compounds, and English's other words.
+std::vector<std::string> searchWordProblems(const Catalogue& english, const Catalogue& language) {
+  const auto isThing = [](const Message& message) { return message.source.rfind("(", 0) != 0; };
+  std::set<std::string> things;
+  for (const Context& context : english.contexts) {
+    for (const Message& message : context.messages) {
+      if (isThing(message)) things.insert(message.source);
+    }
+  }
+  std::vector<std::string> problems;
+  std::set<std::string> had;
+  for (const Context& context : language.contexts) {
+    for (const Message& message : context.messages) {
+      const std::string where = "\"" + message.source + "\"";
+      if (!had.insert(message.source).second) {
+        problems.push_back(where + " is there twice");
+        continue;
+      }
+      if (isThing(message) ? things.count(message.source) == 0
+                           : message.source != "(small-words)" && message.source != "(joining-letters)") {
+        problems.push_back(where + " is none of the things of search_en.ts");
+        continue;
+      }
+      if (!message.type.empty() || !translated(message)) {
+        problems.push_back(where + " has no words");
+        continue;
+      }
+      std::set<std::string> words;
+      std::istringstream list(message.translations.front() + ",");
+      std::string word;
+      while (std::getline(list, word, ',')) {
+        const std::size_t first = word.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) {
+          problems.push_back(where + " has an empty word between its commas");
+          break;
+        }
+        word = word.substr(first, word.find_last_not_of(" \t\r\n") - first + 1);
+        if (!words.insert(word).second) {
+          problems.push_back(where + " has \"" + word + "\" twice");
+        }
+      }
+    }
+  }
+  for (const std::string& thing : things) {
+    if (had.count(thing) == 0) problems.push_back("\"" + thing + "\" is missing");
   }
   return problems;
 }
@@ -503,16 +753,30 @@ int checkLanguages(const fs::path& list, bool write) {
   int problems = 0;
   std::set<std::string> codes;
   std::map<std::string, int> counts;
-  for (const Listed& entry : listed) {
-    codes.insert(entry.code);
+  // Each language's two catalogues are read and examined once, by a task of
+  // their own (mitcad#5990: the catalogues are 77 MB together and the
+  // languages do not depend on each other); the lines they write are kept
+  // and printed in the list's order.
+  struct EntryResult {
+    std::string err;
+    std::string out;
+    int problems = 0;
+    bool counted = false;
+    int unfinished = 0;
+  };
+  const auto checkEntry = [&](const Listed& entry) {
+    EntryResult result;
+    std::ostringstream err;
+    std::string parseError;
     const fs::path file = folder / ("mitcad_" + entry.code + ".ts");
     bool read = false;
     const std::string ts = readFile(file, read);
     Catalogue catalogue;
-    if (!read || !parse(ts, catalogue, error)) {
-      std::cerr << file.string() << ": " << (read ? error : std::string("missing")) << "\n";
-      ++problems;
-      continue;
+    if (!read || !parse(ts, catalogue, parseError)) {
+      err << file.string() << ": " << (read ? parseError : std::string("missing")) << "\n";
+      ++result.problems;
+      result.err = err.str();
+      return result;
     }
     Counts found = examine(catalogue);
     if (entry.code == "en") {
@@ -520,48 +784,95 @@ int checkLanguages(const fs::path& list, bool write) {
       found.problems.insert(found.problems.end(), plural.begin(), plural.end());
     }
     for (const std::string& problem : found.problems) {
-      std::cerr << file.string() << ": " << problem << "\n";
+      err << file.string() << ": " << problem << "\n";
     }
-    problems += static_cast<int>(found.problems.size());
+    result.problems += static_cast<int>(found.problems.size());
     if (found.obsolete > 0) {
-      std::cerr << file.string() << ": " << found.obsolete
-                << " obsolete or vanished entries (refresh it with tools/translations-update.cmake, which drops them)\n";
-      ++problems;
+      err << file.string() << ": " << found.obsolete
+          << " obsolete or vanished entries (refresh it with tools/translations-update.cmake, which drops them)\n";
+      ++result.problems;
     }
     // The model's messages of the language (mitcad#1284), counted with it.
     const fs::path model = folder / ("model_" + entry.code + ".ts");
     if (fs::exists(model)) {
       const std::string modelText = readFile(model, read);
       Catalogue modelCatalogue;
-      if (!read || !parse(modelText, modelCatalogue, error)) {
-        std::cerr << model.string() << ": " << (read ? error : std::string("cannot read")) << "\n";
-        ++problems;
+      if (!read || !parse(modelText, modelCatalogue, parseError)) {
+        err << model.string() << ": " << (read ? parseError : std::string("cannot read")) << "\n";
+        ++result.problems;
       } else {
         const Counts modelFound = examine(modelCatalogue);
         for (const std::string& problem : modelFound.problems) {
-          std::cerr << model.string() << ": " << problem << "\n";
+          err << model.string() << ": " << problem << "\n";
         }
-        problems += static_cast<int>(modelFound.problems.size());
+        result.problems += static_cast<int>(modelFound.problems.size());
         if (modelFound.obsolete > 0) {
-          std::cerr << model.string() << ": " << modelFound.obsolete
-                    << " obsolete or vanished entries (refresh it with tools/translations-update.cmake)\n";
-          ++problems;
+          err << model.string() << ": " << modelFound.obsolete
+              << " obsolete or vanished entries (refresh it with tools/translations-update.cmake)\n";
+          ++result.problems;
         }
         found.unfinished += modelFound.unfinished;
         found.finished += modelFound.finished;
       }
     }
-    counts[entry.code] = found.unfinished;
-    std::cout << entry.code << ": " << found.finished << " translated, " << found.unfinished << " unfinished (baseline "
-              << entry.baseline << ")\n";
+    result.counted = true;
+    result.unfinished = found.unfinished;
+    result.out = entry.code + ": " + std::to_string(found.finished) + " translated, " +
+                 std::to_string(found.unfinished) + " unfinished (baseline " + std::to_string(entry.baseline) + ")\n";
     if (!write && found.unfinished > entry.baseline) {
-      std::cerr << file.string() << ": " << found.unfinished << " unfinished entries, more than the baseline "
-                << entry.baseline << " of " << list.string() << "\n";
-      ++problems;
+      err << file.string() << ": " << found.unfinished << " unfinished entries, more than the baseline "
+          << entry.baseline << " of " << list.string() << "\n";
+      ++result.problems;
     } else if (!write && found.unfinished < entry.baseline) {
-      std::cerr << file.string() << ": " << found.unfinished << " unfinished entries: lower its baseline in "
-                << list.string() << " from " << entry.baseline << " to " << found.unfinished << "\n";
+      err << file.string() << ": " << found.unfinished << " unfinished entries: lower its baseline in "
+          << list.string() << " from " << entry.baseline << " to " << found.unfinished << "\n";
+      ++result.problems;
+    }
+    result.err = err.str();
+    return result;
+  };
+  // At most a few languages at a time: a parsed catalogue holds several
+  // copies of its file.
+  const std::size_t width = std::max<std::size_t>(1, std::min<std::size_t>(6, std::thread::hardware_concurrency()));
+  for (std::size_t first = 0; first < listed.size(); first += width) {
+    const std::size_t last = std::min(listed.size(), first + width);
+    std::vector<std::future<EntryResult>> tasks;
+    for (std::size_t i = first; i < last; ++i) {
+      codes.insert(listed[i].code);
+      tasks.push_back(std::async(std::launch::async, checkEntry, std::cref(listed[i])));
+    }
+    for (std::size_t i = first; i < last; ++i) {
+      const EntryResult result = tasks[i - first].get();
+      std::cerr << result.err;
+      std::cout << result.out;
+      problems += result.problems;
+      if (result.counted) counts[listed[i].code] = result.unfinished;
+    }
+  }
+  // Each language's words of the component search (mitcad#7930), where the
+  // folder has the list of things.
+  const fs::path thingsFile = folder / "search_en.ts";
+  if (fs::exists(thingsFile)) {
+    const auto readCatalogue = [&problems](const fs::path& file, Catalogue& catalogue) {
+      bool read = false;
+      std::string parseError;
+      const std::string ts = readFile(file, read);
+      if (read && parse(ts, catalogue, parseError)) return true;
+      std::cerr << file.string() << ": " << (read ? parseError : std::string("missing")) << "\n";
       ++problems;
+      return false;
+    };
+    Catalogue things;
+    if (readCatalogue(thingsFile, things)) {
+      for (const Listed& entry : listed) {
+        const fs::path file = folder / ("search_" + entry.code + ".ts");
+        Catalogue words;
+        if (entry.code == "en" || !readCatalogue(file, words)) continue;
+        for (const std::string& problem : searchWordProblems(things, words)) {
+          std::cerr << file.string() << ": " << problem << "\n";
+          ++problems;
+        }
+      }
     }
   }
   std::error_code walkError;
@@ -626,6 +937,36 @@ std::string accented(char c) {
       {'O', "\xc3\x93"}, {'S', "\xc5\xa0"}, {'U', "\xc3\x9a"}, {'Y', "\xc3\x9d"}, {'Z', "\xc5\xbd"}};
   const auto found = letters.find(c);
   return found != letters.end() ? std::string(found->second) : std::string(1, c);
+}
+
+// The length of a size that begins at `i`: a number, a space and a length's
+// unit ("25 mm", "1 in"), or 0. A size is an example to type or a value to
+// read, so a language keeps its unit (mitcad#6780), and the pseudo-language
+// does too. Not a number that is a part of a word ("D1 in the view"), nor a
+// word that only begins with a unit ("2 inputs").
+std::size_t sizeLength(const std::string& text, std::size_t i, std::size_t end) {
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+  const auto numberChar = [&digit](char c) { return digit(c) || c == '.' || c == ','; };
+  if (!digit(text[i])) return 0;
+  if (i > 0 && (numberChar(text[i - 1]) || letter(text[i - 1]))) return 0;
+  std::size_t k = i;
+  while (k < end && numberChar(text[k])) ++k;
+  if (k < end && text[k] == ' ') {
+    ++k;
+  } else if (k + 1 < end && text.compare(k, 2, "\xc2\xa0") == 0) {
+    k += 2;
+  } else {
+    return 0;
+  }
+  for (const char* unit : {"mm", "cm", "m", "in", "ft"}) {
+    const std::size_t after = k + std::strlen(unit);
+    if (after <= end && text.compare(k, after - k, unit) == 0 &&
+        (after == end || !(letter(text[after]) || digit(text[after])))) {
+      return after - i;
+    }
+  }
+  return 0;
 }
 
 // The pseudo-language's text of a source.
@@ -693,6 +1034,11 @@ std::string pseudo(const std::string& source) {
       }
       out += '&';
       ++i;
+      continue;
+    }
+    if (const std::size_t size = sizeLength(source, i, end); size > 0) {
+      out += source.substr(i, size);
+      i += size;
       continue;
     }
     const std::size_t length = codePointLength(source, i);
@@ -1147,12 +1493,35 @@ std::set<std::string> scanCore(const fs::path& root, int& files, std::set<std::s
     if (scannedSource(relative)) sources.push_back(relative);
   }
   std::sort(sources.begin(), sources.end());
-  for (const std::string& relative : sources) {
+  // Read some at a time, scanned in their order: on a machine that has the
+  // tree over the network each file read alone is a wait of its own, and
+  // repo.model-messages waited 6 to 44 s for 1 s of processor time
+  // (mitcad#7610).
+  struct Source {
     bool ok = false;
-    const std::string text = readFile(root / relative, ok);
-    if (!ok) continue;
-    ++files;
-    scanRust(text, found, plurals);
+    std::string text;
+  };
+  constexpr std::size_t readers = 16;
+  constexpr std::size_t ahead = 256; // so many texts are held at once
+  for (std::size_t first = 0; first < sources.size(); first += ahead) {
+    std::vector<Source> texts(std::min(ahead, sources.size() - first));
+    std::atomic<std::size_t> next{0};
+    const auto read = [&] {
+      for (std::size_t i = next++; i < texts.size(); i = next++) {
+        texts[i].text = readFile(root / sources[first + i], texts[i].ok);
+      }
+    };
+    std::vector<std::future<void>> tasks;
+    for (std::size_t i = 1; i < std::min(readers, texts.size()); ++i) {
+      tasks.push_back(std::async(std::launch::async, read));
+    }
+    read();
+    for (std::future<void>& task : tasks) task.get();
+    for (const Source& source : texts) {
+      if (!source.ok) continue;
+      ++files;
+      scanRust(source.text, found, plurals);
+    }
   }
   return found;
 }
@@ -1722,6 +2091,51 @@ std::set<std::string> templatesOf(const std::string& source) {
   return found;
 }
 
+// The two generated lists (the texts of kTemplatesFile and
+// kPluralTemplatesFile) as a catalogue with every template of both, for
+// pseudoCatalogue: the context that lupdate gives them, nothing translated.
+Catalogue listedMessages(const std::string& list, const std::string& pluralList) {
+  Context context;
+  context.name = "ModelMessage";
+  const auto add = [&context](const std::set<std::string>& templates, bool numerus) {
+    for (const std::string& text : templates) {
+      Message message;
+      message.source = text;
+      message.rawSource = "<source>" + encode(text) + "</source>";
+      message.numerus = numerus;
+      context.messages.push_back(message);
+    }
+  };
+  add(templatesOf(list), false);
+  add(templatesOf(pluralList), true);
+  Catalogue catalogue;
+  catalogue.language = "en";
+  catalogue.contexts.push_back(context);
+  return catalogue;
+}
+
+// pseudo-messages ROOT OUT.ts: the pseudo-language of the model's messages,
+// from the generated lists and no language's file, so that a template which
+// the languages do not have yet is in it.
+int pseudoMessages(const fs::path& root, const fs::path& out) {
+  std::string texts[2];
+  const char* const lists[2] = {kTemplatesFile, kPluralTemplatesFile};
+  for (int i = 0; i < 2; ++i) {
+    const fs::path path = root / lists[i];
+    bool ok = false;
+    texts[i] = readFile(path, ok);
+    if (!ok || templatesOf(texts[i]).empty()) {
+      std::cerr << path.string() << ": " << (ok ? "no templates found" : "cannot read") << "\n";
+      return 1;
+    }
+  }
+  if (!writeFile(out, pseudoCatalogue(listedMessages(texts[0], texts[1])))) {
+    std::cerr << out.string() << ": cannot write\n";
+    return 1;
+  }
+  return 0;
+}
+
 // messages ROOT [--write]: the templates of core/ against the generated
 // list (the ctest repo.model-messages), or the list written again.
 int messages(const fs::path& root, bool write) {
@@ -1798,6 +2212,26 @@ int selfTest() {
       ++failures;
     }
   };
+  // A language's words of the component search against the things.
+  {
+    const auto wordsOf = [&expect](const std::vector<std::pair<std::string, std::string>>& entries) {
+      std::string ts = "<TS version=\"2.1\" language=\"fr\">\n<context>\n<name>ComponentSearch</name>\n";
+      for (const auto& [source, words] : entries) {
+        ts += "<message>\n<source>" + source + "</source>\n<translation>" + words + "</translation>\n</message>\n";
+      }
+      Catalogue catalogue;
+      std::string error;
+      expect(parse(ts + "</context>\n</TS>\n", catalogue, error), "the search words: " + error);
+      return catalogue;
+    };
+    const Catalogue things = wordsOf({{"nut", "nut"}, {"pin", "pin"}, {"(other-words)", "hub"}});
+    const Catalogue whole = wordsOf({{"nut", "un"}, {"pin", "deux, trois"}, {"(small-words)", "et"}});
+    expect(searchWordProblems(things, whole).empty(), "whole search words have no problem");
+    const std::vector<std::string> problems =
+        searchWordProblems(things, wordsOf({{"nut", ""}, {"bolt", "un"}, {"(small-words)", "et,, ou, et"}}));
+    expect(problems.size() == 4, "search words: one empty, one unknown, an empty word, one missing (" +
+                                     std::to_string(problems.size()) + ")");
+  }
   const std::string ts =
       "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE TS>\n<TS version=\"2.1\" language=\"fi\" "
       "sourcelanguage=\"en\">\n<context>\n    <name>QObject</name>\n"
@@ -1842,6 +2276,67 @@ int selfTest() {
                                           std::to_string(counts.problems.size()));
   expect(placeholders("%1 and %L2, %n, 100%") == std::set<std::string>{"%1", "%2", "%n"}, "placeholders");
   expect(hasAccelerator("&File") && !hasAccelerator("A && B") && !hasAccelerator("A & B"), "accelerators");
+  // Spaces inside a number and inside the quotes of a placeholder
+  // (mitcad#6785): the forms the catalogues had, and those they may have.
+  expect(splitNumber("reached evenly (0.01 to 100)", "(0. 01' den 100' e)") == "0.01" &&
+             splitNumber("less than 0.001 mm", "0. 001 mm' den az") == "0.001" &&
+             splitNumber("splines of 37.5 and 45 degrees", "37. 5 ve 45 derecelik") == "37.5" &&
+             splitNumber("less than 0.001 mm", "alle 0,\xc2\xa0""001 mm") == "0.001",
+         "a number split by a space");
+  expect(splitNumber("(0.01 to 100)", "(0.01 ile 100)").empty() && splitNumber("0.5 mm", "0,5 mm").empty() &&
+             splitNumber("such as 20, 2 in or d1 * 2", "20, 2 in veya d1 * 2").empty() &&
+             splitNumber("0.5 mm in 2 steps", "2 adet 0.5. 2 mm").empty() &&
+             splitNumber("10.01 mm", "0. 01 mm").empty() && splitNumber("version 1.", "1. 2").empty() &&
+             splitNumber("50, 99, 99.9 or 99.99 %", "50, 99, 99,9 o 99,99 %").empty(),
+         "no number split by a space");
+  expect(hasLooseQuotes("\xe2\x80\x9c %1 \xe2\x80\x9d nevar") && hasLooseQuotes("{\"sketch\": \" %3 \", \"curves\"}") &&
+             hasLooseQuotes("\xe2\x80\x9e%1 \xe2\x80\x9c") && hasLooseQuotes("\xc2\xab at%12 \xc2\xbb") &&
+             hasLooseQuotes("\" %L1\"") && hasLooseQuotes("\"%n \""),
+         "a space inside a placeholder's quotes");
+  expect(!hasLooseQuotes("\xe2\x80\x9c%1\xe2\x80\x9d is") && !hasLooseQuotes("\"%1\" %2 \"%3\"") &&
+             !hasLooseQuotes("\xc2\xab\xc2\xa0%1\xc2\xa0\xc2\xbb %2") &&
+             !hasLooseQuotes("\xe2\x80\x9e%1\xe2\x80\x9c %2 \xe2\x80\x9e%3\xe2\x80\x9c") &&
+             !hasLooseQuotes("\xe2\x80\x9d%1\xe2\x80\x9d %2 \xe2\x80\x9d%3\xe2\x80\x9d") &&
+             !hasLooseQuotes("%1 \"0.00\" ya da %2"),
+         "no space inside a placeholder's quotes");
+  {
+    Catalogue spaced;
+    expect(parse("<TS version=\"2.1\" language=\"tr\">\n<context>\n    <name>ModelMessage</name>\n"
+                 "    <message>\n        <source>less than 0.001 mm</source>\n        <translation>0. 001 mm&apos; den "
+                 "az</translation>\n    </message>\n"
+                 "    <message>\n        <source>&quot;%1&quot; is no unit</source>\n        <translation>&quot; %1 "
+                 "&quot; birim de\xc4\x9fildir</translation>\n    </message>\n"
+                 "    <message>\n        <source>&quot;%1&quot; of 0.5 mm</source>\n        <translation>0.5 mm "
+                 "&quot;%1&quot;</translation>\n    </message>\n</context>\n</TS>\n",
+                 spaced, error),
+           "the catalogue with spaces parses: " + error);
+    const std::vector<std::string> found = examine(spaced).problems;
+    expect(found.size() == 2 && found[0].find("inside the number 0.001") != std::string::npos &&
+               found[1].find("between a quotation mark and a placeholder") != std::string::npos,
+           "two problems (a split number, spaced quotes), not " + std::to_string(found.size()));
+  }
+  // A file filter that lost its pattern and a machine translation's leftovers
+  // (mitcad#7874), beside texts that keep theirs.
+  {
+    const auto message = [](const std::string& source, const std::string& text) {
+      return "    <message>\n        <source>" + source + "</source>\n        <translation>" + text +
+             "</translation>\n    </message>\n";
+    };
+    Catalogue left;
+    expect(parse("<TS version=\"2.1\" language=\"tr\">\n<context>\n    <name>Export</name>\n" +
+                     message("STEP (*.step *.stp);;All files (*)", "STEP (*.step *.stp);;T\xc3\xbcm dosyalar (*)") +
+                     message("Names to list (* for all)", "Listelenecek adlar (hepsi i\xc3\xa7in *)") +
+                     message("Haas pre-NGC", "Haas NGC \xc3\xb6ncesi") +
+                     message("BRep (*.brep)", "BRep (Bkz.*.brep)") + message("Text of %1", "NGC %1 metni") +
+                     message("Computing %1", "%1 (\xc4\xb0ngilizce).") + "</context>\n</TS>\n",
+                 left, error),
+           "the catalogue with leftovers parses: " + error);
+    const std::vector<std::string> found = examine(left).problems;
+    expect(found.size() == 3 && found[0].find("the file filter patterns") != std::string::npos &&
+               found[1].find("has NGC, left over") != std::string::npos &&
+               found[2].find("ngilizce), left over") != std::string::npos,
+           "three problems (a filter's pattern, two leftovers), not " + std::to_string(found.size()));
+  }
   // The English catalogue's plural forms (mitcad#1756): the planted one's
   // non-plural messages are problems, its forms have no bracketed plural.
   expect(hasBracketedPlural("%n body(ies)") && hasBracketedPlural("Face(s)") && !hasBracketedPlural("f (s) x") &&
@@ -1882,11 +2377,44 @@ int selfTest() {
   expect(hasAccelerator(pseudo("E&xit")) && !hasAccelerator(pseudo("A && B")), "pseudo accelerators kept");
   expect(pseudo(" min") == " [m\xc3\xad\xc3\xb1 \xc2\xb7\xc2\xb7]", "pseudo leading space kept: " + pseudo(" min"));
   expect(pseudo("<b>Bold</b>").find("<b>") != std::string::npos, "pseudo markup kept");
+  // A size keeps its unit as it is typed (mitcad#6811), the words beside it
+  // are marked, also an "in" after a placeholder or a name.
+  const std::string sizes = pseudo("%1 needs a length, such as 25 mm or 1 in.");
+  expect(sizes.find(" 25 mm \xc3\xb3r 1 in ") != std::string::npos, "pseudo sizes kept: " + sizes);
+  const std::string joined = pseudo("0.5\xc2\xa0in or 2,5 cm");
+  expect(joined.rfind("[0.5\xc2\xa0in \xc3\xb3r 2,5 cm ", 0) == 0, "pseudo joined sizes kept: " + joined);
+  for (const char* const words : {"%1 in %2", "D1 in it", "2 inputs", "2 cmd"}) {
+    const std::string marked = pseudo(words);
+    expect(marked.find(" in") == std::string::npos && marked.find(" cm") == std::string::npos,
+           "pseudo words marked: " + marked);
+  }
   Catalogue pseudoParsed;
   expect(parse(pseudoCatalogue(catalogue), pseudoParsed, error), "the pseudo-language parses");
   const Counts pseudoCounts = examine(pseudoParsed);
   expect(pseudoCounts.unfinished == 0 && pseudoCounts.problems.empty() && pseudoCounts.obsolete == 0,
          "the pseudo-language is complete and keeps placeholders and accelerators");
+  // The model's part of it, from the generated lists as they are written: a
+  // plain template, one with each escape and a plural one, each marked.
+  {
+    const std::string escaped = "  \"%1\" <b> & C:\\new\n";
+    const Catalogue listed = listedMessages(templatesSource({"feature %1 does not exist", escaped}),
+                                            pluralTemplatesSource({"%n edges of %1"}));
+    Catalogue model;
+    expect(parse(pseudoCatalogue(listed), model, error), "the pseudo-language of the lists parses: " + error);
+    std::map<std::string, bool> plurals;
+    if (model.contexts.size() == 1 && model.contexts[0].name == "ModelMessage") {
+      for (const Message& message : model.contexts[0].messages) {
+        plurals[message.source] = message.numerus;
+        expect(message.translations.size() == (message.numerus ? 2U : 1U), "the forms of " + message.source);
+        for (const std::string& text : message.translations) {
+          expect(text == pseudo(message.source) && text.find('[') != std::string::npos, "marked: " + text);
+        }
+      }
+    }
+    expect(plurals == std::map<std::string, bool>{
+                          {"feature %1 does not exist", false}, {escaped, false}, {"%n edges of %1", true}},
+           "every template of the two lists is in the pseudo-language, its escapes undone");
+  }
   expect(decode(encode("a<b>&'\"\t")) == "a<b>&'\"\t", "encode and decode");
   std::string listError;
   const std::vector<Listed> listed = readList("# comment\nfi 12\n\nxx 0 # a test\n", listError);
@@ -2091,6 +2619,7 @@ int selfTest() {
 void usage() {
   std::cerr << "usage: mitcad-translations check|baseline LANGUAGES.TXT\n"
                "       mitcad-translations prepare|pseudo IN.ts OUT.ts\n"
+               "       mitcad-translations pseudo-messages SOURCE-ROOT OUT.ts\n"
                "       mitcad-translations messages SOURCE-ROOT [--write]\n"
                "       mitcad-translations --self-test\n";
 }
@@ -2108,6 +2637,7 @@ int main(int argc, char* argv[]) {
   if (args.size() == 3 && (args[0] == "prepare" || args[0] == "pseudo")) {
     return transform(args[1], args[2], args[0] == "pseudo");
   }
+  if (args.size() == 3 && args[0] == "pseudo-messages") return pseudoMessages(args[1], args[2]);
   if ((args.size() == 2 || (args.size() == 3 && args[2] == "--write")) && args[0] == "messages") {
     return messages(args[1], args.size() == 3);
   }

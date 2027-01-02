@@ -55,3 +55,51 @@ mod split_for_bed_tests;
 // A body's print orientation: a face or a direction, kept through option
 // changes, laid so by the exports, plates and Print Analysis (mitcad#2910).
 mod print_orientation_tests;
+// Support Regions: support enforcers and blockers written as the slicers'
+// support painting in 3MF (mitcad#4406).
+mod support_regions_4406_tests;
+// Faces coloured on their own as a slicer's multi-filament painting
+// (mitcad#4348).
+mod painted_faces_tests;
+// Infill Zones: the slicers' modifier volumes, the estimate, and Use in
+// Print Settings of a study's optimised infill (mitcad#6068).
+mod infill_zones_6068_tests;
+// Send to Slicer's Merge into One Part: the bodies as one 3MF part or one
+// STL mesh, their solids joined in the export only (mitcad#5564).
+mod merge_one_part_5564_tests;
+// Print Appearance: the appearances' height images as relief in the 3MF and
+// STL files (mitcad#6169).
+mod print_appearance_6169_tests;
+// A print strength study of bodies printed otherwise (mitcad#5986).
+mod print_strength_bodies_tests;
+// The filaments' mapping mode as the project's one text (mitcad#6656).
+mod filament_map_mode_6656_tests;
+// Nozzles assigned to a plate's filaments by hand: read, kept, edited and
+// written for Bambu Studio (mitcad#6676).
+mod nozzle_assignments_6676_tests;
+// A user preset's system preset and own keys in the written project
+// (mitcad#6767).
+mod user_preset_parent_6767_tests;
+// Print Appearance's Threads where a pattern repeats a cosmetic Thread
+// feature alone (mitcad#6744).
+mod print_placed_threads_6744_tests;
+// Print Appearance's Threads where a pattern or mirror repeats a Thread
+// feature, modelled or cosmetic, with the feature of its face
+// (mitcad#6746).
+mod print_repeated_threads_6746_tests;
+// Print Appearance's Fillets and Chamfers where a pattern or mirror repeats
+// a Fillet or Chamfer feature (mitcad#6749).
+mod print_repeated_roundings_6749_tests;
+// Print Appearance's Exclude on a face that a feature's own face lies flush
+// with (mitcad#6871).
+mod print_flush_faces_6871_tests;
+// What a design's copy changes from its library item, and its reset to the
+// library's values (mitcad#7111).
+mod library_changes_7111_tests;
+// The values a slicer reads from an object of a project, not from its
+// parts (mitcad#7492), and those it keeps for the whole project
+// (mitcad#7496).
+mod print_object_settings_7492_tests;
+// 100 % infill in a pattern that does not work at it: the warning of the
+// export and of set_property (mitcad#7719).
+mod full_infill_7719_tests;

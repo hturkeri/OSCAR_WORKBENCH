@@ -11,14 +11,13 @@
 #include <QJsonDocument>
 #include <QProcess>
 #include <QRegularExpression>
-#include <QSettings>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QtLogging>
 
 #include "../files/RemoteTask.hpp"
 #include "../framework/Json.hpp"
-#include "CloudService.hpp"
+#include "../framework/OutsideProgram.hpp"
 #include "mitcad_bridge/lib.h"
 
 namespace mitcad {
@@ -28,12 +27,6 @@ namespace {
 struct Text {
   Q_DECLARE_TR_FUNCTIONS(CloudClient)
 };
-
-// The address given with --cloud-service for this run ("" none).
-QString& serviceOption() {
-  static QString option;
-  return option;
-}
 
 // A name made safe as a folder's name on every system.
 QString folderName(const QString& name) {
@@ -51,20 +44,19 @@ QString folderName(const QString& name) {
 
 } // namespace
 
-void setCloudServiceOption(const QString& address) { serviceOption() = address.trimmed(); }
-
 void setCloudAppVersion(const QString& version) {
   if (!cloud_set_app_version(rustStr(version.toUtf8()))) {
     qWarning("MitCad Cloud: the app's version was set after the first request");
   }
 }
 
-QString cloudServiceAddress() {
-  return cloudServiceAddressFrom(serviceOption(), qEnvironmentVariable("MITCAD_CLOUD_SERVICE"),
-                                 QSettings().value(QStringLiteral("cloud/service")).toString());
-}
-
 QString cloudWorkingCopiesFolder() {
+  // Loopback UI tests need fresh working copies even when the OS reuses a
+  // previous fixture server's address.
+  const QString testFolder = qEnvironmentVariable("MITCAD_TEST_CLOUD_WORKING_COPIES");
+  if (qEnvironmentVariableIntValue("MITCAD_TEST_CLOUD_ENABLED") == 1 && QDir::isAbsolutePath(testFolder)) {
+    return QDir::cleanPath(testFolder);
+  }
   const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
   return QDir::cleanPath(data + QStringLiteral("/MitCad Cloud"));
 }
@@ -212,7 +204,8 @@ bool openCloudSignInPage(const QString& url) {
     const QString executable = arguments.isEmpty() ? QString() : arguments.takeFirst();
     arguments << url;
     qInfo().noquote() << QStringLiteral("MitCad Cloud: sign-in page opened with the test's program %1").arg(executable);
-    return QProcess::startDetached(executable, arguments);
+    // The user's environment, as a browser of theirs gets (mitcad#4099).
+    return startOutsideProgram(executable, arguments);
   }
   return QDesktopServices::openUrl(QUrl(url));
 }

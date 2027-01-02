@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Library designs of several parts (mitcad#2909; `docs/libraries.md`,
-//! *Parts*; `commands-2.md`, "Library designs of several parts").
+//! *Parts*; `reference/linked-designs.md`, "Library designs of several parts").
 //!
 //! A library component's manifest entry may name **parts**: groups of its
 //! design's bodies by their names (`[{"id": "shell", "name": "Shell",
@@ -31,14 +31,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{DocState, ModelError, invalid};
+use super::{DocState, Document, ModelError, invalid};
 use crate::features::derived_part::joint_frame_name;
 use crate::features::{FeatureDef, GeomRef, JointDef, JointOrigin, OccurrencePath, ValueInput};
 use crate::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
 use crate::kernel::Kernel;
 use crate::library::{DesignPart, LibraryRef, LibrarySource, PartRef, part_name};
 use crate::parameters::ParamId;
-use crate::recompute::{Cache, recompute};
 use crate::transform::Transform;
 
 /// The parts of `source` an insert makes: all of them, or the one whose
@@ -113,21 +112,21 @@ pub(super) struct PartJoint {
 /// The joints of the design `state` (in the insert's options) between two
 /// of `parts` (of `all`): joints that hold, each of whose origins lies on
 /// the bodies of one part (the visible bodies placed in the occurrence it
-/// is on, or the root's body it is on), two different parts both made.
+/// is on, or the root's body it is on), two different parts both made. The
+/// design was read from `file`; a cancel of `document`'s job stops it.
 pub(super) fn part_joints<K: Kernel>(
-    kernel: &K,
+    document: &Document<K>,
     state: &DocState,
+    file: &str,
     parts: &[DesignPart],
     all: &[DesignPart],
-) -> Vec<PartJoint> {
+) -> Result<Vec<PartJoint>, ModelError> {
     if parts.len() < 2 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(result) = recompute(kernel, state, &mut Cache::default(), None) else {
-        return Vec::new();
-    };
+    let result = document.recompute_linked(state, file)?;
     let names = super::display_names(state, &result);
-    let assembly = state.assembly.at_placements(&result.placements);
+    let assembly = state.placed_assembly(&result.placements);
     let placement = |o: OccurrenceUid| {
         result
             .placements
@@ -135,14 +134,7 @@ pub(super) fn part_joints<K: Kernel>(
             .copied()
             .unwrap_or(Transform::IDENTITY)
     };
-    let owned = |c: ComponentUid| {
-        result
-            .owners
-            .iter()
-            .filter(|(_, owner)| **owner == c)
-            .map(|(b, _)| *b)
-            .collect::<Vec<_>>()
-    };
+    let owned = |c: ComponentUid| result.bodies_of(c);
     let instances: Vec<_> = assembly
         .instances(&placement, &owned)
         .into_iter()
@@ -220,7 +212,7 @@ pub(super) fn part_joints<K: Kernel>(
             ],
         });
     }
-    out
+    Ok(out)
 }
 
 impl DocState {
@@ -251,6 +243,8 @@ impl DocState {
             let mut def = joint.def.clone();
             def.a = origin(joint.parts[0], &joint.frames[0]);
             def.b = origin(joint.parts[1], &joint.frames[1]);
+            // (Its frames are where the joint put them, turned already.)
+            def.aim = None;
             let name = crate::exchange::unique_name(&joint.name, &mut taken);
             let added = self.add_feature_in(&FeatureDef::Joint(def), Some(&name), parent)?;
             made.push(added.uid);

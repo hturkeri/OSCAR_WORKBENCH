@@ -19,7 +19,10 @@
 //! - the material it added in a chart's plane (on the chart's front
 //!   surface, through the thickness, walls normal to it: an Extrude Join of
 //!   a sketch on a face of the sheet by the sheet's thickness into it, a
-//!   joined copy of a face) is united with the panel it touches, and with
+//!   joined copy of a face; only where the result's faces on the chart's
+//!   back surface cover it too, so that a side of material added to
+//!   another panel lying in the chart's front plane is not taken,
+//!   mitcad#5114) is united with the panel it touches, and with
 //!   other panels of that plane it then meets (mitcad#242, mitcad#2117); the
 //!   curves of an Extrude's added material that lie on its profile's sketch
 //!   curves keep those curves' identities, as a joined Face's do, so a
@@ -34,6 +37,12 @@
 //!   material outside the thickness, thinner or thicker than the sheet,
 //!   slanted, in no flat face's plane or touching none there
 //!   (`rederive_words.rs`, mitcad#3117).
+//!
+//! A cut or a Split Body that leaves a body in pieces (mitcad#7363) gives
+//! every piece the sheet re-derived from the body's before it, as the piece
+//! that keeps the body's id: all the material outside the piece is what it
+//! lost. A piece whose sheet cannot be re-derived is no longer a sheet, with
+//! that reason, and the feature warns.
 //!
 //! An Extrude cut chooses the walls it leaves (mitcad#3088, its
 //! `sheet_walls`), as a Combine cut (mitcad#3176), a Hole and a Revolve
@@ -101,6 +110,11 @@ const REBUILT_DIFFERS: &str = "the result is not the sheet's material changed th
 // (mitcad#3117).
 #[path = "rederive_words.rs"]
 mod words;
+
+// What a Join's material gives up to stay sheet metal: the reliefs it
+// fills, and a corner gap from a wall it runs into (mitcad#5177).
+#[path = "rederive_gaps.rs"]
+mod gaps;
 
 /// The walls a feature's cut leaves in a folded sheet (mitcad#3088): an
 /// Extrude's `sheet_walls`, a Combine's (mitcad#3176), a Hole's and a
@@ -196,8 +210,10 @@ pub(crate) fn adapt<K: Kernel>(
             BodyChange::Remove(_) => None,
         })
         .filter(|body| !output.sheets.contains_key(body))
-        .filter_map(|body| sheet_source(ctx, output, body).map(|source| (body, source)))
+        .filter_map(|body| sheet_source(ctx, def, output, body).map(|source| (body, source)))
         .collect();
+    // Why each body lost its sheet, as the warnings say it.
+    let mut said: Vec<(BodyUid, String)> = Vec::new();
     for (body, source) in bodies {
         let Some(shape) = output.changes.iter().find_map(|c| match c {
             BodyChange::Set(b, shape) if *b == body => Some(shape.clone()),
@@ -205,6 +221,8 @@ pub(crate) fn adapt<K: Kernel>(
         }) else {
             continue;
         };
+        // A further piece of a body the cut split (mitcad#7363).
+        let split = body != source && !output.machined.iter().any(|m| m.pieces.contains(&body));
         let warnings = ctx.warnings.len();
         let result = adapted(ctx, source, &shape, walls);
         ctx.warnings.truncate(warnings);
@@ -239,12 +257,22 @@ pub(crate) fn adapt<K: Kernel>(
                 } else {
                     reason
                 };
-                let legacy_warning = legacy_cut.then(|| {
+                let legacy_warning = (legacy_cut && !split).then(|| {
                     format!("the body is no longer sheet metal and has no Flat Pattern: {reason}")
                 });
                 // A cut that chose its walls (mitcad#3088) says in its
                 // preview why the body is no longer sheet metal.
                 match walls {
+                    // A piece says so once for the reason its body gave.
+                    _ if split => {
+                        if !said.contains(&(source, reason.clone())) {
+                            ctx.warn(format!(
+                                "a piece of the split body is no longer sheet metal: {reason}; \
+                                 later sheet metal features do not take that piece, so to keep \
+                                 every piece sheet metal, use Sheet Cut instead"
+                            ));
+                        }
+                    }
                     Some(SheetWalls::Square) => ctx.warn(format!(
                         "its walls cannot be made square to the sheet, so the body is no longer \
                          sheet metal: {reason}"
@@ -254,12 +282,16 @@ pub(crate) fn adapt<K: Kernel>(
                     )),
                     None => {}
                 }
+                if split || walls.is_some() || legacy_cut {
+                    said.push((source, reason.clone()));
+                }
                 if scoped_square {
                     note_walls(ctx, source, NOT_SQUARED_ROW);
                 }
                 let change = if body != source {
-                    // A machined piece (mitcad#3176) is no sheet, with the
-                    // reason, as a copy is.
+                    // A machined piece (mitcad#3176) or a split's further
+                    // piece (mitcad#7363) is no sheet, with the reason, as a
+                    // copy is.
                     match ctx.env.sheets.get(&source) {
                         Some(state) => SheetChange::Set(super::invalid_copy(
                             &state.value,
@@ -319,17 +351,22 @@ fn valid_sheet<K: Kernel>(ctx: &EvalContext<'_, K>, body: BodyUid) -> bool {
 /// The body whose valid sheet the body `body` the feature set continues:
 /// `body` itself, or for a piece an assembly cut machined at an occurrence
 /// (mitcad#2131) the body it cut there (mitcad#3176), the definition's or
-/// the one earlier piece it cut again. None: no valid sheet to continue (a
-/// split's further piece, several earlier pieces cut at once).
+/// the one earlier piece it cut again, and for a further piece of a body the
+/// feature split (mitcad#7363) that body. None: no valid sheet to continue
+/// (several earlier pieces cut at once, a copy).
 fn sheet_source<K: Kernel>(
     ctx: &EvalContext<'_, K>,
+    def: &crate::features::FeatureDef,
     output: &FeatureOutput<K::Shape>,
     body: BodyUid,
 ) -> Option<BodyUid> {
     if ctx.env.sheets.contains_key(&body) {
         return valid_sheet(ctx, body).then_some(body);
     }
-    let change = output.machined.iter().find(|m| m.pieces.contains(&body))?;
+    let Some(change) = output.machined.iter().find(|m| m.pieces.contains(&body)) else {
+        return split_from(ctx, body)
+            .filter(|source| splits_bodies(def) && valid_sheet(ctx, *source));
+    };
     let earlier = ctx
         .env
         .machined
@@ -355,6 +392,29 @@ fn sheet_source<K: Kernel>(
         }
     };
     valid_sheet(ctx, source).then_some(source)
+}
+
+/// Whether every new body of the feature `def` that was made from another
+/// one is a piece of it, where it lay (mitcad#7363): a cut's and a Split
+/// Body's. (A pattern's or mirror's is a copy elsewhere.)
+fn splits_bodies(def: &crate::features::FeatureDef) -> bool {
+    cuts_material(def) || matches!(def, crate::features::FeatureDef::SplitBody(_))
+}
+
+/// The body there was before the feature that its new body `body` is a
+/// piece of (mitcad#7363): a cut that splits a body more than once makes
+/// pieces of its own pieces. None for a body that is no piece.
+pub(super) fn split_from<K: Kernel>(ctx: &EvalContext<'_, K>, body: BodyUid) -> Option<BodyUid> {
+    let made_from = &ctx.pieces.made_from;
+    let mut source = *made_from.get(&body)?;
+    // (Each step is an entry of its own.)
+    for _ in 0..made_from.len() {
+        match made_from.get(&source) {
+            Some(earlier) => source = *earlier,
+            None => break,
+        }
+    }
+    Some(source)
 }
 
 /// A cut across components with square walls (mitcad#3176): the rows of
@@ -416,6 +476,18 @@ fn joins_material<K: Kernel>(ctx: &EvalContext<'_, K>) -> bool {
     })
 }
 
+/// Whether the feature is an Extrude or a Revolve that joins material: a
+/// solid of its own that it leaves beside the bodies is none of theirs.
+pub(super) fn joins_profile<K: Kernel>(ctx: &EvalContext<'_, K>) -> bool {
+    use crate::features::{FeatureDef, Operation};
+    ctx.feature_entry(ctx.uid)
+        .is_ok_and(|entry| match &entry.def {
+            FeatureDef::Extrude(e) => e.operation == Operation::Join,
+            FeatureDef::Revolve(r) => r.operation == Operation::Join,
+            _ => false,
+        })
+}
+
 /// Whether the feature is a base feature that replaces bodies: a history
 /// import's fallback, the body its file stores in place of an item the
 /// import could not rebuild (`BaseDef::replaces`, mitcad#3407).
@@ -464,6 +536,7 @@ fn stored_reason<K: Kernel>(
     let misfit = match (read(ctx, body), ctx.body(body)) {
         (Ok((state, rules)), Ok(before)) => {
             words::added_material(ctx, &state, rules.thickness, &before, shape, &reason)
+                .map(|found| found.misfit)
         }
         _ => None,
     };
@@ -494,19 +567,21 @@ fn said_why<K: Kernel>(
     shape: &K::Shape,
     reason: String,
 ) -> String {
-    let misfit = match (read(ctx, body), ctx.body(body)) {
+    let found = match (read(ctx, body), ctx.body(body)) {
         (Ok((state, rules)), Ok(before)) => {
             words::added_material(ctx, &state, rules.thickness, &before, shape, &reason)
         }
         _ => None,
     };
     ctx.remark(
-        misfit.map_or(words::UNREAD, words::Misfit::remark),
+        found
+            .as_ref()
+            .map_or_else(|| words::UNREAD.to_owned(), words::Found::remark),
         Vec::new(),
     );
     let generic = reason.starts_with(REBUILT_DIFFERS) || reason == TOUCHES_NO_PANEL;
-    match misfit {
-        Some(misfit) if generic => misfit.reason().to_owned(),
+    match found {
+        Some(found) if generic => found.reason(),
         _ => reason,
     }
 }
@@ -630,8 +705,17 @@ fn rederive<K: Kernel>(
 #[path = "rederive_bends.rs"]
 mod bends;
 
+// The walls such a cut leaves, by its own names (mitcad#7766).
+#[path = "rederive_bend_walls.rs"]
+pub(in crate::sheet) mod bend_walls;
+
 // Holes and pockets inside a converted sheet's bends (mitcad#3886).
 pub(super) use bends::{BendHoles, holes_in_bends};
+
+// Sheet Cut projected along the sketch's normal (mitcad#6262).
+#[path = "rederive_projected.rs"]
+mod projected;
+pub(crate) use projected::projected_cut;
 
 /// A sheet re-derived for an ordinary feature: its state, the body's shape
 /// where it is not the feature's result (a cut across a bend, made normal
@@ -665,9 +749,15 @@ fn adapted<K: Kernel>(
     walls: Option<SheetWalls>,
 ) -> Result<Derived<K::Shape>, Failure> {
     // A Lofted Flange's sheet follows holes and cuts through its thickness
-    // (mitcad#2560); sheet features refuse it, so it is read here.
+    // (mitcad#2560); sheet features refuse it, so it is read here. So does
+    // the sheet of a Contour Roll of its own (mitcad#5356), and of one
+    // joined to a sheet's edge, its roll's chart and the sheet's flat panels
+    // together (mitcad#5792).
     if let Ok(state) = ctx.require_sheet(body)
-        && super::folded::lofted::lofted_panel(&state).is_some()
+        && (super::folded::lofted::lofted_panel(&state).is_some()
+            || super::folded::roll::rolled_panel(&state).is_some()
+            // And one with a formed Swept Flange (mitcad#6670).
+            || super::folded::swept::swept_chart(&state).is_some())
     {
         use super::folded::lofted::Refused;
         let thickness = ctx.sheet_rules(state.rules)?.value.thickness;
@@ -726,6 +816,49 @@ pub(crate) fn rederive_from<K: Kernel>(
     })
 }
 
+/// The sheet `state` of `before` re-derived from `shape` as the adapter
+/// re-derives an ordinary feature's result (mitcad#4914): a change that
+/// removes material from folded bends across them, as Sheet Cut cuts
+/// (mitcad#1628), otherwise a change of planar charts. The copies of a
+/// pattern or mirror of a developed cut across bends take this. Returns the
+/// state and the body's shape where it is not `shape` (a cut made normal to
+/// the material in a bend, which then warns as the adapter does).
+pub(crate) fn rederive_change<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    state: SheetState,
+    rules: &crate::features::sheet::SheetRulesDef<f64>,
+    before: &K::Shape,
+    shape: &K::Shape,
+) -> Result<(SheetState, Option<K::Shape>), String> {
+    let derived = derive_change(ctx, state, rules, before, shape).map_err(|f| match f {
+        Failure::Unsupported => String::from("the geometry kernel cannot read the result's faces"),
+        Failure::Reason(reason) => reason,
+    })?;
+    if let Some(warning) = derived.warning {
+        ctx.warn(warning);
+    }
+    Ok((derived.state, derived.shape))
+}
+
+fn derive_change<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    state: SheetState,
+    rules: &crate::features::sheet::SheetRulesDef<f64>,
+    before: &K::Shape,
+    shape: &K::Shape,
+) -> Result<Derived<K::Shape>, Failure> {
+    curved_refusal(&state)?;
+    if let Some(derived) = bends::across_bends(ctx, state.clone(), rules, before, shape, None)? {
+        return Ok(derived);
+    }
+    let (state, rebuilt) = derive_walls(ctx, state, rules, before, shape, None)?;
+    Ok(Derived {
+        state,
+        shape: rebuilt,
+        warning: None,
+    })
+}
+
 fn derive<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     state: SheetState,
@@ -733,7 +866,14 @@ fn derive<K: Kernel>(
     before: &K::Shape,
     shape: &K::Shape,
 ) -> Result<SheetState, Failure> {
-    derive_walls(ctx, state, rules, before, shape, None).map(|(state, _)| state)
+    match derive_walls(ctx, state, rules, before, shape, None)? {
+        (state, None) => Ok(state),
+        // A sheet whose body is not `shape` (a Join's material ripped from
+        // a wall or cut at a relief, mitcad#5177) cannot be paired with it.
+        (_, Some(_)) => Err(Failure::Reason(
+            "the added material would have to give up material to stay sheet metal".into(),
+        )),
+    }
 }
 
 /// The front of `front` moved a thickness along `f` (the direction from the
@@ -859,6 +999,54 @@ fn square_loss<K: Kernel>(
 /// tolerance) is rounding of the cutter's edges, not a cut of its own.
 const SQUARE_MINIMUM_AREA: f64 = 1e-4;
 
+/// The regions of material a feature added on a chart's front surface
+/// (`added`, chart coordinates of `domain`) that the result's faces on the
+/// chart's back surface (`back`) cover too, so that the material goes
+/// through the thickness there (mitcad#5114). A region they do not cover at
+/// all is a side of material that lies elsewhere and only touches this
+/// plane (a Join in a flange wall's plane drawn up to a slanted wall's
+/// outside surface: its side there lies in that wall's front plane), and
+/// is left to the other charts; a region covered in part stays, for the
+/// rebuild to measure.
+fn through_thickness<K: Kernel>(
+    ctx: &EvalContext<'_, K>,
+    domain: SheetDomainRef,
+    added: &[MaterialRegion],
+    back: &[MaterialRegion],
+    slot: &mut u32,
+) -> Result<Vec<MaterialRegion>, Failure> {
+    let mut kept = Vec::new();
+    for region in added {
+        let area = super::folded::develop::region_area(region)?;
+        let mut outside = 0.0;
+        if back.is_empty() {
+            outside = area;
+        } else {
+            let rest = kernel(ctx.kernel.sheet_trim_domain(&SheetTrimSpec {
+                operation: SheetTrimOperation::Difference,
+                domains: &[TrimDomain {
+                    domain,
+                    regions: vec![region.clone()],
+                    to_operation: Isometry2::IDENTITY,
+                }],
+                tools: back,
+                seams: &[],
+                tolerance: TOLERANCE,
+            }))?;
+            for d in &rest.domains {
+                for r in settled_regions(ctx.uid, slot, &d.regions)? {
+                    outside += super::folded::develop::region_area(&r)?;
+                }
+            }
+        }
+        // (A sliver is left as it was: too small to tell.)
+        if area <= SQUARE_MINIMUM_AREA || area - outside > SQUARE_MINIMUM_AREA {
+            kept.push(region.clone());
+        }
+    }
+    Ok(kept)
+}
+
 /// The refusal of a cut that keeps its cutter's walls (mitcad#3088,
 /// [`SheetWalls::Cutter`]) where they are not square to the material.
 const CUTTER_WALLS: &str = "the cut keeps the cutter's walls, which are not square to the \
@@ -896,6 +1084,15 @@ fn derive_walls<K: Kernel>(
         }
     }
     let mut slot = 0;
+    // The edges the outline's curves were read from, for the walls they
+    // are the cut's (mitcad#7447).
+    let mut made: Vec<(u32, Curve3)> = Vec::new();
+    // What an Extrude Join's material gives up to stay sheet (mitcad#5177):
+    // the regions cut from it, each with its plane's chart.
+    let join = !square && joins_material(ctx);
+    let mut tool_slot = gaps::FIRST_SLOT;
+    let mut given_up: Vec<SheetPatch> = Vec::new();
+    let (mut ripped, mut relieved) = (false, false);
     for group in groups {
         // A panel of the plane holds it (a developed bend alone is not
         // re-derived).
@@ -918,7 +1115,7 @@ fn derive_walls<K: Kernel>(
         };
         let f = front_frame.normal().map(|v| v * front_to_back_sign.sign());
         // The new outline: the result's faces on the front surface.
-        let outline = front_outline(ctx, &faces, shape, &front_frame, f, &mut slot)?;
+        let outline = front_outline(ctx, &faces, shape, &front_frame, f, &mut slot, &mut made)?;
         // The material each chart of the plane lost: against its domains,
         // or, where straight cuts the domains do not hold are on the sheet,
         // against the input's own front outline (so that only this
@@ -926,7 +1123,15 @@ fn derive_walls<K: Kernel>(
         let mut removed = Vec::new();
         if !state.overlays.is_empty() {
             let before_faces = kernel(ctx.kernel.face_geometries(before))?;
-            let old = front_outline(ctx, &before_faces, before, &front_frame, f, &mut slot)?;
+            let old = front_outline(
+                ctx,
+                &before_faces,
+                before,
+                &front_frame,
+                f,
+                &mut slot,
+                &mut Vec::new(),
+            )?;
             let result = kernel(ctx.kernel.sheet_trim_domain(&SheetTrimSpec {
                 operation: SheetTrimOperation::Difference,
                 domains: &[TrimDomain {
@@ -946,7 +1151,9 @@ fn derive_walls<K: Kernel>(
         // lost goes too, so nothing of the sheet stays inside the cutter.
         let back_outline = if square && state.overlays.is_empty() {
             let back = back_frame(&front_frame, f, thickness);
-            Some(front_outline(ctx, &faces, shape, &back, f, &mut slot)?)
+            Some(front_outline(
+                ctx, &faces, shape, &back, f, &mut slot, &mut made,
+            )?)
         } else {
             None
         };
@@ -1024,6 +1231,48 @@ fn derive_walls<K: Kernel>(
                 added.extend(added_regions(ctx.uid, &mut slot, &domain.regions)?);
             }
         }
+        // Only material through the thickness is the chart's (mitcad#5114):
+        // a side of material added to another panel may lie in this
+        // chart's front plane (a Join drawn up to a slanted wall's outside
+        // surface) without being material of this plane.
+        if !added.is_empty() {
+            let back = back_frame(&front_frame, f, thickness);
+            // (Where the back cannot be read, the material is taken as
+            // before, for the rebuild to measure. Its curves only measure,
+            // so they take no numbers from the generated curves that stay.)
+            let mut scratch = slot;
+            if let Ok(back_outline) =
+                front_outline(ctx, &faces, shape, &back, f, &mut scratch, &mut Vec::new())
+                && let Ok(kept) =
+                    through_thickness(ctx, stationary.domain, &added, &back_outline, &mut scratch)
+            {
+                added = kept;
+            }
+        }
+        // An Extrude Join's material gives up the reliefs it fills and a
+        // corner gap from a wall it runs into (mitcad#5177).
+        let given = if join && !added.is_empty() {
+            gaps::give_up(
+                ctx,
+                &state,
+                rules,
+                &stationary,
+                &mut added,
+                &mut slot,
+                &mut tool_slot,
+            )
+        } else {
+            gaps::GivenUp::default()
+        };
+        relieved |= given.relieved;
+        ripped |= !given.rips.is_empty();
+        for tool in &given.tools {
+            given_up.push(SheetPatch {
+                domain: stationary.domain,
+                regions: vec![tool.clone()],
+                embedding: stationary.embedding.clone(),
+            });
+        }
         let renamed = if added.is_empty() {
             Vec::new()
         } else {
@@ -1069,7 +1318,35 @@ fn derive_walls<K: Kernel>(
             state = merge_coplanar(ctx, trial, primary)?;
         }
         keep_old_names(&mut state, &renamed);
+        // Each rip is a corner gap of the sheet (mitcad#2098) between the
+        // face that now holds the material beside it and the wall.
+        // (Where none of the material is kept, it rests on no face.)
+        for rip in &given.rips {
+            let Some(holder) = state.charts.iter().find_map(|patch| {
+                let SheetDomainRef::Panel(id) = patch.domain else {
+                    return None;
+                };
+                let map = planar_map(&patch.embedding, &stationary.embedding).ok()?;
+                let at = super::folded::develop::inverse(map).point(rip.beside);
+                patch
+                    .regions
+                    .iter()
+                    .any(|r| super::flat::contains(r, at))
+                    .then_some(id)
+            }) else {
+                continue;
+            };
+            state
+                .gaps
+                .retain(|g| !(g.panels.contains(&holder) && g.panels.contains(&rip.wall)));
+            state.gaps.push(SheetGap {
+                panels: [holder, rip.wall],
+                line: rip.line,
+                width: thickness,
+            });
+        }
     }
+    keep_cut_walls(ctx, shape, &mut state, &made);
     // The re-derived sheet must be the result.
     let geometry = kernel(ctx.kernel.sheet_shape(
         &SheetShapeSpec {
@@ -1089,7 +1366,17 @@ fn derive_walls<K: Kernel>(
     };
     let rebuilt_shape = super::folded::cut::with_overlays(ctx, &state, solid.shape.clone())?;
     let rebuilt = kernel(ctx.kernel.mass_properties(&rebuilt_shape))?;
-    let actual = kernel(ctx.kernel.mass_properties(shape))?;
+    // Where a Join's material gave up material (mitcad#5177), the sheet must
+    // be its result less that.
+    let given_target = if given_up.is_empty() {
+        None
+    } else {
+        Some(gaps::expected(ctx, thickness, before, shape, &given_up)?)
+    };
+    let actual = kernel(
+        ctx.kernel
+            .mass_properties(given_target.as_ref().unwrap_or(shape)),
+    )?;
     let size = actual.volume.abs().cbrt().max(1.0);
     let off = |a: f64, b: f64, scale: f64| (a - b).abs() > 1e-6 * scale.max(1.0);
     if off(rebuilt.volume, actual.volume, actual.volume.abs())
@@ -1112,6 +1399,17 @@ fn derive_walls<K: Kernel>(
             rebuilt.volume, rebuilt.area, actual.volume, actual.area
         )
         .into());
+    }
+    if given_target.is_some() {
+        // The body is the re-derived sheet: the Join's material less what
+        // it gave up, which its panel says (mitcad#5177).
+        if ripped {
+            ctx.remark(gaps::RIPPED, Vec::new());
+        }
+        if relieved {
+            ctx.remark(gaps::RELIEVED, Vec::new());
+        }
+        return Ok((finished(state, rules)?, Some(rebuilt_shape)));
     }
     Ok((finished(state, rules)?, None))
 }
@@ -1174,7 +1472,8 @@ fn finished(
 /// The material regions of a shape's faces on the front plane of a chart
 /// (`front` its frame, `f` its front-to-back direction), in the chart's
 /// coordinates; each face's loops on their own (faces of one plane may
-/// share edges).
+/// share edges). `made` gets each generated curve's number with the edge it
+/// was read from.
 fn front_outline<K: Kernel>(
     ctx: &EvalContext<'_, K>,
     faces: &[(Vec<String>, crate::datum::SurfaceGeometry)],
@@ -1182,6 +1481,7 @@ fn front_outline<K: Kernel>(
     front: &crate::profile::SketchFrame,
     f: V3,
     slot: &mut u32,
+    made: &mut Vec<(u32, Curve3)>,
 ) -> Result<Vec<MaterialRegion>, Failure> {
     let mut outline = Vec::new();
     for (names, surface) in faces {
@@ -1210,13 +1510,131 @@ fn front_outline<K: Kernel>(
                 .with_detail(format!("the result's face {name} has no usable name"))
                 .text()
         })?;
+        let edges = kernel(ctx.kernel.curves_of(shape, &name))?;
         let mut curves = Vec::new();
-        for curve in kernel(ctx.kernel.curves_of(shape, &name))? {
-            curves.push(planar_curve(&curve, front)?);
+        for curve in &edges {
+            curves.push(planar_curve(curve, front)?);
         }
-        outline.extend(regions(ctx.uid, slot, curves)?);
+        let mut numbers = Vec::new();
+        outline.extend(numbered_regions(ctx.uid, slot, curves, &mut numbers)?);
+        made.extend(
+            numbers
+                .into_iter()
+                .map(|(number, edge)| (number, edges[edge].clone())),
+        );
     }
     Ok(outline)
+}
+
+/// The face of `edge` beside a front or back of the sheet; None for an edge
+/// between two such surfaces or on none.
+fn beside_surface(edge: &crate::topo::EdgeName) -> Option<&crate::topo::FaceName> {
+    use super::pick::{PickedFace, parse_face};
+    let is_surface = |face: &crate::topo::FaceName| {
+        matches!(parse_face(&face.to_string()), Some(PickedFace::Surface(_)))
+    };
+    let [a, b] = edge.faces();
+    match (is_surface(a), is_surface(b)) {
+        (true, false) => Some(b),
+        (false, true) => Some(a),
+        _ => None,
+    }
+}
+
+/// Whether `face` is a wall the sheet itself names by a curve.
+fn is_sheet_wall(face: &crate::topo::FaceName) -> bool {
+    matches!(
+        super::pick::parse_face(&face.to_string()),
+        Some(super::pick::PickedFace::Wall(..))
+    )
+}
+
+/// Records in the re-derived `state` which wall of the feature's result
+/// `shape` each curve the feature gave the sheet was read from
+/// (mitcad#7447): the other face of the edge on the sheet's surface, `made`
+/// each curve's number with that edge. A sheet feature that builds the
+/// sheet again names the wall by the curve, and references find it by
+/// either name (`features/cut_walls.rs`). Nothing where the kernel does not
+/// list its edges: the names are then found as before. (A cut across a
+/// bend: [`bend_walls`].)
+fn keep_cut_walls<K: Kernel>(
+    ctx: &EvalContext<'_, K>,
+    shape: &K::Shape,
+    state: &mut SheetState,
+    made: &[(u32, Curve3)],
+) {
+    use crate::topo::TopoName;
+    let mut curves: Vec<(SheetDomainRef, u32)> = state
+        .charts
+        .iter()
+        .flat_map(|patch| {
+            patch
+                .regions
+                .iter()
+                .flat_map(|r| &r.loops)
+                .flat_map(|l| &l.edges)
+                .filter_map(|edge| match edge.piece.curve {
+                    SheetCurveId::Generated { feature, slot } if feature == ctx.uid => {
+                        Some((patch.domain, slot))
+                    }
+                    _ => None,
+                })
+        })
+        .collect();
+    curves.sort_unstable();
+    curves.dedup();
+    if curves.is_empty() {
+        return;
+    }
+    let Ok(edges) = ctx.kernel.named_edge_curves(shape) else {
+        return;
+    };
+    // The edges by where their curves lie: a perforated sheet has thousands.
+    let place = |curve: &Curve3| -> [u64; 3] {
+        let point = match curve {
+            Curve3::Point(p) => *p,
+            Curve3::Line { start, .. } => *start,
+            Curve3::Conic { center, .. } | Curve3::Helix { center, .. } => *center,
+            Curve3::BSpline { poles, .. } => poles.first().copied().unwrap_or_default(),
+        };
+        point.map(f64::to_bits)
+    };
+    let mut at: std::collections::BTreeMap<[u64; 3], Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (i, (_, curve)) in edges.iter().enumerate() {
+        at.entry(place(curve)).or_default().push(i);
+    }
+    let read: std::collections::BTreeMap<u32, &Curve3> =
+        made.iter().map(|(slot, curve)| (*slot, curve)).collect();
+    for (domain, slot) in curves {
+        let Some(curve) = read.get(&slot).copied() else {
+            continue;
+        };
+        let mut walls = at
+            .get(&place(curve))
+            .into_iter()
+            .flatten()
+            .filter(|&&i| edges[i].1 == *curve)
+            .filter_map(|&i| match &edges[i].0 {
+                TopoName::Edge(edge) => beside_surface(edge),
+                _ => None,
+            });
+        // One edge, or none is told.
+        if let (Some(wall), None) = (walls.next(), walls.next())
+            && !is_sheet_wall(wall)
+        {
+            state.cut_walls.push(CutWall {
+                domain,
+                curve: SheetCurveId::Generated {
+                    feature: ctx.uid,
+                    slot,
+                },
+                face: wall.clone(),
+                copy: None,
+                of: None,
+            });
+        }
+    }
 }
 
 /// A model-space edge on a chart's plane in the chart's coordinates.
@@ -1382,10 +1800,22 @@ fn exact_form(spline: SegmentGeometry) -> Result<SegmentGeometry, String> {
 /// The material regions bounded by a plane's face edges: the edges chained
 /// into closed loops, each loop an exterior or a hole by how many others
 /// contain it. Every edge gets a generated identity of the feature.
-pub(crate) fn regions(
+#[doc(hidden)]
+pub fn regions(
     feature: FeatureUid,
     slot: &mut u32,
     curves: Vec<SegmentGeometry>,
+) -> Result<Vec<MaterialRegion>, String> {
+    numbered_regions(feature, slot, curves, &mut Vec::new())
+}
+
+/// [`regions`], which also gives in `numbers` the number of each edge's
+/// generated curve with the edge's index in `curves` (mitcad#7447).
+fn numbered_regions(
+    feature: FeatureUid,
+    slot: &mut u32,
+    curves: Vec<SegmentGeometry>,
+    numbers: &mut Vec<(u32, usize)>,
 ) -> Result<Vec<MaterialRegion>, String> {
     let mut edges = Vec::new();
     for geometry in curves {
@@ -1396,6 +1826,8 @@ pub(crate) fn regions(
     // Chain the edges by their ends (closed curves are loops of their own).
     let mut used = vec![false; edges.len()];
     let mut loops: Vec<Vec<SegmentGeometry>> = Vec::new();
+    // The index in `curves` of each loop's edges.
+    let mut sources: Vec<Vec<usize>> = Vec::new();
     for first in 0..edges.len() {
         if used[first] {
             continue;
@@ -1403,13 +1835,31 @@ pub(crate) fn regions(
         used[first] = true;
         let (start, mut end) = edges[first].1;
         let mut chain = vec![edges[first].0.clone()];
-        while crate::sketch::geometry::dist(start, end) > RECOGNITION {
-            let next = (0..edges.len()).find(|&k| {
-                !used[k]
-                    && (crate::sketch::geometry::dist(edges[k].1.0, end) <= RECOGNITION
-                        || crate::sketch::geometry::dist(edges[k].1.1, end) <= RECOGNITION)
-            });
+        let mut source = vec![first];
+        // An edge no longer than the chaining tolerance (a joint bridging
+        // a cut's end a few nanometres off the chart's boundary, mitcad#5373)
+        // is taken first where it touches the chain's end, also where the
+        // chain closes without it: left out, it would be a loop of no area.
+        let short =
+            |k: usize| crate::sketch::geometry::dist(edges[k].1.0, edges[k].1.1) <= RECOGNITION;
+        loop {
+            let closed = crate::sketch::geometry::dist(start, end) <= RECOGNITION;
+            let touching: Vec<usize> = (0..edges.len())
+                .filter(|&k| {
+                    !used[k]
+                        && (crate::sketch::geometry::dist(edges[k].1.0, end) <= RECOGNITION
+                            || crate::sketch::geometry::dist(edges[k].1.1, end) <= RECOGNITION)
+                })
+                .collect();
+            let next = touching
+                .iter()
+                .copied()
+                .find(|&k| short(k))
+                .or_else(|| touching.first().copied().filter(|_| !closed));
             let Some(k) = next else {
+                if closed {
+                    break;
+                }
                 return Err("a face's boundary on the sheet's surface is not closed".into());
             };
             used[k] = true;
@@ -1419,8 +1869,10 @@ pub(crate) fn regions(
                 edges[k].1.0
             };
             chain.push(edges[k].0.clone());
+            source.push(k);
         }
         loops.push(chain);
+        sources.push(source);
     }
     // Nesting: a loop inside an even number of others is an exterior.
     // (Each edge sampled in the direction the chain runs it.)
@@ -1480,16 +1932,17 @@ pub(crate) fn regions(
             continue;
         }
         let depth = containers[i].len();
-        let mut region = vec![l.clone()];
+        let mut region = vec![(l.clone(), &sources[i])];
         for (j, hole) in loops.iter().enumerate() {
             if containers[j].len() == depth + 1 && containers[j].contains(&i) {
-                region.push(hole.clone());
+                region.push((hole.clone(), &sources[j]));
             }
         }
         let mut sheet_loops = Vec::new();
-        for l in region {
+        for (l, source) in region {
             let mut segments = Vec::new();
-            for geometry in l {
+            for (geometry, edge) in l.into_iter().zip(source) {
+                numbers.push((*slot, *edge));
                 segments.push(SheetSegment {
                     id: SheetCurveId::Generated {
                         feature,
@@ -2015,3 +2468,7 @@ fn settled_regions(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "rederive_tests.rs"]
+mod tests;

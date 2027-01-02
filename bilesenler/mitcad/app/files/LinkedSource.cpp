@@ -5,15 +5,7 @@ namespace mitcad {
 namespace {
 
 const DocumentSnapshot::Component* findComponent(const DocumentSnapshot& snapshot, const QString& uid) {
-  if (uid.isEmpty()) {
-    return nullptr;
-  }
-  for (const DocumentSnapshot::Component& c : snapshot.components) {
-    if (c.uid == uid) {
-      return &c;
-    }
-  }
-  return nullptr;
+  return uid.isEmpty() ? nullptr : snapshot.component(uid);
 }
 
 bool linkedDesign(const DocumentSnapshot::Component* c) {
@@ -82,6 +74,31 @@ LinkedSourceCommands linkedSourceCommands(const DocumentSnapshot& snapshot, cons
   commands.open = true;
   commands.editInPlace = !readOnly;
   return commands;
+}
+
+QString selectedComponent(const DocumentSnapshot& snapshot, const Selection& selection) {
+  if (selection.size() != 1) {
+    return QString();
+  }
+  const SelectionItem& item = selection.first();
+  switch (item.kind) {
+  case SelectKind::Component:
+    return item.owner;
+  case SelectKind::Body:
+  case SelectKind::Face:
+  case SelectKind::Edge:
+  case SelectKind::Vertex:
+    return snapshot.bodies.value(item.owner).component;
+  default:
+    return QString();
+  }
+}
+
+QString linkedDesignToOpen(const DocumentSnapshot& snapshot, const QString& component,
+                           const std::function<bool(const QString&)>& withoutAccess) {
+  const QString owner = linkedSourceOwner(snapshot, component);
+  // Opening it changes nothing here: the same in a read-only window.
+  return linkedSourceCommands(snapshot, owner, true, withoutAccess).open ? owner : QString();
 }
 
 } // namespace mitcad

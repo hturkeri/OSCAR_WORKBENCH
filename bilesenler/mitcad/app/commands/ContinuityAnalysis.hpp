@@ -2,7 +2,7 @@
 #pragma once
 
 // Continuity Analysis (mitcad#2521, app/COMMANDS.md "Continuity
-// Analysis"): the model's `edge_continuity` query (commands.md,
+// Analysis"): the model's `edge_continuity` query (reference/construction-measure.md,
 // "Continuity analysis") asked for the picked edges, the edges of the
 // picked faces and every edge of the picked bodies, and its answer in
 // words, in the log's line and as what the view draws: each edge in the
@@ -31,16 +31,12 @@ constexpr int kDefaultContinuitySamples = 16;
 constexpr double kDefaultContinuityGap = 0.01;
 constexpr double kDefaultContinuityAngle = 0.1;
 constexpr double kDefaultContinuityCurvature = 2.0;
-// The difference of the curvatures' rates of change (percent) where G3 is
-// checked, which it is only when asked.
-constexpr double kDefaultContinuityRate = 5.0;
 // The worst edges the panel lists.
 constexpr int kContinuityListed = 8;
 
 // The classes an edge reaches, in the answer's words, from the best:
-// "g3", "g2", "g1", "g0", "none"; the colour roles they are drawn in. The
-// answer counts "g3" only where it was asked for.
-extern const std::array<const char*, 5> kContinuityClasses;
+// "g2", "g1", "g0", "none"; the colour roles they are drawn in.
+extern const std::array<const char*, 4> kContinuityClasses;
 ColorRole continuityRole(const QString& className);
 
 // The query's `bodies` from the picks: per body and occurrence, in the
@@ -49,10 +45,8 @@ ColorRole continuityRole(const QString& className);
 // Picks of other kinds are left out.
 QJsonArray continuityBodies(const Selection& picks);
 
-// The `edge_continuity` query of those bodies with the settings; a `rate`
-// not negative asks for G3 with that tolerance (percent).
-QJsonObject continuityQuery(const QJsonArray& bodies, int samples, double gap, double angle, double curvature,
-                            double rate = -1.0);
+// The `edge_continuity` query of those bodies with the settings.
+QJsonObject continuityQuery(const QJsonArray& bodies, int samples, double gap, double angle, double curvature);
 
 // The panel's result area: the tolerances, each class with its swatch
 // (`colors` in kContinuityClasses' order) and count, the edges not
@@ -61,7 +55,7 @@ QJsonObject continuityQuery(const QJsonArray& bodies, int samples, double gap, d
 // ("Body1, edge 3"), never by its topological name. The gaps in the
 // design's length unit `unit` (mitcad#3449: "gap 0.0004 in"); an empty
 // unit is mm.
-QString continuityText(const QJsonObject& answer, const std::array<QColor, 5>& colors,
+QString continuityText(const QJsonObject& answer, const std::array<QColor, 4>& colors,
                        const QString& unit = QString());
 // The log's words (UI tests): "12 edges: g2 0, g1 2, g0 10, none 0,
 // unmeasured 0; worst gap 0.0000 mm, angle 90.000 deg, curvature 100.0 %".

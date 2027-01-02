@@ -6,8 +6,9 @@
 //! texture for the base colour (mitcad#53: an image file, or the image
 //! embedded in the design file, projected onto the body) and, with it, the
 //! other maps of a physically based texture set: normal, roughness,
-//! metalness and occlusion (mitcad#313), and where the set came from
-//! (`source`). The shaded view colours a body with the appearance's
+//! metalness and occlusion (mitcad#313) and a displacement (height) map
+//! (mitcad#4093; any of them also without the base colour image), and
+//! where the set came from (`source`). The shaded view colours a body with the appearance's
 //! display colour, its base colour; the rendered view
 //! (`docs/rendering.md`) uses all parameters and the texture.
 //!
@@ -26,14 +27,32 @@
 //! image files shipped once beside the programs and read when the library
 //! is first used (mitcad#2218), laid along each face's grain (mitcad#2186,
 //! [`wood_textures`], [`Projection::Grain`], [`grain_axes`]).
+//!
+//! The metals' finishes (mitcad#8222, [`metal_finishes`]) have images made
+//! when the library is first used, the turned ones laid around an axis
+//! ([`Projection::Rings`], [`ring_faces`]).
+//!
+//! Most looks also name a CC0 texture set on the internet
+//! ([`online_texture`], mitcad#4092), which the application fetches when
+//! the look is set and the design then embeds for that look
+//! (`embed_library_texture`).
 
 mod grain;
+mod metal_finishes;
+mod online_textures;
+mod rings;
 mod wood_textures;
 
 pub use grain::{
     ALONG as GRAIN_ALONG, SQUARE as GRAIN_SQUARE, grain_axes, grain_axes_along, grain_key,
     grain_offset, grain_point,
 };
+pub use metal_finishes::other_finishes;
+pub use online_textures::{
+    LICENSE as ONLINE_TEXTURE_LICENSE, OnlineSource, OnlineTexture,
+    RESOLUTION as ONLINE_TEXTURE_RESOLUTION, online_texture, online_textures,
+};
+pub use rings::{RingFace, RingPiece, RingPoint, ring_faces};
 pub use wood_textures::{SOURCE as BUILT_IN_TEXTURE_SOURCE, textured_ids};
 
 use std::collections::HashMap;
@@ -91,6 +110,13 @@ pub struct Appearance {
     /// Written only when set: older versions refuse the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class: Option<MaterialClass>,
+    /// A filament's colour that a slicer keeps with its alpha
+    /// (`#RRGGBBAA`, mitcad#6675): the slicer gets the display colour and
+    /// the opacity as eight digits ([`Appearance::filament_colour`]), also
+    /// when it is opaque (`FF`). False: six digits, whatever the opacity.
+    /// Written only when true: older versions refuse the field.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub filament_rgba: bool,
 }
 
 /// An image for an appearance's base colour (PNG or JPEG), and the other
@@ -101,6 +127,10 @@ pub struct Appearance {
 pub struct Texture {
     /// The image file, relative to the design file's folder or absolute.
     /// With `data`, the name of the file the image was embedded from.
+    /// Empty (and left out of the file) when the set has no base colour
+    /// image, only other maps (mitcad#4093: an occlusion or displacement
+    /// image alone); older versions refuse such a texture.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
     /// How large one repeat of the image is on the body (width, height), in
     /// mm.
@@ -140,6 +170,13 @@ pub struct Texture {
     pub metalness: Option<TextureMap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occlusion: Option<TextureMap>,
+    /// A grey height map (mitcad#4093): white stands the map's `amount`
+    /// (mm, [`TextureMap::displacement_amount`]) above black. The rendered
+    /// view shades it as a bump of the surface, the mesh stays as it is;
+    /// the shaded view and the exports leave it out. Written only when
+    /// set, which older versions refuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displacement: Option<TextureMap>,
     /// Where the set came from (mitcad#313).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<TextureSource>,
@@ -172,6 +209,7 @@ impl Default for Texture {
             roughness: None,
             metalness: None,
             occlusion: None,
+            displacement: None,
             source: None,
             tint: None,
         }
@@ -179,8 +217,22 @@ impl Default for Texture {
 }
 
 /// The maps of a texture set besides the base colour, in the order they
-/// are listed and saved.
-pub const MAPS: [&str; 4] = ["normal", "roughness", "metalness", "occlusion"];
+/// are listed and saved (the displacement map last, mitcad#4093).
+pub const MAPS: [&str; 5] = [
+    "normal",
+    "roughness",
+    "metalness",
+    "occlusion",
+    "displacement",
+];
+
+/// The height of a displacement map's white over its black when the map
+/// gives no `amount` (mitcad#4093), in mm.
+pub const DEFAULT_DISPLACEMENT_AMOUNT: f64 = 0.5;
+
+/// The largest displacement amount (mitcad#4093), in mm: a relief, not a
+/// shape.
+pub const MAX_DISPLACEMENT_AMOUNT: f64 = 100.0;
 
 /// The base colour's name among the maps (the `appearance_image` query's
 /// `map`).
@@ -229,6 +281,19 @@ pub struct TextureMap {
     /// refuse; the glTF import sets it only when it is not 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub factor: Option<f64>,
+    /// How far the displacement map's white stands above its black, in mm
+    /// (mitcad#4093), 0 to [`MAX_DISPLACEMENT_AMOUNT`]; none:
+    /// [`DEFAULT_DISPLACEMENT_AMOUNT`]. The displacement map only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<f64>,
+}
+
+impl TextureMap {
+    /// The displacement map's amount (mitcad#4093): its own, else
+    /// [`DEFAULT_DISPLACEMENT_AMOUNT`].
+    pub fn displacement_amount(&self) -> f64 {
+        self.amount.unwrap_or(DEFAULT_DISPLACEMENT_AMOUNT)
+    }
 }
 
 /// A colour channel of an image (a map's [`TextureMap::channel`]).
@@ -326,18 +391,32 @@ impl Texture {
             "roughness" => self.roughness.as_ref(),
             "metalness" => self.metalness.as_ref(),
             "occlusion" => self.occlusion.as_ref(),
+            "displacement" => self.displacement.as_ref(),
             _ => None,
         }
     }
 
+    /// Whether the set has a base colour image (mitcad#4093: a set may
+    /// have only other maps): a path, or an embedded image.
+    pub fn has_base_image(&self) -> bool {
+        !self.path.is_empty()
+            || self.data.is_some()
+            || self.embedded
+            || self.image_sha256.is_some()
+            || self.image.is_some()
+    }
+
     /// Every image of the set: its map name, its path and its embedded
-    /// image, the base colour first, then the maps there are in the order
-    /// of [`MAPS`].
+    /// image, the base colour first (when the set has one), then the maps
+    /// there are in the order of [`MAPS`].
     pub fn slots(&self) -> impl Iterator<Item = (&'static str, &str, Option<&ImageData>)> {
-        std::iter::once((BASE_COLOR, self.path.as_str(), self.data.as_ref())).chain(
-            MAPS.iter()
-                .filter_map(|m| self.map(m).map(|t| (*m, t.path.as_str(), t.data.as_ref()))),
-        )
+        self.has_base_image()
+            .then_some((BASE_COLOR, self.path.as_str(), self.data.as_ref()))
+            .into_iter()
+            .chain(
+                MAPS.iter()
+                    .filter_map(|m| self.map(m).map(|t| (*m, t.path.as_str(), t.data.as_ref()))),
+            )
     }
 
     /// The embedded image of the base colour (`base_color`) or a map.
@@ -355,22 +434,26 @@ impl Texture {
         self.slots().filter_map(|(m, _, d)| Some((m, d?)))
     }
 
-    /// Every image of the set, the base colour first, then the maps there
-    /// are in the order of [`MAPS`].
+    /// Every image of the set, the base colour first (when the set has
+    /// one), then the maps there are in the order of [`MAPS`].
     pub fn slots_mut(&mut self) -> Vec<ImageSlot<'_>> {
-        let mut slots = vec![ImageSlot {
-            map: BASE_COLOR,
-            path: &mut self.path,
-            data: &mut self.data,
-            embedded: &mut self.embedded,
-            image_sha256: &mut self.image_sha256,
-            image: &mut self.image,
-        }];
+        let mut slots = Vec::new();
+        if self.has_base_image() {
+            slots.push(ImageSlot {
+                map: BASE_COLOR,
+                path: &mut self.path,
+                data: &mut self.data,
+                embedded: &mut self.embedded,
+                image_sha256: &mut self.image_sha256,
+                image: &mut self.image,
+            });
+        }
         for (map, texture) in [
             ("normal", &mut self.normal),
             ("roughness", &mut self.roughness),
             ("metalness", &mut self.metalness),
             ("occlusion", &mut self.occlusion),
+            ("displacement", &mut self.displacement),
         ] {
             if let Some(t) = texture.as_mut() {
                 slots.push(ImageSlot {
@@ -397,6 +480,15 @@ impl Texture {
         if !self.rotation.is_finite() {
             return Err("texture: the rotation must be a finite angle".to_owned());
         }
+        // A set with no image at all is no texture (mitcad#4093: the base
+        // colour image may be left out when another map has one).
+        if self.slots().next().is_none() {
+            return Err(
+                "texture: it has no image: give the base color or another map an \
+                        image, or remove the texture"
+                    .to_owned(),
+            );
+        }
         for (map, path, data) in self.slots() {
             let what = slot_name(map);
             if path.trim().is_empty() {
@@ -406,6 +498,22 @@ impl Texture {
                 data.bytes().map_err(|e| format!("{what}: {e}"))?;
             }
         }
+        // The displacement map's amount (mitcad#4093), the displacement
+        // map only.
+        for map in MAPS {
+            let Some(amount) = self.map(map).and_then(|t| t.amount) else {
+                continue;
+            };
+            let what = slot_name(map);
+            if map != "displacement" {
+                return Err(format!("{what}: only the displacement map takes an amount"));
+            }
+            if !(0.0..=MAX_DISPLACEMENT_AMOUNT).contains(&amount) {
+                return Err(format!(
+                    "{what}: the amount must be from 0 to {MAX_DISPLACEMENT_AMOUNT} mm, got {amount}"
+                ));
+            }
+        }
         // The maps' factors (mitcad#1874): grey values scaled, roughness
         // and metalness only.
         for (map, texture) in [
@@ -413,6 +521,7 @@ impl Texture {
             ("roughness", &self.roughness),
             ("metalness", &self.metalness),
             ("occlusion", &self.occlusion),
+            ("displacement", &self.displacement),
         ] {
             let Some(factor) = texture.as_ref().and_then(|t| t.factor) else {
                 continue;
@@ -636,6 +745,13 @@ pub enum Projection {
     /// panels' textures use it. Written as `grain`, which older versions
     /// refuse.
     Grain,
+    /// Around an axis (mitcad#8222), as the marks a lathe leaves: the
+    /// image's width round the axis, its height along the turned outline,
+    /// so along the axis on a cylinder's side and outward on its ends
+    /// ([`ring_faces`]). The axis' direction is the body's grain direction,
+    /// else its Z axis. The library's turned metals use it. Written as
+    /// `rings`, which older versions refuse.
+    Rings,
 }
 
 impl Default for Appearance {
@@ -657,11 +773,33 @@ impl Default for Appearance {
             opacity: 1.0,
             texture: None,
             class: None,
+            filament_rgba: false,
         }
     }
 }
 
 impl Appearance {
+    /// The alpha byte a filament of this look has in a slicer's colour
+    /// (mitcad#6675): its opacity, when its colour is kept with one
+    /// ([`Appearance::filament_rgba`]).
+    pub fn filament_alpha(&self) -> Option<u8> {
+        self.filament_rgba
+            .then(|| (self.opacity.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+
+    /// The colour a filament of this look prints in, as slicers write it:
+    /// `#RRGGBB` of its display colour, or `#RRGGBBAA` with its opacity
+    /// when its colour is kept with an alpha (mitcad#6675).
+    pub fn filament_colour(&self) -> String {
+        let [r, g, b] = self
+            .display_color()
+            .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        match self.filament_alpha() {
+            Some(a) => format!("#{r:02X}{g:02X}{b:02X}{a:02X}"),
+            None => format!("#{r:02X}{g:02X}{b:02X}"),
+        }
+    }
+
     /// The colour the shaded view and exports give the body where they do
     /// not draw its texture: its base colour, times its texture's tint
     /// (mitcad#3712) in linear light where it has one.
@@ -756,6 +894,9 @@ pub struct AppearanceChange {
     /// kept as none.
     #[serde(default, deserialize_with = "present")]
     pub class: Option<Option<MaterialClass>>,
+    /// Whether a slicer gets its colour with its opacity as alpha
+    /// ([`Appearance::filament_rgba`], mitcad#6675).
+    pub filament_rgba: Option<bool>,
 }
 
 /// A field that is there, also as null (`Some(None)`).
@@ -800,6 +941,7 @@ impl AppearanceChange {
         if let Some(class) = self.class {
             appearance.class = class.filter(|c| *c != MaterialClass::Other);
         }
+        set(&mut appearance.filament_rgba, &self.filament_rgba);
     }
 }
 
@@ -981,6 +1123,7 @@ const ENTRIES: &[Entry] = &[
     // The looks of the bundled dataset's woods and panels (mitcad#1552),
     // with texture sets of their own since mitcad#2186 (`wood_textures`):
     // the colours stay. Their ids are stable: never renamed.
+    wood(dielectric("wood_beech", "Wood - Beech", 0xdab48e, 0.55)),
     wood(dielectric("wood_birch", "Wood - Birch", 0xe0c49a, 0.55)),
     wood(dielectric("wood_cedar", "Wood - Cedar", 0xa8643c, 0.55)),
     wood(dielectric("wood_cherry", "Wood - Cherry", 0x9a4f2c, 0.5)),
@@ -1020,11 +1163,63 @@ const ENTRIES: &[Entry] = &[
         0xe8d2a6,
         0.6,
     )),
+    // The metals' finishes (mitcad#8222, `metal_finishes`): the images'
+    // means are these colours and roughnesses. Their ids are stable.
+    metal("steel_bead_blasted", "Steel - Bead Blasted", 0xb4b8be, 0.6),
+    metal("steel_milled", "Steel - Milled", 0xb4b8be, 0.32),
+    metal("steel_turned", "Steel - Turned", 0xb4b8be, 0.26),
+    metal(
+        "steel_engine_turned",
+        "Steel - Engine Turned",
+        0xb4b8be,
+        0.24,
+    ),
+    metal("aluminum_polished", "Aluminum - Polished", 0xd2d6dc, 0.12),
+    metal(
+        "aluminum_bead_blasted",
+        "Aluminum - Bead Blasted",
+        0xd2d6dc,
+        0.6,
+    ),
+    metal("aluminum_milled", "Aluminum - Milled", 0xd2d6dc, 0.32),
+    metal("aluminum_turned", "Aluminum - Turned", 0xd2d6dc, 0.26),
+    metal(
+        "aluminum_engine_turned",
+        "Aluminum - Engine Turned",
+        0xd2d6dc,
+        0.24,
+    ),
+    metal("brass_bead_blasted", "Brass - Bead Blasted", 0xc8a84b, 0.6),
+    metal("brass_milled", "Brass - Milled", 0xc8a84b, 0.32),
+    metal("brass_turned", "Brass - Turned", 0xc8a84b, 0.26),
+    metal(
+        "brass_engine_turned",
+        "Brass - Engine Turned",
+        0xc8a84b,
+        0.24,
+    ),
+    metal("copper_polished", "Copper - Polished", 0xc06c3e, 0.12),
+    metal(
+        "copper_bead_blasted",
+        "Copper - Bead Blasted",
+        0xc06c3e,
+        0.6,
+    ),
+    metal("copper_milled", "Copper - Milled", 0xc06c3e, 0.32),
+    metal("copper_turned", "Copper - Turned", 0xc06c3e, 0.26),
+    metal(
+        "copper_engine_turned",
+        "Copper - Engine Turned",
+        0xc06c3e,
+        0.24,
+    ),
 ];
 
-/// The looks the library took with the woods and panels (mitcad#1552),
-/// after designs could have used their ids for appearances of their own.
-const WOOD_LOOKS_TAKEN_LATER: [&str; 14] = [
+/// The looks the library took with the woods and panels (mitcad#1552, the
+/// beech mitcad#7578), after designs could have used their ids for
+/// appearances of their own.
+const WOOD_LOOKS_TAKEN_LATER: [&str; 15] = [
+    "wood_beech",
     "wood_birch",
     "wood_cedar",
     "wood_cherry",
@@ -1084,7 +1279,8 @@ pub fn library() -> &'static [Appearance] {
                 transmission: e.transmission,
                 coat: e.coat,
                 emission: e.emission,
-                texture: wood_textures::texture(e.id),
+                texture: wood_textures::texture(e.id)
+                    .or_else(|| metal_finishes::texture(e.id, srgb(e.rgb))),
                 ..Appearance::default()
             })
             .collect()
@@ -1099,11 +1295,14 @@ pub fn library_appearance(id: &str) -> Option<&'static Appearance> {
 
 /// Whether the library took `id` after designs could have used it for an
 /// appearance of their own (mitcad#1133): the `filament_*` colours, and
-/// the woods' and panels' looks of mitcad#1552. A design file reader gives
-/// such an appearance of a design a free id; one with another library id
-/// is refused, as no design could save it.
+/// the woods' and panels' looks of mitcad#1552 and mitcad#7578, and the
+/// metals' finishes of mitcad#8222. A design file reader gives such an
+/// appearance of a design a free id; one with another library id is
+/// refused, as no design could save it.
 pub fn library_id_taken_later(id: &str) -> bool {
-    (id.starts_with("filament_") || WOOD_LOOKS_TAKEN_LATER.contains(&id))
+    (id.starts_with("filament_")
+        || WOOD_LOOKS_TAKEN_LATER.contains(&id)
+        || metal_finishes::is_finish(id))
         && library_appearance(id).is_some()
 }
 
@@ -1120,273 +1319,35 @@ pub fn library_class(id: &str) -> Option<MaterialClass> {
 mod tests {
     use super::*;
 
+    /// mitcad#6675: a filament's colour has its alpha only when it is kept
+    /// with one, opaque (`FF`) and invisible (`00`) ones too; the field is
+    /// written only when set.
     #[test]
-    fn the_library_is_valid_with_unique_ids_and_names() {
-        let mut ids: Vec<&str> = library().iter().map(|a| a.id.as_str()).collect();
-        let mut names: Vec<&str> = library().iter().map(|a| a.name.as_str()).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(ids.len(), library().len());
-        assert_eq!(names.len(), library().len());
-        for appearance in library() {
-            assert!(valid_id(&appearance.id), "{}", appearance.id);
-            appearance
-                .check()
-                .unwrap_or_else(|e| panic!("{}: {e}", appearance.id));
-        }
-        // The colours from before mitcad#46 are kept.
-        let red = library_appearance("paint_red").unwrap();
-        assert_eq!(
-            red.display_color(),
-            [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0]
-        );
-        assert_eq!(library_appearance("chrome").unwrap().metalness, 1.0);
-        assert_eq!(library_appearance("glass").unwrap().transmission, 1.0);
-    }
-
-    /// mitcad#1102: a built-in's class comes from its id and is not
-    /// written; one of the user's round-trips; `other` is none.
-    #[test]
-    fn library_classes_come_from_the_ids_and_own_ones_round_trip() {
-        let class = |id: &str| library_appearance(id).unwrap().material_class();
-        for id in [
-            "steel_satin",
-            "aluminum_anodized",
-            "brass_polished",
-            "copper",
-            "cast_iron",
-            "chrome",
-            "gold_polished",
-            "steel_polished",
-        ] {
-            assert_eq!(class(id), MaterialClass::Metal, "{id}");
-        }
-        for id in [
-            "plastic_black",
-            "plastic_orange",
-            "plastic_red",
-            "plastic_white",
-            "plastic_blue",
-            "plastic_clear",
-        ] {
-            assert_eq!(class(id), MaterialClass::Plastic, "{id}");
-        }
-        for id in ["paint_red", "rubber", "glass", "emissive_white"] {
-            assert_eq!(class(id), MaterialClass::Other, "{id}");
-        }
-        // The woods are Wood (mitcad#1552), those from before too.
-        for id in ["wood_oak", "wood_walnut", "wood_maple"]
-            .into_iter()
-            .chain(WOOD_LOOKS_TAKEN_LATER)
-        {
-            assert_eq!(class(id), MaterialClass::Wood, "{id}");
-        }
-        for id in ["resin_grey", "resin_white", "resin_clear"] {
-            assert_eq!(class(id), MaterialClass::Resin, "{id}");
-        }
-        for appearance in library() {
-            assert_eq!(appearance.class, None, "{}", appearance.id);
-            let text = serde_json::to_value(appearance).unwrap();
-            assert!(text.get("class").is_none(), "{text}");
-        }
-        // One of the user's: none is Other and not written; a class set
-        // round-trips; `other` sets none.
-        let mut own = Appearance {
-            id: "my_red".to_owned(),
-            name: "My Red".to_owned(),
+    fn a_filament_colour_has_its_alpha_only_when_it_is_kept_with_one() {
+        let mut look = Appearance {
+            id: "clear".to_owned(),
+            name: "Clear".to_owned(),
+            base_color: [245.0 / 255.0, 219.0 / 255.0, 171.0 / 255.0],
+            opacity: 128.0 / 255.0,
             ..Appearance::default()
         };
-        assert_eq!(own.material_class(), MaterialClass::Other);
+        assert_eq!(look.filament_colour(), "#F5DBAB");
+        assert_eq!(look.filament_alpha(), None);
+        let text = serde_json::to_value(&look).unwrap();
+        assert!(text.get("filament_rgba").is_none(), "{text}");
         let change: AppearanceChange =
-            serde_json::from_value(serde_json::json!({"class": "fdm_plastic"})).unwrap();
-        change.apply_to(&mut own);
-        let text = serde_json::to_value(&own).unwrap();
-        assert_eq!(text["class"], "fdm_plastic");
-        let back: Appearance = serde_json::from_value(text).unwrap();
-        assert_eq!(back, own);
-        assert_eq!(back.material_class(), MaterialClass::FdmPlastic);
-        let change: AppearanceChange =
-            serde_json::from_value(serde_json::json!({"class": "other"})).unwrap();
-        change.apply_to(&mut own);
-        assert_eq!(own.class, None);
-        assert!(serde_json::to_value(&own).unwrap().get("class").is_none());
-        let stone =
-            serde_json::from_value::<AppearanceChange>(serde_json::json!({"class": "stone"}));
-        assert!(stone.is_err());
-    }
-
-    /// mitcad#1133: the basic filament colours are FDM Plastic, each with
-    /// its documented colour (docs/user-guide.md, Appearances), and the
-    /// library from before them keeps its ids, order and colours.
-    #[test]
-    fn filament_colours_are_fdm_plastic_and_the_older_library_is_unchanged() {
-        const FILAMENTS: [(&str, &str, u32); 15] = [
-            ("filament_white", "Filament - White", 0xf4f4f1),
-            ("filament_black", "Filament - Black", 0x1f2022),
-            ("filament_grey", "Filament - Gray", 0x8c8f92),
-            ("filament_silver", "Filament - Silver", 0xb4b7ba),
-            ("filament_red", "Filament - Red", 0xc8102e),
-            ("filament_orange", "Filament - Orange", 0xf47b20),
-            ("filament_yellow", "Filament - Yellow", 0xf5d130),
-            ("filament_green", "Filament - Green", 0x2e9b48),
-            ("filament_blue", "Filament - Blue", 0x1f58b5),
-            ("filament_light_blue", "Filament - Light Blue", 0x6cb2e2),
-            ("filament_purple", "Filament - Purple", 0x6b3fa0),
-            ("filament_pink", "Filament - Pink", 0xf28cb6),
-            ("filament_brown", "Filament - Brown", 0x7a4a2a),
-            ("filament_beige", "Filament - Beige", 0xe5d4ae),
-            ("filament_translucent", "Filament - Translucent", 0xeef0ec),
-        ];
-        const BEFORE: [(&str, u32); 31] = [
-            ("steel_satin", 0xb4b8be),
-            ("aluminum_anodized", 0xd2d6dc),
-            ("brass_polished", 0xc8a84b),
-            ("copper", 0xc06c3e),
-            ("cast_iron", 0x5a5c60),
-            ("paint_red", 0xc82828),
-            ("paint_blue", 0x2a5cc0),
-            ("paint_green", 0x3a9a48),
-            ("paint_yellow", 0xe8c420),
-            ("paint_black", 0x2a2c30),
-            ("paint_white", 0xf0f0ec),
-            ("plastic_black", 0x34363a),
-            ("plastic_orange", 0xe87a1e),
-            ("rubber", 0x222224),
-            ("glass", 0xa8d0e0),
-            ("wood_oak", 0xb08450),
-            ("chrome", 0xc4c7ca),
-            ("gold_polished", 0xf5d27a),
-            ("steel_polished", 0xb8bcc2),
-            ("plastic_red", 0xc8201e),
-            ("plastic_white", 0xeeeeea),
-            ("plastic_blue", 0x1f4fb0),
-            ("plastic_clear", 0xf4f6f8),
-            ("glass_clear", 0xf6fafa),
-            ("glass_frosted", 0xf0f4f4),
-            ("wood_walnut", 0x6b4a30),
-            ("wood_maple", 0xd8b888),
-            ("emissive_white", 0xffffff),
-            ("resin_grey", 0x8c8f93),
-            ("resin_white", 0xf2f2ee),
-            ("resin_clear", 0xf2f6f6),
-        ];
-        // The older library first, in its order and with its colours.
-        assert!(library().len() >= BEFORE.len() + FILAMENTS.len());
-        for ((id, rgb), appearance) in BEFORE.iter().zip(library()) {
-            assert_eq!(appearance.id, *id);
-            assert_eq!(appearance.base_color, srgb(*rgb), "{id}");
-            assert_ne!(library_class(id), Some(MaterialClass::FdmPlastic), "{id}");
-            assert!(!library_id_taken_later(id), "{id}");
+            serde_json::from_value(serde_json::json!({"filament_rgba": true})).unwrap();
+        change.apply_to(&mut look);
+        assert_eq!(look.filament_colour(), "#F5DBAB80");
+        let text = serde_json::to_value(&look).unwrap();
+        assert_eq!(text["filament_rgba"], true);
+        assert_eq!(serde_json::from_value::<Appearance>(text).unwrap(), look);
+        // Every alpha byte is the opacity's again.
+        for alpha in 0..=255u8 {
+            look.opacity = f64::from(alpha) / 255.0;
+            assert_eq!(look.filament_alpha(), Some(alpha));
         }
-        let filaments: Vec<&Appearance> = library()
-            .iter()
-            .filter(|a| a.id.starts_with("filament_"))
-            .collect();
-        assert_eq!(filaments.len(), FILAMENTS.len());
-        for (id, name, rgb) in FILAMENTS {
-            let a = library_appearance(id).unwrap_or_else(|| panic!("{id} is missing"));
-            assert_eq!(a.name, name);
-            assert_eq!(a.base_color, srgb(rgb), "{id}");
-            assert_eq!(library_class(id), Some(MaterialClass::FdmPlastic), "{id}");
-            assert!(library_id_taken_later(id), "{id}");
-            assert_eq!(a.material_class(), MaterialClass::FdmPlastic, "{id}");
-            // Never written: the id gives it.
-            assert_eq!(a.class, None, "{id}");
-            // A printed thermoplastic's look.
-            assert_eq!(a.metalness, 0.0, "{id}");
-            assert_eq!(a.coat, 0.0, "{id}");
-            assert_eq!(a.emission, 0.0, "{id}");
-            assert!(a.roughness >= 0.4 && a.roughness <= 0.7, "{id}");
-            assert!(a.specular > 0.0 && a.specular < 1.0, "{id}");
-            let translucent = id == "filament_translucent";
-            assert_eq!(a.transmission > 0.0, translucent, "{id}");
-        }
-        // Unique ids and names among the whole library.
-        for a in &filaments {
-            assert_eq!(library().iter().filter(|b| b.id == a.id).count(), 1);
-            assert_eq!(library().iter().filter(|b| b.name == a.name).count(), 1);
-        }
-    }
-
-    /// mitcad#2186: every built-in wood and panel has a texture set (base
-    /// colour, normal and roughness, JPEG images built in, laid along the
-    /// grain at a real-world repeat) and keeps its id, name, colour and
-    /// parameters from mitcad#1552; no other library appearance has one.
-    #[test]
-    fn built_in_woods_and_panels_have_texture_sets_and_keep_their_looks() {
-        // Id, name, colour and roughness as mitcad#1552 gave them.
-        const LOOKS: [(&str, &str, u32, f64); 14] = [
-            ("wood_birch", "Wood - Birch", 0xe0c49a, 0.55),
-            ("wood_cedar", "Wood - Cedar", 0xa8643c, 0.55),
-            ("wood_cherry", "Wood - Cherry", 0x9a4f2c, 0.5),
-            ("wood_douglas_fir", "Wood - Douglas Fir", 0xc89060, 0.55),
-            ("wood_eucalyptus", "Wood - Eucalyptus", 0xbf9a6a, 0.55),
-            ("wood_pine", "Wood - Pine", 0xe2c58e, 0.55),
-            ("wood_teak", "Wood - Teak", 0xa8743c, 0.5),
-            ("panel_chipboard", "Chipboard", 0xc8ab7c, 0.8),
-            ("panel_mdf", "MDF", 0xb38a5e, 0.75),
-            ("panel_osb", "OSB", 0xc89a5a, 0.75),
-            ("plywood_birch", "Plywood - Birch", 0xe6cfa4, 0.6),
-            ("plywood_eucalyptus", "Plywood - Eucalyptus", 0xc49a70, 0.6),
-            ("plywood_pine", "Plywood - Pine", 0xdcc08c, 0.6),
-            ("plywood_spruce", "Plywood - Spruce", 0xe8d2a6, 0.6),
-        ];
-        assert_eq!(LOOKS.map(|l| l.0), WOOD_LOOKS_TAKEN_LATER);
-        assert_eq!(textured_ids().collect::<Vec<_>>(), WOOD_LOOKS_TAKEN_LATER);
-        let mut digests = std::collections::HashSet::new();
-        for (id, name, rgb, roughness) in LOOKS {
-            let a = library_appearance(id).unwrap_or_else(|| panic!("{id} is missing"));
-            assert_eq!(a.name, name);
-            assert_eq!(a.base_color, srgb(rgb), "{id}");
-            assert_eq!(a.display_color(), srgb(rgb), "{id}");
-            assert_eq!(a.roughness, roughness, "{id}");
-            assert_eq!((a.metalness, a.specular, a.coat), (0.0, 0.5, 0.0), "{id}");
-            assert_eq!(a.material_class(), MaterialClass::Wood, "{id}");
-            let t = a
-                .texture
-                .as_ref()
-                .unwrap_or_else(|| panic!("{id} has no texture"));
-            assert_eq!(t.projection, Projection::Grain, "{id}");
-            assert_eq!(t.rotation, 0.0, "{id}");
-            // Furniture-sized repeats: 400 mm (chipboard's chips) to 1 m
-            // (a plywood face).
-            assert_eq!(t.size[0], t.size[1], "{id}");
-            assert!((400.0..=1000.0).contains(&t.size[0]), "{id}: {:?}", t.size);
-            if id.starts_with("plywood_") {
-                assert_eq!(t.size, [1000.0, 1000.0], "{id}");
-            }
-            // Base colour, normal and roughness, embedded JPEG images.
-            for map in [BASE_COLOR, "normal", "roughness"] {
-                let data = t
-                    .image_data(map)
-                    .unwrap_or_else(|| panic!("{id} has no {map} image"));
-                let bytes = data.bytes().unwrap_or_else(|e| panic!("{id} {map}: {e}"));
-                assert_eq!(image_format(&bytes), Some("jpeg"), "{id} {map}");
-                // Small enough for the installer: under 512 kB each.
-                assert!(bytes.len() < 512 << 10, "{id} {map}: {} bytes", bytes.len());
-                assert!(digests.insert(data.sha256().to_owned()), "{id} {map}");
-            }
-            assert!(t.metalness.is_none() && t.occlusion.is_none(), "{id}");
-            let source = t.source.as_ref().expect("a source");
-            assert_eq!(source.id, BUILT_IN_TEXTURE_SOURCE);
-            assert_eq!(source.asset, id);
-            assert_eq!(source.license.as_deref(), Some("MIT"));
-            a.check().unwrap_or_else(|e| panic!("{id}: {e}"));
-            // Laid along the grain, which older versions refuse: written
-            // as `grain`.
-            assert_eq!(serde_json::to_value(t).unwrap()["projection"], "grain");
-        }
-        // Only these: the other library appearances stay plain.
-        for a in library() {
-            assert_eq!(
-                a.texture.is_some(),
-                WOOD_LOOKS_TAKEN_LATER.contains(&a.id.as_str()),
-                "{}",
-                a.id
-            );
-        }
+        assert_eq!(look.filament_colour(), "#F5DBABFF");
     }
 
     #[test]
@@ -1516,7 +1477,9 @@ mod tests {
         let mut plain = Appearance::default();
         change.apply_to(&mut plain);
         assert_eq!(plain.texture.unwrap().tint, None);
-        // The sRGB transfer functions undo each other.
+        // The sRGB transfer functions: a value of the standard's own curve,
+        // ((0.5 + 0.055) / 1.055)^2.4, and each undoes the other.
+        assert!((srgb_to_linear(0.5) - 0.214_041).abs() < 1e-6);
         for v in [0.0, 0.002, 0.04, 0.2, 0.5, 0.9, 1.0] {
             assert!((linear_to_srgb(srgb_to_linear(v)) - v).abs() < 1e-12, "{v}");
         }

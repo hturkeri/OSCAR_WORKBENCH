@@ -7,15 +7,14 @@
 # check-all sources: tools/ui-scripts/browser-eyes-mid-command.mitcad-ui tools/ui-scripts/browser-eyes-mid-command.json tools/cli
 # Browser eyes while a command is open (mitcad#1263) through the real UI,
 # the shared input script tools/ui-scripts/browser-eyes-mid-command.mitcad-ui
-# (also run by tools/ui-windows-browser-eyes-mid-command-test.ps1) on a
-# design that mitcad-cli makes (tools/ui-scripts/browser-eyes-mid-command.json):
-# Section1's eye during a modelled Thread turns the section on, the panel
-# stays open and its preview is clipped at the plane, OK adds the thread
-# and Undo takes back the thread before the eye; Esc after Section1's eye
-# cancels Thread and keeps the section, while Delete on its row still waits
-# for the command; during Fillet the other body's eye and the filleted
-# body's own keep the selection and OK adds the fillet (Undo: the fillet,
-# then each eye).
+# on a design that mitcad-cli makes
+# (tools/ui-scripts/browser-eyes-mid-command.json): Section1's eye during a
+# modelled Thread turns the section on, the panel stays open and its preview is
+# clipped at the plane, OK adds the thread and Undo takes back the thread
+# before the eye; Esc after Section1's eye cancels Thread and keeps the
+# section, while Delete on its row still waits for the command; during Fillet
+# the other body's eye and the filleted body's own keep the selection and OK
+# adds the fillet (Undo: the fillet, then each eye).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-browser-eyes-mid-command-test.sh
@@ -25,9 +24,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-browser-eyes-mid-command.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-browser-eyes-mid-command.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/browser-eyes-mid-command.mitcad-ui
 "$cli" run "$here/ui-scripts/browser-eyes-mid-command.json" --save "$work/browser-eyes.mitcad" || exit 1
 ui_start_display

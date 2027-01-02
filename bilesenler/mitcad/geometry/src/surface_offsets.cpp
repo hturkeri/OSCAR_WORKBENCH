@@ -5,9 +5,11 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -24,19 +26,19 @@
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFill.hxx>
-#include <BRepGProp.hxx>
 #include <BRepGProp_Face.hxx>
 #include <BRepOffset_MakeOffset.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_History.hxx>
 #include <BRepTools_WireExplorer.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
-#include <GProp_GProps.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomConvert.hxx>
+#include <GeomLProp_SLProps.hxx>
 #include <GeomLib.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -83,9 +85,11 @@
 
 #include "face_select.hpp"
 #include "free_loops.hpp"
+#include "measured_distance.hpp"
 #include "spine.hpp"
 #include "history.hpp"
 #include "mitcad/geometry/surfaces.hpp"
+#include "offset_checks.hpp"
 #include "sheet_edges.hpp"
 #include "util.hpp"
 
@@ -452,11 +456,7 @@ int side_of(const TopoDS_Edge& edge, const TopoDS_Face& face) {
   return -1;
 }
 
-double face_area(const TopoDS_Shape& face) {
-  GProp_GProps props;
-  BRepGProp::SurfaceProperties(face, props);
-  return props.Mass();
-}
+double face_area(const TopoDS_Shape& face) { return detail::spanned_area_of(face); }
 
 // Whether the face is bounded by its surface's parameter range only (one
 // wire, the whole range's area): what lies outside the trims of another
@@ -1785,7 +1785,7 @@ void inner_cuts(const TopoDS_Wire& wire, const TopoDS_Face& forward, const TopoD
       const gp_Vec inner(walk.point(paths[k].front()), walk.point(paths[k].back()));
       if (chord.Magnitude() > 1.0e-9 && inner.Dot(chord) <= 0.0) {
         throw std::invalid_argument("extend: the setback is too wide for the picked edges: the strips along "
-                                    "neighbouring edges would overlap past one of them");
+                                    "neighboring edges would overlap past one of them");
       }
     }
     if (all) {
@@ -1959,6 +1959,7 @@ TopoDS_Shape target_shape(const ExtendTarget& target) {
 double target_distance(const Shape& body, const std::map<int, std::vector<int>>& by_face, const ExtendTarget& target,
                        const TopoDS_Shape& shape) {
   double farthest = 0.0;
+  detail::DistanceTo to_target(shape);
   for (const auto& entry : by_face) {
     for (const int e : entry.second) {
       const BRepAdaptor_Curve curve(body.edge(e));
@@ -1968,7 +1969,7 @@ double target_distance(const Shape& body, const std::map<int, std::vector<int>>&
         if (target.plane) {
           distance = target.plane->Distance(p);
         } else {
-          BRepExtrema_DistShapeShape measure(BRepBuilderAPI_MakeVertex(p).Vertex(), shape);
+          const BRepExtrema_DistShapeShape& measure = to_target.measure(p);
           if (!measure.IsDone()) {
             throw std::runtime_error("extend: the distance to the object to extend up to could not be measured");
           }
@@ -2146,6 +2147,319 @@ Bound bounded_face(const TopoDS_Face& face, const TopoDS_Face& extended, const E
 
 } // namespace
 
+// --- Offset Surface's checks of OCCT's result (mitcad#5408), also
+// Thicken's (mitcad#5488, offset_checks.hpp)
+
+namespace detail {
+
+double planar_face_width(const TopoDS_Face& face) {
+  const BRepAdaptor_Surface surface(face, false);
+  if (surface.GetType() != GeomAbs_Plane) {
+    return -1.0;
+  }
+  const gp_Pln plane = surface.Plane();
+  constexpr int kSamples = 16;
+  std::vector<gp_Pnt2d> points;
+  for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+    if (BRep_Tool::Degenerated(edge)) {
+      continue;
+    }
+    const BRepAdaptor_Curve curve(edge);
+    const double t0 = curve.FirstParameter();
+    const double t1 = curve.LastParameter();
+    if (Precision::IsInfinite(t0) || Precision::IsInfinite(t1)) {
+      return -1.0;
+    }
+    for (int k = 0; k <= kSamples; ++k) {
+      double u = 0.0;
+      double v = 0.0;
+      ElSLib::Parameters(plane, curve.Value(t0 + (t1 - t0) * k / kSamples), u, v);
+      points.emplace_back(u, v);
+    }
+  }
+  // The convex hull (monotone chain), counterclockwise.
+  std::sort(points.begin(), points.end(), [](const gp_Pnt2d& a, const gp_Pnt2d& b) {
+    return a.X() < b.X() || (a.X() == b.X() && a.Y() < b.Y());
+  });
+  const auto turn = [](const gp_Pnt2d& o, const gp_Pnt2d& a, const gp_Pnt2d& b) {
+    return (a.X() - o.X()) * (b.Y() - o.Y()) - (a.Y() - o.Y()) * (b.X() - o.X());
+  };
+  std::vector<gp_Pnt2d> hull;
+  for (int pass = 0; pass < 2; ++pass) {
+    const std::size_t start = hull.size();
+    for (const gp_Pnt2d& p : points) {
+      while (hull.size() >= start + 2 && turn(hull[hull.size() - 2], hull.back(), p) <= 0.0) {
+        hull.pop_back();
+      }
+      hull.push_back(p);
+    }
+    if (!hull.empty()) {
+      hull.pop_back();
+    }
+    std::reverse(points.begin(), points.end());
+  }
+  if (hull.size() < 3) {
+    return -1.0;
+  }
+  // Across each side of the hull its farthest point; the least of those.
+  double width = std::numeric_limits<double>::infinity();
+  for (std::size_t i = 0; i < hull.size(); ++i) {
+    const gp_Pnt2d& a = hull[i];
+    const gp_Pnt2d& b = hull[(i + 1) % hull.size()];
+    const double length = a.Distance(b);
+    if (length < Precision::Confusion()) {
+      continue;
+    }
+    double farthest = 0.0;
+    for (const gp_Pnt2d& p : hull) {
+      farthest = std::max(farthest, std::abs(turn(a, b, p)) / length);
+    }
+    width = std::min(width, farthest);
+  }
+  return std::isfinite(width) ? width : -1.0;
+}
+
+std::string offset_length_text(double length) {
+  char text[64];
+  std::snprintf(text, sizeof text, "%.3g mm", length);
+  return text;
+}
+
+Bnd_Box exact_box(const TopoDS_Shape& shape) {
+  Bnd_Box box;
+  BRepBndLib::AddOptimal(shape, box, false, false);
+  return box;
+}
+
+bool box_inside(const Bnd_Box& inner, const Bnd_Box& outer) {
+  if (inner.IsVoid()) {
+    return true;
+  }
+  if (outer.IsVoid()) {
+    return false;
+  }
+  double a[6] = {};
+  double b[6] = {};
+  inner.Get(a[0], a[1], a[2], a[3], a[4], a[5]);
+  outer.Get(b[0], b[1], b[2], b[3], b[4], b[5]);
+  return a[0] >= b[0] && a[1] >= b[1] && a[2] >= b[2] && a[3] <= b[3] && a[4] <= b[4] && a[5] <= b[5];
+}
+
+std::string creased_offset_error(const Shape& body, const std::vector<int>& faces, const std::string& said,
+                                 const std::string& feature) {
+  std::vector<int> looked;
+  if (faces.empty()) {
+    for (int i = 0; i < body.face_count(); ++i) {
+      looked.push_back(i);
+    }
+  } else {
+    looked = faces;
+  }
+  std::string names;
+  std::vector<ErrorPlace> places;
+  for (const int i : looked) {
+    const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(body.face(i));
+    if (surface.IsNull() || surface->Continuity() != GeomAbs_C0) {
+      continue;
+    }
+    const std::string name = primary_name(body, i);
+    if (!name.empty()) {
+      names += (names.empty() ? "" : ", ") + name;
+      places.push_back(face_place(name));
+    }
+  }
+  return placed_error(said + ": a face has a crease (its surface is continuous only in position there), which "
+                             "the geometry kernel's offset does not take",
+                      feature + ": the kernel's offset refuses the surface of " +
+                          (names.empty() ? std::string("a face") : "face " + names) +
+                          ": it is only C0 continuous inside the face (BRepOffset_C0Geometry)",
+                      places);
+}
+
+namespace {
+
+// Visits the places of `face` (a grid over its parameters, its boundary
+// included, finer over a surface of many spans) where it bends towards the
+// side `distance` points to with a radius of at most |distance|:
+// visit(parameters, point, the face's normal, radius) until it says false.
+template <typename Visit> void each_tight_place(const TopoDS_Face& face, double distance, const Visit& visit) {
+  const BRepAdaptor_Surface adaptor(face);
+  if (adaptor.GetType() == GeomAbs_Plane) {
+    return;
+  }
+  const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
+  if (surface.IsNull()) {
+    return;
+  }
+  double u1 = 0.0;
+  double u2 = 0.0;
+  double v1 = 0.0;
+  double v2 = 0.0;
+  BRepTools::UVBounds(face, u1, u2, v1, v2);
+  const auto steps = [](int spans) { return std::clamp(4 * spans, 16, 64); };
+  const int across = steps(adaptor.NbUIntervals(GeomAbs_C2));
+  const int along = steps(adaptor.NbVIntervals(GeomAbs_C2));
+  const double outward = face.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0;
+  const double toward = distance < 0.0 ? -outward : outward;
+  const double reach = std::abs(distance) * (1.0 + 1.0e-6);
+  BRepTopAdaptor_FClass2d inside(face, Precision::PConfusion());
+  GeomLProp_SLProps props(surface, 2, 1.0e-9);
+  for (int i = 0; i <= across; ++i) {
+    for (int j = 0; j <= along; ++j) {
+      const gp_Pnt2d uv(u1 + (u2 - u1) * i / across, v1 + (v2 - v1) * j / along);
+      props.SetParameters(uv.X(), uv.Y());
+      // (No normal at a cone's tip or a degenerated edge.)
+      if (!props.IsNormalDefined() || !props.IsCurvatureDefined()) {
+        continue;
+      }
+      // A positive curvature bends towards the surface's normal.
+      const double bend = std::max(props.MaxCurvature() * toward, props.MinCurvature() * toward);
+      if (!(bend * reach >= 1.0) || inside.Perform(uv) == TopAbs_OUT) {
+        continue;
+      }
+      if (!visit(uv, props.Value(), gp_Vec(props.Normal()) * outward, 1.0 / bend)) {
+        return;
+      }
+    }
+  }
+}
+
+} // namespace
+
+std::optional<double> tight_radius(const TopoDS_Face& face, double distance) {
+  std::optional<double> smallest;
+  each_tight_place(face, distance, [&](const gp_Pnt2d&, const gp_Pnt&, const gp_Vec&, double radius) {
+    smallest = smallest ? std::min(*smallest, radius) : radius;
+    return true;
+  });
+  return smallest;
+}
+
+bool keeps_folded(const TopoDS_Face& face, const TopoDS_Face& image, double distance, double tolerance) {
+  const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(image);
+  if (surface.IsNull()) {
+    return false;
+  }
+  std::unique_ptr<BRepTopAdaptor_FClass2d> on_image; // made for the first tight place
+  bool kept = false;
+  each_tight_place(face, distance, [&](const gp_Pnt2d& uv, const gp_Pnt& point, const gp_Vec& normal, double) {
+    if (!on_image) {
+      on_image = std::make_unique<BRepTopAdaptor_FClass2d>(image, Precision::PConfusion());
+    }
+    const gp_Pnt moved = point.Translated(normal * distance);
+    // The kernel's offset keeps the face's parameters; where it does not,
+    // the nearest place of the image's surface.
+    gp_Pnt2d there = uv;
+    if (surface->Value(uv.X(), uv.Y()).Distance(moved) > tolerance) {
+      GeomAPI_ProjectPointOnSurf projection(moved, surface);
+      if (projection.NbPoints() == 0 || projection.LowerDistance() > tolerance) {
+        return true;
+      }
+      double u = 0.0;
+      double v = 0.0;
+      projection.LowerDistanceParameters(u, v);
+      there = gp_Pnt2d(u, v);
+    }
+    kept = on_image->Perform(there) != TopAbs_OUT;
+    return !kept;
+  });
+  return kept;
+}
+
+void refuse_tight_face(const Shape& body, int index, double radius, double reach, const std::string& feature,
+                       const std::string& length) {
+  const std::string face = primary_name(body, index);
+  std::vector<ErrorPlace> places;
+  if (!face.empty()) {
+    places.push_back(face_place(face));
+  }
+  const std::string curved = " is curved more tightly than the " + length + " on that side";
+  throw std::runtime_error(placed_error(
+      feature + ": a face" + curved + ": it would pass the face's center of curvature",
+      feature + ": " + (face.empty() ? std::string("a face") : "face " + face) + curved +
+          ": its smallest radius of curvature there is " + offset_length_text(radius) + ", and the " + length +
+          " reaches " + offset_length_text(reach) + " to that side",
+      places));
+}
+
+} // namespace detail
+
+namespace {
+
+using detail::box_inside;
+using detail::exact_box;
+using detail::kOffsetReach;
+using detail::offset_length_text;
+using detail::planar_face_width;
+
+// Refuses an offset that leaves nothing of the picked face `index` of
+// `body`: OCCT drops a face the distance closes (a strip between two walls
+// the offset brings together) and leaves its neighbours' offsets
+// untrimmed. The width is said where it can be measured (a planar face).
+[[noreturn]] void refuse_closed_face(const Shape& body, int index, double distance) {
+  const std::string face = detail::primary_name(body, index);
+  const double width = planar_face_width(body.face(index));
+  const std::string wide = width > 0.0 ? offset_length_text(width) + " wide" : std::string();
+  const std::string said = std::string("offset surface: the distance closes a face") +
+                           (width > 0.0 ? " " + wide : std::string()) + ": nothing of it is left in the offset";
+  const std::string why =
+      (width > 0.0 ? ": it is " + wide + ", and its neighbors' offsets meet across it" : std::string()) +
+      " (it has no image in the offset)";
+  std::vector<ErrorPlace> places;
+  if (!face.empty()) {
+    places.push_back(face_place(face));
+  }
+  throw std::runtime_error(placed_error(said,
+                                        "offset surface: the distance " + offset_length_text(std::abs(distance)) +
+                                            " closes " + (face.empty() ? std::string("a face") : "face " + face) +
+                                            why,
+                                        places));
+}
+
+// Refuses OCCT's offset `result` of the picked faces of `body` (their
+// images `kept`, picked face and image) when an image reaches past the
+// faces' box grown by kOffsetReach |distance| (a face left untrimmed), or
+// when the result is not a sound shape.
+void require_bounded(const Shape& body, const std::vector<int>& picked,
+                     const std::vector<std::pair<int, TopoDS_Shape>>& kept, const TopoDS_Shape& result,
+                     double distance, double tolerance) {
+  Bnd_Box reach;
+  for (const int i : picked) {
+    reach.Add(exact_box(body.face(i)));
+  }
+  reach.Enlarge(kOffsetReach * std::abs(distance) + tolerance);
+  for (const auto& [i, image] : kept) {
+    if (box_inside(exact_box(image), reach)) {
+      continue;
+    }
+    const std::string face = detail::primary_name(body, i);
+    std::vector<ErrorPlace> places;
+    if (!face.empty()) {
+      places.push_back(face_place(face));
+    }
+    const std::string said = "offset surface: the offset of a face is left untrimmed, far larger than the "
+                             "face: the offsets of its neighbors do not meet it at this distance";
+    throw std::runtime_error(placed_error(
+        said, "offset surface: the offset of face " + (face.empty() ? std::string("of the body") : face) +
+                  " by " + offset_length_text(std::abs(distance)) +
+                  " is left untrimmed, far past the picked faces' box",
+        places));
+  }
+  if (!box_inside(exact_box(result), reach)) {
+    const std::string said = "offset surface: the offset is left untrimmed, far larger than the faces: their "
+                             "offsets do not meet at this distance";
+    throw std::runtime_error(placed_error(said, said));
+  }
+  if (!BRepCheck_Analyzer(result).IsValid()) {
+    const std::string said = "offset surface: the offset faces do not make a sound surface at this distance "
+                             "(they cross or overlap)";
+    throw std::runtime_error(placed_error(said, said + " (the checker finds the result not valid)"));
+  }
+}
+
+} // namespace
+
 ShapePtr offset_surface(const std::string& feature, const Shape& body, const std::vector<std::string>& faces,
                         double distance, bool chain) {
   detail::require_finite("the offset distance", distance);
@@ -2188,7 +2502,20 @@ ShapePtr offset_surface(const std::string& feature, const Shape& body, const std
       BRepOffset_MakeOffset maker;
       maker.Initialize(shell, d, kTolerance, BRepOffset_Skin, false, false, GeomAbs_Intersection, false);
       detail::interruptible([&](const Message_ProgressRange& range) { maker.MakeOffsetShape(range); });
-      if (!maker.IsDone()) {
+      // An offset with faces left untrimmed is not done (mitcad#6514), but
+      // tells the side and the face the distance closes; refused below.
+      if (!detail::offset_readable(maker)) {
+        // A C0 face is refused before any offset (mitcad#5969): its
+        // crease is the cause, not its curvature.
+        if (maker.Error() == BRepOffset_C0Geometry) {
+          throw std::runtime_error(detail::creased_offset_error(body, picked, "offset surface: the faces could not be offset",
+                                                                "offset surface"));
+        }
+        for (const int i : picked) {
+          if (const std::optional<double> radius = detail::tight_radius(body.face(i), distance)) {
+            detail::refuse_tight_face(body, i, *radius, std::abs(distance), "offset surface", "distance");
+          }
+        }
         throw std::runtime_error("offset surface: the faces could not be offset (a face may be more tightly "
                                  "curved than the distance)");
       }
@@ -2198,16 +2525,23 @@ ShapePtr offset_surface(const std::string& feature, const Shape& body, const std
       detail::FaceNamer namer(maker.Shape());
       bool checked = false;
       bool right_side = true;
+      // The first picked face with no image in the result (mitcad#5408),
+      // and each face's images.
+      int closed = -1;
+      std::vector<std::pair<int, TopoDS_Shape>> kept;
       for (const int i : picked) {
         const std::string face = detail::primary_name(body, i);
         std::vector<TopoDS_Shape> images = faces_from(history.Generated(copy->face(i)));
         for (const TopoDS_Shape& image : faces_from(history.Modified(copy->face(i)))) {
           images.push_back(image);
         }
+        bool imaged = false;
         for (const TopoDS_Shape& image : images) {
           if (!namer.contains(image)) {
             continue;
           }
+          imaged = true;
+          kept.emplace_back(i, image);
           if (!checked) {
             checked = true;
             right_side = along_normal(copy->face(i), image, distance, tolerance);
@@ -2216,8 +2550,35 @@ ShapePtr offset_surface(const std::string& feature, const Shape& body, const std
             namer.add(image, face_name(feature, "offset", face));
           }
         }
+        if (!imaged && closed < 0) {
+          closed = i;
+        }
       }
       if (right_side) {
+        // Every picked face has its offset, each trimmed by its
+        // neighbours' offsets, and the result is sound (mitcad#5408): a
+        // distance that closes a face is refused, not returned as the
+        // neighbours' untrimmed planes.
+        // One past a face's center of curvature is refused before that: its
+        // offset there is the face mirrored, sound by itself (mitcad#8090).
+        for (const auto& [i, image] : kept) {
+          if (detail::keeps_folded(body.face(i), TopoDS::Face(image), distance, tolerance)) {
+            const double radius = detail::tight_radius(body.face(i), distance).value_or(std::abs(distance));
+            detail::refuse_tight_face(body, i, radius, std::abs(distance), "offset surface", "distance");
+          }
+        }
+        if (closed >= 0) {
+          if (const std::optional<double> radius = detail::tight_radius(body.face(closed), distance)) {
+            detail::refuse_tight_face(body, closed, *radius, std::abs(distance), "offset surface", "distance");
+          }
+          refuse_closed_face(body, closed, distance);
+        }
+        require_bounded(body, picked, kept, maker.Shape(), distance, tolerance);
+        if (!maker.IsDone()) {
+          const std::string said = "offset surface: the offset is left untrimmed: the offsets of the faces do not "
+                                   "meet at this distance";
+          throw std::runtime_error(placed_error(said, said));
+        }
         namer.finish();
         return namer.shape();
       }
@@ -2227,18 +2588,12 @@ ShapePtr offset_surface(const std::string& feature, const Shape& body, const std
 }
 
 ShapePtr ruled_surface(const Shape& body, const RuledSpec& spec) {
-  if (!spec.distance_law) {
-    detail::require_positive("the ruled surface's distance", spec.distance);
-  }
+  detail::require_positive("the ruled surface's distance", spec.distance);
   detail::require_finite("the ruled surface's angle", spec.angle);
   if (spec.mode == RuledMode::Direction && !spec.direction) {
     throw std::invalid_argument("ruled surface: the direction mode needs a direction");
   }
   detail::require_surfaces(body.occt(), "ruled surface");
-  // Laws along the chain, and strips on both sides (law_extension.cpp).
-  if (!spec.plain()) {
-    return detail::law_extension(body, spec);
-  }
   return detail::run("ruled surface", [&] {
     // The strips are built on a copy: BRepFill gives the edges they use
     // curves on the strips.
@@ -2479,11 +2834,6 @@ std::vector<FreeEdgeCurve> opening_curves(const Shape& body, const OpeningEdges&
     }
     return curves;
   });
-}
-
-std::vector<std::vector<std::pair<int, TopoDS_Vertex>>> detail::edge_chains(const Shape& body,
-                                                                            const std::vector<int>& edges) {
-  return chained(body, edges);
 }
 
 } // namespace mitcad::geometry

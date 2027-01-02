@@ -5,7 +5,8 @@
 // one, Adaptive Clearing, Rest Machining and 3D Roughing offer only flat
 // and bull nose end mills, the finishing starts with a ball and offers the
 // end mills too, Contour on the line takes engraving cutters and chamfer
-// mills, a saved choice that does not fit stays offered, a machine without
+// mills, a tapered mill is offered with a ball tip only and only by the
+// finishing and 3D Roughing, a saved choice that does not fit stays offered, a machine without
 // a fitting cutter gives no default, and Drill keeps every tool. Rest
 // Machining's Bigger Tool (mitcad#2822) offers only tools larger than the
 // cutter, as the rest engine needs.
@@ -76,7 +77,8 @@ int camToolFitTests() {
 
   // The reproduction: a ball end mill as tool 1, a flat end mill as tool 2.
   const QJsonArray ballFirst{tool(1, "ball"), tool(2, "flat")};
-  for (const char* type : {"pocket", "contour", "facing", "adaptive", "rest", "roughing_3d"}) {
+  for (const char* type : {"pocket", "contour", "facing", "adaptive", "rest", "roughing_3d", "horizontal_finish",
+                           "helical_bore"}) {
     CHECK(defaultTool(ballFirst, QString::fromLatin1(type), outside) == QStringLiteral("2"));
     CHECK(numbers(offeredTools(ballFirst, cuttersOf(QString::fromLatin1(type), outside), -1)) == texts({"2"}));
   }
@@ -84,8 +86,9 @@ int camToolFitTests() {
   // A machine with every kind of tool.
   const QJsonArray every{tool(1, "ball"), tool(2, "drill"), tool(3, "chamfer"), tool(4, "engraver"),
                          tool(5, "bull"),  tool(6, "flat"),  tool(7, "turning")};
-  // The roughing operations: flat and bull nose end mills only.
-  for (const char* type : {"facing", "pocket", "adaptive", "rest", "roughing_3d"}) {
+  // The roughing operations and Horizontal Finishing: flat and bull nose
+  // end mills only.
+  for (const char* type : {"pocket", "adaptive", "rest", "horizontal_finish", "helical_bore"}) {
     CHECK(cuttersOf(QString::fromLatin1(type), on) == Cutters::EndMill);
     CHECK(numbers(offeredTools(every, Cutters::EndMill, -1)) == texts({"5", "6"}));
     CHECK(defaultTool(every, QString::fromLatin1(type), outside) == QStringLiteral("5"));
@@ -96,13 +99,39 @@ int camToolFitTests() {
   CHECK(cuttersOf(QStringLiteral("contour"), on) == Cutters::EndMillOrVBit);
   CHECK(numbers(offeredTools(every, Cutters::EndMillOrVBit, -1)) == texts({"3", "4", "5", "6"}));
   // The finishing: a ball first, the end mills offered too.
-  for (const char* type : {"raster_finish", "waterline_finish"}) {
-    CHECK(cuttersOf(QString::fromLatin1(type), outside) == Cutters::Finishing);
+  for (const char* type : {"raster_finish", "waterline_finish", "round_finish", "slope_finish"}) {
+    CHECK(numbers(offeredTools(every, cuttersOf(QString::fromLatin1(type), outside), -1)) == texts({"1", "5", "6"}));
     CHECK(defaultTool(every, QString::fromLatin1(type), outside) == QStringLiteral("1"));
   }
   CHECK(numbers(offeredTools(every, Cutters::Finishing, -1)) == texts({"1", "5", "6"}));
   const QJsonArray endMills{tool(1, "flat"), tool(2, "bull")};
   CHECK(defaultTool(endMills, QStringLiteral("raster_finish"), outside) == QStringLiteral("1"));
+  // A tapered mill with a ball tip (mitcad#8012): where the engine cuts with
+  // it, never before an end mill; a flat-tipped one nowhere here.
+  CHECK(defaultTool(every, QStringLiteral("roughing_3d"), outside) == QStringLiteral("5"));
+  QJsonObject round = tool(1, "tapered");
+  round.insert(QStringLiteral("shape"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("tapered")},
+                                                    {QStringLiteral("tip"), QStringLiteral("ball")}});
+  const QJsonArray tapered{round, tool(2, "tapered"), tool(3, "flat")};
+  for (const char* type : {"raster_finish", "waterline_finish", "round_finish", "roughing_3d"}) {
+    const QString kind = QString::fromLatin1(type);
+    CHECK(numbers(offeredTools(tapered, cuttersOf(kind, outside), -1)) == texts({"1", "3"}));
+    CHECK(defaultTool(tapered, kind, outside) == QStringLiteral("3"));
+  }
+  for (const char* type : {"pocket", "horizontal_finish", "slope_finish"}) {
+    CHECK(numbers(offeredTools(tapered, cuttersOf(QString::fromLatin1(type), outside), -1)) == texts({"3"}));
+  }
+  // Facing: a face mill too (GitHub mitcad/Mitcad#2116), never before an end
+  // mill; nothing else cuts with it but Drill, which lists every tool.
+  const QJsonArray faceFirst{tool(1, "face_mill"), tool(2, "ball"), tool(3, "flat")};
+  CHECK(numbers(offeredTools(faceFirst, cuttersOf(QStringLiteral("facing"), outside), -1)) == texts({"1", "3"}));
+  CHECK(defaultTool(faceFirst, QStringLiteral("facing"), outside) == QStringLiteral("3"));
+  const QJsonArray faceOnly{tool(1, "ball"), tool(2, "face_mill")};
+  CHECK(defaultTool(faceOnly, QStringLiteral("facing"), outside) == QStringLiteral("2"));
+  for (const char* type : {"pocket", "contour", "adaptive", "rest", "roughing_3d", "horizontal_finish", "helical_bore",
+                           "raster_finish", "trace", "chamfer_2d", "deburr"}) {
+    CHECK(!toolFits(tool(1, "face_mill"), cuttersOf(QString::fromLatin1(type), outside)));
+  }
   // Drill: every tool, a drill first.
   CHECK(cuttersOf(QStringLiteral("drill"), outside) == Cutters::Any);
   CHECK(numbers(offeredTools(every, Cutters::Any, -1)).size() == 7);
@@ -116,6 +145,62 @@ int camToolFitTests() {
   CHECK(!toolFits(tool(1, "engraver"), Cutters::EndMill));
   CHECK(toolFits(tool(1, "engraver"), Cutters::EndMillOrVBit));
   CHECK(toolFits(tool(1, "countersink"), Cutters::VBit));
+  // V-Carve (mitcad#5828): an engraving cutter first, a chamfer mill too,
+  // never a countersink.
+  CHECK(cuttersOf(QStringLiteral("v_carve"), outside) == Cutters::Engraver);
+  CHECK(numbers(offeredTools(every, Cutters::Engraver, -1)) == texts({"3", "4"}));
+  CHECK(defaultTool(every, QStringLiteral("v_carve"), outside) == QStringLiteral("4"));
+  CHECK(defaultTool(QJsonArray{tool(1, "flat"), tool(2, "chamfer")}, QStringLiteral("v_carve"), outside) ==
+        QStringLiteral("2"));
+  CHECK(!toolFits(tool(1, "countersink"), Cutters::Engraver));
+  // An Inlay's by its walls (mitcad#8015): a V-bit's, or a flat end mill's.
+  CHECK(defaultTool(every, QStringLiteral("inlay"), QStringLiteral("sloping")) == QStringLiteral("4"));
+  CHECK(cuttersOf(QStringLiteral("inlay"), QStringLiteral("straight")) == Cutters::FlatEndMill);
+  // A Deburr: a 2D Chamfer's tools and a ball, a chamfer mill first.
+  CHECK(cuttersOf(QStringLiteral("deburr"), outside) == Cutters::Deburring);
+  for (const QJsonValue& value : every) {
+    const QJsonObject one = value.toObject();
+    const bool ball = one.value(QStringLiteral("number")).toInt() == 1;
+    CHECK(toolFits(one, Cutters::Deburring) == (ball || toolFits(one, Cutters::VBit)));
+  }
+  CHECK(defaultTool(every, QStringLiteral("deburr"), outside) ==
+        defaultTool(every, QStringLiteral("chamfer_2d"), outside));
+  CHECK(toolFits(tool(1, "ball"), Cutters::Deburring));
+  CHECK(defaultTool(QJsonArray{tool(1, "flat"), tool(2, "ball")}, QStringLiteral("deburr"), outside) ==
+        QStringLiteral("2"));
+  // And from below a lollipop and a dovetail mill, which nothing else takes.
+  for (const char* kind : {"lollipop", "dovetail_mill"}) {
+    const QJsonObject under = tool(3, kind);
+    CHECK(toolFits(under, Cutters::Deburring));
+    for (const Cutters other : {Cutters::EndMill, Cutters::EndMillOrVBit, Cutters::Finishing, Cutters::VBit,
+                                Cutters::Engraver, Cutters::FlatEndMill, Cutters::ThreadMill, Cutters::Tracing}) {
+      CHECK(!toolFits(under, other));
+    }
+    CHECK(defaultTool(QJsonArray{under, tool(4, "chamfer")}, QStringLiteral("deburr"), outside) ==
+          QStringLiteral("4"));
+    CHECK(defaultTool(QJsonArray{tool(1, "flat"), under}, QStringLiteral("deburr"), outside) == QStringLiteral("3"));
+  }
+  // Thread Milling: a thread mill, whatever else is there; none, no tool.
+  QJsonArray threads = every;
+  threads.append(tool(8, "thread_mill"));
+  CHECK(cuttersOf(QStringLiteral("thread_mill"), outside) == Cutters::ThreadMill);
+  CHECK(numbers(offeredTools(threads, Cutters::ThreadMill, -1)) == texts({"8"}));
+  CHECK(defaultTool(threads, QStringLiteral("thread_mill"), outside) == QStringLiteral("8"));
+  CHECK(defaultTool(every, QStringLiteral("thread_mill"), outside).isEmpty());
+  // Trace: every end mill, an engraving cutter first and a chamfer mill too;
+  // no drill, countersink or face mill.
+  CHECK(cuttersOf(QStringLiteral("trace"), outside) == Cutters::Tracing);
+  CHECK(numbers(offeredTools(every, Cutters::Tracing, -1)) == texts({"1", "3", "4", "5", "6"}));
+  CHECK(defaultTool(every, QStringLiteral("trace"), outside) == QStringLiteral("4"));
+  CHECK(defaultTool(ballFirst, QStringLiteral("trace"), outside) == QStringLiteral("1"));
+  CHECK(!toolFits(tool(1, "countersink"), Cutters::Tracing));
+  // Texture (GitHub #2036): a ball first, else a V-bit; no flat end mill and
+  // no countersink.
+  CHECK(numbers(offeredTools(every, cuttersOf(QStringLiteral("texture"), outside), -1)) == texts({"1", "3", "4"}));
+  CHECK(defaultTool(every, QStringLiteral("texture"), outside) == QStringLiteral("1"));
+  CHECK(defaultTool(QJsonArray{tool(1, "countersink"), tool(2, "flat"), tool(3, "chamfer")}, QStringLiteral("texture"),
+                    outside) == QStringLiteral("3"));
+  CHECK(!toolFits(tool(1, "drill"), Cutters::Tracing));
   CHECK(!toolFits(tool(1, "face_mill"), Cutters::EndMill));
   CHECK(!toolFits(tool(1, "tap"), Cutters::Finishing));
   CHECK(!toolFits(tool(1, "drill"), Cutters::Finishing));

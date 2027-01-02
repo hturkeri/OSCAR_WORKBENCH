@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use mitcad_dump::{AppearanceData, AssetRef};
 use mitcad_model::appearance;
-use mitcad_model::{BodyUid, Document, Kernel};
+use mitcad_model::{BodyLooks, BodyUid, Document, Kernel};
 
 use crate::appearances::{
     AppearanceEntry, AppearanceReport, MaterialEntry, asset_of, id_of, look, material_entry,
@@ -38,7 +38,7 @@ fn appearance_id<K: Kernel>(
         return id.clone();
     }
     let assets = data.assets.as_deref().unwrap_or(&[]);
-    let mut l = look(a, assets);
+    let mut l = look(a, assets, data.images.as_ref());
     let base = id_of(&l.name);
     let mut out = None;
     for k in 1..1000 {
@@ -84,6 +84,7 @@ fn appearance_id<K: Kernel>(
             notes: l.notes.clone(),
             texture: l.texture.clone(),
             maps: l.maps.clone(),
+            missing_images: l.missing_images.clone(),
         });
     }
     made.insert(key, out.clone());
@@ -105,6 +106,8 @@ pub(crate) fn apply<K: Kernel>(
     report: &mut AppearanceReport,
 ) {
     let assets = data.assets.as_deref().unwrap_or(&[]);
+    // One command for them all (mitcad#6827).
+    let mut looks = BodyLooks::default();
     for m in data.meshes.iter().flatten() {
         let record = m.entity.unwrap_or(0);
         let uid = bodies
@@ -118,11 +121,11 @@ pub(crate) fn apply<K: Kernel>(
             match uid {
                 None => report.gaps.push(format!("mesh body {record}: {why_none}")),
                 // An occurrence's override covers it already.
-                Some(uid) if doc.body_attributes(uid).appearance.is_some() => {
+                Some(uid) if looks.attributes(doc, uid).appearance.is_some() => {
                     report.bodies_set += 1;
                 }
                 Some(uid) => match appearance_id(doc, data, made, report, r) {
-                    Some(id) => match doc.set_body_appearance(uid, Some(&id)) {
+                    Some(id) => match looks.set_appearance(doc, uid, &id) {
                         Ok(()) => report.bodies_set += 1,
                         Err(e) => report.gaps.push(format!("mesh body {record}: {e}")),
                     },
@@ -152,7 +155,7 @@ pub(crate) fn apply<K: Kernel>(
             };
             materials[i].bodies += 1;
             match (uid, materials[i].mitcad.clone()) {
-                (Some(uid), Some(id)) => match doc.set_body_material(uid, Some(&id)) {
+                (Some(uid), Some(id)) => match looks.set_material(doc, uid, &id) {
                     Ok(()) => report.materials_set += 1,
                     Err(e) => report.gaps.push(format!("mesh body {record}: {e}")),
                 },
@@ -163,6 +166,11 @@ pub(crate) fn apply<K: Kernel>(
                 (Some(_), None) => {}
             }
         }
+    }
+    if let Err(e) = doc.set_body_looks("Set Appearances", looks) {
+        report
+            .gaps
+            .push(format!("the mesh bodies' appearances: {e}"));
     }
 }
 

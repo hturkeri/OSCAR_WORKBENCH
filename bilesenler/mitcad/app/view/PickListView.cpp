@@ -6,6 +6,7 @@
 // reports it as a click on it would, so the selection, a command's active
 // input or the sketch takes it as such a click.
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <map>
 #include <optional>
@@ -32,9 +33,19 @@ void OcctViewer::setPickListNames(std::function<QString(const SelectionItem&)> n
   m_pickListNames = std::move(names);
 }
 
+void OcctViewer::setPickListThings(std::optional<PickListThings> things) {
+  if (m_pickListThings || things) {
+    closePickList(QStringLiteral("another input"));
+  }
+  m_pickListThings = std::move(things);
+}
+
 bool OcctViewer::pickListOpen() const { return m_pickList != nullptr && m_pickList->isOpen(); }
 
 QString OcctViewer::pickListWords(const SelectionItem& item) const {
+  if (m_pickListThings) {
+    return m_pickListThings->name(item);
+  }
   if (m_pickListNames) {
     const QString words = m_pickListNames(item);
     if (!words.isEmpty()) {
@@ -78,6 +89,7 @@ std::vector<OcctViewer::PickListEntry> OcctViewer::pickListAt(const QPointF& pos
     return entries;
   }
   const NCollection_Vec2<int> pixel = toDevicePixels(position);
+  settleEntityPicks(); // mitcad#6402
   m_context->MoveTo(pixel.x(), pixel.y(), m_view, false);
   // How far each owner lies along the pointer's ray, as the pick found it:
   // the order the list shows, whatever the click's own priorities put
@@ -97,6 +109,7 @@ std::vector<OcctViewer::PickListEntry> OcctViewer::pickListAt(const QPointF& pos
       continue;
     }
     item->at = pickedPoint(owner);
+    *item = wholeItem(*item); // held with Alt: bodies or components (mitcad#8142)
     const auto found = depths.find(owner.get());
     const double depth = found != depths.end() ? found->second : 0.0;
     // Each item once, where it is nearest (a selected item's highlight
@@ -106,16 +119,46 @@ std::vector<OcctViewer::PickListEntry> OcctViewer::pickListAt(const QPointF& pos
     // The point a click on it takes, for Move/Copy's close-up (mitcad#3544).
     const std::optional<gp_Pnt> point = m_pointPickInput.isEmpty() ? std::nullopt : pointPickAt(owner);
     if (same == entries.end()) {
-      entries.push_back({*item, owner, depth, point});
+      entries.push_back({*item, HeldOwner(owner), depth, point});
     } else if (depth < same->depth) {
-      *same = {*item, owner, depth, point};
+      *same = {*item, HeldOwner(owner), depth, point};
     }
   }
   m_context->ClearDetected(false);
   ResetPreviousMoveTo(); // the hover picks again as before
-  std::stable_sort(entries.begin(), entries.end(),
-                   [](const PickListEntry& a, const PickListEntry& b) { return a.depth < b.depth; });
-  return entries;
+  // An input that takes points from edges and faces too (Move/Copy's
+  // points, mitcad#5474): its corners first, each the exact point, then the
+  // edges' and faces' middles, each group nearest first. The close-up keeps
+  // one mark per place, the first row's, so a corner is not hidden under an
+  // edge's middle drawn at the same place.
+  const bool cornersFirst = !m_pointPickInput.isEmpty() && !m_exactFacePicks;
+  const auto corner = [cornersFirst](const PickListEntry& entry) {
+    return cornersFirst && (entry.item.kind == SelectKind::Vertex || entry.item.kind == SelectKind::SketchPoint ||
+                            entry.item.kind == SelectKind::Point);
+  };
+  std::stable_sort(entries.begin(), entries.end(), [&corner](const PickListEntry& a, const PickListEntry& b) {
+    const bool aCorner = corner(a);
+    const bool bCorner = corner(b);
+    if (aCorner != bCorner) {
+      return aCorner;
+    }
+    return a.depth < b.depth;
+  });
+  if (!m_pickListThings) {
+    return entries;
+  }
+  // The whole things at those items instead (mitcad#7845), the nearest
+  // item's first.
+  std::vector<PickListEntry> things;
+  for (const PickListEntry& entry : entries) {
+    for (const SelectionItem& thing : m_pickListThings->at(entry.item)) {
+      if (std::none_of(things.begin(), things.end(),
+                       [&thing](const PickListEntry& listed) { return listed.item == thing; })) {
+        things.push_back({thing, entry.owner, entry.depth, std::nullopt});
+      }
+    }
+  }
+  return things;
 }
 
 void OcctViewer::openPickList() {
@@ -183,6 +226,10 @@ void OcctViewer::closePickList(const QString& why) {
   closePickCloseUp(); // with the list (mitcad#3544)
   m_context->MainPrsMgr()->ClearImmediateDraw();
   m_pickListEntries.clear();
+  m_pickListHovered = HeldOwner();
+  if (m_pickListThings) {
+    m_pickListThings->hovered(SelectionItem());
+  }
   requestFrame();
   qDebug().noquote() << QStringLiteral("Pick list closed: %1").arg(why);
 }
@@ -191,24 +238,49 @@ void OcctViewer::hoverPickListRow(int row) {
   // The row's item in the hover's look, as the view's own hover draws it.
   const occ::handle<PrsMgr_PresentationManager>& manager = m_context->MainPrsMgr();
   manager->ClearImmediateDraw();
+  m_pickListHovered = HeldOwner();
+  if (m_pickListThings) {
+    const SelectionItem thing = row >= 0 && row < static_cast<int>(m_pickListEntries.size())
+                                    ? m_pickListEntries[static_cast<std::size_t>(row)].item
+                                    : SelectionItem();
+    m_pickListThings->hovered(thing);
+    if (thing.isValid()) {
+      qDebug().noquote() << QStringLiteral("Pick list hover %1").arg(thing.logDescription());
+    }
+    requestFrame();
+    return;
+  }
   if (row >= 0 && row < static_cast<int>(m_pickListEntries.size())) {
     const PickListEntry& entry = m_pickListEntries[static_cast<std::size_t>(row)];
+    // Its object may have left the view since the list opened (mitcad#7824).
+    const occ::handle<SelectMgr_EntityOwner>& owner = entry.owner.owner();
     const occ::handle<AIS_InteractiveObject> object =
-        occ::handle<AIS_InteractiveObject>::DownCast(entry.owner->Selectable());
+        occ::handle<AIS_InteractiveObject>::DownCast(entry.owner.object());
     if (!object.IsNull() && m_context->IsDisplayed(object)) {
       const occ::handle<Prs3d_Drawer>& style = m_context->HighlightStyle(
-          entry.owner->ComesFromDecomposition() ? Prs3d_TypeOfHighlight_LocalDynamic : Prs3d_TypeOfHighlight_Dynamic);
+          owner->ComesFromDecomposition() ? Prs3d_TypeOfHighlight_LocalDynamic : Prs3d_TypeOfHighlight_Dynamic);
       const int mode = style->DisplayMode() >= 0 ? style->DisplayMode()
                        : object->HasHilightMode() ? object->HilightMode()
                        : object->HasDisplayMode() ? object->DisplayMode()
                                                   : m_context->DisplayMode();
+      // In sight as the view's hover draws it, against the scene's depth;
+      // then again through the bodies (mitcad#4237, GitHub
+      // mitcad/Mitcad#1460): an item behind a body is why the list was
+      // opened, so the whole edge, face, vertex or sketch item shows, its
+      // hidden part too, in the hover's colour (a face fainter there, its
+      // boundary opaque), as the Browser's hover draws a row's bodies.
+      // That layer writes no depth and nothing in it can be picked.
+      const std::array<occ::handle<Prs3d_Drawer>, 2> looks{{style, hoverThroughStyle(style)}};
       manager->BeginImmediateDraw();
-      if (entry.owner->IsAutoHilight()) {
-        entry.owner->HilightWithColor(manager, style, mode);
-      } else {
-        object->HilightOwnerWithColor(manager, style, entry.owner);
+      for (const occ::handle<Prs3d_Drawer>& look : looks) {
+        if (owner->IsAutoHilight()) {
+          owner->HilightWithColor(manager, look, mode);
+        } else {
+          object->HilightOwnerWithColor(manager, look, owner);
+        }
       }
       manager->EndImmediateDraw(m_viewer);
+      m_pickListHovered = entry.owner; // on its body (markHoveredItem)
     }
     qDebug().noquote() << QStringLiteral("Pick list hover %1").arg(entry.item.logDescription());
   }

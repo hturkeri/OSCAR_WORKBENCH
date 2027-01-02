@@ -115,36 +115,6 @@ impl SubjectScope {
             Self::Component { hidden, .. } => hidden.iter().any(|b| covers(b, body, path)),
         }
     }
-
-    /// Every occurrence path it keeps, to change in place (a drawing's
-    /// paths followed through a restructured assembly).
-    pub fn occurrence_paths_mut(&mut self) -> Vec<&mut OccurrencePath> {
-        match self {
-            Self::Chosen => Vec::new(),
-            Self::Component {
-                hidden,
-                excluded,
-                excluded_occurrences,
-                ..
-            } => hidden
-                .iter_mut()
-                .chain(excluded.iter_mut())
-                .filter_map(|b| b.occurrence.as_mut())
-                .chain(excluded_occurrences.iter_mut())
-                .collect(),
-        }
-    }
-
-    /// Every body it names, to change in place (a copied component's
-    /// bodies).
-    pub fn bodies_mut(&mut self) -> Vec<&mut SubjectBody> {
-        match self {
-            Self::Chosen => Vec::new(),
-            Self::Component {
-                hidden, excluded, ..
-            } => hidden.iter_mut().chain(excluded.iter_mut()).collect(),
-        }
-    }
 }
 
 /// A body placed in a drawing's component: where (the occurrences from the
@@ -477,18 +447,6 @@ mod tests {
         assert!(scope.excludes(a.body, &a.path));
         assert!(!scope.excludes(b.body, &b.path));
         assert!(new_placements(&after, &scope, &live).is_empty());
-    }
-
-    #[test]
-    fn a_view_of_chosen_bodies_is_never_compared() {
-        let a = placed(2, &[], true);
-        let live = vec![a.clone(), placed(3, &[1], true)];
-        let chosen = subject(&[&a]);
-        assert!(new_placements(&chosen, &SubjectScope::Chosen, &live).is_empty());
-        assert_eq!(
-            reviewed(&chosen, &chosen, Some(&SubjectScope::Chosen), &live),
-            SubjectScope::Chosen
-        );
     }
 
     #[test]

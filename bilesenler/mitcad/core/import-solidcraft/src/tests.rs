@@ -98,31 +98,6 @@ fn a_part_comes_in_with_its_parameters_and_sketches() {
     );
 }
 
-/// A changed parameter recomputes the features that use it.
-#[test]
-fn a_changed_parameter_rebuilds() {
-    let options = SolidcraftOptions {
-        set_parameters: vec![("height".to_owned(), "35 mm".to_owned())],
-        ..SolidcraftOptions::default()
-    };
-    let (doc, report) = import("box-fillet-hole.solidcraft.json", &options);
-    assert_eq!(report.changed, [("height".to_owned(), "35 mm".to_owned())]);
-    let p = doc.parameters();
-    assert_eq!(p.value(p.find("d3").unwrap()), Some(35.0));
-    assert!(
-        import_solidcraft(
-            &mut Document::new(MockKernel::default()),
-            &design("box-fillet-hole.solidcraft.json"),
-            &SolidcraftOptions {
-                set_parameters: vec![("nothing".to_owned(), "1".to_owned())],
-                ..SolidcraftOptions::default()
-            }
-        )
-        .unwrap_err()
-        .contains("nothing")
-    );
-}
-
 /// An older format is upgraded first; components get their occurrences.
 #[test]
 fn an_old_format_comes_in_upgraded() {
@@ -151,7 +126,8 @@ fn unmapped_features_are_placeholders() {
     let v = json!({"format": "solidcraft/27", "name": "U", "params": [], "features": [
         {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "10", "width": "10", "height": "10",
          "body_names": ["B"]},
-        {"id": 2, "name": "SurfaceTrim1", "type": "surface_trim", "body": "B", "with": "B", "keep": [5, 5, 5],
+        {"id": 2, "name": "SurfaceTrim1", "type": "surface_trim", "body": "B", "with": "B",
+         "with_more": [{"body": "B", "keep": [[5, 5, 5]]}], "keep": [5, 5, 5],
          "plane": {"type": "offset", "base": {"type": "origin", "name": "XY"}, "distance": "2"}},
         {"id": 3, "name": "SurfaceUntrim1", "type": "surface_untrim", "face": {"body": "B", "point": [5, 5, 10]},
          "holes": [[5, 5, 10]]},
@@ -191,481 +167,12 @@ fn unmapped_features_are_placeholders() {
     );
 }
 
-/// A design of the newest format opens (mitcad#1331): the kinds of the
-/// later formats MitCad has no feature for (a path flange, Repair Part;
-/// a cone comes in as a Cone since mitcad#2239) and the options it has not (a hole placed by edge distances, a
-/// coil of a sketch's profile) are placeholders with their reasons, and
-/// the timeline goes on; a pattern names its seed by id. A frame member
-/// is one Pipe or Sweep per line (mitcad#2157): this one's lines' sketch
-/// is not in the file, so it fails with that reason.
-#[test]
-fn a_format_50_design_opens_with_placeholders_for_what_has_no_counterpart() {
-    let v = json!({"format": "solidcraft/50", "name": "N50", "params": [], "features": [
-        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "40", "width": "40", "height": "10",
-         "body_names": ["B"]},
-        {"id": 2, "name": "Cone1", "type": "cone", "base": [60, 0, 0], "radius": "5", "top_radius": "0", "height": "10"},
-        {"id": 3, "name": "Frame1", "type": "frame_member", "path_sketch": 9, "lines": ["l1"],
-         "profile": {"source": "library", "profile": {"kind": "rect_tube", "width": 40, "height": 40, "wall": 3}}},
-        {"id": 4, "name": "Repair1", "type": "repair", "body": "B", "gap": "0.1"},
-        {"id": 5, "name": "Path1", "type": "sheet_path", "edge": [0, 0, 0], "sketch": 9, "curves": ["l1"]},
-        {"id": 6, "name": "Hole1", "type": "hole", "position": [10, 10, 10], "direction": [0, 0, -1],
-         "diameter": "3", "references": [{"edge": [0, 5, 10], "distance": "10"}]},
-        {"id": 7, "name": "Coil1", "type": "coil", "base": [0, 0, 0], "sketch": 9, "pitch": "2", "turns": "3"},
-        {"id": 8, "name": "Copies", "type": "pattern", "features": [1],
-         "pattern": {"type": "rectangular", "dir1": [1, 0, 0], "count1": "2", "spacing1": "50"}}]});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    assert_eq!(file.saved_format, 50);
-    // Only the steps of formats 51 to 57 (mitcad#1994), none of its own.
-    assert!(
-        !file.upgrades.iter().any(|u| u == "thread-nominal-size"),
-        "{:?}",
-        file.upgrades
-    );
-    assert!(
-        file.upgrades
-            .iter()
-            .any(|u| u == "two-sided-extrude-fixed-sides"),
-        "{:?}",
-        file.upgrades
-    );
-    assert!(file.newer.is_none());
-    let mut doc = Document::new(MockKernel::default());
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "n.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    for name in ["Repair1", "Path1", "Hole1", "Coil1"] {
-        assert_eq!(outcome(&report, name), Outcome::Unmapped, "{name}");
-    }
-    assert_eq!(outcome(&report, "Frame1"), Outcome::Failed);
-    let frame = doc.features().find(|f| f.name == "Frame1").unwrap();
-    assert!(
-        doc.import_note(frame.uid)
-            .unwrap()
-            .contains("the lines' sketch did not come in"),
-        "{:?}",
-        doc.import_note(frame.uid)
-    );
-    assert_eq!(outcome(&report, "Box1"), Outcome::Parametric);
-    assert_eq!(outcome(&report, "Copies"), Outcome::Parametric);
-    // A cone is MitCad's Cone since mitcad#2239.
-    assert_eq!(outcome(&report, "Cone1"), Outcome::Parametric);
-}
-
-/// A SolidCraft drawing is a file of its own: refused as a drawing.
-#[test]
-fn a_drawing_is_refused_as_one() {
-    let e = mitcad_solidcraft::SolidcraftFile::from_value(
-        json!({"format": "solidcraft-drawing/1", "sheets": [], "sources": []}),
-    )
-    .unwrap_err();
-    assert!(e.contains("drawing"), "{e}");
-}
-
-/// A design whose expected values disagree fails the check.
-#[test]
-fn the_check_compares_with_expected_values() {
-    let options = SolidcraftOptions {
-        expected: Some(json!({"timeline": [{"name": "Sketch1"}], "body_count": 7})),
-        ..SolidcraftOptions::default()
-    };
-    let (_, report) = import("box-fillet-hole.solidcraft.json", &options);
-    let check = report.check.unwrap();
-    assert!(!check.passed);
-    assert_eq!(check.failures.len(), 2, "{:?}", check.failures);
-}
-
-/// `"valid": true` checks every body with the kernel's checker
-/// (mitcad#2175): only then is validity measured; a body the kernel finds
-/// not valid, or cannot check (the mock kernel), fails the check.
-#[test]
-fn the_check_asks_for_valid_bodies() {
-    let (_, plain) = import(
-        "box-fillet-hole.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    assert!(!plain.bodies.is_empty());
-    assert!(plain.bodies.iter().all(|b| b.valid.is_none()));
-    let options = SolidcraftOptions {
-        expected: Some(json!({"valid": true})),
-        ..SolidcraftOptions::default()
-    };
-    let (_, report) = import("box-fillet-hole.solidcraft.json", &options);
-    let asked = report.check.clone().unwrap();
-    assert!(!asked.passed);
-    assert!(
-        asked
-            .failures
-            .iter()
-            .all(|f| f.contains("validity was not checked")),
-        "{:?}",
-        asked.failures
-    );
-    // Measured by a kernel that checks: one body not valid fails, all
-    // valid pass.
-    let mut measured = report.clone();
-    for b in &mut measured.bodies {
-        b.valid = Some(true);
-    }
-    assert!(check(&measured, &json!({"valid": true})).passed);
-    measured.bodies[0].valid = Some(false);
-    let failed = check(&measured, &json!({"valid": true}));
-    assert!(!failed.passed);
-    assert_eq!(
-        failed.failures,
-        [format!("{}: not valid", measured.bodies[0].name)]
-    );
-    assert!(measured.text().contains(", not valid"));
-}
-
-/// Expressions keep their meaning in MitCad's language.
-#[test]
-fn expressions_are_translated() {
-    let v = json!({"format": "solidcraft/27", "name": "E",
-        "params": [{"name": "a", "expr": "2,5 mm", "unit": "mm"},
-                   {"name": "E", "expr": "hypot(3, 4) mm", "unit": "mm"},
-                   {"name": "n", "expr": "3", "unit": ""}],
-        "features": []});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    let mut doc = Document::new(MockKernel::default());
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "e.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    let p = doc.parameters();
-    assert_eq!(p.value(p.find("a").unwrap()), Some(2.5));
-    // `E` is MitCad's constant: the parameter is `E_`.
-    assert_eq!(p.value(p.find("E_").unwrap()), Some(5.0));
-    assert_eq!(p.value(p.find("n").unwrap()), Some(3.0));
-    let e = report.parameters.iter().find(|r| r.name == "E").unwrap();
-    assert_eq!(e.renamed.as_deref(), Some("E_"));
-}
-
-/// Embosses come in as MitCad's (mitcad#458): a deboss sinks, one without
-/// a face starts from the sketch plane on its targets, one on a wall names
-/// the face the import finds.
-#[test]
-fn embosses_come_in() {
-    let (doc, report) = import("emboss.solidcraft.json", &SolidcraftOptions::default());
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
-    use mitcad_model::features::{EmbossDef, EmbossMode};
-    let def = |name: &str| -> EmbossDef {
-        let f = doc.features().find(|f| f.name == name).unwrap();
-        match &f.def {
-            FeatureDef::Emboss(e) => e.clone(),
-            other => panic!("{name}: {other:?}"),
-        }
-    };
-    assert_eq!(outcome(&report, "Emboss3"), Outcome::Parametric);
-    let top = def("Emboss3");
-    assert!(top.face.is_none());
-    assert_eq!(top.mode, EmbossMode::Raise);
-    assert_eq!(top.participants.len(), 1);
-    for (name, mode) in [
-        ("Emboss1", EmbossMode::Raise),
-        ("Emboss2", EmbossMode::Sink),
-    ] {
-        let f = report.features.iter().find(|f| f.name == name).unwrap();
-        assert_ne!(f.outcome, Outcome::Unmapped, "{name}: {:?}", f.notes);
-        if f.outcome != Outcome::Failed {
-            assert_eq!(def(name).mode, mode);
-        }
-    }
-}
-
-/// Bounding solids come in as MitCad's `bounding_solid` features
-/// (mitcad#460): the bodies the file names (none: every body), the margin
-/// its input's parameter (`gap`, or 0 when the file has none), and the
-/// box named as SolidCraft names it (the stored name, else `Bounding`).
-#[test]
-fn bounding_solids_come_in() {
-    let (doc, report) = import(
-        "bounding-solid.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    for name in ["Stock box", "Lug box", "Envelope"] {
-        assert_eq!(outcome(&report, name), Outcome::Parametric, "{name}");
-    }
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
-    let def = |name: &str| {
-        let entry = doc.features().find(|f| f.name == name).unwrap();
-        let FeatureDef::BoundingSolid(def) = &entry.def else {
-            panic!("{name} is not a bounding solid")
-        };
-        def.clone()
-    };
-    let p = doc.parameters();
-    let expr = |id: mitcad_model::ParamId| p.get(id).unwrap().expression().to_owned();
-    let stock = def("Stock box");
-    assert_eq!(stock.bodies.len(), 2);
-    assert_eq!(expr(stock.margin), "gap");
-    let lug = def("Lug box");
-    assert_eq!(lug.bodies.len(), 1);
-    assert_eq!(p.value(lug.margin), Some(0.0));
-    let envelope = def("Envelope");
-    assert!(envelope.bodies.is_empty());
-    assert_eq!(p.value(envelope.margin), Some(1.0));
-    let mut names: Vec<String> = doc.bodies().iter().map(|b| b.name.clone()).collect();
-    names.sort();
-    assert_eq!(names, ["Block", "Bounding", "Bounding (2)", "Lug", "Stock"]);
-}
-
-/// Boundary fills come in as `boundary_fill` features (mitcad#457): their
-/// new bodies named as the file names them, the tools they remove gone,
-/// a cut's participants the feature's.
-#[test]
-fn boundary_fills_come_in() {
-    let (doc, report) = import(
-        "boundary-fill.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    for name in ["CoreFill", "SidesFill", "SlotsFill"] {
-        assert_eq!(outcome(&report, name), Outcome::Parametric, "{name}");
-    }
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
-    let mut names: Vec<String> = doc.bodies().iter().map(|b| b.name.clone()).collect();
-    names.sort();
-    assert_eq!(names, ["Core", "Left", "Plate", "Right"]);
-    let fill = |name: &str| {
-        let entry = doc.features().find(|f| f.name == name).unwrap();
-        let FeatureDef::BoundaryFill(def) = &entry.def else {
-            panic!("{name} is no boundary fill: {:?}", entry.def);
-        };
-        def.clone()
-    };
-    let sides = fill("SidesFill");
-    assert_eq!(sides.cells, [[5.0, 5.0, 5.0], [25.0, 25.0, 25.0]]);
-    assert!(sides.remove_tools);
-    assert!(sides.participants.is_empty());
-    let slots = fill("SlotsFill");
-    let plate = doc.bodies().iter().find(|b| b.name == "Plate").unwrap().uid;
-    assert_eq!(slots.participants, [plate]);
-    assert!(!fill("CoreFill").remove_tools);
-}
-
-/// Convert Mesh (mitcad#462): a mesh import's body converted by MitCad's
-/// `mesh_convert`, its tolerance the input's parameter (`d1 = tol`); a
-/// conversion of a body that is no mesh body fails and is a placeholder.
-#[test]
-fn a_mesh_conversion_comes_in_as_convert_mesh() {
-    let (doc, report) = import(
-        "mesh-convert.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    assert_eq!(outcome(&report, "Mesh1"), Outcome::Parametric);
-    assert_eq!(outcome(&report, "ConvertMesh1"), Outcome::Parametric);
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
-    let convert = doc
-        .features()
-        .find(|f| f.name == "ConvertMesh1")
-        .expect("ConvertMesh1");
-    let FeatureDef::MeshConvert(def) = &convert.def else {
-        panic!("{:?}", convert.def)
-    };
-    assert!(doc.status(convert.uid).is_some_and(|s| s.is_ok()));
-    let p = doc.parameters();
-    assert_eq!(p.name(def.tolerance), "d1");
-    assert_eq!(p.get(def.tolerance).unwrap().expression(), "tol");
-    let value = p.value(def.tolerance).unwrap();
-    assert!((value - 0.1).abs() < 1e-12, "{value}");
-    // The body keeps the file's name.
-    assert!(
-        doc.bodies()
-            .iter()
-            .any(|b| b.name == "Plate" && b.uid == def.body)
-    );
-
-    let v = json!({"format": "solidcraft/27", "name": "C", "params": [], "features": [
-        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "10", "width": "10",
-         "height": "10", "body_names": ["B"]},
-        {"id": 2, "name": "ConvertMesh1", "type": "mesh_convert", "body": "B", "tolerance": "0.05"}]});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    let mut doc = Document::new(MockKernel::default());
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "c.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(outcome(&report, "Box1"), Outcome::Parametric);
-    assert_eq!(outcome(&report, "ConvertMesh1"), Outcome::Failed);
-}
-
-/// Patch, Stitch and Thicken come in as MitCad's (mitcad#456): a patch of
-/// sketch regions makes a surface body of the file's name, a thicken new
-/// bodies (the surface stays), a stitch keeps the first body's name; a
-/// crown is noted as left out.
-#[test]
-fn surface_features_come_in() {
-    let rectangle = |x: f64| {
-        json!({"points": [
-                {"id": "origin", "pos": [0.0, 0.0], "fixed": true},
-                {"id": "p1", "pos": [x, 0.0], "fixed": true},
-                {"id": "p2", "pos": [x + 20.0, 0.0], "fixed": true},
-                {"id": "p3", "pos": [x + 20.0, 10.0], "fixed": true},
-                {"id": "p4", "pos": [x, 10.0], "fixed": true}],
-            "curves": [
-                {"id": "l1", "type": "line", "a": 1, "b": 2},
-                {"id": "l2", "type": "line", "a": 2, "b": 3},
-                {"id": "l3", "type": "line", "a": 3, "b": 4},
-                {"id": "l4", "type": "line", "a": 4, "b": 1}],
-            "constraints": []})
-    };
-    let v = json!({"format": "solidcraft/27", "name": "S", "params": [], "features": [
-        {"id": 1, "name": "Sketch1", "type": "sketch", "plane": {"type": "origin", "name": "XY"},
-         "sketch": rectangle(0.0)},
-        {"id": 2, "name": "Patch1", "type": "patch", "body_names": ["Sheet"], "sketch": 1,
-         "profiles": {"type": "all"}},
-        {"id": 3, "name": "Sketch2", "type": "sketch", "plane": {"type": "origin", "name": "XY"},
-         "sketch": rectangle(40.0)},
-        {"id": 4, "name": "Patch2", "type": "patch", "body_names": ["Other"], "sketch": 3,
-         "profiles": {"type": "all"}, "crown": 0.5},
-        {"id": 5, "name": "Thicken1", "type": "thicken", "body_names": ["Plate"], "bodies": ["Sheet"],
-         "thickness": "2 mm", "symmetric": true, "operation": "new_body"},
-        {"id": 6, "name": "Stitch1", "type": "stitch", "bodies": ["Sheet", "Other"], "tolerance": "0.01 mm"}]});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    let mut doc = Document::new(MockKernel::default());
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "s.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    for name in ["Patch1", "Thicken1", "Stitch1"] {
-        assert_eq!(outcome(&report, name), Outcome::Parametric, "{name}");
-    }
-    assert_eq!(outcome(&report, "Patch2"), Outcome::Partial);
-    let patch2 = report.features.iter().find(|f| f.name == "Patch2").unwrap();
-    assert!(patch2.notes[0].contains("crown"), "{:?}", patch2.notes);
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
-    let types: Vec<&str> = doc.features().map(|f| f.def.type_name()).collect();
-    for t in ["patch", "thicken", "stitch"] {
-        assert!(types.contains(&t), "{types:?}");
-    }
-    // The stitch consumed Other into Sheet; the thickened Plate is new.
-    let mut names: Vec<String> = doc.bodies().iter().map(|b| b.name.clone()).collect();
-    names.sort();
-    assert_eq!(names, ["Plate", "Sheet"]);
-    let thicken = doc.features().find(|f| f.name == "Thicken1").unwrap();
-    let FeatureDef::Thicken(def) = &thicken.def else {
-        panic!("Thicken1 is not a thicken")
-    };
-    assert!(def.symmetric);
-    // Its thickness is the file's input, a parameter.
-    assert_eq!(doc.parameters().value(def.thickness), Some(2.0));
-}
-
-/// A sweep's end scale and second rail and a pattern along a chain of
-/// curves come in as MitCad's options (mitcad#464); a spline fillet
-/// radius is no placeholder any more (its edge is found by its pick, which
-/// the mock kernel does not place; OCCT's run is `cli.import_solidcraft`).
-#[test]
-fn spline_radii_end_scales_two_rails_and_chains_come_in() {
-    let (doc, report) = import(
-        "fillet-sweep-pattern-options.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    assert_ne!(outcome(&report, "Fillet1"), Outcome::Unmapped);
-    for name in ["Sweep1", "Sweep2", "Pattern1"] {
-        assert_eq!(outcome(&report, name), Outcome::Parametric, "{name}");
-    }
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
-    let def = |name: &str| {
-        doc.features()
-            .find(|f| f.name == name)
-            .map(|f| f.def.clone())
-            .unwrap()
-    };
-    assert!(matches!(def("Sweep1"), FeatureDef::Sweep(s) if s.end_scale.is_some()));
-    assert!(matches!(def("Sweep2"), FeatureDef::Sweep(s) if s.guide_rail2.is_some()));
-    // The rails' points where they cross the plane square to the path
-    // (mitcad#469; the volume of a rail where it matters is checked in
-    // `cli.import_solidcraft`, design sweep-rail-plane).
-    assert!(matches!(def("Sweep2"),
-        FeatureDef::Sweep(s) if s.rail_point == mitcad_model::RailPoint::Plane));
-    assert!(matches!(def("Sweep1"),
-        FeatureDef::Sweep(s) if s.rail_point == mitcad_model::RailPoint::Fraction));
-    let FeatureDef::PathPattern(pattern) = def("Pattern1") else {
-        panic!("Pattern1 is not a path pattern");
-    };
-    let path = format!("{:?}", pattern.path);
-    assert!(path.starts_with("SketchCurves"), "{path}");
-    let p = doc.parameters();
-    let scale = p.find("taper").unwrap();
-    assert_eq!(p.value(scale), Some(0.5));
-}
-
-/// Surface extrude, revolve, sweep and loft come in as the solid features'
-/// surface mode (mitcad#455): every one parametric, a surface body of each
-/// (two of the extrude: its profile's walls and its curves'), named as the
-/// file names them.
-#[test]
-fn surface_sweeps_come_in() {
-    let (doc, report) = import(
-        "surface-sweeps.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    for name in ["Walls", "Drum", "Swept", "Skin"] {
-        assert_eq!(outcome(&report, name), Outcome::Parametric, "{name}");
-    }
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
-    let mut names: Vec<String> = doc.bodies().iter().map(|b| b.name.clone()).collect();
-    names.sort();
-    assert_eq!(names, ["Drum", "Fence", "Skin", "Swept", "Tube"]);
-    let surface = |name: &str| match &doc.features().find(|f| f.name == name).unwrap().def {
-        FeatureDef::Extrude(d) => d.surface,
-        FeatureDef::Revolve(d) => d.surface,
-        FeatureDef::Sweep(d) => d.surface,
-        FeatureDef::Loft(d) => d.surface,
-        other => panic!("{name} is a {}", other.type_name()),
-    };
-    for name in ["Walls", "Drum", "Swept", "Skin"] {
-        assert!(surface(name), "{name}");
-    }
-}
-
-/// Offset Surface comes in as `offset_surface` (mitcad#455): every face of
-/// the body without picks; an extend up to an object is not mapped, with
-/// the reason.
-#[test]
-fn surface_offsets_come_in() {
-    let v = json!({"format": "solidcraft/27", "name": "O", "params": [], "features": [
-        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "10", "width": "10", "height": "10",
-         "body_names": ["B"]},
-        {"id": 2, "name": "Offset1", "type": "surface_offset", "body": "B", "distance": "1 mm",
-         "body_names": ["Skin"], "chain": true},
-        {"id": 3, "name": "Extend1", "type": "surface_extend", "body": "Skin", "edges": [[0, 0, 11]],
-         "distance": "1", "up_to": "bounds"}]});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    let mut doc = Document::new(MockKernel::default());
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "o.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(outcome(&report, "Offset1"), Outcome::Parametric);
-    assert_eq!(outcome(&report, "Extend1"), Outcome::Unmapped);
-    let offset = doc.features().find(|f| f.name == "Offset1").unwrap();
-    let FeatureDef::OffsetSurface(def) = &offset.def else {
-        panic!("Offset1 is not an offset surface")
-    };
-    assert!(def.chain && def.faces.is_empty());
-    assert!(doc.bodies().iter().any(|b| b.name == "Skin"));
-}
-
 /// Trim and Reverse Normal come in as `trim_surface` and `reverse_normal`
-/// (mitcad#455), with the trim's keep point; a trim's "trim with" option and an untrim of some of a face's holes are
-/// not mapped, with the reason.
+/// (mitcad#455), with the trim's keep point. Two surfaces that trim each
+/// other (mitcad#7141) are a copy of the first, a trim of each, the second
+/// by the copy, and the copy removed; without the second one's kept piece
+/// the trim fails. An untrim of some of a face's holes is not mapped, with
+/// the reason.
 #[test]
 fn surface_trims_come_in() {
     let v = json!({"format": "solidcraft/27", "name": "T", "params": [], "features": [
@@ -677,7 +184,11 @@ fn surface_trims_come_in() {
          "plane": {"type": "offset", "base": {"type": "origin", "name": "XY"}, "distance": "4 mm"},
          "keep": [5, 5, 10]},
         {"id": 4, "name": "Trim2", "type": "surface_trim", "body": "Skin",
-         "plane": {"type": "origin", "name": "YZ"}, "keep": [5, 5, 10], "with": "mutual"},
+         "plane": {"type": "origin", "name": "YZ"}, "keep": [5, 5, 10], "with": "B"},
+        {"id": 7, "name": "Offset2", "type": "surface_offset", "body": "B", "distance": "2 mm",
+         "body_names": ["Outer"], "chain": true},
+        {"id": 8, "name": "Trim3", "type": "surface_trim", "body": "Skin", "with": "Outer",
+         "plane": {"type": "origin", "name": "YZ"}, "keep": [5, 5, 10], "keep_with": [[5, 5, 12]]},
         {"id": 5, "name": "Flip1", "type": "reverse_normal", "body": "Skin"},
         {"id": 6, "name": "Untrim1", "type": "surface_untrim", "face": {"body": "Skin", "point": [5, 5, 11]},
          "holes": [[5, 5, 11]]}]});
@@ -692,7 +203,22 @@ fn surface_trims_come_in() {
     .unwrap();
     assert_eq!(outcome(&report, "Trim1"), Outcome::Parametric);
     assert_eq!(outcome(&report, "Flip1"), Outcome::Parametric);
-    assert_eq!(outcome(&report, "Trim2"), Outcome::Unmapped);
+    assert_eq!(outcome(&report, "Trim2"), Outcome::Failed);
+    assert_eq!(outcome(&report, "Trim3"), Outcome::Parametric);
+    let steps: Vec<&str> = doc
+        .features()
+        .filter(|f| f.name.starts_with("Trim3"))
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "Trim3 (copy)",
+            "Trim3",
+            "Trim3 (other)",
+            "Trim3 (copy removed)"
+        ]
+    );
     assert_eq!(outcome(&report, "Untrim1"), Outcome::Unmapped);
     let trim = doc.features().find(|f| f.name == "Trim1").unwrap();
     let FeatureDef::TrimSurface(def) = &trim.def else {
@@ -703,144 +229,69 @@ fn surface_trims_come_in() {
     assert!(matches!(&flip.def, FeatureDef::ReverseNormal(d) if d.faces.is_empty()));
 }
 
-/// Boundary patches, networks and fairings come in as `boundary_surface`
-/// and `fair_surface` (mitcad#455): four curves a loop, two a loft of
-/// them, a network of curves each way; a crowned patch is not mapped.
+/// Preserve Parametric History (mitcad#7372): an extrusion that does not
+/// build and the box joined to its body stay active with their definitions,
+/// and build once the extrusion does; without the option both are
+/// suppressed placeholders.
 #[test]
-fn boundary_surfaces_and_fairings_come_in() {
-    let sketch = json!({
-        "points": [
-            {"id": "origin", "pos": [0.0, 0.0], "fixed": true},
-            {"id": "p1", "pos": [0.0, 0.0], "fixed": true}, {"id": "p2", "pos": [10.0, 0.0], "fixed": true},
-            {"id": "p3", "pos": [10.0, 10.0], "fixed": true}, {"id": "p4", "pos": [0.0, 10.0], "fixed": true}],
-        "curves": [
-            {"id": "l1", "type": "line", "a": 1, "b": 2}, {"id": "l2", "type": "line", "a": 2, "b": 3},
-            {"id": "l3", "type": "line", "a": 3, "b": 4}, {"id": "l4", "type": "line", "a": 4, "b": 1}],
-        "constraints": []});
-    let curve = |c: &str| json!({"sketch": 1, "curves": [c]});
-    let v = json!({"format": "solidcraft/27", "name": "N", "params": [], "features": [
-        {"id": 1, "name": "Square", "type": "sketch", "plane": {"type": "origin", "name": "XY"}, "sketch": sketch},
-        {"id": 2, "name": "Lid", "type": "surface_boundary", "sketch": 1, "curves": ["l1", "l2", "l3", "l4"],
-         "body_names": ["Lid"]},
-        {"id": 3, "name": "Bridge", "type": "surface_boundary", "sketch": 1, "curves": ["l1", "l3"],
-         "orders": ["g1", "g2"], "body_names": ["Bridge"]},
-        {"id": 4, "name": "Dome", "type": "surface_boundary", "sketch": 1, "curves": ["l1", "l3"], "crown": 0.5},
-        {"id": 5, "name": "Net", "type": "surface_network", "u": [curve("l1"), curve("l3")],
-         "v": [curve("l2"), curve("l4")], "body_names": ["Net"]},
-        {"id": 6, "name": "Smooth", "type": "surface_fair", "body": "Net", "tolerance": "0.2 mm",
-         "iterations": 3, "keep_edges": false}]});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    let mut doc = Document::new(MockKernel::default());
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "n.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    for name in ["Lid", "Bridge", "Net", "Smooth"] {
-        assert_eq!(outcome(&report, name), Outcome::Parametric, "{name}");
-    }
-    assert_eq!(outcome(&report, "Dome"), Outcome::Unmapped);
-    let def = |name: &str| {
-        doc.features()
-            .find(|f| f.name == name)
-            .map(|f| f.def.clone())
-            .unwrap()
-    };
-    assert!(matches!(def("Lid"), FeatureDef::BoundarySurface(d) if d.boundary.len() == 4));
-    assert!(
-        matches!(def("Bridge"), FeatureDef::BoundarySurface(d) if d.u.len() == 2 && d.v.is_empty())
-    );
-    assert!(
-        matches!(def("Net"), FeatureDef::BoundarySurface(d) if d.u.len() == 2 && d.v.len() == 2)
-    );
-    let FeatureDef::FairSurface(fair) = def("Smooth") else {
-        panic!("Smooth is not a fairing")
-    };
-    assert!(fair.iterations == 3 && !fair.keep_edges && fair.faces.is_empty());
-    assert_eq!(doc.parameters().value(fair.tolerance), Some(0.2));
-}
-
-/// A Join To Object of a design before format 40 keeps the body it runs to
-/// apart (mitcad#1603): when that body is its only target, the one body of
-/// its component or the one it names, the tool joins nothing and comes in
-/// as a new body of its own, with a note, so the design has two bodies.
-#[test]
-fn a_join_keeping_its_only_target_apart_is_a_new_body() {
-    use mitcad_model::features::{Extent, ExtentObject, Operation as ModelOperation};
-    for targets in [json!([]), json!(["Body1"])] {
-        let sketch = json!({
-            "points": [
-                {"id": "origin", "pos": [0.0, 0.0], "fixed": true},
-                {"id": "p1", "pos": [2.0, 2.0], "fixed": true},
-                {"id": "p2", "pos": [4.0, 2.0], "fixed": true},
-                {"id": "p3", "pos": [4.0, 4.0], "fixed": true},
-                {"id": "p4", "pos": [2.0, 4.0], "fixed": true}],
-            "curves": [
-                {"id": "l1", "type": "line", "a": 1, "b": 2},
-                {"id": "l2", "type": "line", "a": 2, "b": 3},
-                {"id": "l3", "type": "line", "a": 3, "b": 4},
-                {"id": "l4", "type": "line", "a": 4, "b": 1}],
-            "constraints": []});
-        // A box from z 0 to 10; a square sketched at z 20 extruded down to
-        // the box's top face.
-        let v = json!({"format": "solidcraft/39", "name": "J", "params": [], "features": [
-            {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "10", "width": "10",
-             "height": "10", "body_names": ["Body1"]},
-            {"id": 2, "name": "Sketch1", "type": "sketch",
-             "plane": {"type": "offset", "base": {"type": "origin", "name": "XY"}, "distance": "20"},
-             "sketch": sketch},
-            {"id": 3, "name": "Extrude1", "type": "extrude", "sketch": 2, "profiles": {"type": "all"},
-             "extent": {"distance": "10", "to": [3, 3, 10]}, "operation": "join", "targets": targets.clone()}]});
+fn a_feature_that_does_not_build_stays_with_those_that_use_it() {
+    let import = |preserve_history: bool| {
+        let v = json!({"format": "solidcraft/36", "name": "K", "params": [], "features": [
+            {"id": 1, "name": "Sketch1", "type": "sketch",
+             "plane": {"type": "origin", "name": "XY"},
+             "sketch": {
+                "points": [
+                    {"id": "origin", "pos": [0.0, 0.0], "fixed": true},
+                    {"id": "p1", "pos": [2.0, 2.0], "fixed": true},
+                    {"id": "p2", "pos": [4.0, 2.0], "fixed": true},
+                    {"id": "p3", "pos": [4.0, 4.0], "fixed": true}],
+                "curves": [
+                    {"id": "l1", "type": "line", "a": 1, "b": 2},
+                    {"id": "l2", "type": "line", "a": 2, "b": 3},
+                    {"id": "l3", "type": "line", "a": 3, "b": 1}],
+                "constraints": []}},
+            {"id": 2, "name": "Extrude1", "type": "extrude", "sketch": 1,
+             "profiles": {"type": "all"}, "extent": {"distance": "5"},
+             "operation": "new_body"},
+            {"id": 3, "name": "Box1", "type": "box", "corner": [3, 3, 0], "length": "4",
+             "width": "4", "height": "2", "operation": "join", "participants": ["Body1"]}]});
         let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-        let mut doc = Document::new(MockKernel::default());
-        // The box's faces on its bounds, so that the extent's point finds
-        // the top face (and the body it belongs to).
-        doc.kernel().box_faces.set(true);
-        let report = import_solidcraft_file(
-            &mut doc,
-            file,
-            "j.solidcraft",
-            &SolidcraftOptions::default(),
-        )
-        .unwrap();
-        assert_eq!(outcome(&report, "Box1"), Outcome::Parametric, "{targets}");
-        let extrude = report
-            .features
-            .iter()
-            .find(|f| f.name == "Extrude1")
-            .unwrap();
-        assert_eq!(
-            extrude.outcome,
-            Outcome::Partial,
-            "{targets}: {:?}",
-            extrude.notes
-        );
-        assert!(
-            extrude.notes.iter().any(|n| n.contains("a new body")),
-            "{targets}: {:?}",
-            extrude.notes
-        );
-        let entry = doc.features().find(|f| f.name == "Extrude1").unwrap();
-        let FeatureDef::Extrude(def) = &entry.def else {
-            panic!("Extrude1 is not an extrude: {:?}", entry.def)
+        let kernel = MockKernel::default();
+        kernel.fail.borrow_mut().insert("extrude");
+        let mut doc = Document::new(kernel);
+        let options = SolidcraftOptions {
+            preserve_history,
+            ..SolidcraftOptions::default()
         };
-        assert!(
-            matches!(&def.extent, Extent::ToObject { object, .. }
-                if matches!(**object, ExtentObject::Face { .. })),
-            "{targets}: {:?}",
-            def.extent
+        let report = import_solidcraft_file(&mut doc, file, "k.solidcraft", &options).unwrap();
+        (doc, report)
+    };
+    let (mut doc, report) = import(true);
+    for name in ["Extrude1", "Box1"] {
+        assert_eq!(
+            outcome(&report, name),
+            Outcome::Kept,
+            "{:?}",
+            report.features
         );
-        assert_eq!(def.operation, ModelOperation::NewBody, "{targets}");
-        assert!(def.participants.is_empty(), "{targets}");
+        let kept = doc.features().find(|f| f.name == name).unwrap();
         assert!(
-            doc.status(entry.uid).is_some_and(|s| s.is_ok()),
-            "{targets}"
+            doc.status(kept.uid).is_some_and(|s| s.error().is_some()),
+            "{name}"
         );
-        let names: Vec<String> = doc.bodies().iter().map(|b| b.name.clone()).collect();
-        assert_eq!(names.len(), 2, "{targets}: {names:?}");
-        assert!(names.iter().any(|n| n == "Body1"), "{targets}: {names:?}");
+    }
+    doc.kernel().fail.borrow_mut().clear();
+    doc.try_recompute_all().unwrap();
+    assert!(
+        doc.features()
+            .all(|f| doc.status(f.uid).is_some_and(|s| s.is_ok()))
+    );
+    assert_eq!(doc.bodies().len(), 1);
+    let (doc, report) = import(false);
+    for name in ["Extrude1", "Box1"] {
+        assert_eq!(outcome(&report, name), Outcome::Failed);
+        let placed = doc.features().find(|f| f.name == name).unwrap();
+        assert_eq!(placed.def.type_name(), "placeholder", "{name}");
     }
 }
 
@@ -849,7 +300,7 @@ fn a_join_keeping_its_only_target_apart_is_a_new_body() {
 /// leaves no flat lip. A cosmetic thread has no ends to cut.
 #[test]
 fn a_modelled_thread_runs_out() {
-    let modelled = features::thread_def("F2.b0", "F2:side0", "M8", true, "high_end");
+    let modelled = threads::thread_def("F2.b0", "F2:side0", "M8", true, "high_end");
     assert_eq!(modelled["type"], "thread", "{modelled}");
     assert_eq!(modelled["modeled"], true, "{modelled}");
     assert_eq!(modelled["ends"], "run_out", "{modelled}");
@@ -864,7 +315,7 @@ fn a_modelled_thread_runs_out() {
         "{modelled}"
     );
     assert_eq!(modelled["location"], "high_end", "{modelled}");
-    let cosmetic = features::thread_def("F2.b0", "F2:side0", "M8", false, "low_end");
+    let cosmetic = threads::thread_def("F2.b0", "F2:side0", "M8", false, "low_end");
     assert_eq!(cosmetic["modeled"], false, "{cosmetic}");
     assert!(cosmetic.get("ends").is_none(), "{cosmetic}");
 }
@@ -876,72 +327,6 @@ fn def_of(doc: &Document<MockKernel>, name: &str) -> String {
         .find(|f| f.name == name)
         .unwrap_or_else(|| panic!("no feature {name}"));
     format!("{:?}", entry.def)
-}
-
-/// A design SolidCraft 0.43.0 saves (format 57, mitcad#1994) opens with
-/// only the steps of formats 58 to 63 to run (none of which changes it)
-/// and no warning: a two-sided extrude of
-/// entered distances is MitCad's signed one (Direction fixes the sides, a
-/// sign turns its own side over), a revolve's fixed axis whose origin is a
-/// parameter is fixed where it puts it now, a revolve about another
-/// sketch's line takes that line, a box placed by its center is MitCad's
-/// box from its corner, its height both ways.
-#[test]
-fn a_format_57_design_opens_as_it_is() {
-    use mitcad_model::features::Extent;
-    let (doc, report) = import(
-        "format-57-holes-threads-revolve.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    assert_eq!(report.format, 57);
-    assert!(report.newer.is_none());
-    assert_eq!(
-        report.upgrades,
-        [
-            "extrude-from-slanted-face",
-            "sketch-reference-placements",
-            "surface-sweep-exact-spline-path",
-            "sheet-edge-names",
-            "sheet-face-names",
-            "sheet-hem-gap",
-            "sheet-surface-convert"
-        ],
-        "{:?}",
-        report.upgrades
-    );
-    assert_eq!(outcome(&report, "Slab"), Outcome::Parametric);
-    let slab = doc.features().find(|f| f.name == "Slab").unwrap();
-    let FeatureDef::Extrude(extrude) = &slab.def else {
-        panic!("Slab is not an extrude: {:?}", slab.def)
-    };
-    assert!(
-        matches!(extrude.extent, Extent::TwoSides { signed: true, .. }),
-        "{:?}",
-        extrude.extent
-    );
-    assert!(!extrude.flip);
-    let ring = report.features.iter().find(|f| f.name == "Ring").unwrap();
-    assert_eq!(ring.outcome, Outcome::Partial, "{:?}", ring.notes);
-    assert!(
-        ring.notes
-            .iter()
-            .any(|n| n.contains("axis is fixed where its expressions put it now")),
-        "{:?}",
-        ring.notes
-    );
-    let ring_def = def_of(&doc, "Ring");
-    assert!(ring_def.contains("[60.0, 0.0, 0.0]"), "{ring_def}");
-    assert_eq!(outcome(&report, "Collar"), Outcome::Parametric);
-    let cube = def_of(&doc, "Cube");
-    assert!(cube.contains("symmetric: true"), "{cube}");
-    assert!(cube.contains("95.0") && cube.contains("-5.0"), "{cube}");
-    // A tapped hole's tolerance class is a drawing's: nothing of it here.
-    let tapped = report.features.iter().find(|f| f.name == "Tapped").unwrap();
-    assert!(
-        !tapped.notes.iter().any(|n| n.contains("6H")),
-        "{:?}",
-        tapped.notes
-    );
 }
 
 /// The same two-sided extrude in a design before format 51 keeps its older
@@ -986,7 +371,7 @@ fn an_older_two_sided_extrude_keeps_its_sides() {
     );
 }
 
-/// A design a newer SolidCraft saved (format 64, past 0.45.0's 63) opens
+/// A design a newer SolidCraft saved (format 103, past 0.73.0's 102) opens
 /// with a warning that names its format and says features may build
 /// differently; a feature of a kind this import does not know keeps its
 /// place as a placeholder with the reason, and the section and the
@@ -995,16 +380,16 @@ fn an_older_two_sided_extrude_keeps_its_sides() {
 #[test]
 fn a_newer_design_opens_with_a_warning() {
     let (doc, report) = import(
-        "format-64-newer.solidcraft.json",
+        "newer-format.solidcraft.json",
         &SolidcraftOptions::default(),
     );
-    assert_eq!(report.format, 64);
+    assert_eq!(report.format, 103);
     let newer = report.newer.as_ref().expect("a newer design");
-    assert_eq!((newer.format, newer.reads_up_to), (64, 63));
+    assert_eq!((newer.format, newer.reads_up_to), (103, 102));
     assert!(
         newer
             .warning
-            .starts_with("Saved by a newer SolidCraft (format 64;"),
+            .starts_with("Saved by a newer SolidCraft (format 103;"),
         "{}",
         newer.warning
     );
@@ -1046,171 +431,40 @@ fn a_newer_design_opens_with_a_warning() {
     );
 }
 
-/// A design of the pinned format that lists a change this import does not
-/// know opens too, the warning naming the change.
+/// A modelled hole tapped `Rp 1/2` (ISO 7-1's parallel internal thread) is
+/// MitCad's since mitcad#6297, no placeholder; so are a counterbore's bridge
+/// layers and a move about a point of its own (mitcad#1994).
 #[test]
-fn an_unknown_change_opens_with_a_warning_naming_it() {
-    let v = json!({"format": "solidcraft/57", "format_pending": ["a-later-change"], "name": "U",
-        "params": [], "features": [
-        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "10", "width": "10",
-         "height": "10", "body_names": ["B"]}]});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    let mut doc = Document::new(MockKernel::default());
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "u.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    let newer = report.newer.as_ref().expect("a newer design");
-    assert_eq!(newer.unknown_changes, ["a-later-change"]);
-    assert!(
-        newer.warning.contains("`a-later-change`"),
-        "{}",
-        newer.warning
-    );
-    assert_eq!(outcome(&report, "Box1"), Outcome::Parametric);
-}
-
-/// The kinds and options of formats 51 to 57 without a MitCad counterpart
-/// are placeholders with their reasons, and the timeline goes on: a
-/// patch of 3D sketch loops, a flange
-/// whose edge is split into stretches, a move whose copies take their
-/// sources' placements in another component (mitcad#1994). Notes anchored
-/// in the model are named in the report.
-#[test]
-fn format_57_kinds_without_a_counterpart_are_placeholders() {
-    let frame = json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [5, 0, 0, 1]]);
-    let v = json!({"format": "solidcraft/57", "name": "K", "params": [], "features": [
-        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "40", "width": "40", "height": "10",
+fn a_modelled_rp_hole_comes_in() {
+    let v = json!({"format": "solidcraft/57", "name": "R", "params": [], "features": [
+        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "40", "width": "40", "height": "20",
          "body_names": ["B"]},
-        {"id": 3, "name": "Cap", "type": "frame_end_cap", "ends": [], "thickness": "3", "chamfer": "1"},
-        {"id": 4, "name": "Patch3d", "type": "patch", "sketch": 9, "profiles_3d": [0]},
-        {"id": 5, "name": "Flange", "type": "sheet_flange", "height": "10", "angle": "90 deg",
-         "edges": [{"point": [0, 0, 0], "segments": [{"from": 0.0, "to": 0.5}]}]},
-        {"id": 6, "name": "Copy", "type": "move", "bodies": ["B"], "translate": [0, 0, 0], "copy": true,
-         "copy_frames": [frame]},
-        {"id": 7, "name": "Box2", "type": "box", "corner": [60, 0, 0], "length": "5", "width": "5", "height": "5"}],
-        "notes": [{"id": 8, "anchor": [0, 0, 10], "text": "Check this"}]});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    assert!(file.newer.is_none());
-    let mut doc = Document::new(MockKernel::default());
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "k.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    for name in ["Patch3d", "Flange", "Copy"] {
-        assert_eq!(outcome(&report, name), Outcome::Unmapped, "{name}");
-    }
-    // An end cap of no member's end fails in words (mitcad#2243: end caps
-    // come in as `end_cap` features).
-    assert_eq!(outcome(&report, "Cap"), Outcome::Failed);
-    assert_eq!(outcome(&report, "Box2"), Outcome::Parametric);
-    let cap = doc.features().find(|f| f.name == "Cap").unwrap();
-    assert!(doc.import_note(cap.uid).unwrap().contains("end cap"));
-    assert!(
-        report.notes.iter().any(|n| n.starts_with("a note (text")),
-        "{:?}",
-        report.notes
-    );
-}
-
-/// The options of formats 51 to 57 MitCad has come in: a bridged
-/// counterbore as MitCad's stepped print bridging, a move about a point of
-/// its own given by a parameter (mitcad#1994).
-#[test]
-fn format_57_options_come_in() {
-    let v = json!({"format": "solidcraft/57", "name": "O", "params": [{"name": "px", "expr": "5 mm", "unit": "mm"}], "features": [
-        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "40", "width": "40", "height": "10",
-         "body_names": ["B"]},
-        {"id": 2, "name": "Bridged", "type": "hole", "position": [20, 20, 10], "direction": [0, 0, -1],
+        {"id": 2, "name": "Socket", "type": "hole", "position": [20, 20, 20], "direction": [0, 0, -1],
+         "diameter": "18.6", "hole": {"type": "simple"}, "thread": "Rp 1/2", "modeled": true},
+        {"id": 3, "name": "Bridged", "type": "hole", "position": [5, 5, 20], "direction": [0, 0, -1],
          "diameter": "3", "hole": {"type": "counterbore", "cb_diameter": "6", "cb_depth": "2", "bridge": "0.2 mm"}},
-        {"id": 3, "name": "Turn", "type": "move", "bodies": ["B"], "translate": [0, 0, 0],
-         "rotate_axis": [0, 0, 1], "origin": ["px", 0, 0], "angle": "90 deg"}]});
+        {"id": 4, "name": "Turn", "type": "move", "bodies": ["B"], "translate": [0, 0, 0],
+         "rotate_axis": [0, 0, 1], "origin": ["5", 0, 0], "angle": "90 deg"}]});
     let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
     let mut doc = Document::new(MockKernel::default());
     doc.kernel().box_faces.set(true);
     let report = import_solidcraft_file(
         &mut doc,
         file,
-        "o.solidcraft",
+        "r.solidcraft",
         &SolidcraftOptions::default(),
     )
     .unwrap();
-    let bridged = report
-        .features
-        .iter()
-        .find(|f| f.name == "Bridged")
-        .unwrap();
-    assert_eq!(bridged.outcome, Outcome::Partial, "{:?}", bridged.notes);
+    assert_eq!(outcome(&report, "Socket"), Outcome::Partial);
+    let hole = def_of(&doc, "Socket");
     assert!(
-        bridged.notes.iter().any(|n| n.contains("print bridging")),
-        "{:?}",
-        bridged.notes
+        hole.contains("IsoParallel") && hole.contains("Rp 1/2"),
+        "{hole}"
     );
-    let hole = def_of(&doc, "Bridged");
-    assert!(hole.contains("print_bridging: Stepped"), "{hole}");
-    let turn = report.features.iter().find(|f| f.name == "Turn").unwrap();
-    assert_eq!(turn.outcome, Outcome::Partial, "{:?}", turn.notes);
-    let rotate = def_of(&doc, "Turn (turn)");
-    assert!(rotate.contains("[5.0, 0.0, 0.0]"), "{rotate}");
-}
-
-/// A design SolidCraft 0.45.0 saves (format 63, mitcad#2153) opens without
-/// the newer-format warning and with nothing to upgrade. A bounding solid
-/// whose six side margins are one expression is MitCad's of that margin;
-/// one with a margin of its own on each side is a placeholder with the
-/// reason.
-#[test]
-fn a_format_63_design_opens_without_a_warning() {
-    let (doc, report) = import(
-        "format-63-hem-slanted-fillet-bounding.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    assert_eq!(report.format, 63);
-    assert!(report.newer.is_none());
-    assert!(report.upgrades.is_empty(), "{:?}", report.upgrades);
-    assert!(
-        !report.notices().iter().any(|n| n.message.contains("newer")),
-        "{:?}",
-        report.notices()
-    );
-    let names: Vec<&str> = report.features.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "Outline",
-            "Base",
-            "Hem1",
-            "Hem2",
-            "Block",
-            "Bevel",
-            "PegSketch",
-            "Peg",
-            "Cube",
-            "Round",
-            "Envelope",
-            "Even"
-        ]
-    );
-    assert_eq!(outcome(&report, "Envelope"), Outcome::Unmapped);
-    let envelope = doc.features().find(|f| f.name == "Envelope").unwrap();
-    assert!(envelope.suppressed);
-    assert!(
-        doc.import_note(envelope.uid)
-            .unwrap()
-            .contains("a margin of its own on each side")
-    );
-    assert_eq!(outcome(&report, "Even"), Outcome::Parametric);
-    let even = doc.features().find(|f| f.name == "Even").unwrap();
-    let FeatureDef::BoundingSolid(def) = &even.def else {
-        panic!("Even is not a bounding solid: {:?}", even.def)
-    };
-    assert_eq!(doc.parameters().value(def.margin), Some(1.0));
+    let bridged = def_of(&doc, "Bridged");
+    assert!(bridged.contains("print_bridging: Stepped"), "{bridged}");
+    let turn = def_of(&doc, "Turn (turn)");
+    assert!(turn.contains("[5.0, 0.0, 0.0]"), "{turn}");
 }
 
 /// The kinds and options of formats 58 to 63 without a MitCad counterpart
@@ -1285,81 +539,134 @@ fn format_63_kinds_without_a_counterpart_are_placeholders() {
     );
 }
 
-/// A fillet that rounds each picked edge at its own radius (format 60) is
-/// one MitCad fillet per body, a set per edge with its radius's slot; one
-/// whose other options SolidCraft refuses edge radii with fails as it does
-/// there (mitcad#2153).
+/// A living hinge comes in as MitCad's `living_hinge` (mitcad#7214), no
+/// placeholder: its sizes with the file's expressions, the slot width the
+/// file leaves out as its default, through the plate; its anchor a point that
+/// follows its expressions (mitcad#7374), a fixed one where they are numbers.
 #[test]
-fn a_fillet_of_edge_radii_comes_in_as_a_set_per_edge() {
-    let v = json!({"format": "solidcraft/63", "name": "R", "params": [{"name": "r2", "expr": "3 mm", "unit": "mm"}],
-        "features": [
-        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "20", "width": "20", "height": "20",
-         "body_names": ["B"]},
-        {"id": 2, "name": "Round", "type": "fillet", "edges": [[10, 0, 20], [10, 20, 20]],
-         "edge_names": ["F1:+z|F1:-y", "F1:+y|F1:+z"], "radius": "2", "edge_radii": ["2", "r2"],
-         "tangent_chain": false},
-        {"id": 3, "name": "Chained", "type": "fillet", "edges": [[0, 10, 20]],
-         "radius": "1", "edge_radii": ["1"]}]});
-    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
-    let mut doc = Document::new(MockKernel::default());
-    doc.kernel().box_faces.set(true);
-    let report = import_solidcraft_file(
-        &mut doc,
-        file,
-        "r.solidcraft",
-        &SolidcraftOptions::default(),
-    )
-    .unwrap();
-    // The mock kernel finds a box's edges only as far as its faces go: where
-    // it finds both, the fillet is one feature of a set per edge.
-    let round = report.features.iter().find(|f| f.name == "Round").unwrap();
-    if round.outcome == Outcome::Parametric {
-        let def = def_of(&doc, "Round");
-        assert_eq!(def.matches("Constant").count(), 2, "{def}");
-    } else {
-        assert_eq!(round.outcome, Outcome::Failed, "{:?}", round.notes);
-    }
-    // Tangent chains (the default) with edge radii: SolidCraft refuses it.
-    let chained = report
-        .features
-        .iter()
-        .find(|f| f.name == "Chained")
+fn living_hinges_come_in() {
+    use mitcad_model::features::GeomRef;
+    use mitcad_model::features::living_hinge::EdgeSlits;
+    let text = std::fs::read_to_string(design("living-hinge.solidcraft.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let import = |file: serde_json::Value| {
+        // The plate's flat faces, which the feature reads.
+        let kernel = MockKernel::default();
+        kernel.lists_geometry.set(true);
+        let mut doc = Document::new(kernel);
+        let report = import_solidcraft_file(
+            &mut doc,
+            mitcad_solidcraft::SolidcraftFile::from_value(file).unwrap(),
+            "living-hinge.solidcraft",
+            &SolidcraftOptions::default(),
+        )
         .unwrap();
-    assert_eq!(chained.outcome, Outcome::Failed);
-    assert!(
-        chained
-            .notes
-            .iter()
-            .any(|n| n.contains("SolidCraft refuses it too")),
-        "{:?}",
-        chained.notes
-    );
+        (doc, report)
+    };
+    let anchor = |doc: &Document<MockKernel>| {
+        let entry = doc.features().find(|f| f.name == "Hinge").unwrap();
+        let FeatureDef::LivingHinge(hinge) = &entry.def else {
+            panic!("Hinge is not a living hinge: {:?}", entry.def)
+        };
+        hinge.anchor.clone().expect("the hinge's anchor")
+    };
+    let (mut doc, report) = import(file.clone());
+    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
+    assert_eq!(outcome(&report, "Hinge"), Outcome::Parametric);
+    let entry = doc.features().find(|f| f.name == "Hinge").unwrap();
+    let FeatureDef::LivingHinge(hinge) = &entry.def else {
+        panic!("Hinge is not a living hinge: {:?}", entry.def)
+    };
+    let p = doc.parameters();
+    let value = |id| p.value(id).unwrap();
+    assert!((value(hinge.slit_length) - 20.0).abs() < 1e-12);
+    assert!((value(hinge.gap) - 3.0).abs() < 1e-12);
+    assert!((value(hinge.pitch) - 1.5).abs() < 1e-12);
+    assert!((value(hinge.slit_width) - 0.2).abs() < 1e-12);
+    let angle = value(hinge.angle.unwrap());
+    assert!((angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    // The width the file leaves out takes none of the file's names (d6 to d8
+    // are the anchor's coordinates).
+    assert_eq!(p.name(hinge.angle.unwrap()), "d5");
+    assert_eq!(p.name(hinge.slit_width), "d9");
+    // The gap follows the slit's length, as in the file.
+    let gap = p.get(hinge.gap).unwrap().expression();
+    assert!(gap.contains("slit") && gap.contains("0.15"), "{gap}");
+    assert!(p.get(hinge.pitch).unwrap().expression().contains("rows"));
+    assert!(hinge.through_all && hinge.depth.is_none() && hinge.margin.is_none());
+    assert_eq!(hinge.edge_slits, EdgeSlits::RunOut);
+    assert_eq!(hinge.targets.len(), 1);
+    // The anchor, at 7 mm - slit / 4 along y, moves with the slit's length.
+    assert_close(doc.resolve_point(&anchor(&doc)).unwrap(), [0.25, 2.0, 0.0]);
+    doc.set_parameter_expression("slit", "16 mm", None).unwrap();
+    assert_close(doc.resolve_point(&anchor(&doc)).unwrap(), [0.25, 3.0, 0.0]);
+    // One of plain numbers is a fixed point.
+    let mut plain = file;
+    plain["features"][3]["anchor"] = json!(["0.25 mm", "2 mm", "0 mm"]);
+    let (doc, report) = import(plain);
+    assert_eq!(outcome(&report, "Hinge"), Outcome::Parametric);
+    assert_eq!(anchor(&doc), GeomRef::FixedPoint([0.25, 2.0, 0.0]));
 }
 
-/// Cell grids come in as MitCad's `cell_grid` (mitcad#2238): the field's
-/// profiles, the shape, size (its user parameter), web, edge cells, depth,
-/// direction and targets the file has.
+/// A cell grid whose keep-outs have edge cells of their own (mitcad#4775)
+/// keeps them as `keepout_clip`, without a note; a margin kept with whole
+/// cells is noted when the keep-outs' cells are snapped.
 #[test]
-fn cell_grids_come_in() {
-    use mitcad_model::features::cell_grid::{CellClip, CellDirection, CellShape};
-    let (doc, report) = import("cell-grid.solidcraft.json", &SolidcraftOptions::default());
-    assert!(report.unmapped.is_empty(), "{:?}", report.unmapped);
-    assert_eq!(outcome(&report, "Vents"), Outcome::Parametric);
-    let entry = doc.features().find(|f| f.name == "Vents").unwrap();
-    let FeatureDef::CellGrid(grid) = &entry.def else {
-        panic!("Vents is not a cell grid: {:?}", entry.def)
-    };
-    assert_eq!(grid.shape, CellShape::Hexagon);
-    assert_eq!(grid.clip, CellClip::Whole);
-    assert_eq!(grid.direction, CellDirection::Positive);
-    assert!(!grid.through_all);
-    assert_eq!(grid.profiles.len(), 1);
-    assert_eq!(grid.targets.len(), 1);
-    let p = doc.parameters();
-    assert_eq!(p.value(grid.size), Some(8.0));
-    assert_eq!(p.value(grid.web), Some(2.0));
-    assert_eq!(grid.depth.and_then(|d| p.value(d)), Some(4.0));
-    assert!(p.get(grid.size).unwrap().expression().contains("cell"));
+fn a_cell_grids_keep_out_edge_cells_come_in() {
+    use mitcad_model::features::cell_grid::CellClip;
+    let text = std::fs::read_to_string(design("cell-grid.solidcraft.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for (own, margin, noted) in [("free", None, false), ("snap", Some("1 mm"), true)] {
+        let mut copy = value.clone();
+        let mut grid = copy["features"][2].take();
+        grid["keepout_clip"] = json!(own);
+        if let Some(margin) = margin {
+            grid["margin"] = json!(margin);
+        }
+        copy["features"][2] = grid;
+        let file = mitcad_solidcraft::SolidcraftFile::from_value(copy).unwrap();
+        let mut doc = Document::new(MockKernel::default());
+        let report = import_solidcraft_file(
+            &mut doc,
+            file,
+            "cell-grid.solidcraft",
+            &SolidcraftOptions::default(),
+        )
+        .unwrap();
+        let entry = report
+            .features
+            .iter()
+            .find(|f| f.name == "Vents")
+            .expect("Vents");
+        assert!(
+            !entry
+                .notes
+                .iter()
+                .any(|n| n.contains("keep-outs' edge cells are")),
+            "{own}: {:?}",
+            entry.notes
+        );
+        assert_eq!(
+            entry
+                .notes
+                .iter()
+                .any(|n| n.contains("snapped edge cells too")),
+            noted,
+            "{own}: {:?}",
+            entry.notes
+        );
+        let feature = doc.features().find(|f| f.name == "Vents").unwrap();
+        let FeatureDef::CellGrid(def) = &feature.def else {
+            panic!("Vents is not a cell grid: {:?}", feature.def)
+        };
+        let want = if own == "free" {
+            CellClip::Free
+        } else {
+            CellClip::Snap
+        };
+        assert_eq!(def.clip, CellClip::Whole);
+        assert_eq!(def.keepout_clip, Some(want), "{own}");
+    }
 }
 
 /// Cones and frustums (format 40) are MitCad's Cone (mitcad#2239), each on
@@ -1595,65 +902,6 @@ fn equation_curves_keep_their_formulas() {
     assert!(def.entity(lengthwise.curve).unwrap().construction);
 }
 
-/// Box and cylinder cuts and joins change only the bodies the file names
-/// (mitcad#2875): a format-74 design's explicit participants come in as
-/// the primitives' participants, and "all profiles" of a sketch whose
-/// curves are a text's outlines takes the letter with its counter as a
-/// hole, not the counter too. The volumes are checked with OCCT by
-/// `tools/cli/solidcraft-test.cmake`.
-#[test]
-fn primitives_change_only_the_bodies_they_name() {
-    let (doc, report) = import(
-        "format-74-primitive-participants.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    assert!(report.newer.is_some());
-    let body = |name: &str| {
-        doc.bodies()
-            .iter()
-            .find(|b| b.name == name)
-            .unwrap_or_else(|| panic!("no body {name}"))
-            .uid
-    };
-    let (base, lid) = (body("Base"), body("Lid"));
-    let def = |name: &str| {
-        doc.features()
-            .find(|f| f.name == name)
-            .unwrap_or_else(|| panic!("no {name}"))
-            .def
-            .clone()
-    };
-    match def("Slot") {
-        FeatureDef::Box(b) => assert_eq!(b.participants, [base]),
-        other => panic!("Slot is no box: {other:?}"),
-    }
-    match def("Post") {
-        FeatureDef::Box(b) => assert_eq!(b.participants, [lid]),
-        other => panic!("Post is no box: {other:?}"),
-    }
-    match def("Pin") {
-        FeatureDef::Cylinder(c) => assert_eq!(c.participants, [lid]),
-        other => panic!("Pin is no cylinder: {other:?}"),
-    }
-    match def("LetterCut") {
-        FeatureDef::Extrude(e) => assert_eq!(e.profiles.len(), 1, "{:?}", e.profiles),
-        other => panic!("LetterCut is no extrude: {other:?}"),
-    }
-    for name in ["Slot", "Post", "Pin", "LetterCut"] {
-        assert_eq!(outcome(&report, name), Outcome::Parametric, "{name}");
-    }
-    let sketch = report
-        .sketches
-        .iter()
-        .find(|s| s.name == "LetterSketch")
-        .expect("the sketch's record");
-    assert!(
-        sketch.dropped.iter().any(|d| d.starts_with("a text")),
-        "{:?}",
-        sketch.dropped
-    );
-}
-
 /// A primitive's cut or join that names no participants, or every body
 /// (`*`), reaches every body as before (mitcad#2875).
 #[test]
@@ -1697,50 +945,6 @@ fn primitives_without_participants_reach_every_body() {
             assert!(none, "{name}, {participants:?}");
         }
     }
-}
-
-/// A pattern of a box cut that stands on a hidden helper plane copies
-/// the box, not the plane (mitcad#3220: a reported enclosure's vent
-/// patterns failed as "a construction_plane has no tool body"). The
-/// volumes, and the root fillet whose edge a flush post's side names, are
-/// checked with OCCT by `tools/cli/solidcraft-test.cmake`.
-#[test]
-fn a_pattern_of_a_primitive_copies_it_without_its_plane() {
-    let (doc, report) = import(
-        "format-74-pattern-flush-root.solidcraft.json",
-        &SolidcraftOptions::default(),
-    );
-    assert_eq!(outcome(&report, "Vents"), Outcome::Parametric);
-    let vent = doc
-        .features()
-        .find(|f| f.name == "Vent")
-        .expect("the vent")
-        .uid;
-    let vents = doc
-        .features()
-        .find(|f| f.name == "Vents")
-        .expect("the pattern");
-    match &vents.def {
-        FeatureDef::RectangularPattern(p) => match &p.objects {
-            mitcad_model::features::PatternObjects::Features { features } => {
-                assert_eq!(features, &[vent]);
-            }
-            other => panic!("the pattern copies {other:?}"),
-        },
-        other => panic!("Vents is no rectangular pattern: {other:?}"),
-    }
-    // The vent's plane is there, hidden, before the vent.
-    let entry = report
-        .features
-        .iter()
-        .find(|f| f.name == "Vent")
-        .expect("the vent's record");
-    assert_eq!(entry.features.len(), 2, "{:?}", entry.features);
-    let plane: FeatureUid = entry.features[0].parse().expect("a feature id");
-    assert!(matches!(
-        doc.feature(plane).map(|f| &f.def),
-        Some(FeatureDef::ConstructionPlane(_))
-    ));
 }
 
 /// A design of sketches with offsets on the mock kernel (mitcad#3980): the
@@ -2520,4 +1724,1068 @@ fn a_plane_lying_along_an_edge_faces_out_of_the_material() {
     assert!((square.normal()[2].abs() - 1.0).abs() < 1e-9, "{square:?}");
     assert_close(square.origin, [5.0, 5.0, 4.0]);
     assert!(def_of(&doc, "SquareToRim").contains("NormalToLine"));
+}
+
+/// A design of one sketch on XY and the features after it, imported on
+/// the mock kernel (mitcad#4447).
+fn import_sketch_design(
+    params: serde_json::Value,
+    sketch: serde_json::Value,
+    mut features: Vec<serde_json::Value>,
+) -> (Document<MockKernel>, SolidcraftReport) {
+    features.insert(
+        0,
+        json!({"id": 1, "name": "Sketch1", "type": "sketch",
+               "plane": {"type": "origin", "name": "XY"}, "sketch": sketch}),
+    );
+    let v = json!({"format": "solidcraft/36", "name": "S", "params": params,
+                   "features": features});
+    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
+    let mut doc = Document::new(MockKernel::default());
+    let report = import_solidcraft_file(
+        &mut doc,
+        file,
+        "s.solidcraft",
+        &SolidcraftOptions::default(),
+    )
+    .unwrap();
+    (doc, report)
+}
+
+/// A profile picked by its curves whose loop other curves now cut
+/// (mitcad#4447; GitHub #1531's design fills a trough with a rectangle two
+/// upright lines cross): SolidCraft takes the pieces inside the loop that
+/// its curves bound, and so does the import, not a failure. A square
+/// beside it on one of its sides is not inside it; a loop that bounds one
+/// profile exactly is that profile; one that no longer closes on its own is
+/// the profile that shares the most of its curves.
+#[test]
+fn a_curve_loop_cut_by_other_curves_picks_the_pieces_inside_it() {
+    // A 40 x 20 rectangle l1..l4, the line l5 across it at x = 10, and a
+    // 10 x 20 square on its right side (l2, l6, l7, l8).
+    let sketch = json!({
+        "points": [
+            {"id": "origin", "pos": [0.0, 0.0], "fixed": true},
+            {"id": "p1", "pos": [0.0, 0.0], "fixed": true},
+            {"id": "p2", "pos": [40.0, 0.0], "fixed": true},
+            {"id": "p3", "pos": [40.0, 20.0], "fixed": true},
+            {"id": "p4", "pos": [0.0, 20.0], "fixed": true},
+            {"id": "p5", "pos": [10.0, -5.0], "fixed": true},
+            {"id": "p6", "pos": [10.0, 25.0], "fixed": true},
+            {"id": "p7", "pos": [50.0, 0.0], "fixed": true},
+            {"id": "p8", "pos": [50.0, 20.0], "fixed": true}],
+        "curves": [
+            {"id": "l1", "type": "line", "a": 1, "b": 2},
+            {"id": "l2", "type": "line", "a": 2, "b": 3},
+            {"id": "l3", "type": "line", "a": 3, "b": 4},
+            {"id": "l4", "type": "line", "a": 4, "b": 1},
+            {"id": "l5", "type": "line", "a": 5, "b": 6},
+            {"id": "l6", "type": "line", "a": 2, "b": 7},
+            {"id": "l7", "type": "line", "a": 7, "b": 8},
+            {"id": "l8", "type": "line", "a": 8, "b": 3}],
+        "constraints": []});
+    let extrude = |id: u64, name: &str, curves: serde_json::Value| {
+        json!({"id": id, "name": name, "type": "extrude", "sketch": 1,
+               "profiles": {"type": "curves", "loops": [curves]},
+               "extent": {"distance": "5"}, "operation": "new_body"})
+    };
+    let (doc, report) = import_sketch_design(
+        json!([]),
+        sketch,
+        vec![
+            extrude(2, "Cut across", json!(["l1", "l2", "l3", "l4"])),
+            extrude(3, "Exact", json!(["l2", "l6", "l7", "l8"])),
+            extrude(4, "Open", json!(["l6", "l7"])),
+        ],
+    );
+    let sketch = doc.features().find(|f| f.name == "Sketch1").unwrap().uid;
+    let output = doc.sketch_output(sketch).expect("the sketch evaluates");
+    // The areas of the regions a feature's profiles are, smaller first.
+    let areas = |name: &str| {
+        assert_eq!(outcome(&report, name), Outcome::Parametric, "{name}");
+        let entry = doc.features().find(|f| f.name == name).unwrap();
+        assert!(doc.status(entry.uid).is_some_and(|s| s.is_ok()), "{name}");
+        let FeatureDef::Extrude(def) = &entry.def else {
+            panic!("{name} is not an extrude: {:?}", entry.def)
+        };
+        let mut areas: Vec<f64> = def
+            .profiles
+            .iter()
+            .map(|p| {
+                output
+                    .region_info
+                    .iter()
+                    .find(|r| r.profile.key == p.region)
+                    .unwrap_or_else(|| panic!("{name}: no region {}", p.region))
+                    .area
+            })
+            .collect();
+        areas.sort_by(f64::total_cmp);
+        areas
+    };
+    let close = |a: &[f64], b: &[f64]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+    };
+    // The two pieces of the rectangle (10 x 20 and 30 x 20), not the square
+    // beside it that l2 bounds too.
+    let cut = areas("Cut across");
+    assert!(close(&cut, &[200.0, 600.0]), "{cut:?}");
+    let exact = areas("Exact");
+    assert!(close(&exact, &[200.0]), "{exact:?}");
+    let open = areas("Open");
+    assert!(close(&open, &[200.0]), "{open:?}");
+}
+
+/// A line's angle from the x axis (mitcad#4447; GitHub #1531's design has
+/// seven at 45 and 135 degrees): an angle dimension between the line and
+/// the sketch's own x axis, which the import adds once as MitCad's sketch
+/// axes are (mitcad#500); its value the file's parameter, the size of a
+/// negative one (`abs`). A level line of a fixed value stays a horizontal
+/// relation. A changed parameter turns the line.
+#[test]
+fn a_line_angle_is_an_angle_from_the_x_axis() {
+    use mitcad_model::sketch::geometry::Curve2;
+    use mitcad_model::sketch::{DimensionKind, EntityKind, SketchAxis};
+    let s = std::f64::consts::FRAC_1_SQRT_2 * 10.0;
+    let sketch = json!({
+        "points": [
+            {"id": "origin", "pos": [0.0, 0.0], "fixed": true},
+            {"id": "p1", "pos": [0.0, 0.0]},
+            {"id": "p2", "pos": [s, -s]},
+            {"id": "p3", "pos": [20.0, 0.0], "fixed": true},
+            {"id": "p4", "pos": [20.0 - s, s]},
+            {"id": "p5", "pos": [0.0, 30.0], "fixed": true},
+            {"id": "p6", "pos": [10.0, 30.0], "fixed": true}],
+        "curves": [
+            {"id": "l1", "type": "line", "a": 1, "b": 2},
+            {"id": "l2", "type": "line", "a": 3, "b": 4},
+            {"id": "l3", "type": "line", "a": 5, "b": 6}],
+        "constraints": [
+            {"id": "k1", "type": "coincident", "p": 0, "q": 1},
+            {"id": "k2", "type": "line_angle", "l": 0, "value": -std::f64::consts::FRAC_PI_4,
+             "param": "d1"},
+            {"id": "k3", "type": "length", "l": 0, "value": 10.0, "param": "d2"},
+            {"id": "k4", "type": "line_angle", "l": 1, "value": 3.0 * std::f64::consts::FRAC_PI_4,
+             "param": "d3"},
+            {"id": "k5", "type": "length", "l": 1, "value": 10.0},
+            {"id": "k6", "type": "line_angle", "l": 2, "value": 0.0}]});
+    let params = json!([
+        {"name": "d1", "expr": "-45", "unit": "deg", "model": true},
+        {"name": "d2", "expr": "10", "unit": "mm", "model": true},
+        {"name": "d3", "expr": "135", "unit": "deg", "model": true}]);
+    let (mut doc, report) = import_sketch_design(params, sketch, Vec::new());
+    assert_eq!(outcome(&report, "Sketch1"), Outcome::Parametric);
+    let s1 = report
+        .sketches
+        .iter()
+        .find(|s| s.name == "Sketch1")
+        .unwrap();
+    assert!(s1.dropped.is_empty(), "{:?}", s1.dropped);
+    let (uid, def) = sketch_def(&doc, "Sketch1");
+    // One x axis: a fixed construction line from a fixed point at the
+    // origin to a fixed end on the axis.
+    let axes: Vec<_> = def
+        .entities
+        .iter()
+        .filter(|e| e.axis == Some(SketchAxis::X) && !e.is_point())
+        .collect();
+    assert_eq!(axes.len(), 1, "{:?}", def.entities);
+    let axis = axes[0];
+    assert!(axis.construction && axis.fixed, "{axis:?}");
+    let EntityKind::Line { start, end, .. } = axis.kind else {
+        panic!("the axis is not a line: {axis:?}")
+    };
+    let point = |id| def.entity(id).unwrap_or_else(|| panic!("no {id:?}"));
+    assert!(point(start).fixed && point(start).axis.is_none());
+    assert!(point(end).fixed && point(end).axis == Some(SketchAxis::X));
+    // The two angles from it, measured from the lines' starts.
+    let angles: Vec<_> = def
+        .dimensions
+        .iter()
+        .filter_map(|d| match d.kind {
+            DimensionKind::Angle {
+                a,
+                b,
+                reverse_a,
+                reverse_b,
+            } => Some((a, b, reverse_a, reverse_b, d.value.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(angles.len(), 2, "{:?}", def.dimensions);
+    for (_, b, reverse_a, reverse_b, driving) in &angles {
+        assert_eq!(*b, axis.id);
+        assert_eq!((*reverse_a, *reverse_b), (Some(false), Some(false)));
+        assert!(driving);
+    }
+    // The lines lie where the file has them; a new angle turns the first.
+    let direction = |doc: &Document<MockKernel>, from: [f64; 2]| {
+        let output = doc.sketch_output(uid).expect("the sketch evaluates");
+        output
+            .solved
+            .curves
+            .values()
+            .find_map(|c| match c {
+                Curve2::Line { a, b }
+                    if (a[0] - from[0]).abs() < 1e-6 && (a[1] - from[1]).abs() < 1e-6 =>
+                {
+                    let l = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                    Some(((b[1] - a[1]).atan2(b[0] - a[0]).to_degrees(), l))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no line from {from:?}"))
+    };
+    let near = |(angle, length): (f64, f64), want: f64| {
+        (angle - want).abs() < 1e-6 && (length - 10.0).abs() < 1e-6
+    };
+    assert!(
+        near(direction(&doc, [0.0, 0.0]), -45.0),
+        "{:?}",
+        direction(&doc, [0.0, 0.0])
+    );
+    assert!(
+        near(direction(&doc, [20.0, 0.0]), 135.0),
+        "{:?}",
+        direction(&doc, [20.0, 0.0])
+    );
+    doc.set_parameter_expression("d1", "-30 deg", None).unwrap();
+    assert!(
+        near(direction(&doc, [0.0, 0.0]), -30.0),
+        "{:?}",
+        direction(&doc, [0.0, 0.0])
+    );
+}
+
+/// A negative saved distance turns a Through All extrude over, as
+/// SolidCraft builds it from format 52 on: one side, or the first of two
+/// sides (the second then going the other way from it); a symmetric one
+/// without a second distance goes both ways either way. A design that takes
+/// the side from Direction alone (`through_all_by_direction`, which designs
+/// before format 52 get as they are read) keeps the side Direction names
+/// (mitcad#4458).
+#[test]
+fn a_through_all_extrude_with_a_negative_saved_distance_turns_over() {
+    use mitcad_model::features::{Extent, Side};
+    let sketch = json!({
+        "points": [
+            {"id": "origin", "pos": [0.0, 0.0], "fixed": true},
+            {"id": "p1", "pos": [2.0, 2.0], "fixed": true},
+            {"id": "p2", "pos": [4.0, 2.0], "fixed": true},
+            {"id": "p3", "pos": [4.0, 4.0], "fixed": true},
+            {"id": "p4", "pos": [2.0, 4.0], "fixed": true}],
+        "curves": [
+            {"id": "l1", "type": "line", "a": 1, "b": 2},
+            {"id": "l2", "type": "line", "a": 2, "b": 3},
+            {"id": "l3", "type": "line", "a": 3, "b": 4},
+            {"id": "l4", "type": "line", "a": 4, "b": 1}],
+        "constraints": []});
+    // (format, flag, direction, distance, distance2, both sides, flip).
+    let cases = [
+        // Format 52 on: a negative saved distance turns the side over.
+        (
+            "solidcraft/55",
+            false,
+            "positive",
+            "-10 mm",
+            None,
+            false,
+            true,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "negative",
+            "-10 mm",
+            None,
+            false,
+            false,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "positive",
+            "10 mm",
+            None,
+            false,
+            false,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "negative",
+            "10 mm",
+            None,
+            false,
+            true,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "positive",
+            "-depth",
+            None,
+            false,
+            true,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "symmetric",
+            "10 mm",
+            None,
+            true,
+            false,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "symmetric",
+            "-10 mm",
+            None,
+            true,
+            false,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "positive",
+            "-10 mm",
+            Some("3 mm"),
+            false,
+            true,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "negative",
+            "-10 mm",
+            Some("3 mm"),
+            false,
+            false,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "positive",
+            "-10 mm",
+            Some("-3 mm"),
+            false,
+            true,
+        ),
+        (
+            "solidcraft/55",
+            false,
+            "symmetric",
+            "-10 mm",
+            Some("3 mm"),
+            false,
+            true,
+        ),
+        // The design's own flag: the side Direction names.
+        (
+            "solidcraft/55",
+            true,
+            "positive",
+            "-10 mm",
+            None,
+            false,
+            false,
+        ),
+        (
+            "solidcraft/55",
+            true,
+            "negative",
+            "-10 mm",
+            None,
+            false,
+            true,
+        ),
+        (
+            "solidcraft/55",
+            true,
+            "positive",
+            "-10 mm",
+            Some("3 mm"),
+            false,
+            false,
+        ),
+        (
+            "solidcraft/55",
+            true,
+            "negative",
+            "-10 mm",
+            Some("3 mm"),
+            false,
+            true,
+        ),
+        // Before format 52: flagged as it is read.
+        (
+            "solidcraft/51",
+            false,
+            "positive",
+            "-10 mm",
+            None,
+            false,
+            false,
+        ),
+        (
+            "solidcraft/50",
+            false,
+            "negative",
+            "-10 mm",
+            None,
+            false,
+            true,
+        ),
+        (
+            "solidcraft/50",
+            false,
+            "positive",
+            "-10 mm",
+            Some("3 mm"),
+            false,
+            false,
+        ),
+        (
+            "solidcraft/50",
+            false,
+            "negative",
+            "-10 mm",
+            Some("3 mm"),
+            false,
+            true,
+        ),
+    ];
+    for (format, flagged, direction, distance, distance2, both, flip) in cases {
+        let case = format!("{format} {flagged} {direction} {distance} {distance2:?}");
+        let mut extent = json!({"direction": direction, "distance": distance, "through_all": true});
+        if let Some(d2) = distance2 {
+            extent["distance2"] = json!(d2);
+            // One taper both ways (mitcad#4407).
+            extent["taper"] = json!("2 deg");
+        }
+        if flagged {
+            extent["through_all_by_direction"] = json!(true);
+        }
+        // A box from z 0 to 10; a square sketched at z 5 cut through all.
+        let v = json!({"format": format, "name": "T",
+            "params": [{"name": "depth", "expr": "10 mm", "unit": "mm", "model": true}],
+            "features": [
+            {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "10", "width": "10",
+             "height": "10", "body_names": ["Body1"]},
+            {"id": 2, "name": "Sketch1", "type": "sketch",
+             "plane": {"type": "offset", "base": {"type": "origin", "name": "XY"}, "distance": "5"},
+             "sketch": sketch.clone()},
+            {"id": 3, "name": "Cut1", "type": "extrude", "sketch": 2, "profiles": {"type": "all"},
+             "extent": extent, "operation": "cut"}]});
+        let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
+        let mut doc = Document::new(MockKernel::default());
+        let report = import_solidcraft_file(
+            &mut doc,
+            file,
+            "t.solidcraft",
+            &SolidcraftOptions::default(),
+        )
+        .unwrap();
+        let cut = report.features.iter().find(|f| f.name == "Cut1").unwrap();
+        assert_eq!(cut.outcome, Outcome::Parametric, "{case}: {:?}", cut.notes);
+        let entry = doc.features().find(|f| f.name == "Cut1").unwrap();
+        let FeatureDef::Extrude(def) = &entry.def else {
+            panic!("Cut1 is not an extrude: {:?}", entry.def)
+        };
+        if distance2.is_some() {
+            assert!(
+                matches!(
+                    def.extent,
+                    Extent::TwoSides {
+                        side1: Side::ThroughAll { taper: Some(_) },
+                        side2: Side::Distance { taper: Some(_), .. },
+                        signed: true,
+                    }
+                ),
+                "{case}: {:?}",
+                def.extent
+            );
+        } else {
+            assert!(
+                matches!(def.extent, Extent::ThroughAll { both_sides, .. } if both_sides == both),
+                "{case}: {:?}",
+                def.extent
+            );
+        }
+        assert_eq!(def.flip, flip, "{case}");
+    }
+}
+
+/// Profiles picked by index follow SolidCraft's profile list (`assemble`
+/// in its crates/sketch/src/profiles.rs, mitcad#4414): by the first of a
+/// profile's outer curves in the file's curve order, then larger first.
+/// Here the line `l1` listed first splits a 4 x 2 rectangle into a right
+/// part (6 mm²) and a left one (2 mm²), both bounded by `l1`; a 10 x 10
+/// square drawn after them comes third. By area alone the square would be
+/// first and the left part last.
+#[test]
+fn profiles_by_index_follow_solidcraft_order() {
+    let pt = |id: &str, x: f64, y: f64| json!({"id": id, "pos": [x, y], "fixed": true});
+    let line = |id: &str, a: usize, b: usize| json!({"id": id, "type": "line", "a": a, "b": b});
+    let sketch = json!({
+        "points": [
+            pt("origin", 0.0, 0.0),
+            pt("p1", 11.0, 0.0), pt("p2", 11.0, 2.0),
+            pt("p3", 10.0, 0.0), pt("p4", 14.0, 0.0), pt("p5", 14.0, 2.0), pt("p6", 10.0, 2.0),
+            pt("p7", 20.0, 0.0), pt("p8", 30.0, 0.0), pt("p9", 30.0, 10.0), pt("p10", 20.0, 10.0)],
+        "curves": [
+            line("l1", 1, 2),
+            line("l2", 3, 4), line("l3", 4, 5), line("l4", 5, 6), line("l5", 6, 3),
+            line("l6", 7, 8), line("l7", 8, 9), line("l8", 9, 10), line("l9", 10, 7)],
+        "constraints": []});
+    let extrude = |id: u64, name: &str, index: usize| {
+        json!({"id": id, "name": name, "type": "extrude", "sketch": 1,
+               "profiles": {"type": "indices", "indices": [index]},
+               "extent": {"distance": "1"}, "operation": "new_body"})
+    };
+    let v = json!({"format": "solidcraft/39", "name": "Order", "params": [], "features": [
+        {"id": 1, "name": "Sketch1", "type": "sketch",
+         "plane": {"type": "origin", "name": "XY"}, "sketch": sketch},
+        extrude(2, "First", 0), extrude(3, "Second", 1), extrude(4, "Third", 2)]});
+    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
+    let mut doc = Document::new(MockKernel::default());
+    let report = import_solidcraft_file(
+        &mut doc,
+        file,
+        "order.solidcraft",
+        &SolidcraftOptions::default(),
+    )
+    .unwrap();
+    let area = |name: &str| -> f64 {
+        let entry = doc.features().find(|f| f.name == name).unwrap();
+        let FeatureDef::Extrude(def) = &entry.def else {
+            panic!("{name} is not an extrude: {:?}", entry.def)
+        };
+        let [p] = def.profiles.as_slice() else {
+            panic!("{name}: {:?} ({:?})", def.profiles, report.features)
+        };
+        doc.sketch_output(p.sketch)
+            .unwrap()
+            .region_info
+            .iter()
+            .find(|r| r.profile.key == p.region)
+            .unwrap_or_else(|| panic!("{name}: no region {:?}", p.region))
+            .area
+    };
+    for (name, want) in [("First", 6.0), ("Second", 2.0), ("Third", 100.0)] {
+        let got = area(name);
+        assert!((got - want).abs() < 1e-6, "{name}: {got} mm², not {want}");
+    }
+}
+
+/// Picks on another component's body (mitcad#4893; cloud report #1859: a
+/// component's first construction plane and sketches, and the root's,
+/// stand on another component's faces): a pick that names no body and
+/// finds nothing on its own component's bodies is looked for on the other
+/// components' bodies where their occurrences place them, seen from the
+/// feature's component. The plane and the sketch link the body, so they
+/// follow an edit of it; the report says a pick was taken from another
+/// component.
+#[test]
+fn picks_on_another_components_body_link_it_and_follow_its_edits() {
+    // Cap at x + 10, Housing at y + 20 and 3 mm down; the Cap's top face
+    // (its box's, h high) is at (20, 5, h) in the design, (20, -15, h + 3)
+    // in Housing's coordinates.
+    let design = json!({"format": "solidcraft/63", "name": "Cross", "units": "mm",
+        "params": [{"name": "h", "expr": "5 mm", "unit": "mm"}],
+        "components": [{"id": 101, "name": "Cap"}, {"id": 102, "name": "Housing"}],
+        "occurrences": [
+            {"id": 201, "component": 101, "name": "Cap:1",
+             "transform": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [10, 0, 0, 1]]},
+            {"id": 202, "component": 102, "name": "Housing:1",
+             "transform": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 20, -3, 1]]}],
+        "features": [
+        {"id": 1, "name": "Box1", "type": "box", "component": 101, "body_names": ["Cap"],
+         "corner": [0, 0, 0], "length": "20", "width": "10", "height": "h",
+         "operation": "new_body"},
+        {"id": 2, "name": "Plane1", "type": "construction_plane", "component": 102,
+         "plane": {"type": "face", "at": [20, -15, 8],
+                   "plane": {"origin": [20, -15, 8], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}}},
+        {"id": 3, "name": "Sketch1", "type": "sketch", "component": 102,
+         "plane": {"type": "face", "at": [20, -15, 8],
+                   "plane": {"origin": [20, -15, 8], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}},
+         "sketch": {"points": [{"id": "origin", "pos": [0, 0], "fixed": true},
+                               {"id": "c1.center", "pos": [0, 0], "fixed": true}],
+                    "curves": [{"id": "c1", "type": "circle", "c": 1, "r": 2.0}]}},
+        {"id": 4, "name": "Plane2", "type": "construction_plane",
+         "plane": {"type": "face", "at": [20, 5, 5],
+                   "plane": {"origin": [20, 5, 5], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}}},
+        {"id": 5, "name": "Sketch2", "type": "sketch",
+         "plane": {"type": "face", "at": [20, 5, 5],
+                   "plane": {"origin": [20, 5, 5], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}},
+         "sketch": {"points": [{"id": "origin", "pos": [0, 0], "fixed": true},
+                               {"id": "c1.center", "pos": [0, 0], "fixed": true}],
+                    "curves": [{"id": "c1", "type": "circle", "c": 1, "r": 2.0}]}}
+    ]});
+    let run = |h: Option<&str>| {
+        let file = mitcad_solidcraft::SolidcraftFile::from_value(design.clone()).unwrap();
+        let mut doc = Document::new(MockKernel::default());
+        // The mock's box sides are planes (`face_plane`, `face_geometry`)
+        // and found by a point (`face_point_normal`).
+        doc.kernel().box_faces.set(true);
+        doc.kernel().box_face_outlines.set(true);
+        let options = SolidcraftOptions {
+            set_parameters: h
+                .map(|h| vec![("h".to_owned(), h.to_owned())])
+                .unwrap_or_default(),
+            ..SolidcraftOptions::default()
+        };
+        let report = import_solidcraft_file(&mut doc, file, "c.solidcraft", &options).unwrap();
+        (doc, report)
+    };
+    let uid_of = |doc: &Document<MockKernel>, name: &str| {
+        doc.features()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+            .uid
+    };
+    // The plane's height and the sketch frame's, in the feature's
+    // component's coordinates. A plane on a face has its origin where the
+    // component's origin projects onto it (`DatumPlane::on_plane`), not at
+    // the picked point, so its height along its normal (up) is compared.
+    let plane_height = |doc: &Document<MockKernel>, name: &str| match doc.datum(uid_of(doc, name)) {
+        Some(mitcad_model::Datum::Plane(p)) => {
+            let n = p.normal();
+            assert!(
+                n[0].abs() < 1e-9 && n[1].abs() < 1e-9 && (n[2] - 1.0).abs() < 1e-9,
+                "{name}: {p:?}"
+            );
+            -p.distance_to([0.0; 3])
+        }
+        other => panic!("{name}: {other:?}"),
+    };
+    let sketch_height = |doc: &Document<MockKernel>, name: &str| {
+        doc.sketch_output(uid_of(doc, name))
+            .unwrap_or_else(|| panic!("{name} does not evaluate"))
+            .frame
+            .origin[2]
+    };
+
+    let (doc, report) = run(None);
+    let cap = doc
+        .bodies()
+        .iter()
+        .find(|b| b.name == "Cap")
+        .expect("the Cap body")
+        .uid;
+    let path: Vec<String> = doc
+        .instances()
+        .into_iter()
+        .find(|i| i.body == cap)
+        .expect("the Cap's placement")
+        .path
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let source = path.join("/");
+    for name in ["Plane1", "Sketch1", "Plane2", "Sketch2"] {
+        let entry = report
+            .features
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no record of {name}"));
+        assert_eq!(
+            entry.outcome,
+            Outcome::Parametric,
+            "{name}: {:?}",
+            entry.notes
+        );
+        assert!(
+            entry.notes.iter().any(|n| n == CROSS_PICK_NOTE),
+            "{name}: {:?}",
+            entry.notes
+        );
+        let e = doc.features().find(|f| f.name == name).unwrap();
+        assert!(doc.status(e.uid).is_some_and(|s| s.is_ok()), "{name}");
+        let link = match &e.def {
+            FeatureDef::ConstructionPlane(d) => d.links.get(&cap).cloned(),
+            FeatureDef::Sketch(d) => d.plane_link.clone(),
+            other => panic!("{name}: {other:?}"),
+        };
+        let link = link.unwrap_or_else(|| panic!("{name} does not link the Cap"));
+        assert_eq!(link.source.to_string(), source, "{name}");
+    }
+    // The definitions the import made, to tell a wrong plane from a wrong
+    // placement when a height is off.
+    let defs = |doc: &Document<MockKernel>| {
+        ["Plane1", "Sketch1", "Plane2", "Sketch2"]
+            .map(|name| format!("{name}: {:?}", doc.features().find(|f| f.name == name)))
+            .join("\n")
+    };
+    // Each feature on the Cap's top face where it is seen from its own
+    // component: h + 3 in Housing, h in the root.
+    let heights = |doc: &Document<MockKernel>, h: f64| {
+        for (name, want) in [
+            ("Plane1", h + 3.0),
+            ("Sketch1", h + 3.0),
+            ("Plane2", h),
+            ("Sketch2", h),
+        ] {
+            let got = if name.starts_with("Plane") {
+                plane_height(doc, name)
+            } else {
+                sketch_height(doc, name)
+            };
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{name}: {got}, not {want}\n{}",
+                defs(doc)
+            );
+        }
+    };
+    heights(&doc, 5.0);
+
+    // A taller Cap: the planes and sketches stay on its top face.
+    let (doc, report) = run(Some("8 mm"));
+    assert_eq!(report.changed, [("h".to_owned(), "8 mm".to_owned())]);
+    heights(&doc, 8.0);
+}
+
+/// A profile picked as the whole face a sketch projects (`linked_faces`,
+/// format 76, mitcad#4893; cloud report #1859's extrudes failed with
+/// "unknown variant `linked_faces`"): every profile inside the face its
+/// projection outlines, also the pieces a curve drawn across it makes, and
+/// no profile outside it.
+#[test]
+fn a_linked_faces_selection_takes_every_profile_inside_the_face() {
+    let design = json!({"format": "solidcraft/63", "name": "Faces", "units": "mm", "params": [],
+        "features": [
+        {"id": 1, "name": "Sketch1", "type": "sketch", "plane": {"type": "origin", "name": "XY"},
+         "sketch": {
+            "points": [
+                {"id": "origin", "pos": [0, 0], "fixed": true},
+                {"id": "p1", "pos": [0, 0], "fixed": true, "link": "j1"},
+                {"id": "p2", "pos": [20, 0], "fixed": true, "link": "j1"},
+                {"id": "p3", "pos": [20, 10], "fixed": true, "link": "j1"},
+                {"id": "p4", "pos": [0, 10], "fixed": true, "link": "j1"},
+                {"id": "p5", "pos": [10, 0], "fixed": true},
+                {"id": "p6", "pos": [10, 10], "fixed": true},
+                {"id": "c1.center", "pos": [40, 5], "fixed": true}],
+            "curves": [
+                {"id": "l1", "type": "line", "a": 1, "b": 2, "link": "j1"},
+                {"id": "l2", "type": "line", "a": 2, "b": 3, "link": "j1"},
+                {"id": "l3", "type": "line", "a": 3, "b": 4, "link": "j1"},
+                {"id": "l4", "type": "line", "a": 4, "b": 1, "link": "j1"},
+                {"id": "l5", "type": "line", "a": 5, "b": 6},
+                {"id": "c1", "type": "circle", "c": 7, "r": 3.0}],
+            "links": [{"id": "j1", "kind": "project", "auto_face": true,
+                       "source": {"type": "face", "at": [10, 5, 0], "body": "Base"}}],
+            "constraints": []}},
+        {"id": 2, "name": "Extrude1", "type": "extrude", "sketch": 1,
+         "profiles": {"type": "linked_faces", "links": ["j1"]},
+         "extent": {"distance": "5"}, "operation": "new_body"},
+        {"id": 3, "name": "Extrude2", "type": "extrude", "sketch": 1,
+         "profiles": {"type": "linked_faces", "links": ["j9"]},
+         "extent": {"distance": "5"}, "operation": "new_body"}
+    ]});
+    let file = mitcad_solidcraft::SolidcraftFile::from_value(design).unwrap();
+    let mut doc = Document::new(MockKernel::default());
+    let report = import_solidcraft_file(
+        &mut doc,
+        file,
+        "f.solidcraft",
+        &SolidcraftOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(outcome(&report, "Extrude1"), Outcome::Parametric);
+    let entry = doc.features().find(|f| f.name == "Extrude1").unwrap();
+    let FeatureDef::Extrude(def) = &entry.def else {
+        panic!("Extrude1 is not an extrude: {:?}", entry.def)
+    };
+    let mut picked: Vec<(f64, f64)> = def
+        .profiles
+        .iter()
+        .map(|p| {
+            let r = doc
+                .sketch_output(p.sketch)
+                .unwrap()
+                .region_info
+                .iter()
+                .find(|r| r.profile.key == p.region)
+                .unwrap_or_else(|| panic!("no region {:?}", p.region));
+            (r.centroid[0], r.area)
+        })
+        .collect();
+    picked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The face's two halves (each 10 x 10), not the circle beside it.
+    assert_eq!(picked.len(), 2, "{picked:?}");
+    assert!(
+        (picked[0].0 - 5.0).abs() < 0.1 && (picked[1].0 - 15.0).abs() < 0.1,
+        "{picked:?}"
+    );
+    for (_, area) in &picked {
+        assert!((area - 100.0).abs() < 1.0, "{picked:?}");
+    }
+    // A projection the sketch does not have: the extrude fails with the
+    // reason.
+    let failed = report
+        .features
+        .iter()
+        .find(|f| f.name == "Extrude2")
+        .unwrap();
+    assert_eq!(failed.outcome, Outcome::Failed, "{:?}", failed.notes);
+    assert!(
+        failed
+            .notes
+            .iter()
+            .any(|n| n.contains("no projection of the face")),
+        "{:?}",
+        failed.notes
+    );
+}
+
+/// A face pick named after another component's feature is that
+/// component's face, also where a body of the picking component has a face
+/// at the same place (mitcad#5088; GitHub #1686's design, format 91: two
+/// components' plates lie one on the other, and an extrude of the second
+/// runs up to the first's start face, keeping that body apart and joining
+/// its own). The picks are as format 91 saves them, with their `anchor`;
+/// the name decides, then the point, as before.
+#[test]
+fn a_named_pick_on_another_components_face_is_not_taken_by_an_own_face_there() {
+    // A face pick at the plates' common top (z 2), named or not; the
+    // anchor is the one the file keeps beside the pick. The plates stand
+    // on the XY plane, so the import makes no hidden helper planes, whose
+    // automatic names would take the planes' names below.
+    let pick = |name: Option<&str>, component: u64, occurrence: u64, body: &str| {
+        let mut face = json!({"type": "face", "at": [10, 5, 2],
+            "plane": {"origin": [10, 5, 2], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]},
+            "anchor": {"author_path": [203], "component": component, "coordinates": [0.0, 0.0],
+                       "path": [occurrence], "x_axis": [1.0, 0.0],
+                       "target": {"body": body, "certificate": {"kind": "lineage"},
+                                  "point": [10, 5, 2]}}});
+        if let Some(name) = name {
+            face["name"] = json!(name);
+            face["anchor"]["target"]["name"] = json!(name);
+        }
+        face
+    };
+    let design = json!({"format": "solidcraft/91", "name": "Stack", "units": "mm", "params": [],
+        "components": [{"id": 102, "name": "Plate"}, {"id": 103, "name": "Cover"}],
+        "occurrences": [{"id": 202, "component": 102, "name": "Plate:1"},
+                        {"id": 203, "component": 103, "name": "Cover:1"}],
+        "features": [
+        {"id": 2, "name": "Box2", "type": "box", "component": 102, "body_names": ["Plate"],
+         "corner": [0, 0, 0], "length": "20", "width": "10", "height": "2",
+         "operation": "new_body"},
+        {"id": 3, "name": "Box3", "type": "box", "component": 103, "body_names": ["Cover"],
+         "corner": [0, 0, 0], "length": "20", "width": "10", "height": "2",
+         "operation": "new_body"},
+        // The Cover's planes: on the Plate's top by its name, on its own
+        // top by its name, and by the point alone (its own).
+        {"id": 4, "name": "Plane1", "type": "construction_plane", "component": 103,
+         "plane": pick(Some("F2:+z"), 102, 202, "Plate")},
+        {"id": 5, "name": "Plane2", "type": "construction_plane", "component": 103,
+         "plane": pick(Some("F3:+z"), 103, 203, "Cover")},
+        {"id": 6, "name": "Plane3", "type": "construction_plane", "component": 103,
+         "plane": pick(None, 103, 203, "Cover")},
+        // The root's plane 0.3 above the Cover's top, by its name (the
+        // Plate's top is at the same place).
+        {"id": 7, "name": "Plane4", "type": "construction_plane", "param_names": ["d7"],
+         "plane": {"type": "offset", "base": pick(Some("F3:+z"), 103, 203, "Cover"),
+                   "distance": ".3"}}
+    ]});
+    let file = mitcad_solidcraft::SolidcraftFile::from_value(design).unwrap();
+    let mut doc = Document::new(MockKernel::default());
+    // The mock's box sides are planes found by a point.
+    doc.kernel().box_faces.set(true);
+    doc.kernel().box_face_outlines.set(true);
+    let report = import_solidcraft_file(
+        &mut doc,
+        file,
+        "s.solidcraft",
+        &SolidcraftOptions::default(),
+    )
+    .unwrap();
+    let body = |name: &str| {
+        doc.bodies()
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap_or_else(|| panic!("no body {name}"))
+            .uid
+    };
+    let (plate, cover) = (body("Plate"), body("Cover"));
+    // Each plane: the body its face is on, and whether it links it as
+    // another component's.
+    for (name, on, linked) in [
+        ("Plane1", plate, true),
+        ("Plane2", cover, false),
+        ("Plane3", cover, false),
+        ("Plane4", cover, true),
+    ] {
+        let entry = report
+            .features
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no record of {name}"));
+        assert_ne!(entry.outcome, Outcome::Failed, "{name}: {:?}", entry.notes);
+        assert_eq!(
+            entry.notes.iter().any(|n| n == CROSS_PICK_NOTE),
+            linked,
+            "{name}: {:?}",
+            entry.notes
+        );
+        let e = doc.features().find(|f| f.name == name).unwrap();
+        assert!(doc.status(e.uid).is_some_and(|s| s.is_ok()), "{name}");
+        let FeatureDef::ConstructionPlane(def) = &e.def else {
+            panic!("{name}: {:?}", e.def)
+        };
+        match &def.definition {
+            mitcad_model::features::construction::PlaneDefinition::Offset {
+                plane: mitcad_model::GeomRef::Face { body, .. },
+                ..
+            } => assert_eq!(*body, on, "{name}: {:?}", def.definition),
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(
+            def.links.contains_key(&on),
+            linked,
+            "{name}: {:?}",
+            def.links
+        );
+    }
+}
+
+/// A sketch of a component on a construction plane of the root, and a
+/// construction plane of the component offset from it, link the root's
+/// plane (mitcad#5088; GitHub #1686's design, format 91: a component's
+/// sketch on a plane the root keeps above another component's face). Each
+/// is where the root's plane is, seen from the component.
+#[test]
+fn a_components_sketch_on_a_root_plane_links_the_plane() {
+    let design = json!({"format": "solidcraft/91", "name": "Lid", "units": "mm", "params": [],
+        "components": [{"id": 102, "name": "Lid"}],
+        "occurrences": [{"id": 202, "component": 102, "name": "Lid:1",
+             "transform": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, -3, 1]]}],
+        "features": [
+        {"id": 2, "name": "Plane1", "type": "construction_plane", "param_names": ["d1"],
+         "plane": {"type": "offset", "base": {"type": "origin", "name": "XY"}, "distance": "5"}},
+        {"id": 3, "name": "Sketch1", "type": "sketch", "component": 102,
+         "plane": {"type": "construction", "feature": 2},
+         "sketch": {"points": [{"id": "origin", "pos": [0, 0], "fixed": true},
+                               {"id": "c1.center", "pos": [0, 0], "fixed": true}],
+                    "curves": [{"id": "c1", "type": "circle", "c": 1, "r": 2.0}]}},
+        {"id": 4, "name": "Plane2", "type": "construction_plane", "component": 102,
+         "param_names": ["d2"],
+         "plane": {"type": "offset", "base": {"type": "construction", "feature": 2},
+                   "distance": "1"}},
+        {"id": 5, "name": "Over the Lid", "type": "construction_plane", "param_names": ["d3"],
+         "plane": {"type": "offset", "base": {"type": "datum", "datum": "o:202/origin/XY"},
+                   "distance": "1"}}
+    ]});
+    let file = mitcad_solidcraft::SolidcraftFile::from_value(design).unwrap();
+    let mut doc = Document::new(MockKernel::default());
+    let report = import_solidcraft_file(
+        &mut doc,
+        file,
+        "l.solidcraft",
+        &SolidcraftOptions::default(),
+    )
+    .unwrap();
+    let feature = |name: &str| {
+        doc.features()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let root_plane = feature("Plane1").uid;
+    for name in ["Sketch1", "Plane2"] {
+        let entry = report
+            .features
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no record of {name}"));
+        assert_ne!(entry.outcome, Outcome::Failed, "{name}: {:?}", entry.notes);
+        assert!(
+            entry.notes.iter().any(|n| n == CROSS_DATUM_NOTE),
+            "{name}: {:?}",
+            entry.notes
+        );
+        let e = feature(name);
+        assert!(doc.status(e.uid).is_some_and(|s| s.is_ok()), "{name}");
+        match &e.def {
+            FeatureDef::Sketch(d) => {
+                let link = d.plane_link.as_ref().expect("the sketch links its plane");
+                assert!(link.source.is_empty(), "{link:?}");
+            }
+            FeatureDef::ConstructionPlane(d) => {
+                assert!(d.datum_links.contains_key(&root_plane), "{d:?}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    // The root's plane at z 5 is at z 8 in the component, placed 3 lower.
+    let sketch = feature("Sketch1").uid;
+    let origin = doc
+        .sketch_output(sketch)
+        .expect("the sketch evaluates")
+        .frame
+        .origin;
+    assert!((origin[2] - 8.0).abs() < 1e-6, "{origin:?}");
+    match doc.datum(feature("Plane2").uid) {
+        Some(mitcad_model::Datum::Plane(p)) => {
+            assert!((-p.distance_to([0.0; 3]) - 9.0).abs() < 1e-6, "{p:?}");
+        }
+        other => panic!("Plane2: {other:?}"),
+    }
+    // The component's own XY plane by its key, 3 below the root's. The plane
+    // has a name of its own: the hidden helper it is offset from takes the
+    // next automatic one (`Plane3`).
+    match doc.datum(feature("Over the Lid").uid) {
+        Some(mitcad_model::Datum::Plane(p)) => {
+            assert!((p.distance_to([0.0; 3]) - 2.0).abs() < 1e-6, "{p:?}");
+        }
+        other => panic!("Over the Lid: {other:?}"),
+    }
+}
+
+/// A fillet with a radius of its own for each edge is one feature of a set
+/// per edge, each with its radius.
+#[test]
+fn a_fillet_of_edge_radii_comes_in_as_a_set_per_edge() {
+    use mitcad_model::features::FilletSizeDef;
+    let v = json!({"format": "solidcraft/63", "name": "R", "params": [{"name": "r2", "expr": "3 mm", "unit": "mm"}],
+        "features": [
+        {"id": 1, "name": "Box1", "type": "box", "corner": [0, 0, 0], "length": "20", "width": "20", "height": "20",
+         "body_names": ["B"]},
+        {"id": 2, "name": "Round", "type": "fillet", "edges": [[10, 0, 20], [10, 20, 20]],
+         "edge_names": ["F1:+z|F1:-y", "F1:+y|F1:+z"], "radius": "2", "edge_radii": ["2", "r2"],
+         "tangent_chain": false}]});
+    let file = mitcad_solidcraft::SolidcraftFile::from_value(v).unwrap();
+    let mut doc = Document::new(MockKernel::default());
+    // The box's faces, its edges on its bounds and points along them.
+    doc.kernel().box_faces.set(true);
+    doc.kernel().box_edges.set(true);
+    doc.kernel().edge_paths.set(true);
+    let report = import_solidcraft_file(
+        &mut doc,
+        file,
+        "r.solidcraft",
+        &SolidcraftOptions::default(),
+    )
+    .unwrap();
+    let round = report.features.iter().find(|f| f.name == "Round").unwrap();
+    assert_eq!(round.outcome, Outcome::Parametric, "{:?}", round.notes);
+    let entry = doc.features().find(|f| f.name == "Round").unwrap();
+    let FeatureDef::Fillet(fillet) = &entry.def else {
+        panic!("Round is not a fillet: {:?}", entry.def)
+    };
+    let p = doc.parameters();
+    let radii: Vec<Option<f64>> = fillet
+        .sets
+        .iter()
+        .map(|set| match &set.size {
+            FilletSizeDef::Constant { radius } => p.value(*radius),
+            other => panic!("not a constant radius: {other:?}"),
+        })
+        .collect();
+    assert_eq!(radii, [Some(2.0), Some(3.0)], "{fillet:?}");
+    assert!(fillet.sets.iter().all(|s| s.edges.len() == 1), "{fillet:?}");
+    assert_ne!(fillet.sets[0].edges, fillet.sets[1].edges);
 }

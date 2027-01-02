@@ -11,6 +11,7 @@
 #include <Message_ProgressRange.hxx>
 
 #include "mitcad/io/body.hpp"
+#include "mitcad/io/step_annotation.hpp"
 
 namespace mitcad::io {
 
@@ -48,8 +49,9 @@ void write_step(const std::string& path, const std::vector<Body>& bodies,
 // Colours of instances, solids and parts are read in that priority; a body
 // without one takes the colour most of its faces have.
 // Names written as raw bytes that are not UTF-8 are decoded with one code
-// page for the file, the first of GBK, Shift-JIS and CP1252 that decodes
-// them all (else the one that decodes the most); names in UTF-8 and STEP's
+// page for the file (detail::recode_step_names: GBK, Shift-JIS, CP1252,
+// CP1250, ISO-8859-2, CP1251, CP1253, CP1254 or CP1257, the user's
+// language's first, set_step_name_language); names in UTF-8 and STEP's
 // escapes are read as they are. The choice goes to stderr
 // ("STEP names: GBK (12 of 40 names not ASCII)") when a name is not ASCII.
 // The read parses the file, which nothing can stop (OCCT gives the parsing
@@ -76,6 +78,8 @@ struct StepAssembly {
     std::string name;
     std::vector<Body> bodies;
     std::vector<Instance> instances;
+    // The annotations on its bodies (mitcad#7236), when they were asked for.
+    std::vector<StepAnnotation> annotations;
   };
   std::vector<Node> nodes;
   // The instances placed in the design: the components of the file's top
@@ -90,15 +94,22 @@ struct StepAssembly {
 struct StepRead {
   std::optional<StepAssembly> assembly;
   std::vector<Body> bodies;
+  // The annotations on `bodies`, and what of the file's annotations was
+  // not read (mitcad#7236), when they were asked for.
+  std::vector<StepAnnotation> annotations;
+  StepAnnotationReport annotation_report;
 };
 
 // Reads a STEP file once: with `keep_assembly` and a file whose top shapes
 // include an assembly, its structure; otherwise the bodies of read_step.
 // An instance whose location is not a rigid motion (a mirror or a scale)
 // gets a node of its own holding the part's bodies moved there. Its
-// transfer stops within `range` as read_step's does.
+// transfer stops within `range` as read_step's does. With `annotations`
+// the 3D annotations that are in the file as data come with the bodies
+// they are on (mitcad#7236; AP242 files: others have none).
 StepRead read_step_structured(const std::string& path, bool keep_assembly,
-                              const Message_ProgressRange& range = Message_ProgressRange());
+                              const Message_ProgressRange& range = Message_ProgressRange(),
+                              bool annotations = false);
 
 // A design's component tree to write (mitcad#1915): each component once,
 // as a definition with its bodies and the instances of the definitions it
@@ -122,10 +133,17 @@ struct StepTree {
     // body alone in a component, mitcad#3441). Without it the structure
     // is as described below.
     bool body_product = false;
+    // Its 3D annotations (mitcad#7236), about its bodies' faces and edges
+    // (StepPick::body is the index in `bodies`), their pictures in the
+    // bodies' coordinates. AP242 only: AP214 has no entities for them.
+    std::vector<StepAnnotation> annotations;
   };
   // definitions[0] is the design: the file's top assembly, named after
   // the file.
   std::vector<Definition> definitions;
+  // Named views of the design with the annotations of definitions[0] they
+  // show (mitcad#7236); one that shows none of them is not written.
+  std::vector<StepView> views;
 };
 
 // Writes a component tree as STEP assemblies: definitions[0] as the top
@@ -150,7 +168,26 @@ struct StepTree {
 // share the part that way (two of the same name, one without a name
 // other than one solid, one with edges outside its faces), each once as they
 // are, are a top-level part each. Throws Error for an instance of a
-// definition that does not exist or one placed inside itself.
-void write_step_tree(const std::string& path, const StepTree& tree, const StepWriteOptions& options = {});
+// definition that does not exist or one placed inside itself, and for
+// annotations in an AP214 file. Returns the annotations that did not become
+// data (mitcad#7236); a tree without annotations writes the file it always
+// did.
+std::vector<StepUnwritten> write_step_tree(const std::string& path, const StepTree& tree,
+                                           const StepWriteOptions& options = {});
+
+// The user's language for reading names written as raw bytes (mitcad#5274),
+// for every STEP read of the process: a locale name such as "hu_HU",
+// "hu-HU", "sr-Latn-RS", "sr_RS@latin" or "zh_CN" (the app passes the
+// system's locale at its start). The legacy code page of its language
+// (CP1250 for hu, cs, pl, sk, sl, hr, ro and Serbian in Latin letters,
+// CP1251 for ru, uk, bg and the other Cyrillic ones, CP1252 for de, fr, en
+// and the other Western ones, CP1253 for el, CP1254 for tr, CP1257 for lt,
+// lv and et, GBK for zh in simplified characters, Shift-JIS for ja) is
+// tried first and wins ties. Empty: no language. Until it is set, the
+// language of the environment's locale (LC_ALL, LC_CTYPE or LANG, the first
+// set) is used.
+void set_step_name_language(const std::string& language);
+// The language set_step_name_language set, or the environment's.
+std::string step_name_language();
 
 } // namespace mitcad::io

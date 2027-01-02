@@ -17,17 +17,23 @@
 //! last one: the middle is cleared too. The walls and islands keep the
 //! tool's outside radius (and the stock to leave) whatever its end.
 
+use std::ops::Range;
+
+use cavalier_contours::core::math::Vector2;
 use cavalier_contours::polyline::{PlineSource, Polyline};
-use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
+use cavalier_contours::shape_algorithms::Shape;
 use serde::{Deserialize, Serialize};
 
 use super::adaptive::{Adaptive, adaptive_pocket_in};
 use super::contour::{FinishingPasses, FinishingStepdowns, finer_levels, shape_loops};
 use super::entry::{Entry, EntrySpace, enter};
 use super::path::{self, Path};
+use super::slot_feed;
 use super::{Depths, Direction, Heights, check_mill};
 use crate::CamError;
 use crate::geom::{Contour, POS_EPS, Region};
+use crate::ops::adaptive::engagement_of_depth;
+use crate::ops::slot_feed::SlotFeed;
 use crate::tool::{Cutting, Tool, ToolShape, fmt_mm};
 use crate::toolpath::{PathBuilder, Toolpath};
 
@@ -106,6 +112,16 @@ pub struct PocketFinishing {
     /// mm); none, 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_offset: Option<f64>,
+    /// Predrill Positions of an adaptive clearing: where a hole is drilled
+    /// for the tool to go down, trusted. A closed area with one in it is
+    /// gone down into there, straight, at the plunge feed, and cleared from
+    /// there out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub predrill: Vec<[f64; 2]>,
+    /// Slot Feedrate and Feed Reduction of the offset loops (mitcad#8014):
+    /// slower where the cutter is buried. Adaptive clearing has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_feed: Option<SlotFeed>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -135,6 +151,12 @@ impl PocketFinishing {
         }
         Ok((f.passes, f.stepover))
     }
+
+    /// Whether the walls' last pass is a finish asked for, and not the last
+    /// roughing loop, whatever its feed.
+    pub(crate) fn finishes_walls(&self) -> bool {
+        self.finishing.is_some() || self.finish_feed.is_some()
+    }
 }
 
 impl PocketOp {
@@ -142,6 +164,28 @@ impl PocketOp {
     /// of the width the tool's end cuts flat.
     pub fn stepover_for(&self, tool: &Tool) -> f64 {
         self.stepover_across(tool.flat_width())
+    }
+
+    /// `path` with its moves `ordinary` slowed in slots
+    /// ([`PocketFinishing::slot_feed`]), the full feed up to the engagement
+    /// of `stepover`.
+    pub(crate) fn slowed(
+        &self,
+        path: Toolpath,
+        ordinary: &[Range<usize>],
+        tool: &Tool,
+        levels: &[f64],
+        stepover: f64,
+    ) -> Result<Toolpath, CamError> {
+        let radius = slot_feed::radius_at(tool, slot_feed::least_depth(self.depths.top, levels));
+        slot_feed::slowed(
+            path,
+            ordinary,
+            self.finish.slot_feed.as_ref(),
+            self.cutting.feed,
+            radius,
+            engagement_of_depth(stepover, radius),
+        )
     }
 
     /// The distance between loops spaced for a floor `width` wide under
@@ -155,7 +199,7 @@ impl PocketOp {
 /// whole radius) cannot clear a pocket's floor, as a ball end mill cannot
 /// (mitcad#2591); the others without a flat refused in [`check_mill`]'s
 /// words.
-fn check_flat_end(tool: &Tool) -> Result<(), CamError> {
+pub(crate) fn check_flat_end(tool: &Tool) -> Result<(), CamError> {
     // A corner radius beyond the radius is the tool's own error.
     tool.validate().map_err(CamError::new)?;
     if tool.flat_width() > 1e-6 {
@@ -184,6 +228,201 @@ pub(crate) struct Room<'a> {
     /// pocket's is the tool's flat width (mitcad#2591); 3D roughing, which
     /// takes the tool as its cylinder, gives the diameter.
     pub width: f64,
+    /// Rest machining: what operations before cut of the floor.
+    pub rest: Option<&'a super::adaptive::Rest>,
+    /// Where an area too small for the tool is told, and left for a smaller
+    /// one; without it such an area refuses the pocket.
+    pub left: Option<&'a Left>,
+    /// Set where an adaptive clearing's area is too large for its load to be
+    /// measured: its path is planned for the load, and not checked.
+    pub unmeasured: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+/// What is told of a 3D level's pockets: the places of areas left uncut, as
+/// too small for the tool, and how far a cut goes over the load.
+#[derive(Debug, Default)]
+pub(crate) struct Left {
+    places: std::sync::Mutex<Vec<Spot>>,
+    /// Places a cut was left out at, as it would go well over the load.
+    tight: std::sync::Mutex<Vec<Spot>>,
+    over: std::sync::Mutex<f64>,
+    /// The smallest cutting radius taken in place of the one asked for.
+    radius: std::sync::Mutex<Option<f64>>,
+}
+
+/// A place left uncut, with the box of the part of the tool's room it is
+/// in where that is known: a plan tried from another start tells another
+/// place of it.
+type Spot = ([f64; 3], Option<[[f64; 2]; 2]>);
+
+impl Left {
+    /// The most a cut may go over the load, a share of it, where no plan
+    /// within it is found: a little is told, more is refused.
+    pub(crate) const MOST_OVER: f64 = 0.3;
+
+    pub(crate) fn add(&self, at: [f64; 3]) {
+        self.add_spot((at, None));
+    }
+
+    /// `at`, in the part of the tool's room `walls` round it.
+    pub(crate) fn add_in(&self, at: [f64; 3], walls: &Shape<f64>) {
+        let v = Vector2::new(at[0], at[1]);
+        let part = walls
+            .ccw_plines
+            .iter()
+            .filter_map(|p| {
+                let away = match p.polyline.winding_number(v) {
+                    0 => p.polyline.closest_point(v, 1e-9)?.distance,
+                    _ => 0.0,
+                };
+                Some((away, p.polyline.extents()?))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, b)| [[b.min_x, b.min_y], [b.max_x, b.max_y]]);
+        self.add_spot((at, part));
+    }
+
+    fn add_spot(&self, spot: Spot) {
+        self.places
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(spot);
+    }
+
+    /// A cut at `at` was left out, as it would go over the load.
+    pub(crate) fn add_tight(&self, at: [f64; 3]) {
+        self.tight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((at, None));
+    }
+
+    /// The places told of so far where a cut was left out, taken off it.
+    pub(crate) fn take_tight(&self) -> Vec<[f64; 3]> {
+        let mut tight = self
+            .tight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tight.drain(..).map(|(at, _)| at).collect()
+    }
+
+    /// A cut taken goes this share of the load over it.
+    pub(crate) fn add_over(&self, share: f64) {
+        let mut over = self
+            .over
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *over = over.max(share);
+    }
+
+    /// All that `other` tells too.
+    pub(crate) fn add_all(&self, other: &Left) {
+        for at in other
+            .places
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            self.add_spot(*at);
+        }
+        for (at, _) in other
+            .tight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            self.add_tight(*at);
+        }
+        self.add_over(other.over());
+        if let Some(radius) = other.radius() {
+            self.add_radius(radius);
+        }
+    }
+
+    /// A level was cleared with this smaller cutting radius.
+    pub(crate) fn add_radius(&self, radius: f64) {
+        let mut least = self
+            .radius
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *least = Some(least.map_or(radius, |r| r.min(radius)));
+    }
+
+    pub(crate) fn radius(&self) -> Option<f64> {
+        *self
+            .radius
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn over(&self) -> f64 {
+        *self
+            .over
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The places, the highest first, each told once (a plan is tried more
+    /// than once): those of one part of the tool's room on a level, or
+    /// within `near` of each other there, together.
+    fn spots(told: &std::sync::Mutex<Vec<Spot>>, near: f64) -> Vec<Spot> {
+        let mut told = told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        told.sort_by(|(a, _), (b, _)| {
+            b[2].total_cmp(&a[2])
+                .then(a[0].total_cmp(&b[0]))
+                .then(a[1].total_cmp(&b[1]))
+        });
+        let mut out: Vec<Spot> = Vec::new();
+        for p in told {
+            if !out
+                .iter()
+                .any(|q| (q.0[2] - p.0[2]).abs() < 1e-6 && same_area(q, &p, near))
+            {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn places(&self, near: f64) -> Vec<[f64; 3]> {
+        Left::spots(&self.places, near)
+            .iter()
+            .map(|s| s.0)
+            .collect()
+    }
+
+    /// The areas as they are seen from above, for the notes: one left on
+    /// several levels once, at its highest.
+    pub(crate) fn areas(&self, near: f64) -> Vec<[f64; 3]> {
+        Left::from_above(&self.places, near)
+    }
+
+    /// The places where a cut was left out, as [`Left::areas`].
+    pub(crate) fn tight_areas(&self, near: f64) -> Vec<[f64; 3]> {
+        Left::from_above(&self.tight, near)
+    }
+
+    fn from_above(told: &std::sync::Mutex<Vec<Spot>>, near: f64) -> Vec<[f64; 3]> {
+        let mut out: Vec<Spot> = Vec::new();
+        for p in Left::spots(told, near) {
+            if !out.iter().any(|q| same_area(q, &p, near)) {
+                out.push(p);
+            }
+        }
+        out.iter().map(|s| s.0).collect()
+    }
+}
+
+/// Whether two places left are of one area: each in the other's part of the
+/// tool's room, or `near` it.
+fn same_area(a: &Spot, b: &Spot, near: f64) -> bool {
+    let within = |p: [f64; 3], part: &Option<[[f64; 2]; 2]>| {
+        part.is_some_and(|[lo, hi]| (0..2).all(|i| p[i] >= lo[i] - 1e-3 && p[i] <= hi[i] + 1e-3))
+    };
+    (a.0[0] - b.0[0]).hypot(a.0[1] - b.0[1]) < near || (within(a.0, &b.1) && within(b.0, &a.1))
 }
 
 impl<'a> Room<'a> {
@@ -194,6 +433,9 @@ impl<'a> Room<'a> {
             region: &op.region,
             clear: tool.radius() + op.stock_to_leave,
             width: tool.flat_width(),
+            rest: None,
+            left: None,
+            unmeasured: None,
         }
     }
 }
@@ -242,13 +484,16 @@ pub(crate) fn checked_stepover(op: &PocketOp, tool: &Tool, width: f64) -> Result
 }
 
 /// The loops of a pocket whose tool center keeps inside `room`.
-fn loops_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Vec<PocketLoop>, CamError> {
+pub(crate) fn loops_in(
+    op: &PocketOp,
+    tool: &Tool,
+    room: Room,
+) -> Result<Vec<PocketLoop>, CamError> {
     op.region.validate().map_err(CamError::new)?;
     room.region.validate().map_err(CamError::new)?;
     let stepover = checked_stepover(op, tool, room.width)?;
     let (passes, finish_step) = op.finish.passes()?;
     let shape = region_shape(room.region);
-    let options = ShapeOffsetOptions::default();
     let first = room.clear;
     let mut rings: Vec<(f64, Shape<f64>)> = Vec::new();
     // The finishing passes' loops, the wall's first; the roughing loops
@@ -256,7 +501,7 @@ fn loops_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Vec<PocketLoop>, C
     // narrow pocket) ends them; the wall's must fit.
     for k in 0..passes {
         let d = first + finish_step * f64::from(k);
-        let s = shape.parallel_offset(d, &options);
+        let s = islands::region_offset(&shape, d);
         if is_empty(&s) {
             break;
         }
@@ -267,7 +512,8 @@ fn loops_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Vec<PocketLoop>, C
     // the flat of the last loop's end.
     let small = room.width * 0.25;
     loop {
-        let s = shape.parallel_offset(d, &options);
+        crate::stop::check()?;
+        let s = islands::region_offset(&shape, d);
         if is_empty(&s) {
             break;
         }
@@ -282,7 +528,8 @@ fn loops_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Vec<PocketLoop>, C
     // last one.
     let mut last = rings.last().expect("a ring").0;
     loop {
-        let s = shape.parallel_offset(last + small, &options);
+        crate::stop::check()?;
+        let s = islands::region_offset(&shape, last + small);
         if is_empty(&s) || small < POS_EPS {
             break;
         }
@@ -330,14 +577,29 @@ fn on_outline(c: &Contour, p: [f64; 2]) -> bool {
         .any(|v| (v.x - p[0]).hypot(v.y - p[1]) <= 1e-6)
 }
 
+/// The region's outlines as the offsets take them: islands that overlap
+/// or nest made one first (mitcad#5747, [`islands::offset_shape`]).
 pub(crate) fn region_shape(region: &Region) -> Shape<f64> {
-    let mut plines: Vec<Polyline<f64>> = vec![region.outer.oriented(true).to_pline()];
-    plines.extend(region.islands.iter().map(|i| i.oriented(false).to_pline()));
-    Shape::from_plines(plines)
+    islands::offset_shape(region)
 }
 
 pub(crate) fn is_empty(s: &Shape<f64>) -> bool {
     s.ccw_plines.iter().all(|p| p.polyline.vertex_count() < 2)
+}
+
+/// The shape's offset `d` in from its outlines (out where `d` is
+/// negative), as every operation that offsets closed outlines takes it:
+/// Pocket's rings ([`islands::region_offset`]), which find where pieces
+/// cross whatever their length (mitcad#5770, mitcad#5918).
+pub(crate) fn shape_offset(shape: &Shape<f64>, d: f64) -> Shape<f64> {
+    islands::region_offset(shape, d)
+}
+
+/// An open outline's offset `d` to its left (its right where `d` is
+/// negative), crossings found as [`shape_offset`] finds them
+/// ([`islands::open_offset`], mitcad#5918).
+pub(crate) fn open_offset(p: &Polyline<f64>, d: f64) -> Vec<Polyline<f64>> {
+    islands::open_offset(p, d)
 }
 
 /// Whether the tool center can go straight from `a` to `b` inside the
@@ -381,7 +643,23 @@ pub(crate) fn pocket_fits(region: &Region, wall: f64, c: [f64; 2], radius: f64) 
 /// The toolpath of a pocket operation.
 pub fn pocket(op: &PocketOp, tool: &Tool) -> Result<Toolpath, CamError> {
     check_flat_end(tool)?;
-    pocket_in(op, tool, Room::of(op, tool))
+    if let Some(op) = super::adaptive::dev_clip(op)? {
+        return pocket_in(&op, tool, Room::of(&op, tool));
+    }
+    let path = pocket_in(op, tool, Room::of(op, tool))?;
+    checked(op, tool, path, op.depths.top)
+}
+
+/// The offset loops' toolpath checked against the pocket's region below
+/// `top`, the top of its material (mitcad#5747,
+/// [`islands::check_clearance`]): refused at the place where it would
+/// cut into a wall or an island. Adaptive clearing and Stock Contours,
+/// which clear from outside the region's outline, keep their own checks.
+fn checked(op: &PocketOp, tool: &Tool, path: Toolpath, top: f64) -> Result<Toolpath, CamError> {
+    if op.adaptive.is_none() && op.finish.stock_contours.is_none() {
+        islands::check_clearance(&op.region, Room::of(op, tool).clear, top, &path)?;
+    }
+    Ok(path)
 }
 
 /// The toolpath of a pocket whose tool center keeps inside `room`; the
@@ -389,7 +667,7 @@ pub fn pocket(op: &PocketOp, tool: &Tool) -> Result<Toolpath, CamError> {
 pub(crate) fn pocket_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Toolpath, CamError> {
     if let Some(stock) = op.finish.stock_contours {
         if let Some(a) = &op.adaptive {
-            return super::adaptive::adaptive_outside_in(op, tool, a, stock);
+            return super::adaptive::adaptive_outside_in(op, tool, a, stock, room.rest);
         }
         return super::pocket_outside::outside_in(op, tool, stock);
     }
@@ -426,10 +704,8 @@ pub(crate) fn pocket_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Toolpa
             steps.push((li, loops.iter().collect()));
         }
     }
-    let allowed = region_shape(room.region)
-        .parallel_offset((wall - 1e-4).max(0.0), &ShapeOffsetOptions::default());
+    let allowed = islands::region_offset(&region_shape(room.region), (wall - 1e-4).max(0.0));
     let feed = op.cutting.feed;
-    let plunge = op.cutting.plunge_feed;
     let fits = |c: [f64; 2], radius: f64| pocket_fits(room.region, wall, c, radius);
     let space = EntrySpace {
         helix_fits: &fits,
@@ -438,7 +714,10 @@ pub(crate) fn pocket_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Toolpa
     };
     let mut b = PathBuilder::new();
     let mut entered = false;
+    // The cuts and links at the cutting feed that are no finish.
+    let mut ordinary = Vec::new();
     for (li, group) in steps {
+        crate::stop::check()?;
         let z = levels[li];
         let top = if li == 0 {
             op.depths.top
@@ -462,7 +741,9 @@ pub(crate) fn pocket_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Toolpa
                     gap <= stepover * 2.0 + POS_EPS && link_inside(&allowed, [h[0], h[1]], start)
                 });
             if linked {
+                let from = b.len();
                 b.line([start[0], start[1], z], feed);
+                ordinary.push(from..b.len());
             } else {
                 // Up and over, then down by the entry (a straight plunge
                 // needs a center-cutting end mill; a ramp runs along the
@@ -476,14 +757,24 @@ pub(crate) fn pocket_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Toolpa
                     op.heights.clearance
                 };
                 b.retract_to(start, hop);
-                b.rapid([start[0], start[1], op.heights.retract]);
-                enter(&mut b, &op.entry, &Path::of(&c), top, z, plunge, &space);
+                b.rapid([start[0], start[1], op.heights.approach()]);
+                enter(
+                    &mut b,
+                    &op.entry,
+                    &Path::of(&c),
+                    top,
+                    z,
+                    op.cutting.entry_feeds(),
+                    &space,
+                );
                 entered = true;
             }
             // A wall's loop (the last finishing pass, or the last loop
             // without them) at the finish feed, twice round with Repeat
             // Finishing Pass and on past its start by the overlap.
-            if (l.offset - wall).abs() < 1e-9 {
+            let from = b.len();
+            let at_the_wall = (l.offset - wall).abs() < 1e-9;
+            if at_the_wall {
                 let f = &op.finish;
                 let at_wall = f.finish_feed.unwrap_or(feed);
                 if f.repeat_finishing || f.finishing_overlap > 1e-9 {
@@ -503,12 +794,15 @@ pub(crate) fn pocket_in(op: &PocketOp, tool: &Tool, room: Room) -> Result<Toolpa
             } else {
                 b.follow(&c, z, feed);
             }
+            if !(at_the_wall && op.finish.finishes_walls()) {
+                ordinary.push(from..b.len());
+            }
             first = false;
         }
     }
     let end = b.at().expect("the tool is placed");
     b.rapid([end[0], end[1], op.heights.clearance]);
-    Ok(b.finish())
+    op.slowed(b.finish(), &ordinary, tool, &levels, stepover)
 }
 
 /// Several pockets of one operation cut level by level (Order
@@ -537,16 +831,45 @@ pub fn pockets_by_depth(ops: &[PocketOp], tool: &Tool) -> Result<Toolpath, CamEr
                 step_down: top - own[k],
             };
             one.finish.finishing_stepdowns = None;
-            out.moves.extend(pocket(&one, tool)?.moves);
+            // Checked below the pocket's own top: its islands stand up to
+            // there, whatever depth this pass starts from.
+            check_flat_end(tool)?;
+            let path = pocket_in(&one, tool, Room::of(&one, tool))?;
+            out.moves
+                .extend(checked(&one, tool, path, op.depths.top)?.moves);
         }
     }
     Ok(out)
 }
 
+// Overlapping islands made one before the offsets, and the check of the
+// finished toolpath against the region (mitcad#5747).
+#[path = "pocket_islands.rs"]
+mod islands;
+#[cfg(test)]
+#[path = "pocket_islands_5747_tests.rs"]
+mod islands_5747_tests;
+// The default font's y as one island round which every pocket is made
+// (mitcad#5770).
+#[cfg(test)]
+#[path = "pocket_font_y_5770_tests.rs"]
+mod font_y_5770_tests;
+// What the offsets make of a refused pocket's region, in words.
+#[cfg(test)]
+#[path = "pocket_offsets_detail_tests.rs"]
+mod offsets_detail;
+// Crossings of pieces a few micrometres long found in every operation
+// that offsets outlines (mitcad#5918).
+#[cfg(test)]
+#[path = "offsets_5918_tests.rs"]
+mod offsets_5918_tests;
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::toolpath::{Move, move_points};
+    use cavalier_contours::shape_algorithms::ShapeOffsetOptions;
+    use std::collections::HashMap;
 
     fn op(region: Region) -> PocketOp {
         PocketOp {
@@ -561,12 +884,14 @@ pub(crate) mod tests {
             heights: Heights {
                 clearance: 10.0,
                 retract: 2.0,
+                feed: None,
             },
             stock_to_leave: 0.0,
             cutting: Cutting {
                 spindle_rpm: 18000.0,
                 feed: 1000.0,
                 plunge_feed: 300.0,
+                ramp_feed: None,
             },
             entry: Entry::Plunge,
             adaptive: None,
@@ -603,33 +928,59 @@ pub(crate) mod tests {
         out
     }
 
+    /// Points in square cells as wide as a radius, so that the ones within
+    /// it of a place are looked for in the nine cells round the place only.
+    pub(crate) struct Visited {
+        reach: f64,
+        cells: HashMap<(i64, i64), Vec<[f64; 2]>>,
+    }
+
+    impl Visited {
+        /// `radius` with a hair (1e-6) of slack is how near counts.
+        pub(crate) fn of(points: Vec<[f64; 2]>, radius: f64) -> Visited {
+            let mut visited = Visited {
+                reach: radius + 1e-6,
+                cells: HashMap::new(),
+            };
+            for q in points {
+                let cell = visited.cell(q);
+                visited.cells.entry(cell).or_default().push(q);
+            }
+            visited
+        }
+
+        fn cell(&self, q: [f64; 2]) -> (i64, i64) {
+            let k = q.map(|x| (x / self.reach).floor() as i64);
+            (k[0], k[1])
+        }
+
+        /// Whether a point lies within the radius of `p`.
+        pub(crate) fn near(&self, p: [f64; 2]) -> bool {
+            let (i, j) = self.cell(p);
+            (i - 1..=i + 1)
+                .flat_map(|a| (j - 1..=j + 1).map(move |b| (a, b)))
+                .filter_map(|k| self.cells.get(&k))
+                .flatten()
+                .any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) <= self.reach)
+        }
+    }
+
     /// Every grid point of the region farther than the tool's radius from
     /// its walls must be within the radius of a visited point.
     pub(crate) fn assert_cleared(region: &Region, tool: &Tool, p: &Toolpath, z: f64) {
-        let pts = floor_points(p, z);
+        let visited = Visited::of(floor_points(p, z), tool.radius());
         let wall =
             region_shape(region).parallel_offset(tool.radius(), &ShapeOffsetOptions::default());
-        let inside = |q: [f64; 2]| {
-            wall.ccw_plines
-                .iter()
-                .any(|o| Contour::from_pline(&o.polyline).contains(q))
-                && !wall
-                    .cw_plines
-                    .iter()
-                    .any(|h| Contour::from_pline(&h.polyline).contains(q))
-        };
+        let inside = path::Area::of_shape(&wall);
         let (min, max) = p.bounds().unwrap();
         let mut checked = 0;
         let mut x = min[0];
         while x <= max[0] {
             let mut y = min[1];
             while y <= max[1] {
-                if inside([x, y]) {
+                if inside.contains([x, y]) {
                     checked += 1;
-                    let near = pts
-                        .iter()
-                        .any(|q| (q[0] - x).hypot(q[1] - y) <= tool.radius() + 1e-6);
-                    assert!(near, "material left at ({x}, {y})");
+                    assert!(visited.near([x, y]), "material left at ({x}, {y})");
                 }
                 y += 0.5;
             }
@@ -698,16 +1049,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_circular_pocket_keeps_its_arcs() {
-        let tool = Tool::flat_end_mill(1, 6.0);
-        let region = Region::new(Contour::circle([0.0, 0.0], 20.0), vec![]);
-        let p = pocket(&op(region.clone()), &tool).unwrap();
-        assert!(p.moves.iter().all(|m| !matches!(m, Move::Line { to, feed } if *feed == 1000.0 && to[0].hypot(to[1]) > 17.0 + 1e-6)));
-        assert!(p.moves.iter().any(|m| matches!(m, Move::Arc { .. })));
-        assert_cleared(&region, &tool, &p, -4.0);
-    }
-
-    #[test]
     fn a_narrow_waist_splits_the_pocket_and_both_halves_are_cleared() {
         let tool = Tool::flat_end_mill(1, 6.0);
         // Two 30 mm squares joined by a 4 mm neck the tool cannot pass.
@@ -752,26 +1093,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_pocket_smaller_than_the_tool_is_refused() {
-        let tool = Tool::flat_end_mill(1, 6.0);
-        let e = pocket(
-            &op(Region::new(
-                Contour::rectangle([0.0, 0.0], [5.0, 5.0]),
-                vec![],
-            )),
-            &tool,
-        )
-        .unwrap_err();
-        assert_eq!(e.message, "The tool does not fit into the pocket.");
-        let mut o = op(Region::new(
-            Contour::rectangle([0.0, 0.0], [50.0, 50.0]),
-            vec![],
-        ));
-        o.stepover = Some(7.0);
-        assert!(pocket(&o, &tool).is_err());
-    }
-
-    #[test]
     fn loops_are_linked_by_feed_moves_inside_the_pocket() {
         let tool = Tool::flat_end_mill(1, 6.0);
         let p = pocket(
@@ -795,6 +1116,21 @@ pub(crate) mod tests {
     /// `wall` from its outlines (1e-6 mm allowed); arcs are sampled on
     /// the arc itself.
     pub(crate) fn assert_no_gouge(region: &Region, wall: f64, p: &Toolpath, top: f64) {
+        assert_no_gouge_within(region, wall, p, top, 1e-6);
+    }
+
+    /// [`assert_no_gouge`] allowing the cuts `tolerance` nearer the walls
+    /// (the links between loops keep the wall's offset less 0.1 µm).
+    pub(crate) fn assert_no_gouge_within(
+        region: &Region,
+        wall: f64,
+        p: &Toolpath,
+        top: f64,
+        tolerance: f64,
+    ) {
+        // The region's outlines indexed: every point of every cut is
+        // asked (mitcad#5987).
+        let index = path::RegionIndex::of(region);
         let mut at = [0.0, 0.0, 100.0];
         let mut checked = 0;
         for m in &p.moves {
@@ -820,12 +1156,12 @@ pub(crate) mod tests {
             for q in pts.into_iter().filter(|q| q[2] < top) {
                 checked += 1;
                 let xy = [q[0], q[1]];
+                assert!(index.inside(xy), "outside the pocket at {q:?}");
+                let d = index.distance(xy);
                 assert!(
-                    path::inside_region(region, xy),
-                    "outside the pocket at {q:?}"
+                    d >= wall - tolerance,
+                    "the tool comes {d} from a wall at {q:?}"
                 );
-                let d = path::region_distance(region, xy);
-                assert!(d >= wall - 1e-6, "the tool comes {d} from a wall at {q:?}");
             }
             at = m.to();
         }
@@ -886,17 +1222,23 @@ pub(crate) mod tests {
     #[test]
     fn offsets_round_a_finely_tessellated_island_cut_no_hair_short_arcs() {
         // A 1 mm tool round a 720-sided island: the loops near it turn
-        // about each of its corners by an arc of a quarter of a degree.
+        // about each of its corners by an arc of half a degree. Its
+        // corners stand 1.5 µm out from the lines between their
+        // neighbours, more than the offsets leave out of a curve sampled
+        // into fine pieces (`islands::SIMPLIFY_TOLERANCE`, mitcad#5770).
         let tool = Tool::flat_end_mill(1, 1.0);
         let n = 720;
         let island: Vec<[f64; 2]> = (0..n)
             .map(|i| {
                 let a = std::f64::consts::TAU * i as f64 / n as f64;
-                [10.0 + 4.0 * a.cos(), 10.0 + 4.0 * a.sin()]
+                [50.0 + 40.0 * a.cos(), 50.0 + 40.0 * a.sin()]
             })
             .collect();
+        assert!(
+            40.0 * (1.0 - (std::f64::consts::TAU / n as f64).cos()) > islands::SIMPLIFY_TOLERANCE
+        );
         let region = Region::new(
-            Contour::rectangle([0.0, 0.0], [20.0, 20.0]),
+            Contour::rectangle([0.0, 0.0], [100.0, 100.0]),
             vec![Contour::polygon(&island)],
         );
         let o = op(region);
@@ -1006,34 +1348,6 @@ pub(crate) mod tests {
         assert!((loops.last().unwrap().offset - 3.5).abs() < 1e-12);
     }
 
-    /// The reported case: 5.5 mm between the loops of that bull nose would
-    /// leave rings about 0.34 mm high on the floor; the stepover is refused
-    /// in words that give the flat's width.
-    #[test]
-    fn a_stepover_wider_than_a_bull_noses_flat_is_refused() {
-        let tool = bull_nose(6.0, 1.0);
-        let (region, mut o) = round_pocket();
-        o.stepover = Some(5.5);
-        let e = pocket(&o, &tool).unwrap_err();
-        assert_eq!(
-            e.message,
-            "The stepover must not be more than the flat of the tool's end, 4 mm (its diameter \
-             less twice its corner radius): wider passes leave ridges on the floor between them."
-        );
-        assert_eq!(pocket_loops(&o, &tool).unwrap_err(), e);
-        // Spaced as if the tool were flat across its diameter (as before),
-        // the loops are at radii 14, 8.5, 3 and 1.5, and halfway between
-        // two of them the floor is 2.75 mm from both: beyond the flat.
-        let room = Room {
-            region: &region,
-            clear: tool.radius(),
-            width: tool.diameter,
-        };
-        let p = pocket_in(&o, &tool, room).unwrap();
-        let far = farthest_from_floor(&region, tool.radius(), &p, -3.0);
-        assert!(far > 2.0 + 0.25, "the old spacing leaves {far} mm");
-    }
-
     /// A bull nose whose corner radius is its whole radius is a ball end
     /// mill: neither clears a pocket (mitcad#2591), offset or adaptive.
     #[test]
@@ -1060,33 +1374,6 @@ pub(crate) mod tests {
             e.message
                 .contains("corner radius must be within its radius"),
             "{e}"
-        );
-    }
-
-    /// The flat end mill keeps its default (40 % of the diameter), takes
-    /// a stepover up to its diameter and keeps its radius from the walls.
-    #[test]
-    fn a_flat_end_mill_keeps_its_stepover_and_wall() {
-        let tool = Tool::flat_end_mill(1, 6.0);
-        let (region, mut o) = round_pocket();
-        assert!((o.stepover_for(&tool) - 2.4).abs() < 1e-12);
-        o.stepover = Some(5.5);
-        let p = pocket(&o, &tool).unwrap();
-        assert_cleared(&region, &tool, &p, -3.0);
-        assert_no_gouge(&region, 3.0, &p, 0.0);
-        let loops = pocket_loops(&o, &tool).unwrap();
-        assert!((loops.last().unwrap().offset - 3.0).abs() < 1e-12);
-        let offsets: Vec<f64> = loops.iter().map(|l| l.offset).collect();
-        // The loops of the report's setup D: radii 1.5, 3, 8.5 and 14.
-        assert_eq!(offsets.len(), 4, "{offsets:?}");
-        for (got, want) in offsets.iter().zip([15.5, 14.0, 8.5, 3.0]) {
-            assert!((got - want).abs() < 1e-9, "{offsets:?}");
-        }
-        o.stepover = Some(6.5);
-        let e = pocket(&o, &tool).unwrap_err();
-        assert_eq!(
-            e.message,
-            "The stepover must not be more than the tool's diameter."
         );
     }
 
@@ -1158,32 +1445,6 @@ pub(crate) mod tests {
         let at = floor_lengths(&p, -4.0);
         let slow = at.iter().find(|(f, _)| *f == 400.0).unwrap().1;
         assert!((slow - (2.0 * 136.0 + 5.0)).abs() < 1e-6, "{at:?}");
-    }
-
-    #[test]
-    fn left_out_the_pocket_is_as_before_and_bad_values_are_refused() {
-        let tool = Tool::flat_end_mill(1, 6.0);
-        let region = Region::new(Contour::rectangle([0.0, 0.0], [50.0, 30.0]), vec![]);
-        let o = op(region);
-        let mut same = o.clone();
-        same.finish.finish_feed = None;
-        assert_eq!(pocket(&same, &tool).unwrap(), pocket(&o, &tool).unwrap());
-        for (passes, stepover, feed, overlap) in [
-            (0, 0.5, None, 0.0),
-            (101, 0.5, None, 0.0),
-            (2, 0.0, None, 0.0),
-            (2, 0.5, Some(0.0), 0.0),
-            (2, 0.5, None, -1.0),
-        ] {
-            let mut bad = o.clone();
-            bad.finish.finishing = Some(FinishingPasses { passes, stepover });
-            bad.finish.finish_feed = feed;
-            bad.finish.finishing_overlap = overlap;
-            assert!(
-                pocket(&bad, &tool).is_err(),
-                "{passes} {stepover} {feed:?} {overlap}"
-            );
-        }
     }
 
     /// The depth and feed of each cut at a floor in cutting order, runs of

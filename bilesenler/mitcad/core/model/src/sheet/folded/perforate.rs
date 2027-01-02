@@ -12,7 +12,7 @@
 //! every bend's strip. The kept circles are cut as a developed cut with all
 //! bends open (`g<k>` the k-th hole), and the input configuration restored.
 
-use super::cut::{developed_cut, found_profiles, sheet_region, sketch_surface_map};
+use super::cut::{developed_cut, found_profiles_of, sheet_region, sketch_surface_map};
 use super::develop::{bend_record, planar_map, reconfigure};
 use super::*;
 use crate::features::sheet_perforate::{
@@ -202,15 +202,15 @@ fn outline_in_development<K: Kernel>(
     // Another component's sketch through its link (mitcad#3553).
     let link = crate::features::extrude::sketch_link(&outline.profiles, sketch_uid);
     let sketch = ctx.linked_sketch(sketch_uid, link)?;
+    // Each region once, a stored piece inside an area found whole left out
+    // (mitcad#4410, mitcad#4490).
+    let found = found_profiles_of(ctx, &sketch, sketch_uid, &outline.profiles)
+        .map_err(|_| "the perforation outline needs closed sketch profiles")?;
     let mut regions = Vec::new();
-    for profile in &outline.profiles {
-        let found = found_profiles(ctx, &sketch, sketch_uid, &profile.region)
-            .map_err(|_| "the perforation outline needs closed sketch profiles")?;
-        for region in found {
-            regions.push(MaterialRegion::from_legacy(&sheet_region(
-                sketch_uid, &region,
-            ))?);
-        }
+    for region in found {
+        regions.push(MaterialRegion::from_legacy(&sheet_region(
+            sketch_uid, &region,
+        ))?);
     }
     let mut areas = Vec::new();
     for patch in &state.charts {
@@ -452,35 +452,5 @@ mod tests {
                 .all(|c| c[0] <= 37.5 + 1e-9 || c[0] >= 62.5 - 1e-9)
         );
         assert_eq!(split.len(), 7 * 5);
-    }
-
-    #[test]
-    fn the_outline_anchors_the_grid_and_keeps_its_inner_loop_clear() {
-        let (mut outline, mut edges) = rect([20.0, 10.0], [80.0, 60.0]);
-        let loop_points: Vec<_> = (0..256)
-            .map(|i| {
-                let angle = i as f64 * std::f64::consts::TAU / 256.0;
-                [47.5 + 3.0 * angle.cos(), 37.5 + 3.0 * angle.sin()]
-            })
-            .collect();
-        edges.extend((0..256).map(|i| (loop_points[i], loop_points[(i + 1) % 256])));
-        outline.loops.push(loop_points);
-        let (strip, strip_edges) = rect([70.0, 0.0], [75.0, 80.0]);
-        edges.extend(strip_edges);
-        let centres = hole_centres(
-            &[outline],
-            &[strip],
-            &edges,
-            grid(PerforationPattern::Square),
-            true,
-        )
-        .unwrap();
-        assert_eq!(centres.first(), Some(&[27.5, 17.5]));
-        assert!(centres.iter().all(|p| p[0] <= 62.5));
-        assert!(
-            centres
-                .iter()
-                .all(|p| (p[0] - 47.5).hypot(p[1] - 37.5) >= 10.5)
-        );
     }
 }

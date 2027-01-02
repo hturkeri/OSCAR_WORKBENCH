@@ -14,7 +14,7 @@ installed from MitCad Cloud after the sources' tutorials; a course's
 ships in the installers.
 
 This page gives the formats, so that you can write a tutorial and publish
-it. The user's side is in the [user guide](user-guide.md#tutorials). The
+it. The user's side is in the [user guide](user-guide/tutorials.md#tutorials). The
 same guide steps are open to AI assistants through live MCP's `ui_guide`
 ([mcp.md](mcp.md#guided-tutorials)).
 
@@ -86,7 +86,7 @@ The card shows only the optional fields a tutorial gives.
 A tutorial with a wrong manifest is left out of the list, and the log
 says why. The paths stay inside the tutorial's folder. Symbolic links and
 submodules are refused. One tutorial has at most 2000 files and 100 MB.
-A tutorials repository is fetched as a library is, at most 200 MB.
+A tutorials repository is fetched as a library is, at most 500 MB.
 
 ## Pages
 
@@ -264,7 +264,7 @@ The tutorial's own pages get `window.mitcad`. Its calls return promises.
 | `mitcad.query(request)` | Reads the design: `{"query": "sketch"}`, `{"query": "feature", "name": "Extrude1"}` or `{"query": "bodies"}` ([Reading the design](#reading-the-design)). Resolves to the answer; rejects with the reason in words. |
 | `mitcad.setProgress(progress)` | Records where the user is: `{"step": 3, "steps": 8}` (`steps` may be left out) or `{"done": true}` ([Progress](#progress)). Resolves to the progress recorded. |
 | `mitcad.place(side)` | Moves the pane: `"left"`, `"right"` or `"centre"` (`"center"` too) ([Placement](#placement)). Resolves to `{"place": <side>}` as the move starts; rejects any other side. |
-| `mitcad.openDesign(path)` | Opens a starting design of the tutorial (a `.mitcad` path in its folder that its manifest lists in `designs`) as a copy of its own in the local data folder's `tutorial-designs/<id>`, in the tutorial's window in place of its design. The user's unsaved changes are asked about first, as File › Open asks. One at a time, at most 20 times while the tutorial is open. |
+| `mitcad.openDesign(path)` | Opens a starting design of the tutorial (a `.mitcad` path in its folder that its manifest lists in `designs`) as a copy of its own in the local data folder's `tutorial-designs` (a folder per course and tutorial), in the tutorial's window in place of its design. The user's unsaved changes are asked about first, as File › Open asks. One at a time, at most 20 times while the tutorial is open. |
 | `mitcad.leave()` | Leaves the tutorial, as Leave Tutorial does. |
 | `mitcad.call("show_tutorials")` | Leaves the tutorial, as Leave Tutorial does, and shows the tutorials list (Help › Tutorials…), where its card shows its progress: a lesson's Back to Tutorials at its end ([Progress](#progress)). Only by name, so it works with every web browser component; a MitCad without it rejects the call. |
 | `mitcad.demonstrate(demonstration)` | Plays the page's input demonstration over the step's target ([Demonstrations](#demonstrations)), replacing one playing. Resolves to the guide's state; rejects with the reason when no step is shown or the demonstration is not valid. |
@@ -299,7 +299,7 @@ mitcad.openDesign("designs/start.mitcad").then(() => mitcad.startStep(steps[0]))
 ### Light and dark pages
 
 `mitcad.state().theme` is `light` or `dark`: MitCad's theme as its
-window shows it at that moment, whatever Preferences › Display › Theme
+window shows it at that moment, whatever Preferences › Appearance › Theme
 says (System follows the desktop's light or dark appearance; Light and
 Dark hold whatever the desktop's is). A page reads it when it loads and
 styles itself to match. Each call answers anew, so a page that is
@@ -335,7 +335,7 @@ the design of the tutorial's window only, and only these three queries:
 | Request | Answer |
 |---|---|
 | `{"query": "sketch"}`, `{"query": "sketch", "name": "Sketch1"}` | The open sketch, or the one named (its name in the Browser): `uid`, `name`, `open` (whether it is the open one), `plane` (`"xy"`, `"xz"`, `"yz"`, a construction plane's uid, or `{"face", "body"}` for a sketch on a face), `origin` and `normal` (where its plane is in the design, in mm; `normal` `[0, 0, 1]` for a sketch facing up), `solved`, `error`, `dof` (the degrees of freedom left), `fully_constrained` (true when it solved with none left), `dimensions` (each one's `id`, `type`: `length`, `distance`, `diameter`, `angle`, …, `value` in mm or radians, `driven`, `parameter`: its name such as `d1`), `curves` (the curves that make profiles, counted by type: `{"line": 4}`), `construction_curves` (how many), `entities` (each point and curve: `id`, `type`, a point's `at` and a curve's `construction` and `geometry` as solved, in mm and radians: a line's `start` and `end`, a circle's `center` and `radius`, an arc's also `start_angle`, `end_angle`, `start`, `end`; mitcad#3254, for [Exact entity steps](#exact-entity-steps)), `profiles` (each closed region's `area` in mm², `centroid` and `perimeter` in mm, and its `key`). |
-| `{"query": "feature", "name": "Extrude1"}`, `{"query": "feature", "type": "extrude"}`, `{"query": "feature"}` | The feature named (in the timeline), or the last one before the timeline marker, of the `type` when given (`extrude`, `revolve`, `hole`, `fillet`, `sketch`, …): `uid`, `name`, `type`, `suppressed`, `status` (`ok`, `warning`, `error`, `suppressed`, `rolled_back`), `error`, `rolled_back` (after the marker), `operation` (`new_body`, `join`, `cut`, `intersect`, …) and `extent` (an extrude's `{"type": "distance", "distance": 10}`, `{"type": "through_all"}`, …) where the feature has them, and `def`: its definition ([commands.md](../core/model-api/src/commands.md#feature-definitions)) with the values in mm and radians, cut to what a lesson checks (mitcad#2615): numbers, `true` and `false`, short words without spaces or path separators (an operation, an extent's type, a plane, a face's reference) and the objects and lists of them, four levels deep at most; no field of a name, path, file, address, source, link or text. |
+| `{"query": "feature", "name": "Extrude1"}`, `{"query": "feature", "type": "extrude"}`, `{"query": "feature"}` | The feature named (in the timeline), or the last one before the timeline marker, of the `type` when given (`extrude`, `revolve`, `hole`, `fillet`, `sketch`, …): `uid`, `name`, `type`, `suppressed`, `status` (`ok`, `warning`, `error`, `suppressed`, `rolled_back`), `error`, `rolled_back` (after the marker), `operation` (`new_body`, `join`, `cut`, `intersect`, …) and `extent` (an extrude's `{"type": "distance", "distance": 10}`, `{"type": "through_all"}`, …) where the feature has them, and `def`: its definition ([reference/core.md](../core/model-api/src/reference/core.md#feature-definitions)) with the values in mm and radians, cut to what a lesson checks (mitcad#2615): numbers, `true` and `false`, short words without spaces or path separators (an operation, an extent's type, a plane, a face's reference) and the objects and lists of them, four levels deep at most; no field of a name, path, file, address, source, link or text. |
 | `{"query": "bodies"}` | The bodies at the timeline marker: `count`, `solids` (how many of them are solids), and `bodies`, each one's `uid`, `name`, `kind` (`solid`, `sheet`, `mesh` or `empty`), `solid`, `volume` (mm³), `visible`, and `component` for a component's body. |
 
 A request may say which design it means, `"design": "<name>"`; it must
@@ -393,8 +393,10 @@ MitCad without it rejects the call.
 
 A tutorial's card on the Start page says *Not started*, *In progress (step
 3 of 8)* or *Done*, as the tutorial's pages report it with
-`mitcad.setProgress`. MitCad keeps it per tutorial id until the user
-starts the tutorial from the beginning again. The card's action is
+`mitcad.setProgress`. MitCad keeps it per course and tutorial id, so two
+courses with a lesson of the same id never share it, until the user
+starts the tutorial from the beginning again. Progress recorded by MitCad
+0.95 or earlier is kept. The card's action is
 *Start*, *Continue* while the tutorial is in progress and *Start Again*
 once it is done; Start Again, and *Start Over* in the card's context menu,
 forget the progress first. Every start opens the tutorial's first page
@@ -455,6 +457,13 @@ The pane opens at the left. A page moves it where its step needs it with
 | `"centre"` | A large card centered over the view, most of the room between the toolbar and the timeline, over the other cards. | A floating pane centered over the window, most of it. |
 | `"left"` | The left column, under the Browser. | A dock at the left, beside the Browser. |
 | `"right"` | The right column, from the toolbar to the timeline; the Browser at the left stays in sight and takes clicks. | A dock at the right. |
+
+While a drawing is open the pane stays in its place beside it. In the
+Floating layout it stands under the Drawings card at the left, or at the
+right, and in a small window it is narrower than its usual 360 px, so that
+the sheet and the drawing's bar keep clear of it; where the pane at the right
+would leave the drawing too little room, it stands under the Drawings card
+too.
 
 Centre suits an introduction, an illustration or a step's review; left a
 sketch or a modeling step worked in the view; right a step in the
@@ -831,7 +840,8 @@ mitcad.on("mismatch", event => showHint(event.got));   // the page's own
   both), `point` (a point of the sketch, the origin's too), `center` (a
   circle's or an arc's), `midpoint`, `quadrant`, `intersection`, `curve`
   (along a curve of the sketch), `extension` (on a line's extension),
-  `body_vertex`, `body_midpoint`, `body_edge`, `body_center`,
+  `alignment` (level or plumb with a point the pointer rested on,
+  mitcad#4282), `body_vertex`, `body_midpoint`, `body_edge`, `body_center`,
   `body_section` (where the sketch plane cuts a body), `grid` and `free`
   (no snap). The log has `Guide: step <id> point at grid (10, 5), not its
   origin` and `Guide: step <id> done: a point at origin (0, 0)`.
@@ -881,7 +891,7 @@ mitcad.on("target_missing", () => offerUndo());        // the side is gone
 ```
 
 - **The reference** is the entity's as the model refers to it
-  ([References to geometry](../core/model-api/src/commands.md#references-to-geometry)):
+  ([References to geometry](../core/model-api/src/reference/core.md#references-to-geometry)):
   `{"sketch": <sketch>, "curve": <id>}`, `{"sketch": <sketch>, "point":
   <id>}`, `{"sketch": <sketch>, "region": <key>}` (a profile), `{"body":
   <body>, "face": <name>}`, `{"body": <body>, "edge": <name>}`, `{"body":
@@ -923,9 +933,7 @@ Sketch1, …`, `Guide: step <id> entity at x,y` (the middle of the outline,
 in the top window's coordinates, as it follows the camera), `Guide: step <id>
 pick sketch curve c2 of F1, not its sketch curve c3 of Sketch1`, `Guide:
 step <id> done: sketch curve c3 of Sketch1 picked` and `Guide: step <id>
-target missing: …`. MitCad's UI test `app.ui-*-guide-entity`
-(`tools/ui-scripts/guide-entity.mitcad-ui`) takes a rectangle's right side
-through picks of its other sides, a zoom and turns of the view. A MitCad
+target missing: …`. A MitCad
 without exact entities refuses such a step ("A step's target takes
 exactly one of …"); a page that catches the refusal can show a kind's pick
 step instead.
@@ -941,7 +949,11 @@ on is named by the command id that started it, and `mitcad.state()`'s
   `make.split_for_bed`, any workspace's), also over a sketch or over
   another command (Measure);
 - Create Sketch waiting for its plane: `sketch.create` (`sketch.create_3d`
-  for a 3D sketch);
+  for a 3D sketch), or the curve chosen in the 3D Curves menus
+  (`sketch.arc_3d`, `sketch.spline_3d`), whose sketch tool
+  (`sketch.arc`, `sketch.spline`) is on once the plane is picked; Line
+  there (`sketch.line_3d`) waits for no plane, so `sketch.line` is on at
+  once;
 - a sketch's drawing or editing tool: its command's id (`sketch.rectangle`,
   `sketch.circle`, `sketch.dimension`, a 3D sketch's too); an empty text
   for a tool no command started (one an edit's double-click started,
@@ -1209,7 +1221,9 @@ A source is fetched as a library is: a bare clone in the libraries'
 folder, made the first time the tutorials show a source never fetched,
 and updated with Sources › Update
 ([Where libraries are kept](libraries.md#where-libraries-are-kept),
-[Fetching without git](libraries.md#fetching-without-git)). A card's
+[Fetching without git](libraries.md#fetching-without-git)). A note under
+the cards names each source that could not be fetched, with the reason,
+and each that was fetched but has no tutorials MitCad can read. A card's
 picture is read from that clone. A card's Start (Continue, Start Again)
 writes the tutorial's folder, at the source's version fetched last, into
 the user's data folder (`tutorials/<id>` in the local data folder,
@@ -1221,7 +1235,7 @@ the web browser component; MitCad offers its download when it is missing
 
 The model's commands `tutorial_list`, `tutorial_install` and
 `tutorial_picture` do the listing, the installing and the cards' pictures
-([commands.md](../core/model-api/src/commands-2.md#in-app-tutorials-mitcad2012)).
+([reference/app-and-agents.md](../core/model-api/src/reference/app-and-agents.md#in-app-tutorials)).
 
 A course from MitCad Cloud is a source of its own kind (mitcad#2401):
 installed by its **Open in MitCad** link into `tutorials/_cloud/<course
@@ -1229,12 +1243,13 @@ id>` from the service's package (its SHA-256 checked, unpacked only into
 that folder, with `.mitcad-cloud-course.json` naming the service, the
 course and its version), listed by the Start page's Tutorials after the
 sources' tutorials, a card per lesson with its source "MitCad Cloud:
-<course>" (the author and the service in its tooltip), started from its
+<course>" (the author and the service in its tooltip), also when another
+course or a source has a tutorial with the lesson's id, started from its
 installed folder, updated by Sources › Update when the service has a
 newer version and removed when the service no longer serves it (hidden
 or deleted; the note under the cards says so). The core's commands are `tutorial_courses`,
 `tutorial_course_install` and `tutorial_courses_update`
-([commands.md](../core/model-api/src/commands.md#mitcad-cloud-tutorial-courses-mitcad2401)).
+([reference/documents.md](../core/model-api/src/reference/documents.md#mitcad-cloud-tutorial-courses)).
 
 An example, a sketch and an extrude, is in
 [docs/examples/tutorials](examples/tutorials/): a tutorials repository's
@@ -1247,6 +1262,50 @@ these files are left alone. MitCad's UI tests `app.ui-*-tutorials` and
 example as a source, start its tutorial from its card on the Start page
 and take each step of it to its end, so a UI change that breaks the
 example fails a MitCad test.
+
+The same repository holds MitCad's longer lessons (mitcad#5930):
+**Drafting** (`drafting-2d`: a plate drawn at full size on a drawing's
+Model tab with layers, snaps, edits and dimensions, put on sheets with
+Plot to Sheet and Model Space View, exported as a PDF), **Drawing**
+(`drawing-part`: a drawing of a supplied bracket, its starting design
+`designs/bracket.mitcad`, with views, a section, a detail, center marks,
+dimensions and a title block, followed through a change of the bracket),
+**Bottom up (Component-Assembly)** (`assembly-bottom-up`: Component designs
+and an Assembly design in a project, Insert Component Linked and Copy,
+Update Link, versions and releases) and **Hybrid** (`assembly-hybrid`: the
+same components with New Component and activation in one design, and the
+choice between both structures). Each starts on its own, from its card,
+in an empty design of its own (the drawing lesson opens its bracket there).
+Their pages share a small script, `lesson.js`, a copy in each lesson's
+folder: a lesson is parts of guide steps, for what the guide can outline
+and wait for (the workspace selector, a toolbar tab, a tool coming on, a
+command), and checkpoints, for work it cannot see (the drafting command
+line, a dialog's fields, a design in another tab), which the learner ends
+with Done and the page checks where the bridge can read it (a body's
+volume, the design's name, unsaved changes). A step that a MitCad or a
+layout refuses becomes a checkpoint with its text, so a lesson goes on.
+Pictures of the expected sheets and the Browser trees are in the pages.
+The UI test `app.ui-*-tutorial-lessons` (`tools/ui-tutorial-lessons-test.py`)
+starts each of them from its card in the Floating and the Docked layout
+and takes its first steps; the drawing lesson's bracket is opened and the
+lesson continued from its card. The tests `app.ui-*-tutorial-lesson-<lesson>`
+(the same script's `walk <lesson>`, with the steps in
+`tools/ui_tutorial_lesson_walks.py`) follow one lesson each to its last part,
+in the Floating layout only, with the commands, values and names its page
+tells, and check the results: the drawing's sheets and PDF, or the saved
+assembly's components, sizes and joints after it is opened again. A lesson
+whose steps change changes its walk with it. The pages say
+`item <part>.<number> shown` once an item's card and buttons are in the
+page, and a walk presses an item's button only after that line: `part N of
+M` is said earlier, before MitCad has answered where the pane is. The
+public tree keeps design files only in its test folders, so while the
+example has no `designs/bracket.mitcad` of its own the test puts the same
+design (`tools/cli/tests/v1_boss.mitcad`) into its copy of the example. On
+Linux that copy, the fetched library, the installed tutorials, the
+browser's profile (mitcad#7504), MitCad's settings and the projects a lesson
+makes (mitcad#7810) are in a temporary folder of the run's own; the script,
+the log and the PDF a lesson saves stay in the test's folder, and a walk that
+fails leaves a copy of its projects there.
 
 ## Making and publishing a tutorial
 

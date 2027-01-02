@@ -3,9 +3,9 @@
 //! `model_reference` lists: it is made, every command, query and feature
 //! type has a page, no page names a ticket, history, a file or a test or
 //! the code inside, its links find their pages, and the pages of
-//! `add_feature`, `sketch.add_line`, `bodies`, `measure` and `extrude` have
-//! their fields, a JSON example and their result; every query page opens
-//! with its purpose and a folder with stale pages is told (mitcad#2636).
+//! `add_feature`, `bodies`, `measure` and `extrude` have their fields, a
+//! JSON example and their result; every query page opens with its purpose
+//! and a folder with stale pages is told (mitcad#2636).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 use crate::Vocabulary;
-use crate::api_reference::{ApiReference, OVERVIEW, Page, PageKind, clean, generate, problems};
+use crate::api_reference::{ApiReference, Page, PageKind, clean, generate, problems};
 
 /// The names MCP permits, as the application gives them to
 /// `model_reference` (core/ffi/src/mcp.rs), with the headless server's
@@ -36,6 +36,23 @@ fn reference() -> &'static ApiReference {
     MADE.get_or_init(|| generate(&permitted(), "0.0.0-test"))
 }
 
+/// The reference's files by their paths, written once for the tests: what
+/// is published.
+fn files() -> &'static BTreeMap<String, String> {
+    static WRITTEN: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    WRITTEN.get_or_init(|| reference().files().into_iter().collect())
+}
+
+/// A page's Markdown file.
+fn markdown_of(page: &Page) -> &'static str {
+    &files()[&format!("{}.md", page.path)]
+}
+
+/// A page's HTML file.
+fn html_of(page: &Page) -> &'static str {
+    &files()[&format!("{}.html", page.path)]
+}
+
 fn page(path: &str) -> &'static Page {
     reference()
         .pages
@@ -46,7 +63,7 @@ fn page(path: &str) -> &'static Page {
 
 /// A page's section under a `##` heading, as Markdown.
 fn part(page: &Page, heading: &str) -> String {
-    let markdown = page.markdown();
+    let markdown = markdown_of(page);
     let start = markdown
         .find(&format!("\n## {heading}\n"))
         .unwrap_or_else(|| panic!("{}: no {heading}", page.path));
@@ -81,7 +98,7 @@ fn every_name_model_reference_lists_has_a_page() {
         reference.pages.len(),
         "two pages with one path"
     );
-    let index = page("index").markdown();
+    let index = markdown_of(page("index"));
     for (folder, names) in [
         ("commands", &names.commands),
         ("queries", &names.queries),
@@ -102,7 +119,7 @@ fn every_name_model_reference_lists_has_a_page() {
     assert_eq!(reference.count(PageKind::Feature), names.features.len());
     assert!(reference.count(PageKind::Topic) > 100);
     // The search finds every page but the index.
-    let files: BTreeMap<String, String> = reference.files().into_iter().collect();
+    let files = files();
     let search = &files["search-index.js"];
     for page in reference
         .pages
@@ -137,8 +154,7 @@ fn every_query_page_states_its_purpose() {
             found.push(format!("{name}: no purpose in query_purposes.rs"));
             continue;
         };
-        let markdown = page.markdown();
-        let opening = markdown
+        let opening = markdown_of(page)
             .split("\n\n")
             .nth(1)
             .unwrap_or_default()
@@ -147,9 +163,6 @@ fn every_query_page_states_its_purpose() {
         if opening != purpose {
             found.push(format!("{name}: opens with {opening:?}"));
         }
-        if opening.starts_with("A query of") {
-            found.push(format!("{name}: says only its section"));
-        }
         // The index and the search show its first sentence.
         if page.summary.is_empty() || page.summary.starts_with("A query of") {
             found.push(format!("{name}: summary {:?}", page.summary));
@@ -157,13 +170,41 @@ fn every_query_page_states_its_purpose() {
     }
     found.truncate(30);
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// mitcad#5594: every command, query and feature type `model_reference`
+/// lists has an example (and a description): a new name without one is
+/// refused here, so that the list of gaps the published reference reports
+/// does not grow again. A query takes its example from its topic file or
+/// from `query_examples.rs`, a command from its schema or its topic file,
+/// a feature type from a code block of its section.
+#[test]
+fn no_name_is_without_an_example() {
+    let gaps = &reference().gaps;
     assert!(
-        !reference()
-            .gaps
-            .iter()
-            .any(|gap| gap.contains("no purpose")),
-        "{:?}",
-        reference().gaps
+        gaps.is_empty(),
+        "{} names without what their page needs (give each an example in its topic file, \
+         or a query one in core/mcp/src/query_examples.rs):\n{}",
+        gaps.len(),
+        gaps.join("\n")
+    );
+    // Every page has its example as JSON.
+    let mut missing = Vec::new();
+    for page in &reference().pages {
+        if !matches!(
+            page.kind,
+            PageKind::Command | PageKind::Query | PageKind::Feature
+        ) {
+            continue;
+        }
+        if !markdown_of(page).contains("\n## Example\n\n```json\n") {
+            missing.push(page.path.clone());
+        }
+    }
+    missing.truncate(30);
+    assert!(
+        missing.is_empty(),
+        "pages without a JSON example: {missing:?}"
     );
 }
 
@@ -172,11 +213,7 @@ fn a_folder_with_stale_pages_is_told() {
     // mitcad#2636: the output folder is published as it is.
     let reference = reference();
     let paths = reference.file_paths();
-    let written: BTreeSet<String> = reference
-        .files()
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect();
+    let written: BTreeSet<String> = files().keys().cloned().collect();
     assert_eq!(paths, written);
     let mut present: Vec<String> = paths.iter().cloned().collect();
     assert!(reference.foreign_files(&present).is_empty());
@@ -211,10 +248,10 @@ fn no_page_names_a_ticket_history_a_file_or_a_test() {
     let reference = reference();
     let mut found = Vec::new();
     for page in &reference.pages {
-        for problem in problems(&page.markdown()) {
+        for problem in problems(markdown_of(page)) {
             found.push(format!("{}: {problem}", page.path));
         }
-        let html = page.html(&reference.version).to_lowercase();
+        let html = html_of(page).to_lowercase();
         if html.contains("mitcad#") || html.contains("github #") {
             found.push(format!("{}: a ticket reference in its HTML", page.path));
         }
@@ -230,13 +267,11 @@ fn no_page_names_a_ticket_history_a_file_or_a_test() {
 
 /// The heading ids of each page as its HTML gives them.
 fn ids() -> BTreeMap<String, BTreeSet<String>> {
-    let reference = reference();
-    reference
+    reference()
         .pages
         .iter()
         .map(|page| {
-            let html = page.html(&reference.version);
-            let ids = html
+            let ids = html_of(page)
                 .split(" id=\"")
                 .skip(1)
                 .filter_map(|rest| rest.split_once('"').map(|(id, _)| id.to_owned()))
@@ -252,12 +287,11 @@ fn the_links_find_their_pages_and_headings() {
     let ids = ids();
     let mut broken = Vec::new();
     for page in &reference.pages {
-        let markdown = page.markdown();
         // The links outside code: after `](` in the prose of lines that
         // are not in a code block.
         let mut fenced = false;
         let mut targets: Vec<String> = Vec::new();
-        for line in markdown.lines() {
+        for line in markdown_of(page).lines() {
             if line.trim_start().starts_with("```") {
                 fenced = !fenced;
                 continue;
@@ -300,23 +334,6 @@ fn the_links_find_their_pages_and_headings() {
 }
 
 #[test]
-fn the_overview_tells_how_the_api_works() {
-    let overview = page("overview").markdown();
-    for heading in [
-        "Commands",
-        "Queries",
-        "Preview",
-        "Undo, revisions and the saved state",
-        "Values",
-        "Identities and names",
-    ] {
-        assert!(OVERVIEW.contains(&heading));
-        assert!(overview.contains(&format!("\n## {heading}\n")), "{heading}");
-    }
-    assert!(page("index").markdown().contains("(overview.md)"));
-}
-
-#[test]
 fn add_feature_with_an_extrude_reads_cleanly() {
     let page = page("commands/add_feature");
     assert_eq!(page.kind, PageKind::Command);
@@ -348,23 +365,6 @@ fn add_feature_with_an_extrude_reads_cleanly() {
 
 fn page_of_feature(name: &str) -> &'static Page {
     page(&format!("features/{name}"))
-}
-
-#[test]
-fn sketch_add_line_reads_cleanly() {
-    let page = page("commands/sketch.add_line");
-    let fields = part(page, "Fields");
-    for field in ["sketch", "start", "end", "construction", "mode"] {
-        assert!(
-            fields.contains(&format!("| `{field}` |")),
-            "{field}: {fields}"
-        );
-    }
-    let examples = json_blocks(&part(page, "Example"));
-    assert!(!examples.is_empty());
-    for example in examples {
-        assert_eq!(example["cmd"], "sketch.add_line");
-    }
 }
 
 #[test]

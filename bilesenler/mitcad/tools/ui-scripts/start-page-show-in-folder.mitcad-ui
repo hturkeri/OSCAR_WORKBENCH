@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: MIT
+# A design card's Show in Folder on the Start tab (mitcad#5998), after
+# start-page.mitcad-ui and start-page-off.mitcad-ui, with start-a.mitcad's
+# file moved away by tools/ui-start-page-test.sh before this start:
+#   1. Recent lists start-a as missing.
+#   2. start-b's card (its file there): Show in Folder after Open and Pin or
+#      Unpin, before Remove from List; chosen, it opens the folder that holds
+#      the design (MITCAD_TEST_LOG_URLS: logged, not opened).
+#   3. start-a's card (its file gone), found by the search (the fourth card
+#      of Recent is below the page's fold, so its place is not logged
+#      there): Show in Folder off, as Open is.
+#   4. The menu of the project Shop and of its folder parts (mitcad#6695).
+# Run with MITCAD_START_PAGE=1 by tools/ui-start-page-test.sh.
+expect-ever '^Start page at launch: shown$' 30
+expect-ever '^Start page shown$' 30
+wait-idle
+
+# 1. Recent, start-a missing.
+expect-ever '^Start page filter Recent at ' 10
+mark
+click-logged '^Start page filter Recent at '
+expect-log '^Start page filter: all$'
+expect-log '^Start page recent designs \(all\): .*start-a\.mitcad \(missing\)'
+wait-idle
+expect-ever '^Start page card start-b\.mitcad at ' 10
+
+# 2. A design on this computer: on, and its folder opened.
+mark
+context-menu-logged '^Start page card start-b\.mitcad at ' 'Show in Folder'
+wait-log '^Context menu: Open \| (Pin|Unpin) \| Show in Folder \| Version History… \(off\) \| Remove from List$' 10
+wait-log '^Start page: show in folder start-b\.mitcad$' 10
+wait-log '^Open URL \(test, not opened\): file:///.*/ui-start-page\.[A-Za-z0-9]+$' 10
+wait-idle
+expect-no-qt-popup
+expect-no-log '^Start page chosen: '
+
+# 3. A recent design whose file is gone, as the search's card: off.
+mark
+click-logged '^Start page search at '
+type start-a
+expect-log '^Start page search results: 1 \(start-a\.mitcad\)$'
+wait-log '^Start page card start-a\.mitcad at ' 10
+wait-idle
+mark
+context-menu-logged '^Start page card start-a\.mitcad at ' cancel
+wait-log '^Context menu: Open \(off\) \| Pin \| Show in Folder \(off\) \| Version History… \(off\) \| Remove from List$' 10
+wait-idle
+expect-no-qt-popup
+expect-no-log '^Start page: show in folder '
+expect-no-log '^Open URL '
+
+# 4. A local project's and a folder's menus (mitcad#6695): Rename… and what
+# Remove from List does, said by its tooltip; a folder's Rename… and Delete.
+sleep 300
+mark
+context-menu-logged '^Start page project Shop at ' cancel
+wait-log '^Context menu: Open \| Rename… \| Move Project to MitCad Cloud…( \(off\))? \| Remove from List$' 10
+expect-log '^Context menu tooltip: Remove from List: Takes the project off this list; its folder and designs stay on this computer$'
+wait-idle
+sleep 300
+# Cards, chosen before the restart (start-page.mitcad-ui), is kept.
+expect-setting start/browseView cards
+click-logged '^Start page project Shop at '
+wait-log '^Start page browse view: cards$' 10
+wait-log '^Start page folder Shop/parts/ at ' 10
+wait-idle
+sleep 300
+mark
+context-menu-logged '^Start page folder Shop/parts/ at ' cancel
+wait-log '^Context menu: New Folder… \| Rename… \| Delete$' 10
+wait-idle
+expect-no-qt-popup
+expect-never 'TestDriver: FAIL'

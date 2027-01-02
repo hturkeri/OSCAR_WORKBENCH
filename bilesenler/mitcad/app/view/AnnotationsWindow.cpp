@@ -24,12 +24,16 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../framework/BandTable.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Icons.hpp"
+#include "../framework/ModelMessages.hpp"
 #include "../framework/NoticeLevel.hpp"
 #include "../framework/UserText.hpp"
 #include "../framework/TestSync.hpp"
 #include "../framework/Theme.hpp"
 #include "../platform/MacDialogs.hpp"
+#include "AnnotationColourCell.hpp"
 #include "AnnotationDialogs.hpp"
 #include "MeasurementDrawing.hpp"
 
@@ -150,7 +154,11 @@ AnnotationsWindow::AnnotationsWindow(QWidget* parent) : QDialog(parent) {
   }
   layout->addLayout(filters);
 
-  m_table = new QTableWidget(0, kColumns, this);
+  // A selected row is the accent's band, not the style's square highlight
+  // (mitcad#5620).
+  auto* table = new BandTableWidget(0, kColumns, this);
+  table->setSpaceAction([this] { toggleSelectedShown(); });
+  m_table = table;
   m_table->setObjectName(QStringLiteral("annotationsTable"));
   m_table->setHorizontalHeaderLabels(
       {tr("Name"), tr("Kind"), tr("Value"), tr("Tolerance"), tr("Text"), tr("Color"), tr("Group"), tr("Shown")});
@@ -349,6 +357,8 @@ void AnnotationsWindow::fill() {
                                                 : tr("Broken");
     const QString tolerance = label.value(QStringLiteral("tolerance")).toString();
     const QString text = ownText(a);
+    const QString warning = mitcad::modelMessage(label.value(QStringLiteral("warning")).toString());
+    const bool disagrees = !rolledBack && a.value(QStringLiteral("disagrees")).toBool();
     const QString why = a.value(QStringLiteral("error")).toString();
     const QString state = rolledBack        ? QStringLiteral("rolled back: ") + why
                           : !error.isEmpty() ? QStringLiteral("broken: ") + error
@@ -361,6 +371,9 @@ void AnnotationsWindow::fill() {
     if (!error.isEmpty()) {
       // Its level as every surface logs it (mitcad#1051).
       logged << QStringLiteral("Annotations level %1: %2").arg(name, noticeLevelName(NoticeLevel::Warning));
+    } else if (disagrees) {
+      logged << QStringLiteral("Annotations disagrees %1: %2")
+                    .arg(name, label.value(QStringLiteral("warning")).toString());
     }
     if (!kind.isEmpty() && own != kind) {
       continue;
@@ -384,6 +397,11 @@ void AnnotationsWindow::fill() {
       nameItem->setIcon(noticeIcon(NoticeLevel::Warning));
       // In words (mitcad#1741): the reason's names and ids are the log's.
       nameItem->setToolTip(noticeLevelText(NoticeLevel::Warning, tr("%1 is broken: %2").arg(name, shownError(a))));
+    } else if (disagrees) {
+      // A number of its own that the geometry does not measure, as a
+      // STEP file's value stays (mitcad#7236): marked, not corrected.
+      nameItem->setIcon(noticeIcon(NoticeLevel::Warning));
+      nameItem->setToolTip(noticeLevelText(NoticeLevel::Warning, QStringLiteral("%1: %2").arg(name, warning)));
     } else {
       nameItem->setIcon(measurementSwatch(colour));
     }
@@ -400,15 +418,19 @@ void AnnotationsWindow::fill() {
     } else if (rolledBack) {
       valueItem->setToolTip(tr("Its picks are on features after the timeline marker; they come back when the "
                                "marker moves past them."));
-    } else if (label.contains(QStringLiteral("warning"))) {
-      valueItem->setToolTip(label.value(QStringLiteral("warning")).toString());
+    } else if (!warning.isEmpty()) {
+      valueItem->setToolTip(warning);
+      if (disagrees) {
+        valueItem->setForeground(noticeColor(NoticeLevel::Warning, m_table->palette()));
+      }
     }
     m_table->setItem(row, kValue, valueItem);
     m_table->setItem(row, kTolerance, cell(tolerance));
     m_table->setItem(row, kText, cell(text));
-    // Auto (mitcad#894): no colour of its own.
-    QTableWidgetItem* colourItem = cell(colour.isValid() ? colour.name() : tr("Auto"));
-    colourItem->setIcon(measurementSwatch(colour));
+    // Auto (mitcad#894): no colour of its own. A swatch of the colour, not
+    // the dimension's mark the name has (mitcad#5575).
+    QTableWidgetItem* colourItem = cell(QString());
+    setAnnotationColourCell(*colourItem, a, m_table->palette());
     m_table->setItem(row, kColour, colourItem);
     m_table->setItem(row, kGroup, cell(ownGroup));
     auto* shownItem = new QTableWidgetItem;
@@ -560,6 +582,16 @@ void AnnotationsWindow::changeSelected(const QJsonObject& change) {
   }
 }
 
+void AnnotationsWindow::toggleSelectedShown() {
+  const QStringList names = selectedNames();
+  if (names.isEmpty()) {
+    return;
+  }
+  // A mixed selection follows its first row.
+  const bool shown = annotation(names.front()).value(QStringLiteral("visible")).toBool(true);
+  changeSelected({{QStringLiteral("visible"), !shown}});
+}
+
 void AnnotationsWindow::chooseColour() {
   const QStringList names = selectedNames();
   if (names.isEmpty()) {
@@ -608,7 +640,8 @@ void AnnotationsWindow::chooseTolerance() {
   }
   const QJsonValue current = annotation(names.front()).value(QStringLiteral("tolerance"));
   const QString what = names.size() == 1 ? names.front() : tr("%n dimension(s)", nullptr, static_cast<int>(names.size()));
-  if (const std::optional<QJsonValue> tolerance = askAnnotationTolerance(this, current, angles, what)) {
+  const QString unit = m_actions.lengthUnit ? m_actions.lengthUnit() : QString();
+  if (const std::optional<QJsonValue> tolerance = askAnnotationTolerance(this, current, angles, what, unit)) {
     m_actions.change(names, {{QStringLiteral("tolerance"), *tolerance}});
   }
 }
@@ -633,6 +666,14 @@ void AnnotationsWindow::showGroup(bool shown) {
   }
 }
 
+void AnnotationsWindow::changeEvent(QEvent* event) {
+  QDialog::changeEvent(event);
+  // Not while it is being built (Text Height… is its last button).
+  if (event->type() == QEvent::PaletteChange && m_textHeight != nullptr && !m_filling) {
+    fill();
+  }
+}
+
 void AnnotationsWindow::showEvent(QShowEvent* event) {
   QDialog::showEvent(event);
   // The keyboard on the table: arrows choose rows, Ctrl+A all of them.
@@ -651,6 +692,9 @@ void AnnotationsWindow::moveEvent(QMoveEvent* event) {
 }
 
 void AnnotationsWindow::logLayout() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible() || parentWidget() == nullptr) {
     return;
   }

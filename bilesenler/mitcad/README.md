@@ -14,13 +14,12 @@ is the [MIT license](LICENSE).
 - **Many CAD formats.** FreeCAD, `.f3d`, SolidCraft and `.ipt` files open
   with their history. IFC and `.rvt` building models open with their
   storeys and elements. DWG drawings open with their 3D solids and
-  blocks, `.3dm` models with their polysurfaces, meshes and blocks, SpaceClaim
-  documents with their bodies, components and named selections.
+  blocks, `.3dm` models with their polysurfaces, meshes and blocks.
   MitCad imports and exports STEP, IGES, BRep, STL, OBJ, DXF and
   3MF, imports SVG, and exports USDZ, web pages and drawings (PDF, SVG,
   DXF, DWG).
   The full table is in the user guide:
-  [File formats](docs/user-guide.md#file-formats).
+  [File formats](docs/user-guide/import-and-export.md#file-formats).
 - **3D printing.** MitCad sends bodies directly to a slicer (Bambu
   Studio, OrcaSlicer, PrusaSlicer, UltiMaker Cura).
 
@@ -115,13 +114,16 @@ application is `build/dev/app/mitcad`; use a release build
 AppImage: [docs/development.md](docs/development.md#linux-appimage).
 
 Every build has the rendered view (a prototype with Cycles on the CPU,
-or an NVIDIA GPU with Cycles' CUDA device on Linux and Windows, Metal on
-macOS): the setup scripts run `tools/dev-env/build-cycles.sh --cuda`
-(`build-cycles.ps1 -Cuda` on Windows, `build-cycles-macos.sh` on macOS)
+or a GPU: NVIDIA through CUDA, AMD through HIP and Intel Arc through oneAPI
+on Linux and Windows, Metal on macOS; AMD and Intel GPUs are not tested
+yet): the setup scripts run
+`tools/dev-env/build-cycles.sh --cuda --hip --oneapi`
+(`build-cycles.ps1 -Cuda -Hip -OneApi` on Windows, `build-cycles-macos.sh`
+on macOS)
 once, which builds Cycles, its GPU kernels and Open Image Denoise from
 pinned sources outside the build folders
 ([docs/rendering.md](docs/rendering.md#building));
-`MITCAD_RENDER_CUDA=0` leaves out the CUDA kernels' build on a
+`MITCAD_RENDER_CUDA=0` leaves out the GPU kernels' build on a
 development machine. Without the prefix the configure stops and names the
 script. The renderer is the
 executable `mitcad-render` next to `mitcad` (only it links the renderer's
@@ -136,16 +138,29 @@ installer and the macOS bundle include it.
 Requirements: Visual Studio 2022 or newer with the C++ desktop tools.
 `setup-windows.ps1` installs Git, CMake, Ninja, ccache, Rust, Python, NSIS,
 cargo-deny, vcpkg and Qt (run it as an administrator), builds the
-renderer's libraries (`build-cycles.ps1 -Cuda`) and writes
+renderer's libraries (`build-cycles.ps1 -Cuda -Hip -OneApi`) and writes
 `CMakeUserPresets.json`; `msvc.cmd` runs a command in the MSVC
 environment:
 
 ```bat
-powershell -ExecutionPolicy Bypass -File tools\dev-env\setup-windows.ps1 -Repo <checkout>
+powershell -ExecutionPolicy Bypass -File tools\dev-env\setup-windows.ps1 -Repo <checkout> [-Root <folder>]
 tools\dev-env\msvc.cmd cmake --preset dev
 tools\dev-env\msvc.cmd cmake --build --preset dev
 tools\dev-env\msvc.cmd ctest --preset dev
 ```
+
+ccache, vcpkg, Qt, CEF and the renderer's libraries go into `-Root`
+(default `C:\dev`); the checkout can be anywhere (`-Repo`, default
+`<Root>\src\mitcad`). To keep them on another drive:
+
+```bat
+powershell -ExecutionPolicy Bypass -File tools\dev-env\setup-windows.ps1 -Root D:\dev -Repo D:\dev\src\mitcad
+```
+
+A `-Root` you give also takes the compiler's and vcpkg's caches, for all
+your checkouts. The winget packages and Rust go to their usual places
+whatever `-Root` is. An existing `CMakeUserPresets.json` is kept
+([details](docs/development.md#another-drive)).
 
 The application is `build\dev\mitcad.exe` (with Qt's `bin` on `PATH`)
 and needs OpenGL 2.1+. Without a GPU, build Mesa's llvmpipe with
@@ -190,18 +205,20 @@ corpus setup: [docs/development.md](docs/development.md#the-check-script).
 
 | Directory | Contents |
 |---|---|
-| `core/model` | Rust model: document, timeline, features, sketches, naming, recompute, design file, JSON API ([commands.md](core/model-api/src/commands.md)) |
+| `core/model` | Rust model: document, timeline, features, sketches, naming, recompute, design file, JSON API ([reference/README.md](core/model-api/src/reference/README.md)) |
 | `core/solver` | 2D sketch constraint solver |
 | `core/vec3` | The `[f64; 3]` helpers shared by the model, the solver and the readers |
+| `core/reading` | The steps and the stop of a long read of a file, shared by the readers |
+| `core/appinfo` | The running MitCad's version, and the identity of a trial package |
 | `core/f3d`, `core/f3d-design`, `core/f3d-decode`, `core/f3d-file`, `core/f3d-names`, `core/asm`, `core/dump`, `core/freecad`, `core/import`, `core/zip` | `.f3d` and FreeCAD readers (the ASM B-rep reader in `core/asm`, the dump IR in `core/dump`) and the history import |
 | `core/expr`, `core/print-keys` | Parameter expressions with units; the print settings' key map (both re-exported by the model) |
 | `core/ipt` | `.ipt` reader: compound file, property sets, segments, the bodies |
 | `core/solidcraft` | `.sc` and `.solidcraft` reader: the JSON design or its container, upgraded to one format; a `.sc` file only by its format key |
 | `core/3dm` | `.3dm` reader: the archive's chunks, layers, blocks and objects, and their conversion to the neutral B-rep model |
-| `core/scdoc`, `core/xt` | SpaceClaim document reader: the package, its components and named selections; its bodies through `core/asm` (`.scdoc`) and the Parasolid XT reader in `core/xt` (`.scdocx`) |
 | `core/dxf`, `core/3mf`, `core/usdz` | DXF, 3MF and USDZ |
 | `core/vcs`, `core/update` | Version history in git; automatic updates |
 | `core/ffi`, `core/cpp` | CXX bridges between Rust and C++ |
+| `core/ffi-kernel`, `core/ffi-parts`, `core/ffi-queries`, `core/ffi-commands`, `core/ffi-imports` | The bridges' parts: the OCCT kernel, the model and its API compiled for it, their queries and commands, the file imports ([The bridges' crates](docs/architecture.md#the-bridges-crates)) |
 | `core/ffi-staticlib` | The bridges' static library that the application links |
 | `geometry` | C++ facade over OCCT |
 | `app` | Qt application ([app/COMMANDS.md](app/COMMANDS.md)) |
@@ -228,10 +245,10 @@ diff. Questions and discussion are welcome on the
 
 Issues made entirely by an AI agent are welcome, with these conditions:
 
-- An agent that writes issues (or a fix in one) uses at least Claude
-  Opus 5.5 or GPT-6.1 Sol, with medium reasoning effort. High reasoning
-  effort is preferred. Lighter models and lower effort levels are not
-  accepted for this work.
+- An agent that writes issues (or a fix in one) uses a capable current
+  model, with at least medium reasoning effort. High reasoning effort is
+  preferred. Lighter models and lower effort levels are not accepted for
+  this work.
 - Before writing an issue, the agent finds the code the issue concerns
   and refers to it in the issue (files, functions, the current
   behavior). This confirms that it has understood the context and the

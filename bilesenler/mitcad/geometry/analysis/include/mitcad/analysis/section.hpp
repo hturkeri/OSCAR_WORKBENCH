@@ -28,19 +28,35 @@ struct Section {
   std::size_t face_count = 0;
   double length = 0.0; // of the curves, mm
   double area = 0.0;   // of the faces, mm^2
+  // The inner loops of the faces (mitcad#6051): the openings and passages
+  // of the solids the plane passes through, one for each.
+  std::size_t hole_count = 0;
 };
 
 // Intersects a shape with a plane. A mesh body (faces with triangles and
 // no surface) is cut triangle by triangle: one straight edge for each
 // triangle the plane crosses, and faces only when its triangles close up
 // (mitcad#392: OCCT's booleans crash on faces without a surface). A shape
-// mixing mesh faces with faces on surfaces throws Error.
+// mixing mesh faces with faces on surfaces throws Error, and so does one
+// where the plane's intersection with a face it crosses failed
+// (mitcad#6115): the section would lack that face's curve, and with it
+// faces and area. A failed intersection with a face the plane only touches
+// changes nothing.
 Section section(const TopoDS_Shape& shape, const Plane& plane);
 
 // A face of a clipped shape and what is left of it: its faces in the
 // clipped shape, none when it lies wholly on the removed side.
 struct ClippedFace {
   TopoDS_Shape face;
+  std::vector<TopoDS_Shape> pieces;
+};
+
+// An edge or a vertex of a shape that clip's boolean split or made anew,
+// and what is left of it: its edges or vertices in the clipped shape
+// (mitcad#6991: a closed circle whose own vertex is kept is left as two
+// arcs, both pieces of the one circle).
+struct ClippedPart {
+  TopoDS_Shape part;
   std::vector<TopoDS_Shape> pieces;
 };
 
@@ -58,12 +74,18 @@ inline constexpr double kClipShift = 1e-6;
 
 // How clip cut the shape: the attempt that worked, its fuzzy value or how
 // far it moved the plane (mm; 0 for none), and why the attempts before it
-// failed (empty after the plain one).
+// failed (empty after the plain one). An attempt also fails when the
+// intersection of two faces that cross each other did (mitcad#6115), and
+// when what it left still reaches beyond the plane (mitcad#6830).
 struct ClipReport {
   ClipAttempt attempt = ClipAttempt::Plain;
   double fuzzy = 0.0;
   double shift = 0.0;
   std::string failed;
+  // The shape's edges and vertices that are in the clipped shape as other
+  // edges and vertices than the shape's own. Those it has as they were, and
+  // those cut away, are not listed; the cut's own edges come from none.
+  std::vector<ClippedPart> parts;
 };
 
 // The shape with the half-space on the normal side of the plane removed,

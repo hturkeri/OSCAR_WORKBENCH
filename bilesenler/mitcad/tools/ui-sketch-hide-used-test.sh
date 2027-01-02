@@ -21,9 +21,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-sketch-hide-used.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-sketch-hide-used.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/sketch-hide-used.mitcad-ui
 ui_start_display
 
@@ -47,6 +47,10 @@ hide_used_round() {
   ui_expect_log 'TestDriver: done' 'None: an extruded sketch stays shown; Non-construction features: an extruded one hides, one under a plane stays shown'
 }
 
+# In the Docked twin too: its pass starts from the preference that this one saves
+# (Non-construction features, kept over a restart; mitcad#7777).
 hide_used_round "Floating, from the default" 1 --chrome=floating
-hide_used_round "Docked, after a restart" 2 --chrome=docked
+if ui_layout_part docked; then
+  hide_used_round "Docked, after a restart" 2 --chrome=docked
+fi
 ui_finish 'UI sketch hide used'

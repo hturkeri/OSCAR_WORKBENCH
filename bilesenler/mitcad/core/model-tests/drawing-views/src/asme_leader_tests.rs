@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! ASME callouts and short vertical dimensions on a drawing (mitcad#2621)
-//! on the mock kernel: a radius's and a diameter's leader ends in a short
-//! shoulder beside its text, the first line's middle level with it, on the
-//! side a drag takes it to; a short vertical dimension's value goes
-//! outside on an elbow, to either side; the `drawing` query and the PDF
-//! export write the same texts at the same places, and the annotations keep
-//! their picks. A value drawn past its line's end is dragged from where it
-//! is (mitcad#2669).
+//! on the mock kernel: a radius's leader ends in a short shoulder beside
+//! its text, the text's middle level with it, on the side a drag takes it
+//! to; a short vertical dimension's value goes outside on an elbow; the
+//! `drawing` query and the PDF export write the same texts at the same
+//! places, and the annotations keep their picks. A diameter, texts of
+//! several lines and the elbow to the other side: the layout's own
+//! `annotate_asme_leader_tests`. A value drawn past its line's end is
+//! dragged from where it is (mitcad#2669).
 
 use serde_json::{Value, json};
 
@@ -221,7 +222,7 @@ fn pdf_writes(pdf: &str, words: &str, at: [f64; 2]) -> bool {
 }
 
 #[test]
-fn asme_radius_and_diameter_callouts_end_in_a_shoulder_beside_their_text() {
+fn an_asme_radius_callout_ends_in_a_shoulder_beside_its_text_on_either_side() {
     let (mut doc, names) = asme_drawing();
     let c = circle_center(&doc);
     // A radius placed up and right of the circle.
@@ -278,143 +279,4 @@ fn asme_radius_and_diameter_callouts_end_in_a_shoulder_beside_their_text() {
     assert_eq!(annotation["picks"][0]["edge"], names[2].as_str());
     assert_eq!(annotation["broken"], false);
     assert_eq!(annotation["label"], "R5");
-
-    // A diameter of two lines on the left: the first line's middle level
-    // with the shoulder, the second below it.
-    let diameter = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 2, "type": "diameter",
-               "picks": [{"body": "F2.b0", "edge": names[2]}]}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    let bend = [c[0] - 12.0, c[1] - 9.0];
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": diameter,
-               "at": bend, "format": {"after": "THRU\n2 PLACES"}}),
-    );
-    let drawn = items(&doc, diameter);
-    let (from, to) = shoulder(&drawn);
-    assert!(near(to[0], bend[0]) && near(from[0], bend[0] - SHOULDER));
-    let lines = texts(&drawn);
-    let place = |w: &str| {
-        lines
-            .iter()
-            .find(|(t, _, _)| t == w)
-            .unwrap_or_else(|| panic!("no {w}: {lines:?}"))
-            .1
-    };
-    let h = lines[0].2;
-    let thru = place("THRU");
-    assert!(near(thru[1] + h / 2.0, bend[1]), "{thru:?}");
-    assert!(
-        near(thru[0] + text_width("THRU", h), from[0] - GAP),
-        "{thru:?}"
-    );
-    let second = place("2 PLACES");
-    assert!(near(second[1], thru[1] - 1.6 * h), "{second:?}");
-    assert!(near(second[0] + text_width("2 PLACES", h), from[0] - GAP));
-    let written = pdf(&mut doc);
-    assert!(pdf_writes(&written, "THRU", thru));
-    assert!(pdf_writes(&written, "2 PLACES", second));
-}
-
-#[test]
-fn a_short_asme_vertical_dimension_takes_its_value_outside_on_an_elbow() {
-    let (mut doc, names) = asme_drawing();
-    let side = &names[1];
-    let id = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "linear",
-               "along": "vertical",
-               "picks": [{"body": "F2.b0", "edge": side, "point": "start"},
-                         {"body": "F2.b0", "edge": side, "point": "end"}]}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    // Beyond the view's right side, away from it: the shoulder to the
-    // right, above the line's upper end, the value beside its end.
-    let drawn = items(&doc, id);
-    let (from, to) = shoulder(&drawn);
-    assert!(from[0] > 105.0, "{from:?}");
-    let [(words, at, h)] = &texts(&drawn)[..] else {
-        panic!("{drawn:?}")
-    };
-    assert_eq!(words, "4");
-    assert!(from[1] > 114.0, "{from:?}");
-    assert!(
-        near(at[0], to[0] + GAP) && near(at[1] + h / 2.0, to[1]),
-        "{at:?}"
-    );
-    assert!(pdf_writes(&pdf(&mut doc), "4", *at));
-    // Its text offset's across part to the left: the shoulder to the left.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
-               "text_offset": [0.0, 1.0]}),
-    );
-    let drawn = items(&doc, id);
-    let (left, right) = shoulder(&drawn);
-    assert!(near(right[0], from[0]), "{left:?} {right:?}");
-    let [(_, at, h)] = &texts(&drawn)[..] else {
-        panic!("{drawn:?}")
-    };
-    assert!(near(at[0] + text_width("4", *h), left[0] - GAP), "{at:?}");
-    assert!(pdf_writes(&pdf(&mut doc), "4", *at));
-}
-
-/// The one text of a group: its words and baseline's start.
-fn one_text(items: &[Value]) -> (String, [f64; 2]) {
-    let [(words, at, _)] = &texts(items)[..] else {
-        panic!("{items:?}")
-    };
-    (words.clone(), *at)
-}
-
-#[test]
-fn an_asme_value_past_its_line_s_end_is_dragged_from_where_it_is() {
-    // mitcad#2669: a horizontal dimension of a 2 mm line, its value past
-    // the line's right end; a drag of nothing leaves it there, a drag of
-    // 5 mm moves it 5 mm, and the PDF writes it where the sheet draws it.
-    let (mut doc, names) = asme_drawing();
-    let short = &names[3];
-    let id = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "linear",
-               "along": "horizontal",
-               "picks": [{"body": "F2.b0", "edge": short, "point": "start"},
-                         {"body": "F2.b0", "edge": short, "point": "end"}]}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    let (words, at) = one_text(&items(&doc, id));
-    assert!(at[0] > 82.0, "{at:?}");
-    assert!(pdf_writes(&pdf(&mut doc), &words, at));
-    let drag = |doc: &mut Document<MockKernel>, by: [f64; 2]| {
-        command(
-            doc,
-            json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
-                   "move": by}),
-        );
-        one_text(&items(doc, id))
-    };
-    let (_, still) = drag(&mut doc, [0.0, 0.0]);
-    assert!(
-        near(still[0], at[0]) && near(still[1], at[1]),
-        "{at:?} {still:?}"
-    );
-    assert!(pdf_writes(&pdf(&mut doc), &words, still));
-    let (_, right) = drag(&mut doc, [5.0, 0.0]);
-    assert!(
-        near(right[0], at[0] + 5.0) && near(right[1], at[1]),
-        "{at:?} {right:?}"
-    );
-    assert!(pdf_writes(&pdf(&mut doc), &words, right));
-    // Back by as much: where it started.
-    let (_, back) = drag(&mut doc, [-5.0, 0.0]);
-    assert!(
-        near(back[0], at[0]) && near(back[1], at[1]),
-        "{at:?} {back:?}"
-    );
 }

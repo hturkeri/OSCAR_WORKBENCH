@@ -23,7 +23,8 @@ namespace mitcad {
 // design as a table — name, kind, value, tolerance, own text, colour,
 // group, light bulb — sortable, with a search field and filters by kind
 // and by group. Several rows selected change together (Colour…, Group…,
-// Decimals…, Tolerance…, Show, Hide, Delete); Add Frame… puts a feature
+// Decimals…, Tolerance…, Show, Hide, Delete; Space shows or hides them
+// whichever column is current, mitcad#5853); Add Frame… puts a feature
 // control frame under one dimension; Text Height… sets the height of all
 // the design's annotations' texts (mitcad#894); a group is shown or hidden at once;
 // Edit… or a double-click opens one's editor; a broken one (a pick gone) is marked with the reason, one rolled
@@ -53,6 +54,8 @@ public:
     // Text Height…: the height of the design's annotations' texts
     // (mitcad#894), asked for and set.
     std::function<void()> textHeight;
+    // The design's length unit ("in"), read as Tolerance… opens.
+    std::function<QString()> lengthUnit;
   };
 
   explicit AnnotationsWindow(QWidget* parent);
@@ -68,6 +71,10 @@ protected:
   void showEvent(QShowEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   void moveEvent(QMoveEvent* event) override;
+  // A theme switched while it is open: the rows again, so that the Auto
+  // swatches' frames and the dimmed rows take the new cells' colours
+  // (mitcad#5603).
+  void changeEvent(QEvent* event) override;
 
 private:
   void fill();
@@ -80,6 +87,9 @@ private:
   // Selects the rows of these names, all at once.
   void selectRows(const QStringList& names, bool scroll);
   void changeSelected(const QJsonObject& change);
+  // Space: the selected annotations all hidden when the first of them in
+  // the table is shown, else all shown (as Hide/Show does, key V).
+  void toggleSelectedShown();
   void chooseColour();
   void chooseGroup();
   void chooseDecimals();

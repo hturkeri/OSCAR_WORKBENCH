@@ -17,7 +17,10 @@
 //! containers before a step that stored a new version of its triangles as
 //! its `versions`): a conversion of the body into
 //! a solid is tried as Convert Mesh on the body brought in, rebuilt as
-//! planes and cylinders and else as a solid of planar faces, each taken
+//! planes and cylinders (rounds whose chords lie within the tolerance as
+//! arcs, mitcad#5013) within [`CONVERT_ROUNDS_TOLERANCE`], then within
+//! [`CONVERT_TOLERANCE`], and else as a solid of planar faces (curved
+//! regions stay planar facets) within [`CONVERT_TOLERANCE`], each taken
 //! only where the file's history after the step confirms it; where neither
 //! does and the file's stored bodies stand in, the mesh body is hidden at
 //! the end, as Convert Mesh hides the mesh it makes a solid of. Another
@@ -36,7 +39,7 @@
 //! [`StoredGeometry::take_meshes`]: crate::history::StoredGeometry::take_meshes
 
 use mitcad_dump::{ItemState, TimelineItem};
-use mitcad_model::{BaseInput, BodyUid, ComponentUid, FeatureUid, ImportBody};
+use mitcad_model::{BaseInput, BodyLooks, BodyUid, ComponentUid, FeatureUid, ImportBody};
 use serde_json::json;
 
 use crate::geom::mm;
@@ -49,10 +52,19 @@ use crate::{Candidate, ImportKernel, Importer};
 /// solid (mitcad#2899).
 pub(crate) const CONVERT_MESH: &str = "Convert Mesh";
 
-/// The tolerance (mm) a conversion's candidates rebuild the mesh within:
-/// the import's default geometric tolerance (mitcad#224); the file's own
-/// setting is not decoded.
+/// The tolerance (mm) a conversion's later candidates rebuild the mesh
+/// within: the import's default geometric tolerance (mitcad#224); the
+/// file's own setting is not decoded.
 const CONVERT_TOLERANCE: f64 = 0.01;
+
+/// The tolerance (mm) the first candidate rebuilds the mesh within as
+/// planes and cylinders (mitcad#5013, mitcad#5072): a mesh's chords across
+/// a round of the design it was made from lie further from the round than
+/// [`CONVERT_TOLERANCE`] (the reported backplate's 0.028 and 0.031 mm), and
+/// the file's conversion makes each such round one curved face. Within
+/// this tolerance Convert Mesh fits those rounds as arcs; the history must
+/// confirm it as every candidate.
+const CONVERT_ROUNDS_TOLERANCE: f64 = 0.05;
 
 /// Why a conversion of a mesh body has no candidate.
 const CONVERTED_MESH_MISSING: &str =
@@ -208,7 +220,6 @@ impl<K: ImportKernel> Importer<'_, K> {
                         color: None,
                         shape,
                         face_colors: Vec::new(),
-                        face_names: Vec::new(),
                     });
                     sources.push(mesh.source);
                     records.push(record);
@@ -391,8 +402,10 @@ impl<K: ImportKernel> Importer<'_, K> {
 
     /// A timeline step on mesh bodies whose type is not decoded
     /// (mitcad#2899): a conversion's candidates, Convert Mesh on its one
-    /// mesh body rebuilt as planes and cylinders, then as a solid of planar
-    /// faces (each a guess the file's history must confirm: the step's own
+    /// mesh body rebuilt as planes and cylinders within
+    /// [`CONVERT_ROUNDS_TOLERANCE`], then [`CONVERT_TOLERANCE`], then as a
+    /// solid of planar faces within [`CONVERT_TOLERANCE`] (each a guess the
+    /// file's history must confirm: the step's own
     /// settings are not decoded); why another step is not translated;
     /// `None` for an item that is no step on a mesh body.
     pub(crate) fn mesh_step(
@@ -441,20 +454,33 @@ impl<K: ImportKernel> Importer<'_, K> {
             return Some(Err(CONVERTED_MESH_MISSING.to_owned()));
         };
         let candidates = [
-            ("analytic", "the mesh rebuilt as planes and cylinders"),
-            ("faceted", "the mesh made a solid of planar faces"),
+            (
+                "analytic",
+                CONVERT_ROUNDS_TOLERANCE,
+                "the mesh rebuilt as planes and cylinders",
+            ),
+            (
+                "analytic",
+                CONVERT_TOLERANCE,
+                "the mesh rebuilt as planes and cylinders",
+            ),
+            (
+                "faceted",
+                CONVERT_TOLERANCE,
+                "the mesh made a solid of planar faces, its curved regions as planar facets",
+            ),
         ]
         .into_iter()
-        .map(|(mode, note)| {
+        .map(|(mode, tolerance, note)| {
             let mut c = Candidate::new(json!({
                 "type": "mesh_convert",
                 "body": body.to_string(),
                 "mode": mode,
-                "tolerance": CONVERT_TOLERANCE,
+                "tolerance": tolerance,
             }));
             c.guess = true;
             c.note = Some(format!(
-                "{note} within {CONVERT_TOLERANCE} mm (the step's settings are not decoded)"
+                "{note} within {tolerance} mm (the step's settings are not decoded)"
             ));
             c.input_provenance = InputProvenance::Inferred;
             c
@@ -488,15 +514,22 @@ impl<K: ImportKernel> Importer<'_, K> {
             let (records, _) = self.mesh_step_records(item);
             hide.extend(self.mesh_bodies_of(&records));
         }
+        // One command for them all (mitcad#6827).
+        let mut looks = BodyLooks::default();
         for uid in hide {
             if self.doc.body_shape(uid).is_none() || !self.doc.body_attributes(uid).visible {
                 continue;
             }
-            if let Err(e) = self.doc.set_body_visible(uid, false) {
+            if let Err(e) = looks.set_visible(self.doc, uid, false) {
                 self.report
                     .warnings
                     .push(format!("a converted mesh body could not be hidden: {e}"));
             }
+        }
+        if let Err(e) = self.doc.set_body_looks("Hide Converted Meshes", looks) {
+            self.report.warnings.push(format!(
+                "the converted mesh bodies could not be hidden: {e}"
+            ));
         }
     }
 }

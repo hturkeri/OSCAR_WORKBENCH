@@ -18,9 +18,10 @@ use std::str::FromStr;
 
 use serde_json::{Value, json};
 
-use super::print_settings::hex_color;
+use super::print_settings::{filament_presets, hex_color};
 use super::{Document, EffectivePrint, ModelError, PrintFrom, PrintTarget, invalid};
 use crate::exchange::{Exported, MeshTolerance};
+use crate::features::cut_walls::{FaceFinder, OwnNames};
 use crate::features::geom_ref::GeomRef;
 use crate::ids::{BodyUid, ComponentUid, OccurrenceUid};
 use crate::kernel::Kernel;
@@ -217,6 +218,7 @@ impl<K: Kernel> Document<K> {
         out.appearance = look.map(str::to_owned);
         out.variant = variant;
         out.filament = self.filament_values(material, index, look);
+        out.user_presets.filament = filament_presets(material, &out.filament);
         for keys in out.slicer.values_mut() {
             keys.retain(|_, (_, from)| !matches!(from, PrintFrom::Material(_)));
         }
@@ -918,7 +920,7 @@ impl<K: Kernel> Document<K> {
     /// from unless they name another.
     pub(crate) fn plate_first_body(&self, plate: Option<&PrintPlate>) -> Option<BodyUid> {
         let instances = self.instances();
-        let printed = |b: BodyUid| self.printed_body(b);
+        let printed = |b: BodyUid| self.printed_body(b) && !self.left_off_plates(b);
         match plate {
             Some(plate) => plate.items.iter().find_map(|item| match &item.target {
                 PlateTarget::Body(body) => printed(*body).then_some(*body),
@@ -995,7 +997,8 @@ impl<K: Kernel> Document<K> {
     /// The `filament_change_preview` query (mitcad#1643): what the
     /// application draws over the bodies while Send to Slicer's Filament
     /// changes section is open: each shown placement of a printed body
-    /// (`bodies`: only these; all when empty) cut at its plate's layer
+    /// (`bodies`: only these; when empty all but a wing that is only its
+    /// structure's reference and on no plate, mitcad#7196) cut at its plate's layer
     /// boundaries in the colours of the filaments it prints with by height
     /// (as `model_render`'s `print_colors`), its triangles grouped by
     /// colour, flat (`[x, y, z, x, y, z, x, y, z, …]`, design mm); and each
@@ -1007,10 +1010,12 @@ impl<K: Kernel> Document<K> {
         let mut notes: Vec<String> = Vec::new();
         let mut meshes: BTreeMap<BodyUid, Option<crate::exchange::FaceMeshes>> = BTreeMap::new();
         for instance in self.instances() {
-            if !instance.visible
-                || (!bodies.is_empty() && !bodies.contains(&instance.body))
-                || !self.printed_body(instance.body)
-            {
+            let wanted = if bodies.is_empty() {
+                !self.left_off_plates(instance.body)
+            } else {
+                bodies.contains(&instance.body)
+            };
+            if !instance.visible || !wanted || !self.printed_body(instance.body) {
                 continue;
             }
             let mesh = meshes.entry(instance.body).or_insert_with(|| {
@@ -1252,6 +1257,13 @@ impl<K: Kernel> Document<K> {
     /// the one face its stored name finds, under another name; none when it
     /// is found as stored, is gone or is ambiguous.
     pub(crate) fn renamed_change_face(&self, change: &FilamentChange) -> Option<FaceName> {
+        self.change_face_now(change).map(|(found, _)| found)
+    }
+
+    /// [`Self::renamed_change_face`], and whether an edit renamed the face:
+    /// not the wall of a hole cut into a sheet, which a sheet feature named
+    /// otherwise (mitcad#7450).
+    fn change_face_now(&self, change: &FilamentChange) -> Option<(FaceName, bool)> {
         let Some(GeomRef::Face { body, face }) = &change.at else {
             return None;
         };
@@ -1269,8 +1281,13 @@ impl<K: Kernel> Document<K> {
         if names.iter().flatten().any(|n| n.matches(face)) {
             return None;
         }
-        match crate::features::renamed::faces_found(&names, face).as_slice() {
-            [(_, found)] => Some((*found).clone()),
+        let walls = OwnNames::of(self.cut_walls_on(*body));
+        let finder = FaceFinder::new(&names, &walls);
+        match finder.found(face).as_slice() {
+            [(_, found)] => {
+                let edited = !walls.own(found).matches(&walls.meant(face));
+                Some(((*found).clone(), edited))
+            }
             _ => None,
         }
     }
@@ -1278,11 +1295,12 @@ impl<K: Kernel> Document<K> {
     /// The events of every schedule whose faces an edit renamed: (the
     /// schedule's index, the event's, the face's name now), which Auto Fix
     /// writes into the schedules (mitcad#1643).
-    pub(crate) fn renamed_change_faces(&self) -> Vec<(usize, usize, FaceName)> {
+    #[doc(hidden)]
+    pub fn renamed_change_faces(&self) -> Vec<(usize, usize, FaceName)> {
         let mut out = Vec::new();
         for (s, schedule) in self.state.filament_changes.iter().enumerate() {
             for (e, change) in schedule.changes.iter().enumerate() {
-                if let Some(found) = self.renamed_change_face(change) {
+                if let Some((found, true)) = self.change_face_now(change) {
                     out.push((s, e, found));
                 }
             }

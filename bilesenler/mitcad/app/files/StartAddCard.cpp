@@ -40,6 +40,7 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../agent/CloudInstructions.hpp"
 #include "../cloud/CloudCommunity.hpp"
 #include "../cloud/CloudDialogs.hpp"
 #include "../cloud/CloudSpaces.hpp"
@@ -56,6 +57,7 @@
 #include "Projects.hpp"
 #include "PublicationFiles.hpp"
 #include "RemoteTask.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -330,6 +332,9 @@ void StartAddCard::build() {
   m_moveOthers = dimLine();
   m_moveOthers->setObjectName(QStringLiteral("startAddMoveOthers"));
   moveList->addWidget(m_moveOthers);
+  m_moveReleases = dimLine();
+  m_moveReleases->setObjectName(QStringLiteral("startAddMoveReleases"));
+  moveList->addWidget(m_moveReleases);
   m_moveRemote = new QLabel;
   m_moveRemote->setObjectName(QStringLiteral("startAddMoveRemote"));
   m_moveRemote->setWordWrap(true);
@@ -533,6 +538,9 @@ void StartAddCard::build() {
   m_warning->setWordWrap(true);
   setRoleStyleSheet(m_warning, ColorRole::WarningText);
   column->addWidget(m_warning);
+  // Publish Design's instructions for AI assistants (mitcad#5776).
+  m_instructions = new agent::PublishInstructionsChoice;
+  column->addWidget(m_instructions);
 
   // The move form's choices (mitcad#2486), as Move Project's dialog asked
   // them: what to upload, and one project or a project per folder.
@@ -671,6 +679,9 @@ void StartAddCard::showPublish(const spaces::Group& group, Publish publish) {
   // category with it.
   m_descriptionRow->show();
   m_categoryRow->show();
+  // The project's and the design's instructions for AI assistants, when
+  // there are some: each goes only when checked (mitcad#5776).
+  m_instructions->setDesign(m_publish.design);
   readCategories();
   fillGroups();
   // Suggest with AI while the chat's agent takes a message (mitcad#2609);
@@ -682,7 +693,7 @@ void StartAddCard::showPublish(const spaces::Group& group, Publish publish) {
   // "Start page add card: Publish Bench.mitcad to My public projects" (the
   // file's name only).
   qInfo().noquote() << QStringLiteral("Start page add card: Publish %1 to %2")
-                           .arg(QFileInfo(m_publish.design).fileName(), group.title);
+                           .arg(logname::file(QFileInfo(m_publish.design).fileName()), group.title);
   if (m_host.placesChanged) {
     m_host.placesChanged();
   }
@@ -732,6 +743,11 @@ void StartAddCard::fillMove() {
   }
   m_moveOthers->setToolTip(named.join(QLatin1Char('\n')));
   m_moveOthers->setVisible(!others.isEmpty());
+  // Releases and milestones marked in the project stay in it (mitcad#6480).
+  QStringList marks{moving::releasesText(listing), moving::milestonesText(listing)};
+  marks.removeAll(QString());
+  m_moveReleases->setText(marks.join(QLatin1Char('\n')));
+  m_moveReleases->setVisible(!marks.isEmpty());
   const QString remoteHost = spaces::remoteHost(m_move.remoteUrl);
   m_moveRemote->setText(m_move.remoteUrl.isEmpty()
                             ? QString()
@@ -759,7 +775,7 @@ void StartAddCard::fillMove() {
   m_create->setText(tr("Move"));
   // "Start page add card: Move Lamp to My public projects", then what goes
   // (the designs' project paths only) for the UI tests.
-  qInfo().noquote() << QStringLiteral("Start page add card: Move %1 to %2").arg(shown, m_group.title);
+  qInfo().noquote() << QStringLiteral("Start page add card: Move %1 to %2").arg(logname::project(shown), m_group.title);
   QString remoteNote;
   if (!m_move.remoteUrl.isEmpty()) {
     remoteNote = QStringLiteral(", a git remote at %1").arg(remoteHost.isEmpty() ? QStringLiteral("a folder")
@@ -769,7 +785,7 @@ void StartAddCard::fillMove() {
                            .arg(listing.designs.size())
                            .arg(listing.folders().size())
                            .arg(listing.others.size())
-                           .arg(remoteNote, listing.designs.join(QStringLiteral(" | ")));
+                           .arg(remoteNote, logname::file(listing.designs).join(QStringLiteral(" | ")));
   if (folders > 0) {
     qInfo().noquote() << QStringLiteral("Start page add card move: %1 parts, %2 by default")
                              .arg(m_moveParts.size())
@@ -811,6 +827,9 @@ void StartAddCard::fill(const spaces::Group& group, const QString& parentId, Way
   // forms (fillGroups shows them).
   m_groupRow->hide();
   m_privateNote->hide();
+  // Instructions for AI assistants only in the publish form, unchecked
+  // (showPublish reads the design's, mitcad#5776).
+  m_instructions->clear();
   // The move form's list and choices only in it (showMove shows them).
   m_moveList->hide();
   m_moveChoices->hide();
@@ -914,7 +933,8 @@ void StartAddCard::chooseGroup(int index) {
   }
   qInfo().noquote() << QStringLiteral("Start page add card group: %1 (folders: %2)")
                            .arg(group.title,
-                                folders.isEmpty() ? QStringLiteral("none") : folders.join(QStringLiteral(" | ")));
+                                folders.isEmpty() ? QStringLiteral("none")
+                                    : logname::project(folders).join(QStringLiteral(" | ")));
   update();
   if (m_host.placesChanged) {
     m_host.placesChanged();
@@ -1030,7 +1050,7 @@ void StartAddCard::refuse(const QString& text, bool underName) {
   }
   update();
   if (!text.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Start page add card refused: %1").arg(text);
+    qInfo().noquote() << QStringLiteral("Start page add card refused: %1").arg(logname::text(text));
   }
   if (m_host.placesChanged) {
     m_host.placesChanged();
@@ -1092,7 +1112,8 @@ void StartAddCard::create() {
                              refuse(error, taken);
                              return;
                            }
-                           qInfo().noquote() << QStringLiteral("Start page add card: made %1").arg(name);
+                           qInfo().noquote() << QStringLiteral("Start page add card: made %1")
+                                                    .arg(logname::project(name));
                            if (m_host.closed) {
                              m_host.closed();
                            }
@@ -1106,7 +1127,8 @@ void StartAddCard::create() {
       refuse(tr("Choose a folder on this computer."), false);
       return;
     }
-    qInfo().noquote() << QStringLiteral("Start page add card: open %1").arg(QFileInfo(folder).fileName());
+    qInfo().noquote() << QStringLiteral("Start page add card: open %1")
+                             .arg(logname::project(QFileInfo(folder).fileName()));
     if (m_host.closed) {
       m_host.closed();
     }
@@ -1168,7 +1190,8 @@ void StartAddCard::create() {
              false);
       return;
     }
-    qInfo().noquote() << QStringLiteral("Start page add card: made %1").arg(QFileInfo(dir).fileName());
+    qInfo().noquote() << QStringLiteral("Start page add card: made %1")
+                             .arg(logname::project(QFileInfo(dir).fileName()));
     if (m_host.closed) {
       m_host.closed();
     }
@@ -1182,7 +1205,7 @@ void StartAddCard::create() {
   });
   qInfo().noquote() << QStringLiteral("Start page add card: %1 %2")
                            .arg(clone ? QStringLiteral("cloning into") : QStringLiteral("making"),
-                                QFileInfo(dir).fileName());
+                                logname::project(QFileInfo(dir).fileName()));
   task->start();
 }
 
@@ -1272,11 +1295,23 @@ void StartAddCard::publish() {
   m_progress->setText(tr("Making the project…"));
   m_progress->show();
   qInfo().noquote() << QStringLiteral("Start page add card: publishing %1 as %2")
-                           .arg(QFileInfo(m_publish.design).fileName(), name);
+                           .arg(logname::file(QFileInfo(m_publish.design).fileName()), logname::project(name));
   const QPointer<StartAddCard> alive(this);
   // What follows it, kept with the request: the copy is made and published
   // even when the card was canceled or shown again meanwhile.
   const Publish request = m_publish;
+  const QJsonObject instructions = m_instructions->fields();
+  const bool designs = instructions.contains(QStringLiteral("design_instructions"));
+  const bool projects = instructions.contains(QStringLiteral("project_instructions"));
+  if (designs || projects) {
+    qInfo().noquote() << QStringLiteral("Start page add card: with the %1 instructions for AI assistants")
+                             .arg(designs && projects ? QStringLiteral("project's and the design's")
+                                  : designs           ? QStringLiteral("design's")
+                                                      : QStringLiteral("project's"));
+  }
+  if (instructions.contains(QStringLiteral("notebook"))) {
+    qInfo().noquote() << QStringLiteral("Start page add card: with the design's Notebook");
+  }
   cloud->publishDesign(
       parent.isEmpty() ? m_group.rootId : parent, name, licence, m_group.kind == spaces::GroupKind::Private,
       request.design, tags,
@@ -1309,17 +1344,21 @@ void StartAddCard::publish() {
           return;
         }
         publishMade(request, name, where, publicCopy, project, tagsError, fields);
-      });
+      },
+      instructions);
 }
 
 void StartAddCard::publishMade(const Publish& request, const QString& name, const QString& where, bool publicCopy,
-                               const QJsonObject& project, const QString& tagsError, const QJsonObject& fields) {
+                               const QJsonObject& project, const QString& tagsError, const QJsonObject& words) {
   // Its pictures: the copy's preview (copied from the design's); its 3D
   // view made from the copy off the UI thread, as the project card's
   // Publish… makes them.
   const QString root = project.value(QStringLiteral("root")).toString();
   const QStringList designs = publication::projectDesigns(root);
   const QStringList pictures = publication::designPictures(designs);
+  // The designs whose library parts the publication names (mitcad#6093).
+  QJsonObject fields = words;
+  fields.insert(QStringLiteral("designs"), QJsonArray::fromStringList(designs));
   if (m_publish.design == request.design) {
     m_progress->setText(designs.isEmpty() ? tr("Publishing…") : tr("Making the 3D view…"));
   }
@@ -1363,7 +1402,7 @@ void StartAddCard::publishMade(const Publish& request, const QString& name, cons
                                             ? QStringLiteral("Start page add card: the project's description kept")
                                             : QStringLiteral("Start page add card: the project's description not "
                                                              "kept: %1")
-                                                  .arg(error));
+                                                  .arg(logname::text(error)));
                 });
               }
               publishEnded(request, name, where, publicCopy, project, tagsError, made, publishError);
@@ -1375,12 +1414,13 @@ void StartAddCard::publishEnded(const Publish& request, const QString& name, con
                                 const QJsonObject& project, const QString& tagsError, const QJsonObject& publication,
                                 const QString& publishError) {
   if (!publishError.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Start page add card: %1 not in the gallery: %2").arg(name, publishError);
+    qInfo().noquote() << QStringLiteral("Start page add card: %1 not in the gallery: %2")
+                             .arg(logname::project(name), logname::text(publishError));
   } else if (!publication.isEmpty()) {
     qInfo().noquote() << QStringLiteral("Start page add card: %1 in the gallery as %2")
-                             .arg(name, publication.value(QStringLiteral("short_id")).toString());
+                             .arg(logname::project(name), publication.value(QStringLiteral("short_id")).toString());
   }
-  qInfo().noquote() << QStringLiteral("Start page add card: published %1").arg(name);
+  qInfo().noquote() << QStringLiteral("Start page add card: published %1").arg(logname::project(name));
   if (m_publish.design == request.design) {
     setBusy(false);
     m_progress->hide();
@@ -1430,7 +1470,7 @@ void StartAddCard::move() {
   const QString kind = split ? QStringLiteral("a project per folder") : QStringLiteral("one project");
   const QString versions = allHistory ? QStringLiteral("all saved history") : QStringLiteral("the newest versions");
   qInfo().noquote() << QStringLiteral("Start page add card: moving %1 as %2 (%3, %4)")
-                           .arg(m_move.name, name, kind, versions);
+                           .arg(logname::project(m_move.name), logname::project(name), kind, versions);
   const QPointer<StartAddCard> alive(this);
   // What follows it, kept with the request: the move goes on even when the
   // card was canceled or shown again meanwhile.
@@ -1450,7 +1490,7 @@ void StartAddCard::move() {
           }
           return;
         }
-        qInfo().noquote() << QStringLiteral("Start page add card: moved %1").arg(name);
+        qInfo().noquote() << QStringLiteral("Start page add card: moved %1").arg(logname::project(name));
         if (shown) {
           m_move = Move();
           if (m_host.closed) {
@@ -1525,7 +1565,7 @@ void StartAddCard::checkAddress() {
       text = tr("The remote has files but no MitCad project: Clone makes it one.");
     }
     m_check->setText(text);
-    qInfo().noquote() << QStringLiteral("Start page add card check: %1").arg(text);
+    qInfo().noquote() << QStringLiteral("Start page add card check: %1").arg(logname::text(text));
     update();
   });
   task->start();
@@ -1624,7 +1664,8 @@ QJsonObject StartAddCard::fillSuggestion(const QJsonObject& arguments, QString* 
       publish_suggest::fill(arguments, m_description->toPlainText(), listedCategories(m_category), true);
   if (!filled.error.isEmpty()) {
     *error = filled.error;
-    qInfo().noquote() << QStringLiteral("Start page add card: AI suggestion refused: %1").arg(filled.error);
+    qInfo().noquote() << QStringLiteral("Start page add card: AI suggestion refused: %1")
+                             .arg(logname::text(filled.error));
     return {};
   }
   // Only the fields given; none of them is the user's edit.

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/SurfaceAnalysis.cpp app/commands/SurfaceInspections.cpp app/commands/SurfaceAnalysis.hpp app/commands/InspectCommands.cpp
+# check-all sources: app/commands/SurfaceAnalysis.cpp app/commands/SurfaceAnalysis.hpp app/commands/InspectCommands.cpp
 # check-all sources: app/commands/PrintAnalysis.cpp app/commands/PrintAnalysis.hpp app/MainWindowPrintAnalysis.cpp
 # check-all sources: app/view/PrintOverlay.cpp app/view/PrintOverlay.hpp app/browser app/framework/Theme.cpp
-# check-all sources: core/model/src/document/surface_analyses.rs core/model/src/surface_analysis.rs
+# check-all sources: core/model/src/document/surface_analyses.rs core/model-leaves/src/surface_analysis.rs
 # check-all sources: core/model-api/src/surface_quality.rs core/cpp/bridge/surface_quality.cpp
 # check-all sources: tools/ui-scripts/surface-analysis.mitcad-ui tools/ui-scripts/surface-analysis.json tools/cli
 # Surface quality analyses (mitcad#2517) through the real UI, the shared
@@ -26,13 +26,16 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 shot=${1:-}
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
+# Work folder in the build tree, read after the run: its pictures are for a person
+# to look at.
 work=$root/build/ui-surface-analysis
 mkdir -p "$work"
+# Without the design locks of a run stopped while its design was open (mitcad#6030).
+ui_clear_design_locks "$work"
 trap 'ui_cleanup' EXIT
 file=$work/surface-part.mitcad
 "$cli" run "$here/ui-scripts/surface-analysis.json" --save "$file" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; echo "FAIL: mitcad-cli: the cylinder"; exit 1; }
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/surface-analysis.mitcad-ui
 export MITCAD_TEST_WORK=$work
 ui_start_display
@@ -55,9 +58,6 @@ for type in zebra curvature isocurve environment; do
   grep -q "\"type\": \"$type\"" "$file" || ui_fail "no $type analysis in the saved file"
 done
 echo "ok   the four analyses are in the saved file"
-# The angle is kept in degrees, also after the analysis was opened and kept again.
-grep -q '"angle": 30\(\.0\)\?[,}]\?$' "$file" || ui_fail "Highlight Lines' 30 degrees are not in the saved file"
-echo "ok   Highlight Lines keeps its angle"
 for picture in surface-zebra.png surface-curvature.png surface-isocurves.png surface-environment.png; do
   [ -s "$work/$picture" ] || ui_fail "no picture $picture"
 done

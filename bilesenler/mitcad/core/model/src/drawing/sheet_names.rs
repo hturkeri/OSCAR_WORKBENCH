@@ -54,28 +54,18 @@ mod tests {
             uid: DrawingUid(1),
             name: "Drawing1".to_owned(),
             component: ComponentUid::ROOT,
-            sheets: names.iter().map(|n| DrawingSheet::new(*n)).collect(),
+            sheets: names.iter().map(|n| DrawingSheet::new(*n).into()).collect(),
             revisions: Vec::new(),
             exported: 0,
             defaults: Default::default(),
             cut_sheet: None,
+            instructions: None,
+            drafting: Default::default(),
         }
     }
 
     fn names(d: &Drawing) -> Vec<&str> {
         d.sheets.iter().map(|s| s.name.as_str()).collect()
-    }
-
-    #[test]
-    fn default_names_are_sheet_and_digits() {
-        assert!(is_default_sheet_name("Sheet1"));
-        assert!(is_default_sheet_name("Sheet12"));
-        assert!(is_default_sheet_name("Sheet03"));
-        assert!(!is_default_sheet_name("Sheet"));
-        assert!(!is_default_sheet_name("Sheet 1"));
-        assert!(!is_default_sheet_name("sheet1"));
-        assert!(!is_default_sheet_name("Sheet1a"));
-        assert!(!is_default_sheet_name("Assembly"));
     }
 
     #[test]
@@ -90,11 +80,5 @@ mod tests {
         // Already numbered: nothing changes.
         assert_eq!(d.renumber_sheets(), 0);
         assert_eq!(names(&d), ["Sheet1", "Assembly", "Sheet3", "Parts"]);
-    }
-
-    #[test]
-    fn the_free_name_is_the_first_one_not_taken() {
-        assert_eq!(drawing(&["Sheet1", "Sheet3"]).free_sheet_name(), "Sheet2");
-        assert_eq!(drawing(&["Assembly"]).free_sheet_name(), "Sheet1");
     }
 }

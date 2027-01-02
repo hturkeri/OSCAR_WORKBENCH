@@ -3,24 +3,26 @@
 # check-all sources: app/framework/CommandPanel.cpp app/framework/CommandPanel.hpp app/framework/CommandMessage.cpp
 # check-all sources: app/MainWindow.cpp app/framework/TestDriver.cpp
 # check-all sources: app/framework/FloatingLayout.cpp app/framework/CubeNest.hpp
-# check-all sources: tools/ui-scripts/panel-message-reveal.mitcad-ui tools/ui-scripts/panel-message-top.json tools/cli
+# check-all sources: tools/ui-scripts/panel-message-reveal.mitcad-ui tools/ui-scripts/panel-message-cut.json tools/cli
 # A new error in a panel higher than its page is scrolled into view by the
 # panel itself (mitcad#1884) through the real UI, the shared input script
-# tools/ui-scripts/panel-message-reveal.mitcad-ui (also run by
-# tools/ui-windows-panel-message-reveal-test.ps1) on a cube that mitcad-cli
-# makes (tools/ui-scripts/panel-message-top.json), in a 1280 x 660 window,
-# in the Docked layout and then in the Floating one: Extrude1 edited, its
-# Distance typed -5 (Symmetric) fails the preview, and the panel's error box is in the
+# tools/ui-scripts/panel-message-reveal.mitcad-ui on a cube that mitcad-cli
+# makes (tools/ui-scripts/panel-message-cut.json), in the Docked layout (a
+# 1280 x 720 window) and in the Floating one (1280 x 940): Extrude2 (a
+# symmetric cut from a plane 30 mm off the cube) edited, its Distance typed 10
+# reaches no body and fails the preview, and the panel's error box is in the
 # page's view without the test scrolling to it: its logged place, and the
-# Distance field's that keeps the keyboard, lie within "Panel Extrude view
-# y A to B". In the Docked layout the box was below the page's view: the
-# page must have scrolled (the panel's "message revealed ..., scrolled N"
-# with N above 0). (A long Flange panel's refusal had stayed below the
-# Docked dock's view, unseen.) The window is 660 px high so that the
-# Floating Command card, which starts below the orientation cube nested
-# beside the toolbar panel's groups (mitcad#2872), shows the box and the
-# field together, while the Docked page stays lower than the panel
-# (mitcad#2918; the script's header says more).
+# Distance field's that keeps the keyboard, lie within "Panel Extrude view y A
+# to B". In the Docked layout the box was below the page's view: the page must
+# have scrolled (the panel's "message revealed ..., scrolled N" with N above
+# 0). (A long Flange panel's refusal had stayed below the Docked dock's view,
+# unseen.) The box shows its text from the first line, not scrolled down it
+# (mitcad#1430; the script checks it in both layouts). The Floating window is
+# 940 px high so that the Command card, which starts below the orientation
+# cube nested beside the toolbar panel's groups (mitcad#2872), shows the box
+# and the field together; the Docked one is 720 px high so that its page stays
+# lower than the panel (mitcad#2918, mitcad#6089; the script's header says
+# more).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-panel-message-reveal-test.sh
@@ -30,11 +32,11 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-panel-message-reveal.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-panel-message-reveal.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/panel-message-reveal.mitcad-ui
-"$cli" run "$here/ui-scripts/panel-message-top.json" --save "$work/panel-message-reveal.mitcad" || exit 1
+"$cli" run "$here/ui-scripts/panel-message-cut.json" --save "$work/panel-message-reveal.mitcad" || exit 1
 ui_start_display
 
 # expect_in_view layout what pattern lines: the y of the last line of
@@ -51,7 +53,9 @@ expect_in_view() {
 # run_layout docked|floating: the script in that layout, to its end, then
 # the places logged after the error.
 run_layout() {
-  local lines view revealed scrolled
+  local lines view revealed scrolled height=940
+  [ "$1" = docked ] && height=720
+  export MITCAD_TEST_WINDOW_HEIGHT=$height
   echo "--- $1"
   ui_start_app --ui=qt --no-mcp --chrome="$1" --open "$work/panel-message-reveal.mitcad"
   for _ in $(seq 1 600); do
@@ -60,9 +64,9 @@ run_layout() {
   done
   kill -0 "$UI_RUNNER" 2> /dev/null && { ui_fail "$1: the panel message driver timed out"; exit 1; }
   wait "$UI_RUNNER" || { cat "$UI_LOG" >&2; ui_fail "$1: the panel message driver failed"; exit 1; }
-  ui_expect_log 'Preview Extrude: failed' "$1: a symmetric distance of -5 fails the preview"
+  ui_expect_log 'Preview Extrude: failed' "$1: a cut that reaches no body fails the preview"
   ui_expect_log 'Panel Extrude message box: error: ' "$1: its error in the panel's box"
-  ui_expect_log 'TestDriver: done' "$1: the error is brought into view"
+  ui_expect_log 'TestDriver: done' "$1: the error is brought into view, its box at its first line"
   # From the error to the panel's end (Esc).
   lines=$(sed -n '/^Panel Extrude message box: error: /,/^Command Extrude cancelled/p' "$UI_LOG")
   view=$(printf '%s\n' "$lines" | grep -E '^Panel Extrude view y [0-9-]+ to [0-9-]+, ' | tail -1)
@@ -77,11 +81,13 @@ run_layout() {
   if [ "$1" = docked ]; then
     scrolled=$(printf '%s\n' "$revealed" | sed -n 's/.*, scrolled \([0-9]*\) of [0-9]*$/\1/p')
     [ "${scrolled:-0}" -gt 0 ] ||
-      ui_fail "docked: the page did not scroll for the error (the box was in view already: the panel is no longer higher than its page at 1280 x 660)"
+      ui_fail "docked: the page did not scroll for the error (the box was in view already: the panel is no longer higher than its page at 1280 x $height)"
     echo "ok   docked: the page scrolled $scrolled px to the error by itself"
   fi
 }
 
-run_layout docked
+if ui_layout_part docked; then
+  run_layout docked
+fi
 run_layout floating
 ui_finish "UI a panel's new error scrolled into view"

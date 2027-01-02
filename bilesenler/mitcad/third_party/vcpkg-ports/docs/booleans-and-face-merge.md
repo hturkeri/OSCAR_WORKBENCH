@@ -1,4 +1,4 @@
-# Booleans and the face merge: 0110, 0220, 0360, 0590, 0680, 1040, 1285, 1695, 2170, 2284, 2384, 2623, 2934, 2979, 3382
+# Booleans and the face merge: 0110, 0220, 0360, 0590, 0680, 1040, 1285, 1695, 2170, 2284, 2384, 2623, 2934, 2979, 3382, 4527, 6132
 
 OCCT's face merge after booleans (`ShapeUpgrade_UnifySameDomain`) and the
 boolean's wire splitter, and the volume integration that measures a
@@ -45,7 +45,13 @@ boolean's result (2284). The face merge's speed-ups are 0006 in
   and the volume integration integrate the ribbon from each edge's curve
   on a face to its 3D curve: a reported ring's common with a union
   measured a volume that moved by 4.1e-6 relative with the point it was
-  integrated about (mitcad#2284).
+  integrated about (mitcad#2284). Joints and ribbons are halved until their
+  parts agree: where a rounding ends on a face it touches, its surface runs
+  to its last row as a square root, and no fixed number of points measures
+  a joint there (mitcad#6854). The edges themselves are integrated in parts
+  between the surface's knots by [7339](opencascade-patch-tests.md#7339);
+  faces on offset and swept surfaces, along both parameters, by
+  [7422](opencascade-patch-tests.md#7422).
 - **2384** puts a walking intersection line's end on a surface's boundary
   within a room that grows with a parameter range longer than a full turn:
   the section of a loft's side parametrized by arc length with its mirror
@@ -82,6 +88,18 @@ boolean's result (2284). The face merge's speed-ups are 0006 in
   boundary in 3D: a hole leaving a 1e-7 mm wall on a rounded cylinder's
   seam and a notch across a spline plate's closing point were invalid
   (mitcad#3382, after mitcad#3157).
+- **4527** lets the face merge after booleans move the faces of one cone
+  whose surfaces have their origins at different places on the axis onto
+  the reference face's parameters along the cone's slant line, not along
+  its axis: a gear chamfered by a full Revolve Cut whose chamfer line a
+  reference line split got each tooth's chamfer merged with its boundary
+  1.16 mm off its edges, edges with tolerances longer than themselves, 3 %
+  of the volume missing and the shaded chamfers open at the tooth tips
+  (mitcad#4527, GitHub mitcad/Mitcad#1578).
+- **6132** keeps an open edge that lies whole within its own vertex in the
+  outline of the face a boolean splits: a pocket's wall beside the hairline
+  strip where the floor's closed chain of roundings meets its start could
+  not be cut at all, the body was lost (mitcad#6132).
 
 ## 0110: a chain that cannot be concatenated
 
@@ -384,14 +402,14 @@ ring's own surfaces, cut where the other bodies cross the torus; edges of
 
 A lower tolerance for those sections (a port patch of the 1e-6 mm floor)
 would therefore change the edges' numbers, not the volume, and is not
-made. The test writes, for the ring, each kind of loose edge (a section
+made. Until the cause was patched the test wrote, for the ring, each kind of loose edge (a section
 or a piece of the ring's own edge, its curve type, the union's surface
-beside it), how far its 3D curve really lies from its pcurves, how many
-of them lie between faces on two surfaces and how far apart those faces'
-curves are, and the integration's own error bound about each of the three
+beside it), how far its 3D curve really lay from its pcurves, how many
+of them lay between faces on two surfaces and how far apart those faces'
+curves were, and the integration's own error bound about each of the three
 points (each face's integral times the relative error the integration
-reports for it) to `common-volumes.txt` in its build folder: that record
-tells whether the spread is the integration's error or slivers between
+reports for it) to a record in its build folder, which was to
+tell whether the spread is the integration's error or slivers between
 faces on two surfaces. The ring's limit was then the measured spread
 rounded up, 5e-6 relative, until the cause was found and patched (2284,
 below); since then the ring is checked within 1e-6 both ways like every
@@ -428,8 +446,8 @@ across it turn and largely cancel while their parts along it add up, as
 in the record, where the spread about the point along Z is 260 times the
 one along X. The record confirmed it (the cause found, below, 2284).
 
-The test writes, for each face of the ring's common and of the ring
-(`shell_flux`), the vector integral of its normal over its area as the
+The test wrote, for each face of the ring's common and of the ring,
+the vector integral of its normal over its area as the
 integration gives it (its volume about the middle and about points along
 X, Y and Z), its share of the ring's surface from its edges' 3D curves
 (half the integral of (P − O) × dP round them; the shares sum to zero),
@@ -541,8 +559,7 @@ have none; the area gets no ribbons. A shape whose edges all lie within
 looked at every edge, built both curves' adaptors and asked the curve on
 the face for its C2 intervals (on a spline face, its crossings with the
 surface's knot lines), and a sheet-metal board's script round trip
-(`cli.script_round_trip.sheet_board_0427`) ran past its 900 s in the
-bundle check. The shape is left as it is: no curve is moved, no tolerance
+ran past its time limit (900 s then, 400 s now) in the bundle check. The shape is left as it is: no curve is moved, no tolerance
 changed, nothing is healed. The Gauss–Kronrod integration
 (`BRepGProp_VinertGK`, `BRepGProp::VolumePropertiesGK`) is a separate
 integrator and is not changed.
@@ -845,7 +862,7 @@ here, in bundle-dev-296, the tangent boss of 150 crossing a tall prism's
 outline 8e-6 mm from its closing vertex, 1e-6 from the boss's seam vertex,
 got a vertex of its own, the three were merged into one moved 4e-6 off the
 closing point and the side face's wire did not close:
-geometry.port.2979, cli.closing_point_pad_boss_join); a crossing on the paves of both edges
+geometry.port.2979); a crossing on the paves of both edges
 stays the touch of their vertices as before (a boss of 150 tangent inside a
 2400 mm outline at its closing point, within 1e-5 mm of both vertices,
 would otherwise get a vertex of its own beside them and the same open
@@ -1030,6 +1047,175 @@ closer to the exact volume) and an offset case (the same shape, its
 edges in another order) change; OCCT's boolean, blend, chamfer and
 offset groups fix and break nothing (details in the patch tests document).
 
+## 4527: cone faces moved along their slant line
+
+The patch 4527 comes from mitcad#4527 (GitHub mitcad/Mitcad#1578): a spur
+gear (13 teeth, module 1, 5 mm wide, its axis along x) whose end was
+chamfered by a full Revolve Cut of a triangle about the gear's axis. The
+sketch also held a reference line projected from a tooth's tip edge, which
+crossed the triangle's 45 degree side 2.8 mm along the axis from the
+side's start, so the profile's side was two edges, and the revolution two
+faces of one cone, each with its origin at its own piece (MitCad's
+revolve, `geometry/src/revolve.cpp`, sweeps the region's face as it is).
+
+### 4527-shapeupgrade-unifysamedomain-cone-faces-moved-along-their-slant
+
+The Cut split each tooth's chamfer into a piece of either cone, and the
+face merge after it (SimplifyResult) joined the two pieces into one face.
+`TransformPCurves` gave the second piece's edges pcurves on the reference
+face's surface by translating them in v by the distance between the two
+surfaces' origins measured along the axis. That is a cylinder's v; a
+cone's v runs along its slant line, a point's distance along the axis
+being v times the cosine of the semi-angle. The pcurves lay
+2.8 x (sqrt(2) - 1) = 1.16 mm along the cone from their edges: the edges
+across the tooth tips got tolerances of about that size, longer than the
+edges themselves (0.52 mm; Check Geometry: twelve collapsed edges, on
+twelve of the thirteen teeth), the gear measured
+566.66 mm3 instead of 584.24 mm3 (the same Cut by one cone face) with its
+centre of mass 0.023 mm off its axis, and the shaded view, triangulated on
+the pcurves, left triangles of the chamfers open at the tips. A
+reference line crossing anywhere below the tip radius did the same (at
+radius 7.0, 7.3, 7.45 and 7.49 of the 7.5 tip, MitCad 0.88.0); above it,
+the chamfer lies on one piece and nothing was merged.
+
+The patch divides the distance along the axis by the cosine of the face's
+semi-angle where the face's surface is a cone. With the axis reversed
+against the reference's, the translation is mirrored as before (1040);
+cylinders, spheres, tori and planes, and cone faces whose origins
+coincide, are moved as before. The comment in `revolve.cpp` about
+touching regions revolved apart and fused, whose shared cone face the
+fuse's merge built 2.6 % too big, fits the same fault (not run again
+here); regions that touch are still merged before the revolution.
+
+## 4518: a section across a seam narrower than the walk's first step
+
+The patch 4518 comes from mitcad#4518 (follow-up of mitcad#4487): two thin
+half-torus stress items of mitcad#4369, a torus 1000 across with a tube 1
+across, the part above z = 0, with a hole 0.12 across and 0.25 deep whose
+side lies 0.02 or 0.1 micrometres inside the outer rim, on the +x axis.
+Their Rounded shells failed; the first thing that went wrong was the Cut of
+that hole, before any offset.
+
+### 4518-intwalk-walk-from-seam-crossings-of-a-section-narrower-than-the-first-step
+
+The torus's seam meridian lies on its frame's x axis, through the hole.
+The hole's side meets the torus along two closed curves (one above the
+flat face, one below it, before the half is taken), each crossing the
+seam twice and lying within 0.06 / 500 = 1.2e-4 rad of it in u. The
+face/face step (`IntPatch_ImpPrmIntersection`, the cylinder as the
+quadric, the torus as the parametric surface) found the eight crossing
+points on the seam's two sides (u = 0 and u = 2 pi) but no interior point
+(each lay within the resolution of the seam), and its walk
+(`IntWalk_IWalking::ComputeOpenLine`) walked no line from them:
+
+- The first step from a crossing point goes along the section's tangent
+  there, which is along u, by a thousandth of the parameter range,
+  0.00628 in u: 3.1 mm on the ring, while the whole section is 0.12 mm
+  across. In the parameters the torus's u runs a thousand times faster
+  than its v (ring 500, tube 0.5), so Newton's correction from the step's
+  point moved it back along u onto the only root at its v, the start
+  itself, and the line was dropped as lost ("the main uv is probably
+  lost"). The walk now takes its start points in two passes. The first
+  walks as before and notes each start whose line was dropped because its
+  first step's point fell back onto it (within the surface's resolution of
+  the 3D confusion). The second walks those of them that no line has
+  reached by then, halving the first step while its point falls back onto
+  the start, up to `MaxDivision` times and while the step stays above the
+  tolerance; then as before. The section's lines start with steps of about
+  1e-8 and grow from there as the walk's deflection test lets them. A
+  first version halved the step in the one pass: the lab's case 3157 (a
+  hole along a cylinder's seam under its rounding, 1e-7 from the side)
+  then walked the half of its section with the rounding from the
+  rounding's seam point, where before that start was dropped and the same
+  half walked from the top, and its cut, wrong either way (valid, removing
+  more than with the seam turned away), changed its volume. Two passes keep
+  every line the first pass finds as it was.
+- The two halves of each curve, on either side of the seam, are two lines
+  that share their ends a period apart. Once the half on one side was
+  walked, `IsPointOnLine` found the other side's crossing point on that
+  line (the same point in space) and marked it as done, and that half was
+  never walked. In the second pass a start point found on a walked line
+  only as the twin of that line's end across the seam (the same point, a
+  whole period apart in a parameter, and no line ending there on its own
+  side) starts its own line.
+
+Before, the section was empty for a ring of 10 across and more (the
+surfaces' own intersection and the faces' alike), and the Cut of the half
+torus left the torus face whole and part of the hole's floor outside it,
+an edge of three faces (one face too many: 17 faces for the item with six
+more holes instead of 16). With the ring 5 across the same first step is
+0.03 mm and the section was found through interior points; with the torus
+turned so that its seam misses the hole, always. Now the section's curves
+are found with the seam through the hole as with the seam turned away
+(the same length), and the Cut is valid, of the faces and the volume it
+has with the seam turned away.
+
+With the body right, the first item (the hole 0.02 micrometres inside the
+rim and a groove 0.2 across along the tube at the centre circle) hollows
+0.06 inside with the arc join as one valid solid, its cavity 789.980803
+mm3, the set of points 0.06 or more inside the body (counted on a grid,
+789.98087); the hole's floor, a strip narrower than the wall whose offset
+vanishes beside the tube along its edge, needs nothing more. The second
+item (the same hole 0.1 micrometres inside, six holes 0.1 across round the
+centre circle's point) still fails in the offset: the six holes alone
+crash it and with the hole near the rim it raises
+`NCollection_DataMap::Find`, mitcad#4517's two failures.
+
+## 6132: a hairline edge within its own vertex
+
+A closed chain of roundings that comes back to its start a little off its
+first section is closed by the fillet with a strip as wide as that gap:
+0.002 mm on a drafted pocket's floor. The strip's two short edges each start
+and end at one vertex, whose tolerance (0.0031 mm) is larger than the edge
+is long. The body is valid, but its face beside such an edge could not be
+split.
+
+### 6132-bopalgo-wiresplitter-hairline-edge-within-its-vertex-kept-in-the-outline
+
+The wire splitter (`BOPAlgo_WireSplitter`, `Path`) closes a loop where its
+way comes back to a vertex it left at the same point of the face within
+twice the vertex's tolerance. The short edge comes back at once: it became a
+loop of its own, and the outline went on without it. The strip was then the
+only face with that edge, and the solid's builder, which leaves out faces
+with an edge no other face shares until none is left, dropped the whole
+body. Now `SplitBlock` puts such edges aside before it looks for loops and
+puts each back into the loop that passes its vertex, between the edge that
+ends there and the one that starts there; where a cut meets that vertex too
+and several loops pass it, into the one whose two ends lie nearest to the
+edge's own.
+
+Such an edge has the same vertex at both ends, is open (a closed curve's
+middle is farther from its start than its end is), has no part outside its
+vertex (the boolean's own `IsMicroEdge`) and comes once in the outline. The
+patch adds no tolerance. A closed edge stays a loop, however small it is.
+
+The edge stays on all its faces or on none, or a face would have an edge no
+other face shares. `BOPAlgo_Builder::BuildSplitFaces` finds the edges to
+leave out before it splits any face (`EdgesWithinVerticesLeftOut`) and splits
+every face without them, also a face it would otherwise have passed on as it
+is:
+
+- an edge that lies inside a face of the operation (one of its In or section
+  edges) separates nothing there. That is so where a tool's face lies in the
+  wall's own plane, and in the removal of a wedge's strips and roundings
+  (port test 3818's body), where the faces round the gap, extended, are
+  trimmed by a general fuse.
+- a face with no width left is not in the result, and its short edges go with
+  it: the strip itself, where a tool's side makes its two long edges one, and
+  the strip a tool swept from the wall has on its side. The latter's long
+  side is a seam; it counts as a strip only where the face halfway between
+  the seam's two curves lies within the vertex's tolerance.
+
+An outline taken whole (a window inside the wall, a tool that only touches
+the wall's top) was still lost: `BRepTools_WireExplorer` stopped before the
+short edge when it was the last one left at its vertex and its far end was
+the nearer one (it lies folded back over the edge before it), so whether
+it visited the whole wire depended on the wire's first edge, and the
+boolean's classifier takes a wire not visited whole for a hole. It now goes
+on along an edge that starts within the wire's room in u and v there, as it
+does where several edges leave the vertex.
+
+The strip itself stays as the fillet makes it (mitcad#6156).
 
 ## Reports and tests
 
@@ -1056,11 +1242,9 @@ offset groups fix and break nothing (details in the patch tests document).
   edge-on from there. Points of the box-shaped cavity's bottom classify IN
   the pointed cavity's solid (without the patch they were rejected, OUT),
   points inside it OUT, and the checker accepts the block (without the
-  patch `BRepCheck_SubshapeNotInShape`). The join of the reported design's
-  257 bodies in `geometry/tests/test_join_many_bodies.cpp` keeps its merged
-  union. mitcad#1881 and a flat shell (a rectangle swept within its own
+  patch `BRepCheck_SubshapeNotInShape`). mitcad#1881 and a flat shell (a rectangle swept within its own
   plane) in the same test file: points in its plane outside it classify
-  OUT, and a pocketed block cut by it keeps its volume (with the patch's
+  OUT (with the patch's
   earlier form three of the points came out IN and the cut empty, as in
   OCCT's GTests BCutSimpleTest1 K1, K5, K7 and L1).
 - 1695: mitcad#1819 and the chains part of
@@ -1072,13 +1256,9 @@ offset groups fix and break nothing (details in the patch tests document).
 - 2170: mitcad#2170 and `geometry/tests/port/p2170-vertex-met-a-period-apart.cpp`
   (ctest `geometry.port.2170`): such a face built from scratch on a
   cylinder, split by the face builder from its own edges and with a
-  section line across it, in every order of the edges; and the reported
-  join of 31 bodies in `geometry/tests/test_join_holds_inputs.cpp`. With
+  section line across it, in every order of the edges. With
   the patch a bare rod's common with a finned rod holding it is the rod
-  (mitcad#2217: the test's rods built from scratch, fins beside and over
-  the rod's seam, its faces merged or not, joined with a plate, within
-  1e-6 both ways; the reported design's five bare rods no more than 1e-6
-  short in the union), so no patch of the common was needed. The
+  (mitcad#2217), so no patch of the common was needed. The
   reported ring's common with the union was checked within 5e-6, the
   spread of its volume about different points (mitcad#2262, above), with
   each face's vector integral of its normal and the joints of its pcurves
@@ -1095,14 +1275,7 @@ offset groups fix and break nothing (details in the patch tests document).
   ribbon; with the joints closed alone it moves by 4.2e-7), and the half
   cylinder as built. `geometry.suite.fillet_corners`,
   `test_two_roundings_mitred_at_a_short_edge`: the removed volume within
-  5e-5 of the booleans' (it failed with the joints closed alone). In
-  `geometry/tests/test_join_holds_inputs.cpp` (ctest
-  `geometry.join_holds_inputs`, from `MITCAD_MITCAD_REPORTED`) the
-  reported ring's common with the union is checked within 1e-6 both ways
-  like every body, and its volume about each of three points within 1e-9
-  of the ring's; the record keeps the strips the joints leave out of an
-  integration along the pcurves alone and the volumes that integration
-  gave.
+  5e-5 of the booleans' (it failed with the joints closed alone).
 - 2384: mitcad#2384 and `geometry/tests/test_mirror_loft_join.cpp` (ctest
   `geometry.mirror_loft_join`): the reporter's loft, alone and with its two
   end extrusions, joined to its mirror image is one valid solid reaching
@@ -1153,22 +1326,14 @@ offset groups fix and break nothing (details in the patch tests document).
   `geometry/tests/port/p2979-crossings-near-the-closing-vertex-of-a-closed-edge.cpp`
   (ctest `geometry.port.2979`): the outlines rebuilt with OCCT alone from the
   sketch solver's poles, the notch's section and cut, the boss and the pad
-  joined, the tangent boss joined. MitCad's own route in
-  `tools/cli/tests/closing_point_notch_boss.json` and
-  `tools/cli/tests/closing_point_pad_boss_join.json` (ctests
-  `cli.closing_point_notch_boss`, `cli.closing_point_pad_boss_join`), and
-  the holes and the 0.0001 mm notch of the stress items run end to end in
-  mitcad#3153 in `tools/cli/tests/closing_point_hole_seam.json` (ctest
-  `cli.closing_point_hole_seam`). In
-  the OCCT lab, the cases 2979-closing-point, 2979-rebuilt-outlines,
+  joined, the tangent boss joined. In the OCCT lab, the cases 2979-closing-point,
+  2979-rebuilt-outlines,
   2980-closing-point-options and 2980-pad-located.
-- 3037: mitcad#3037 and `geometry/tests/test_seam_booleans.cpp` (ctest
-  `geometry.seam_booleans`): MitCad's Cut of the notch on the torus's seam
-  and of the hole tangent at the seam's vertex, each removing what it
-  removes with the torus turned away from the seam, and the Join of the
-  boss crossing the spline outline before its closing vertex (overhanging
-  by 1e-5 and 1e-6 mm), one valid solid of both volumes, as with both
-  turned. In the OCCT lab, the cases 3037-notch-on-torus-seam,
+- 3037: mitcad#3037 and the ctest `geometry.port.3037`: the cut of the
+  notch on the torus's seam and of the hole tangent at the seam's vertex,
+  each removing what it removes with the torus turned away from the seam,
+  and the join of the boss crossing the spline outline before its closing
+  vertex. In the OCCT lab, the cases 3037-notch-on-torus-seam,
   3037-hole-tangent-at-torus-seam, 3037-boss-crossing-near-closing-vertex
   and 3037-boss-crossing-near-closing-vertex-rebuilt.
 - 3382: mitcad#3382 and
@@ -1194,3 +1359,32 @@ offset groups fix and break nothing (details in the patch tests document).
   3638-notch-places-cut-non-destructively,
   3638-notch-with-the-closing-point-just-outside and
   3638-offset-arc-join-volume.
+- 4527: mitcad#4527 (GitHub mitcad/Mitcad#1578) and
+  `geometry/tests/port/p4527-cone-faces-merged-along-their-slant.cpp`
+  (ctest `geometry.port.4527`): a ring revolved from a triangle whose slanted
+  side is two edges, merged, with OCCT alone: one cone face, the volume of the
+  same with the side one edge, small tolerances. The reported gear in
+  `tools/cli/gear-chamfer-revolve-reported-test.py` (ctest
+  `cli.gear_chamfer_revolve_reported`): valid, the volume of the same Cut
+  by one cone face, its centre of mass on its axis, as opened, edited and
+  reopened, the excluded motor's bodies as before the Cut.
+- 4518: mitcad#4518 and
+  `geometry/tests/port/p4518-section-across-a-torus-seam-narrower-than-the-first-step.cpp`
+  (ctest `geometry.port.4518`): the section of a torus 1000 across (tube 1)
+  with the side of a hole 0.12 across on its seam meridian, the same length
+  as with the torus turned away, and the Cut of the half torus by the hole
+  (40 and 0.02 micrometres inside the outer rim) valid, of 4 faces and the
+  volume of the turned cut, with OCCT alone. MitCad's Cut of the two stress
+  items' bodies in `geometry/tests/test_torus_seam_hole_cut.cpp` (ctest
+  `geometry.torus_seam_hole_cut`). In the OCCT lab, the case
+  4518-section-across-a-torus-seam-narrower-than-the-first-step.
+- 6132: mitcad#6132 (MitCad Cloud report #2360) and
+  `geometry/tests/port/p6132-hairline-edge-within-its-vertex-in-a-split-outline.cpp`
+  (ctest `geometry.port.6132`): a face with such an edge on a plane and on
+  a cylinder, rebuilt, cut by a notch and from the edge's own vertex, in every
+  order of its edges; its wire explored from every edge; and a wedge's strips
+  and roundings removed, with OCCT alone. The reported design in
+  `tools/cli/pattern-notch-hairline-wall-reported-test.py` (ctest
+  `cli.pattern_notch_hairline_wall_reported`). In the OCCT lab, the cases
+  6132-pocket-wall-with-a-hairline-edge-cut and
+  6132-wall-with-a-hairline-edge-met-flush.

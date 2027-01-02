@@ -3,6 +3,7 @@
 # check-all sources: app/forms/FormData.cpp app/forms/FormData.hpp app/forms/ParameterForm.cpp
 # check-all sources: app/forms/ParameterForm.hpp app/forms/FormPropertiesDialog.cpp app/forms/FormPropertiesDialog.hpp
 # check-all sources: app/browser/ParametersDialog.cpp app/browser/ParametersDialog.hpp app/framework/TestDriver.cpp tools/cli
+# check-all sources: app/framework/IconSizeStyle.cpp app/framework/TestDriverWidgets.cpp
 # check-all sources: tools/ui-scripts/parameter-form.mitcad-ui tools/ui-scripts/parameter-form.json
 # The design's form in Edit Parameters (mitcad#2691, docs/parameter-forms.md)
 # through the real UI, the shared input script
@@ -15,7 +16,11 @@
 #   - Holes off hides Hole_D, on shows it again.
 #   - Hole_D's reset button puts its formula back.
 #   - Finish is chosen from its drop-down's labels.
-#   - Form Properties… gives Hole_D a label.
+#   - Form Properties… gives Hole_D a label; its OK and Cancel have no
+#     icon (mitcad#5569; the script's expect-widget-property steps, a
+#     failed one stops the driver).
+# On Qt's GTK platform theme (QT_QPA_PLATFORMTHEME=gtk3), which gave a
+# dialog's standard buttons its red cross and green check icons.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-parameter-form-test.sh
@@ -25,9 +30,11 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-parameter-form.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-parameter-form.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export QT_QPA_PLATFORMTHEME=gtk3
+unset GTK_THEME MITCAD_TEST_COLOR_SCHEME
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/parameter-form.mitcad-ui
 "$cli" run "$here/ui-scripts/parameter-form.json" --save "$work/parameter-form.mitcad" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; ui_fail "mitcad-cli: the design"; exit 1; }

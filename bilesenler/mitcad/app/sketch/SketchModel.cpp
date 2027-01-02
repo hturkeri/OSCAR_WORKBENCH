@@ -2,7 +2,10 @@
 #include "SketchModel.hpp"
 
 #include <algorithm>
+#include <iterator>
+#include <vector>
 
+#include <OSD_Parallel.hxx>
 #include <QJsonArray>
 #include <QSet>
 
@@ -18,7 +21,9 @@ const char* const kRefFields[] = {"point", "entity", "line", "curve", "arc",
                                   "ellipse", "a", "b", "axis", "circle",
                                   // A spline's tangent handle and what a
                                   // handle relation refers to (mitcad#3619).
-                                  "handle", "to"};
+                                  // A control polygon segment
+                                  // (mitcad#4706), before what it relates to.
+                                  "handle", "segment", "to"};
 
 V2 v2(const QJsonValue& value) {
   const QJsonArray xy = value.toArray();
@@ -44,6 +49,11 @@ QStringList refsOf(const QJsonObject& object) {
       const QStringList handle = text.split(QLatin1Char(':'));
       if (handle.size() == 3 && (handle[2] == QStringLiteral("after") || handle[2] == QStringLiteral("before"))) {
         refs << handle[0] << handle[1];
+      } else if (const QStringList span = handle.value(1).split(QLatin1Char('-'));
+                 handle.size() == 2 && span.size() == 2) {
+        // A control polygon segment (`c7:p3-p4`, mitcad#4706) names its
+        // spline and its two control points.
+        refs << handle[0] << span[0] << span[1];
       } else if (text.size() > 1 && (text.startsWith(QLatin1Char('p')) || text.startsWith(QLatin1Char('c')))) {
         refs << text;
       }
@@ -102,6 +112,97 @@ Curve2 curveOf(const QString& type, const QJsonObject& g) {
   return c;
 }
 
+// How many of the sketch's `entities` each task reads (mitcad#5495).
+constexpr int kEntitiesPerRun = 1024;
+
+// The points and curves read from a run of the sketch's `entities`
+// (mitcad#5495), in their order.
+struct EntitiesRead {
+  std::vector<PointData> points;
+  std::vector<CurveData> curves;
+};
+
+// One item of the sketch's `entities`: a point, a curve, or nothing (a
+// curve without geometry). Reads only its own object, so that runs of the
+// list are read on all cores.
+void readEntity(const QJsonObject& e, EntitiesRead& into) {
+  const QString type = e.value(QStringLiteral("type")).toString();
+  if (type == QStringLiteral("point")) {
+    PointData p;
+    p.id = e.value(QStringLiteral("id")).toString();
+    p.at = v2(e.value(QStringLiteral("at")));
+    p.fixed = flag(e, "fixed");
+    p.construction = flag(e, "construction");
+    p.reference = flag(e, "reference");
+    p.constrained = flag(e, "fully_constrained");
+    // An inner control point of a spline that follows its original
+    // pieces (mitcad#4153) is computed as a derived offset's is: not a
+    // point to pick or drag.
+    p.derived = flag(e, "derived") || flag(e, "fitted");
+    p.axis = e.value(QStringLiteral("axis")).toString();
+    into.points.push_back(std::move(p));
+    return;
+  }
+  const QJsonObject geometry = e.value(QStringLiteral("geometry")).toObject();
+  if (geometry.isEmpty()) {
+    return;
+  }
+  CurveData c;
+  c.id = e.value(QStringLiteral("id")).toString();
+  c.type = type;
+  c.curve = curveOf(type, geometry);
+  c.start = e.value(QStringLiteral("start")).toString();
+  c.end = e.value(QStringLiteral("end")).toString();
+  c.center = e.value(QStringLiteral("center")).toString();
+  for (const char* field : {"start", "end", "center", "major", "apex"}) {
+    const QString id = e.value(QLatin1String(field)).toString();
+    if (!id.isEmpty()) {
+      c.points << id;
+    }
+  }
+  // A conic (mitcad#2236) also lists its points as a spline's `control`
+  // (start, apex, end), which it has above already.
+  if (c.isConic()) {
+    c.apex = e.value(QStringLiteral("apex")).toString();
+    c.rho = e.value(QStringLiteral("rho")).toDouble(0.5);
+    c.rhoExpression = e.value(QStringLiteral("rho_expression")).toString();
+  } else {
+    for (const char* field : {"control", "points"}) {
+      for (const QJsonValue& id : e.value(QLatin1String(field)).toArray()) {
+        c.points << id.toString();
+      }
+    }
+  }
+  c.closed = flag(e, "closed");
+  if (c.isSpline() && !c.closed && c.start.isEmpty() && !c.points.isEmpty()) {
+    c.start = c.points.first();
+    c.end = c.points.last();
+  }
+  c.construction = flag(e, "construction");
+  c.centerline = flag(e, "centerline");
+  c.fixed = flag(e, "fixed");
+  c.reference = flag(e, "reference");
+  c.constrained = flag(e, "fully_constrained");
+  c.axis = e.value(QStringLiteral("axis")).toString();
+  // A fit point spline's tangent handles (mitcad#2627).
+  for (const QJsonValue& handleValue : e.value(QStringLiteral("handles")).toArray()) {
+    const QJsonObject h = handleValue.toObject();
+    SplineHandle handle;
+    handle.point = h.value(QStringLiteral("point")).toString();
+    handle.at = v2(h.value(QStringLiteral("at")));
+    if (h.contains(QStringLiteral("before"))) {
+      handle.before = v2(h.value(QStringLiteral("before")));
+    }
+    if (h.contains(QStringLiteral("after"))) {
+      handle.after = v2(h.value(QStringLiteral("after")));
+    }
+    handle.own = flag(h, "own");
+    handle.drag = h.value(QStringLiteral("drag")).toString();
+    c.handles.push_back(handle);
+  }
+  into.curves.push_back(std::move(c));
+}
+
 } // namespace
 
 bool SketchModel::load(const QJsonObject& sketch) {
@@ -149,6 +250,10 @@ bool SketchModel::load(const QJsonObject& sketch) {
     } else if (source.isObject() && source.toObject().contains(QStringLiteral("feature"))) {
       // An Intersection Curve's curve (mitcad#1405): "F5/curve".
       projection.source = source.toObject().value(QStringLiteral("feature")).toString() + QStringLiteral("/curve");
+    } else if (source.isObject() && flag(source.toObject(), "whole_body")) {
+      // A whole body's outline (mitcad#8213), as the model's messages name it.
+      projection.source = QStringLiteral("the whole body");
+      projection.topo = true;
     } else if (source.isObject()) {
       // Another sketch's curve or point (mitcad#904): "F5/c3", as the
       // model's messages name it; no body item matches it.
@@ -215,7 +320,38 @@ bool SketchModel::load(const QJsonObject& sketch) {
   dof = sketch.value(QStringLiteral("dof")).toInt();
   points.clear();
   curves.clear();
+  // Made again at the next lookup (mitcad#4966): the lists may come back
+  // as long, in the same storage, with other ids.
+  m_pointIndex = IdIndex();
+  m_curveIndex = IdIndex();
   constraints.clear();
+  // Shared curve ends that can be separated (mitcad#5551).
+  joints.clear();
+  m_jointIndex = IdIndex();
+  for (const QJsonValue& value : sketch.value(QStringLiteral("joints")).toArray()) {
+    const QJsonObject j = value.toObject();
+    JointData joint;
+    joint.id = j.value(QStringLiteral("point")).toString();
+    for (const QJsonValue& curve : j.value(QStringLiteral("curves")).toArray()) {
+      joint.curves << curve.toString();
+    }
+    joints.push_back(joint);
+  }
+  // The profile curves' open ends (mitcad#5753), as the regions found them:
+  // the sketch's last answer's, none from an earlier sketch or edit.
+  openEnds.clear();
+  for (const QJsonValue& value : sketch.value(QStringLiteral("open_ends")).toArray()) {
+    const QJsonObject e = value.toObject();
+    OpenEndData end;
+    end.curve = e.value(QStringLiteral("curve")).toString();
+    end.at = v2(e.value(QStringLiteral("point")));
+    openEnds.push_back(end);
+  }
+  // And those that touch a curve but are not attached (mitcad#7657).
+  touchingEnds.clear();
+  for (const QJsonValue& value : sketch.value(QStringLiteral("touching_ends")).toArray()) {
+    touchingEnds.push_back(v2(value.toObject().value(QStringLiteral("point"))));
+  }
   dimensions.clear();
   texts.clear();
   conflicts.clear();
@@ -262,83 +398,40 @@ bool SketchModel::load(const QJsonObject& sketch) {
   // the component's coordinates as the frame is.
   surface = SketchSurface::fromJson(sketch.value(QStringLiteral("surface")));
 
-  for (const QJsonValue& value : sketch.value(QStringLiteral("entities")).toArray()) {
-    const QJsonObject e = value.toObject();
-    const QString type = e.value(QStringLiteral("type")).toString();
-    if (type == QStringLiteral("point")) {
-      PointData p;
-      p.id = e.value(QStringLiteral("id")).toString();
-      p.at = v2(e.value(QStringLiteral("at")));
-      p.fixed = flag(e, "fixed");
-      p.construction = flag(e, "construction");
-      p.reference = flag(e, "reference");
-      p.constrained = flag(e, "fully_constrained");
-      p.derived = flag(e, "derived");
-      p.axis = e.value(QStringLiteral("axis")).toString();
-      points.push_back(p);
-      continue;
-    }
-    const QJsonObject geometry = e.value(QStringLiteral("geometry")).toObject();
-    if (geometry.isEmpty()) {
-      continue;
-    }
-    CurveData c;
-    c.id = e.value(QStringLiteral("id")).toString();
-    c.type = type;
-    c.curve = curveOf(type, geometry);
-    c.start = e.value(QStringLiteral("start")).toString();
-    c.end = e.value(QStringLiteral("end")).toString();
-    c.center = e.value(QStringLiteral("center")).toString();
-    for (const char* field : {"start", "end", "center", "major", "apex"}) {
-      const QString id = e.value(QLatin1String(field)).toString();
-      if (!id.isEmpty()) {
-        c.points << id;
-      }
-    }
-    // A conic (mitcad#2236) also lists its points as a spline's `control`
-    // (start, apex, end), which it has above already.
-    if (c.isConic()) {
-      c.apex = e.value(QStringLiteral("apex")).toString();
-      c.rho = e.value(QStringLiteral("rho")).toDouble(0.5);
-      c.rhoExpression = e.value(QStringLiteral("rho_expression")).toString();
-    } else {
-      for (const char* field : {"control", "points"}) {
-        for (const QJsonValue& id : e.value(QLatin1String(field)).toArray()) {
-          c.points << id.toString();
+  // The points and curves read on all cores in runs of the list
+  // (mitcad#5495: a dense drawing's 50 192 items, read one by one, were
+  // most of sketch mode's load), then put in their order: each run reads
+  // only the list, which nothing changes meanwhile, into lists of its own.
+  const QJsonArray entities = sketch.value(QStringLiteral("entities")).toArray();
+  const int entityCount = static_cast<int>(entities.size());
+  const int runs = (entityCount + kEntitiesPerRun - 1) / kEntitiesPerRun;
+  std::vector<EntitiesRead> read(static_cast<std::size_t>(runs));
+  OSD_Parallel::For(
+      0, runs,
+      [&entities, &read, entityCount](int run) {
+        EntitiesRead& into = read[static_cast<std::size_t>(run)];
+        const int last = std::min(entityCount, (run + 1) * kEntitiesPerRun);
+        for (int i = run * kEntitiesPerRun; i < last; ++i) {
+          readEntity(entities.at(i).toObject(), into);
         }
-      }
-    }
-    c.closed = flag(e, "closed");
-    if (c.isSpline() && !c.closed && c.start.isEmpty() && !c.points.isEmpty()) {
-      c.start = c.points.first();
-      c.end = c.points.last();
-    }
-    c.construction = flag(e, "construction");
-    c.centerline = flag(e, "centerline");
-    c.fixed = flag(e, "fixed");
-    c.reference = flag(e, "reference");
-    c.constrained = flag(e, "fully_constrained");
-    c.axis = e.value(QStringLiteral("axis")).toString();
-    // A fit point spline's tangent handles (mitcad#2627).
-    for (const QJsonValue& handleValue : e.value(QStringLiteral("handles")).toArray()) {
-      const QJsonObject h = handleValue.toObject();
-      SplineHandle handle;
-      handle.point = h.value(QStringLiteral("point")).toString();
-      handle.at = v2(h.value(QStringLiteral("at")));
-      if (h.contains(QStringLiteral("before"))) {
-        handle.before = v2(h.value(QStringLiteral("before")));
-      }
-      if (h.contains(QStringLiteral("after"))) {
-        handle.after = v2(h.value(QStringLiteral("after")));
-      }
-      handle.own = flag(h, "own");
-      handle.drag = h.value(QStringLiteral("drag")).toString();
-      c.handles.push_back(handle);
-    }
-    curves.push_back(c);
+      },
+      runs < 2);
+  std::size_t pointCount = 0;
+  std::size_t curveCount = 0;
+  for (const EntitiesRead& run : read) {
+    pointCount += run.points.size();
+    curveCount += run.curves.size();
   }
-  // A derived offset's spline (P4): only its ends are points to snap to and
-  // pick, its other control points are the offset's.
+  points.reserve(pointCount);
+  curves.reserve(curveCount);
+  for (EntitiesRead& run : read) {
+    std::move(run.points.begin(), run.points.end(), std::back_inserter(points));
+    std::move(run.curves.begin(), run.curves.end(), std::back_inserter(curves));
+  }
+  read.clear();
+  // A derived offset's spline (P4), and one that follows its original
+  // pieces (mitcad#4153): only its ends are points to snap to and pick, its
+  // other control points are the offset's or the conversion's.
   QSet<QString> ends;
   for (const CurveData& c : curves) {
     ends << c.start << c.end << c.center;
@@ -379,6 +472,7 @@ bool SketchModel::load(const QJsonObject& sketch) {
     // A driving dimension's parameter, a driven one's reference (mitcad#231).
     d.parameter = k.value(d.driven ? QStringLiteral("reference") : QStringLiteral("value")).toString();
     d.expression = k.value(QStringLiteral("expression")).toString();
+    d.parameterLink = flag(k, "parameter_link");
     d.comment = k.value(QStringLiteral("comment")).toString();
     d.limited = k.value(QStringLiteral("limited")).toString();
     d.limitMessage = k.value(QStringLiteral("limit_message")).toString();
@@ -386,8 +480,11 @@ bool SketchModel::load(const QJsonObject& sketch) {
     const QJsonObject offsetLabel = k.value(QStringLiteral("offset_label")).toObject();
     d.offsetLabel = offsetLabel.value(QStringLiteral("offset")).toString();
     d.offsetRank = offsetLabel.value(QStringLiteral("rank")).toInt();
+    // Its own tolerance (mitcad#8219).
+    d.toleranceText = k.value(QStringLiteral("tolerance_text")).toString();
+    d.toleranceLimits = k.value(QStringLiteral("tolerance")).toObject().value(QStringLiteral("type")).toString() ==
+                        QStringLiteral("limits");
     d.measured = number(k, "measured");
-    d.signedOffset = flag(k, "signed");
     if (k.value(QStringLiteral("text")).isArray()) {
       d.text = v2(k.value(QStringLiteral("text")));
     }
@@ -414,6 +511,8 @@ bool SketchModel::load(const QJsonObject& sketch) {
     const QJsonObject path = t.value(QStringLiteral("path")).toObject();
     text.path = path.value(QStringLiteral("curve")).toString();
     text.above = path.value(QStringLiteral("above")).toBool(true);
+    text.pathValign = path.value(QStringLiteral("valign"))
+                          .toString(text.above ? QStringLiteral("baseline") : QStringLiteral("top"));
     text.fit = flag(path, "fit");
     text.flipX = flag(t, "flip_x");
     text.flipY = flag(t, "flip_y");
@@ -444,6 +543,32 @@ bool SketchModel::load(const QJsonObject& sketch) {
                        ? followed.value(QStringLiteral("expression")).toString()
                        : followed.value(QStringLiteral("parameter")).toString();
     }
+    // Its numbers that follow parameters (mitcad#4328), shown as the text
+    // parameter is.
+    const QJsonObject numbers = t.value(QStringLiteral("numbers")).toObject();
+    const auto followedNumber = [&numbers](const char* field) {
+      const QJsonObject n = numbers.value(QLatin1String(field)).toObject();
+      if (n.isEmpty()) {
+        return QString();
+      }
+      return n.value(QStringLiteral("own")).toBool() ? n.value(QStringLiteral("expression")).toString()
+                                                     : n.value(QStringLiteral("parameter")).toString();
+    };
+    text.heightExpression = followedNumber("height");
+    text.xExpression = followedNumber("x");
+    text.yExpression = followedNumber("y");
+    text.angleExpression = followedNumber("angle");
+    text.spacingExpression = followedNumber("spacing");
+    // Line Spacing, Width Scale (%), Frame Margin and Fit to Frame
+    // (mitcad#5708).
+    text.lineSpacing = number(t, "line_spacing");
+    text.widthScale = t.value(QStringLiteral("width_scale")).toDouble(100.0);
+    text.frameMargin = number(t, "frame_margin");
+    text.fitFrame = flag(t, "fit_frame");
+    text.heightUsed = number(t, "height_used");
+    text.lineSpacingExpression = followedNumber("line_spacing");
+    text.widthScaleExpression = followedNumber("width_scale");
+    text.frameMarginExpression = followedNumber("frame_margin");
     texts.push_back(text);
   }
   // The regions a text's contours bound, letters and counters (mitcad#1369).
@@ -537,6 +662,9 @@ bool SketchModel::load(const QJsonObject& sketch) {
     b.open = k.value(QStringLiteral("open")).toBool();
     b.temporary = k.value(QStringLiteral("temporary")).toBool();
     b.since = k.value(QStringLiteral("since")).toInt();
+    for (const QJsonValue& e : k.value(QStringLiteral("beside")).toArray()) {
+      b.beside << e.toString();
+    }
     b.lost = k.value(QStringLiteral("lost")).toInt();
     blocks.push_back(b);
   }
@@ -562,6 +690,7 @@ bool SketchModel::load(const QJsonObject& sketch) {
     o.symmetric = flag(k, "symmetric");
     offsets.push_back(o);
   }
+  addDerivedOffsetLabels(sketch);
   // Equation curves' formulas (mitcad#2237).
   equations.clear();
   for (const QJsonValue& value : sketch.value(QStringLiteral("equations")).toArray()) {
@@ -577,7 +706,64 @@ bool SketchModel::load(const QJsonObject& sketch) {
     e.tolerance = q.value(QStringLiteral("tolerance")).toDouble(0.01);
     e.pointCount = q.value(QStringLiteral("point_count")).toInt();
     e.variableUnit = q.value(QStringLiteral("variable_unit")).toString(QStringLiteral("none"));
+    e.expressionUnits = q.value(QStringLiteral("expression_units")).toObject();
     equations.push_back(e);
+  }
+  // Linked Convert to Curve records (mitcad#4153): `"auto"` or a number for
+  // the tolerance and Maximum Control Points.
+  curveFits.clear();
+  for (const QJsonValue& value : sketch.value(QStringLiteral("curve_fits")).toArray()) {
+    const QJsonObject k = value.toObject();
+    CurveFitData f;
+    f.id = k.value(QStringLiteral("id")).toString();
+    for (const QJsonValue& s : k.value(QStringLiteral("sources")).toArray()) {
+      f.sources << s.toObject().value(QStringLiteral("curve")).toString();
+    }
+    for (const QJsonValue& r : k.value(QStringLiteral("results")).toArray()) {
+      f.splines << r.toObject().value(QStringLiteral("spline")).toString();
+    }
+    f.closed = flag(k, "closed");
+    const QJsonObject settings = k.value(QStringLiteral("settings")).toObject();
+    const QJsonValue tolerance = settings.value(QStringLiteral("tolerance"));
+    f.autoTolerance = !tolerance.isDouble();
+    f.tolerance = tolerance.toDouble();
+    const QJsonValue most = settings.value(QStringLiteral("max_control_points"));
+    f.maxControlPoints = most.isDouble() ? most.toInt() : 0;
+    f.keepCorners = flag(settings, "keep_corners");
+    f.cornerAngle = settings.value(QStringLiteral("corner_angle")).toDouble(30.0);
+    f.start = settings.value(QStringLiteral("start")).toString(QStringLiteral("position"));
+    f.end = settings.value(QStringLiteral("end")).toString(QStringLiteral("position"));
+    f.outOfDate = k.value(QStringLiteral("state")).toString() == QStringLiteral("out_of_date");
+    f.reason = k.value(QStringLiteral("reason_message")).toString();
+    curveFits.push_back(f);
+  }
+  // Airfoils drawn from their values (mitcad#6184).
+  airfoils.clear();
+  for (const QJsonValue& value : sketch.value(QStringLiteral("airfoils")).toArray()) {
+    const QJsonObject k = value.toObject();
+    AirfoilData a;
+    a.id = k.value(QStringLiteral("id")).toString();
+    a.upper = k.value(QStringLiteral("upper")).toString();
+    for (const char* member : {"upper", "lower", "trailing_edge", "chord", "leading_edge", "upper_end", "lower_end",
+                               "chord_end", "pivot", "quarter_chord"}) {
+      const QString id = k.value(QLatin1String(member)).toString(); // none: a sharp trailing edge
+      if (!id.isEmpty() && !a.members.contains(id)) {
+        a.members << id;
+      }
+    }
+    // The points between the ends are the airfoil's too, as the model
+    // counts them: a click on a surface often lands on one.
+    for (const char* side : {"upper", "lower"}) {
+      if (const CurveData* c = curve(k.value(QLatin1String(side)).toString()); c != nullptr) {
+        for (const QString& point : c->points) {
+          if (!a.members.contains(point)) {
+            a.members << point;
+          }
+        }
+      }
+    }
+    a.section = k.value(QStringLiteral("section")).toObject();
+    airfoils.push_back(a);
   }
 
   for (const QJsonValue& set : sketch.value(QStringLiteral("conflicts")).toArray()) {
@@ -598,22 +784,27 @@ std::vector<SuccessorData> SketchModel::successors() const {
   return out;
 }
 
-const PointData* SketchModel::point(const QString& id) const {
-  for (const PointData& p : points) {
-    if (p.id == id) {
-      return &p;
+std::vector<std::pair<QString, QString>> SketchModel::projectedSketches() const {
+  std::vector<std::pair<QString, QString>> out;
+  for (const ProjectionData& projection : projections) {
+    // Another sketch's curve is "F5/c3" (load); "F5/curve" is an
+    // Intersection Curve's, "F5/datum" a datum's, a point "F5/p4".
+    const QStringList parts = projection.source.split(QLatin1Char('/'));
+    if (parts.size() != 2 || !parts[0].startsWith(QLatin1Char('F')) || parts[1].size() < 2 ||
+        !parts[1].startsWith(QLatin1Char('c'))) {
+      continue;
+    }
+    bool number = false;
+    parts[1].mid(1).toInt(&number);
+    if (!number) {
+      continue;
+    }
+    const std::pair<QString, QString> entry{parts[0], projection.occurrence};
+    if (std::find(out.begin(), out.end(), entry) == out.end()) {
+      out.push_back(entry);
     }
   }
-  return nullptr;
-}
-
-const CurveData* SketchModel::curve(const QString& id) const {
-  for (const CurveData& c : curves) {
-    if (c.id == id) {
-      return &c;
-    }
-  }
-  return nullptr;
+  return out;
 }
 
 const TextData* SketchModel::text(const QString& id) const {
@@ -697,6 +888,33 @@ const EquationData* SketchModel::equationOf(const QString& curve) const {
   return nullptr;
 }
 
+const AirfoilData* SketchModel::airfoilOf(const QString& entity) const {
+  for (const AirfoilData& a : airfoils) {
+    if (a.members.contains(entity)) {
+      return &a;
+    }
+  }
+  return nullptr;
+}
+
+const CurveFitData* SketchModel::curveFitOf(const QString& curve) const {
+  for (const CurveFitData& f : curveFits) {
+    if (f.splines.contains(curve)) {
+      return &f;
+    }
+  }
+  return nullptr;
+}
+
+const CurveFitData* SketchModel::outOfDateFit() const {
+  for (const CurveFitData& f : curveFits) {
+    if (f.outOfDate) {
+      return &f;
+    }
+  }
+  return nullptr;
+}
+
 const ConstraintData* SketchModel::constraint(const QString& id) const {
   for (const ConstraintData& c : constraints) {
     if (c.id == id) {
@@ -705,6 +923,8 @@ const ConstraintData* SketchModel::constraint(const QString& id) const {
   }
   return nullptr;
 }
+
+const JointData* SketchModel::joint(const QString& point) const { return findById(joints, m_jointIndex, point); }
 
 const DimensionData* SketchModel::dimension(const QString& id) const {
   for (const DimensionData& d : dimensions) {
@@ -721,6 +941,9 @@ std::optional<V2> SketchModel::pointAt(const QString& id) const {
   }
   if (const CurveData* c = curve(midpointCurve(id))) {
     return c->curve.middle();
+  }
+  if (const auto h = handle(id)) {
+    return h->tip;
   }
   return std::nullopt;
 }

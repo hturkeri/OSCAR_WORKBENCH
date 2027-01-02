@@ -404,6 +404,25 @@ fn volume<S>(bodies: &[&(Sig, S)]) -> f64 {
     bodies.iter().map(|(s, _)| s.volume).sum()
 }
 
+/// The centre of the material an operation adds (removes, where it takes
+/// more away than it adds): the bodies it changed, `after`, less those they
+/// were, `before`, each weighed by its volume (mitcad#5112: where the
+/// file's result lies against the replay's tells a result of the file
+/// shifted against its definition from one that is shaped otherwise).
+/// None where the volumes cancel.
+fn added_centre<S>(after: &[&(Sig, S)], before: &[&(Sig, S)]) -> Option<[f64; 3]> {
+    let change = volume(after) - volume(before);
+    if change.abs() < 1e-9 {
+        return None;
+    }
+    let moment = |bodies: &[&(Sig, S)], i: usize| -> f64 {
+        bodies.iter().map(|(s, _)| s.volume * s.center[i]).sum()
+    };
+    Some(std::array::from_fn(|i| {
+        (moment(after, i) - moment(before, i)) / change
+    }))
+}
+
 impl<K: ImportKernel> Importer<'_, K> {
     /// Records candidate `c`, which built a result the file's history did
     /// not take on the bodies at undo depth `depth`: the first decoded
@@ -530,6 +549,18 @@ impl<K: ImportKernel> Importer<'_, K> {
             clock.elapsed().as_secs_f64(),
             report.summary()
         );
+        if tracing()
+            && let (Some(a), Some(b)) =
+                (added_centre(&ours, &gone), added_centre(&theirs, &replaced))
+        {
+            trace!(
+                "{name}: the material it changes is centred at {:.3?}, the file's at {:.3?}: \
+                 the file's {:.3?} from it",
+                a,
+                b,
+                crate::geom::sub(b, a)
+            );
+        }
         Some(Measured {
             report,
             ours: our_side.map(|s| s.points).unwrap_or_default(),
@@ -552,7 +583,7 @@ impl<K: ImportKernel> Importer<'_, K> {
         c: &Candidate,
         item_name: Option<&str>,
     ) -> Result<Vec<FeatureUid>, String> {
-        let budget = self.options.item_seconds;
+        let budget = self.options.item_time();
         self.within(budget, |s| s.try_candidate(index, c, item_name))
     }
 
@@ -601,7 +632,8 @@ impl<K: ImportKernel> Importer<'_, K> {
         states: geometric::States,
         reason: &str,
     ) -> bool {
-        if !self.options.accept_deviations.accepts(index) {
+        // (Preserve Parametric History keeps every one, mitcad#7372.)
+        if !self.options.preserve_history && !self.options.accept_deviations.accepts(index) {
             return false;
         }
         let state = states.after;

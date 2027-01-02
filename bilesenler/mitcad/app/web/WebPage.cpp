@@ -25,9 +25,11 @@
 
 #include "framework/Command.hpp"
 #include "framework/Json.hpp"
+#include "framework/OpeningDesign.hpp"
 #include "framework/ResultCache.hpp"
 #include "mitcad_bridge/lib.h"
 #include "rust/cxx.h"
+#include "web/ComponentView.hpp"
 #include "web/DocumentContext.hpp"
 #include "web/WebGlb.hpp"
 
@@ -203,16 +205,14 @@ namespace {
 // computed with the result store (P7d) as opening the design computes it.
 // Throws what loading throws.
 rust::Box<Document> loadComputed(const QFileInfo& design) {
+  const OpeningDesign opening; // the memory guard's words (mitcad#7468)
   rust::Box<Document> document = load_design(rustStr(design.absoluteFilePath().toUtf8()));
-  const QByteArray store = resultStoreDirectory().toUtf8();
-  const QByteArray buildId = resultStoreBuildId().toUtf8();
-  const QByteArray label = design.fileName().toUtf8();
-  document->set_result_store(rustStr(store), rustStr(buildId), rustStr(label));
+  useResultStore(*document, design.fileName());
   document->command(rustStr(compactJson(
       {{QStringLiteral("cmd"), QStringLiteral("update_links")}, {QStringLiteral("base"), design.absolutePath()}})));
   const QJsonObject recomputed =
       parseObject(document->command(rustStr(compactJson({{QStringLiteral("cmd"), QStringLiteral("recompute")}}))));
-  if (!store.isEmpty() && recomputed.value(QStringLiteral("recomputed")).toInt() > 0) {
+  if (recomputed.value(QStringLiteral("recomputed")).toInt() > 0) {
     document->persist_results(resultStoreMinMs());
   }
   return document;
@@ -257,6 +257,24 @@ GltfResult writeGltfOfFile(const QString& designPath, const QString& path, const
     const rust::Box<Document> document = loadComputed(design);
     const DocumentContext model(*document);
     return writeGltf(model, path, own);
+  } catch (const std::exception& e) {
+    GltfResult result;
+    result.error = unreadable(designPath, e);
+    return result;
+  }
+}
+
+GltfResult writeComponentViewOfFile(const QString& designPath, const QString& path, qint64 maxBytes,
+                                    const std::function<bool()>& cancelled) {
+  const QFileInfo design(designPath);
+  ComponentViewOptions options;
+  options.maxBytes = maxBytes;
+  options.title = design.completeBaseName();
+  options.designFolder = design.absolutePath();
+  options.cancelled = cancelled;
+  try {
+    rust::Box<Document> document = loadComputed(design);
+    return writeComponentView(*document, path, options);
   } catch (const std::exception& e) {
     GltfResult result;
     result.error = unreadable(designPath, e);

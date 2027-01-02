@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <memory>
+#include <unordered_set>
+#include <vector>
 
+#include <BRepTools.hxx>
+#include <BRep_Tool.hxx>
+#include <Poly_Triangulation.hxx>
+#include <Precision.hxx>
 #include <Prs3d_Drawer.hxx>
+#include <SelectMgr_SelectableObject.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Shape.hxx>
 
 #include "mitcad/geometry/shape.hpp"
 #include "mitcad/io/mesh.hpp"
@@ -72,7 +85,11 @@ constexpr std::size_t kViewFaceTriangles = 20000;
 // small_circle_segments; by the body's deviation, a circle of 365 times it
 // or more keeps the 6 degrees, one of 15 times it or less gets 12 pieces).
 // Full detail: the angle for every circle, as before. Only the view's
-// meshes; the exports' presets mesh as they did.
+// meshes; the exports' presets mesh as they did. Adaptive also cuts the
+// curved edges of a face whose boundary alone is over the face bound
+// (half of kViewFaceTriangles in points) by their size, and its inside
+// alike (mitcad#4726): a screw's thread faces of 150 turns, 18 000 boundary
+// points each at kViewAngle, were given up unshaded after kViewFaceSeconds.
 enum class SmallCircles { Adaptive, FullDetail };
 constexpr int kViewSmallCircleSegments = 12;
 
@@ -93,6 +110,8 @@ inline io::MeshOptions viewMeshOptionsWith(bool fastPlanes, bool checkPlanes) {
   options.interior_angle = kViewInteriorAngle;
   options.hold_face_triangles = true;
   options.small_circle_segments = viewSmallCircles() == SmallCircles::Adaptive ? kViewSmallCircleSegments : 0;
+  // A face that cannot be meshed so is drawn coarser, not as a hole (mitcad#8122).
+  options.coarser_on_failure = true;
   return options;
 }
 
@@ -119,7 +138,8 @@ inline io::MeshOptions checkedPlaneMeshOptions() { return viewMeshOptionsWith(tr
 // capital A had a face that did not end in 78 s, where a preview's faces
 // take milliseconds and the slowest seen (a plane of 84 wires by the
 // default insertion) half a second. The final tier, which also meshes
-// designs being opened, waits longer.
+// designs being opened, waits longer: a face a preview gave up gets that
+// time once, in the preview's refinement or at OK (mitcad#7825).
 constexpr double kPreviewFaceSeconds = 5.0;
 constexpr double kViewFaceSeconds = 60.0;
 
@@ -169,9 +189,12 @@ inline void setViewTessellation(const occ::handle<Prs3d_Drawer>& drawer) {
 // without end; the view would do it on the UI thread (mitcad#589). The
 // view then draws the faces that have a triangulation. Nor a stand-in of
 // the interactive tier (mitcad#635): its meshes are the preview's, and
-// the final ones are made for its body by a job.
+// the final ones are made for its body by a job. Nor a body whose preview
+// left faces for their time or a cancel (display_unfinished, mitcad#7825):
+// a job meshes those faces, or nothing does.
 inline bool viewMeshes(const geometry::Shape& shape) {
-  return !shape.display_interactive() && (!shape.display_meshed() || io::has_triangulation(shape.occt()));
+  return !shape.display_interactive() &&
+         ((!shape.display_meshed() && !shape.display_unfinished()) || io::has_triangulation(shape.occt()));
 }
 
 // Whether a body's drawers mesh it (their auto-triangulation): only a body
@@ -183,6 +206,134 @@ inline bool viewMeshes(const geometry::Shape& shape) {
 // faces, at every open and every change of it (mitcad#878).
 inline bool drawerMeshes(const geometry::Shape& shape) {
   return viewMeshes(shape) && !shape.display_meshed();
+}
+
+// How many faces of a highlight of the model's the view may not mesh
+// (mitcad#4562): faces without a triangulation that are faces of a body the
+// view does not mesh (viewMeshes false: a job meshed it for display and
+// OCCT's mesher failed on them). The highlights of a face, a feature or a
+// body, the timeline's and the Browser's hover and the hover's chain draw
+// faces of the bodies as their own shapes; a presentation meshes what has
+// no triangulation on the UI thread, without a bound on time or memory, and
+// on such a face that held the window while the memory ran out (GitHub
+// mitcad/Mitcad#1592). Those faces are left unfilled, as their body leaves
+// them undrawn. `bodies`: the bodies the faces may be of (the shown ones and
+// those the view showed before, UnmeshableBodies, mitcad#4652; null entries
+// are skipped); a face is matched by its own shape
+// (TopoDS_TShape), wherever an occurrence places it. Faces of no such body
+// (a body no job meshed, the view's own sketch profiles and datum planes,
+// mitcad#1586) do not count: they are meshed by their presentation as
+// before.
+inline std::size_t unmeshableHighlightFaces(const TopoDS_Shape& highlight,
+                                            const std::vector<const geometry::Shape*>& bodies) {
+  std::unordered_set<const TopoDS_TShape*> bare;
+  for (TopExp_Explorer it(highlight, TopAbs_FACE); it.More(); it.Next()) {
+    TopLoc_Location location;
+    if (BRep_Tool::Triangulation(TopoDS::Face(it.Current()), location).IsNull()) {
+      bare.insert(it.Current().TShape().get());
+    }
+  }
+  if (bare.empty()) {
+    return 0;
+  }
+  std::unordered_set<const TopoDS_TShape*> found;
+  for (const geometry::Shape* body : bodies) {
+    if (body == nullptr || viewMeshes(*body)) {
+      continue;
+    }
+    for (TopExp_Explorer it(body->occt(), TopAbs_FACE); it.More() && found.size() < bare.size(); it.Next()) {
+      const TopoDS_TShape* face = it.Current().TShape().get();
+      if (bare.count(face) != 0) {
+        found.insert(face);
+      }
+    }
+    if (found.size() == bare.size()) {
+      break;
+    }
+  }
+  return found.size();
+}
+
+// The bodies a view has stopped showing that it may not mesh (mitcad#4652):
+// the record that keeps unmeshableHighlightFaces' guard for a body after it
+// is hidden. The timeline's hover takes a feature's faces from every body,
+// shown or hidden (MainWindow::itemShape), and a body's display meshing
+// happens only while it is shown (framework/DisplayMeshes), so a body that
+// left the view with faces OCCT's mesher failed on keeps them without a
+// triangulation; the record is the list of such bodies. It holds them
+// weakly: a body the document no longer has is forgotten, nothing is kept
+// alive by the view. A body is noted when it leaves the view (note), and
+// whether it may be meshed is asked again each time (alive, viewMeshes), as
+// its flags are the body's own.
+class UnmeshableBodies {
+public:
+  // Notes `body` when the view may not mesh it now (viewMeshes false); a
+  // body noted before is kept once. Bodies gone since are forgotten.
+  void note(const std::shared_ptr<geometry::Shape>& body) {
+    m_bodies.erase(std::remove_if(m_bodies.begin(), m_bodies.end(),
+                                  [](const std::weak_ptr<const geometry::Shape>& noted) { return noted.expired(); }),
+                   m_bodies.end());
+    if (!body || viewMeshes(*body)) {
+      return;
+    }
+    const std::shared_ptr<const geometry::Shape> kept = body;
+    for (const std::weak_ptr<const geometry::Shape>& noted : m_bodies) {
+      if (noted.lock() == kept) {
+        return;
+      }
+    }
+    m_bodies.push_back(kept);
+  }
+  // The noted bodies that still live and that the view still may not mesh,
+  // held while the caller looks at their faces.
+  std::vector<std::shared_ptr<const geometry::Shape>> alive() const {
+    std::vector<std::shared_ptr<const geometry::Shape>> bodies;
+    for (const std::weak_ptr<const geometry::Shape>& noted : m_bodies) {
+      std::shared_ptr<const geometry::Shape> body = noted.lock();
+      if (body && !viewMeshes(*body)) {
+        bodies.push_back(std::move(body));
+      }
+    }
+    return bodies;
+  }
+  // How many are noted, gone ones too until the next note.
+  std::size_t size() const { return m_bodies.size(); }
+
+private:
+  std::vector<std::weak_ptr<const geometry::Shape>> m_bodies;
+};
+
+// Whether a presentation of `shape` (its drawer) meshes it, on the UI
+// thread: not a shape without faces nor one whose faces all have a
+// triangulation (mitcad#1553: drawn from the meshes a job made), nor one
+// that `mayMesh` forbids (a highlight with faces the view may not mesh,
+// unmeshableHighlightFaces, mitcad#4562); its auto-triangulation is then
+// off, for its selection too. Otherwise it is left as the drawer has it.
+inline void limitPresentationMeshing(const TopoDS_Shape& shape, const occ::handle<Prs3d_Drawer>& drawer,
+                                     bool mayMesh = true) {
+  if (shape.IsNull()) {
+    return;
+  }
+  if (!mayMesh || !TopExp_Explorer(shape, TopAbs_FACE).More() ||
+      BRepTools::Triangulation(shape, Precision::Infinite(), true)) {
+    drawer->SetAutoTriangulation(false);
+  }
+}
+
+// The same for the highlight of a face or an edge of an object the view
+// draws (the hover, OCCT's own selection highlight; mitcad#6083): its
+// presentation meshes only what the object itself may mesh. OCCT links it to
+// the highlight's style, which knows nothing of the body: the first hover of
+// a face ran the mesher over it on the UI thread when a job had left it
+// without a triangulation, or had meshed it with a deviation coarser than
+// the drawers' own, and each display of the body made that first hover
+// again. `part` is the face as it is drawn, `drawer` its presentation's own
+// attributes, `object` the object it belongs to.
+inline void limitPartMeshing(const TopoDS_Shape& part, const occ::handle<Prs3d_Drawer>& drawer,
+                             const occ::handle<SelectMgr_SelectableObject>& object) {
+  limitPresentationMeshing(part, drawer,
+                           object.IsNull() || object->Attributes().IsNull() ||
+                               object->Attributes()->IsAutoTriangulation());
 }
 
 // Makes every presentation mesh with the view's options (the meshing

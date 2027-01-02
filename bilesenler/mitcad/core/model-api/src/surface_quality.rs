@@ -4,7 +4,7 @@
 //! Map's mesh of the bodies and faces a definition names, worked out in Rust
 //! (`mitcad_model::surface_analysis`) on what the kernel gives of the faces
 //! (`Kernel::surface_samples`, `Kernel::face_isocurves`). See
-//! `commands.md`, "Surface quality analyses".
+//! `reference/construction-measure.md`, "Surface quality analyses".
 //!
 //! As Draft Analysis' query (`print.rs`): the bodies are where Print
 //! Analysis places them, a body or reference that is gone answers
@@ -49,16 +49,10 @@ pub(super) struct SurfaceQuery {
 }
 
 /// The definition of a query, without what the `analyses` query adds.
-pub(super) fn definition(analysis: &Value) -> Result<AnalysisDef, ApiError> {
+fn definition(analysis: &Value) -> Result<AnalysisDef, ApiError> {
     let mut def = analysis.clone();
     if let Some(fields) = def.as_object_mut() {
-        for key in [
-            "name",
-            "visible",
-            "error",
-            "stripe_direction",
-            "resolved_direction",
-        ] {
+        for key in ["name", "visible", "error", "stripe_direction"] {
             fields.remove(key);
         }
     }
@@ -66,8 +60,7 @@ pub(super) fn definition(analysis: &Value) -> Result<AnalysisDef, ApiError> {
         serde_json::from_value(def).map_err(|e| ApiError(format!("the surface analysis: {e}")))?;
     if def.surface_inputs().is_none() {
         return Err(ApiError(
-            "the surface analysis must be a zebra, curvature, isocurve, environment, highlight, \
-             section curvature or surface deviation analysis"
+            "the surface analysis must be a zebra, curvature, isocurve or environment analysis"
                 .to_owned(),
         ));
     }
@@ -75,7 +68,7 @@ pub(super) fn definition(analysis: &Value) -> Result<AnalysisDef, ApiError> {
 }
 
 /// Points or vectors as one flat list of numbers.
-pub(super) fn flat3(points: &[[f64; 3]]) -> Vec<f64> {
+fn flat3(points: &[[f64; 3]]) -> Vec<f64> {
     points.iter().flatten().copied().collect()
 }
 
@@ -83,16 +76,16 @@ pub(super) fn flat3(points: &[[f64; 3]]) -> Vec<f64> {
 /// trait (mitcad#777).
 pub(super) trait SurfaceOps<K: Kernel> {
     /// `surface_analysis`: per body the analysis' geometry and numbers,
-    /// with the totals (`commands.md`, "Surface quality analyses").
+    /// with the totals (`reference/construction-measure.md`, "Surface quality analyses").
     fn surface_analysis_json(&self, query: &SurfaceQuery) -> Result<Value, ApiError>;
 }
 
 /// The bodies of the targets as Print Analysis takes them, with their
 /// faces.
-pub(super) type Bodies<'a, S> = Vec<(PrintBody<'a, S>, Vec<FaceName>)>;
+type Bodies<'a, S> = Vec<(PrintBody<'a, S>, Vec<FaceName>)>;
 
 /// The bodies of the targets, or why one is not there.
-pub(super) fn surface_bodies<'a, K: Kernel>(
+fn surface_bodies<'a, K: Kernel>(
     doc: &'a Document<K>,
     targets: &[SurfaceTarget],
 ) -> Result<Bodies<'a, K::Shape>, String> {
@@ -121,7 +114,7 @@ fn placed_samples<K: Kernel>(
 
 /// A body's result, from the cache or worked out by `work` and kept; the
 /// inner error is why it could not be worked out.
-pub(super) fn surface_result<K: Kernel>(
+fn surface_result<K: Kernel>(
     doc: &Document<K>,
     tag: &str,
     body: &PrintBody<'_, K::Shape>,
@@ -148,12 +141,7 @@ pub(super) fn surface_result<K: Kernel>(
 
 /// A per-body answer with its uid and name, its geometry left out when it
 /// is not wanted.
-pub(super) fn body_answer<S>(
-    value: &Value,
-    body: &PrintBody<'_, S>,
-    geometry: bool,
-    keys: &[&str],
-) -> Value {
+fn body_answer<S>(value: &Value, body: &PrintBody<'_, S>, geometry: bool, keys: &[&str]) -> Value {
     let mut value = named(value, body);
     if !geometry && let Some(fields) = value.as_object_mut() {
         for key in keys {
@@ -413,7 +401,7 @@ impl<K: Kernel> SurfaceOps<K> for Document<K> {
                     "triangles": triangles,
                 }))
             }
-            _ => super::surface_inspection::answer(self, &def, &bodies, &tolerance, query.geometry),
+            _ => Err(ApiError("not a surface analysis".to_owned())),
         }
     }
 }

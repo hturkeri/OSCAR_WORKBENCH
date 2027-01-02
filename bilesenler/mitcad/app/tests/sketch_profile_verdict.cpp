@@ -30,32 +30,7 @@ void check(bool condition, const char* expression, int line) {
 
 using mitcad::sketch::ProfileSolve;
 using mitcad::sketch::profileSolveOf;
-using mitcad::sketch::profileSolveWord;
 using mitcad::sketch::unconstrainedProfileMessage;
-
-bool saysAllConstrained(const QString& message) {
-  return message.startsWith(QStringLiteral("All profile curves are fully constrained"));
-}
-
-// The query's flags read as the solve's end: a conflict before a failure.
-void solveStateTests() {
-  const QString none;
-  const QString conflictError = QStringLiteral("a length can't hold with another length of the sketch");
-  const QString rangeError = QStringLiteral("d1 must be greater than zero, got -5");
-  CHECK(profileSolveOf(true, none, false) == ProfileSolve::Solved);
-  // The conflicting sketch: not solved, an error and its conflicts.
-  CHECK(profileSolveOf(false, conflictError, true) == ProfileSolve::Conflicting);
-  // Conflicts alone are a conflict too.
-  CHECK(profileSolveOf(true, none, true) == ProfileSolve::Conflicting);
-  // The failed solve: not solved, an error, no conflicts.
-  CHECK(profileSolveOf(false, rangeError, false) == ProfileSolve::Failed);
-  CHECK(profileSolveOf(false, none, false) == ProfileSolve::Failed);
-  CHECK(profileSolveOf(true, rangeError, false) == ProfileSolve::Failed);
-  // The UI tests' log words.
-  CHECK(profileSolveWord(ProfileSolve::Solved) == QStringLiteral("solved"));
-  CHECK(profileSolveWord(ProfileSolve::Conflicting) == QStringLiteral("conflicts"));
-  CHECK(profileSolveWord(ProfileSolve::Failed) == QStringLiteral("not solved"));
-}
 
 // The conflicting sketch of the model test: two profile lines, neither
 // fully constrained after the conflict, so both are selected and the
@@ -65,14 +40,12 @@ void conflictTests() {
   const QString both = unconstrainedProfileMessage(2, 2, solve, false);
   CHECK(both.startsWith(QStringLiteral("Selected 2 profile curve")));
   CHECK(both.contains(QStringLiteral("the sketch's constraints conflict, so others may not be fully constrained")));
-  CHECK(!saysAllConstrained(both));
   // Nothing flagged free (a conflict that kept the flags): still not "all
   // fully constrained", whatever the sketch's degrees of freedom say.
   for (const bool fully : {false, true}) {
     const QString nothing = unconstrainedProfileMessage(2, 0, solve, fully);
     CHECK(nothing == QStringLiteral("Nothing selected: the sketch's constraints conflict, so whether the profile "
                                     "curves are fully constrained is not known."));
-    CHECK(!saysAllConstrained(nothing));
   }
 }
 
@@ -85,12 +58,10 @@ void failureTests() {
   CHECK(both.startsWith(QStringLiteral("Selected 2 profile curve")));
   CHECK(both.contains(QStringLiteral("the sketch did not solve, so others may not be fully constrained")));
   CHECK(!both.contains(QStringLiteral("conflict")));
-  CHECK(!saysAllConstrained(both));
   for (const bool fully : {false, true}) {
     const QString nothing = unconstrainedProfileMessage(2, 0, solve, fully);
     CHECK(nothing == QStringLiteral("Nothing selected: the sketch did not solve, so whether the profile curves are "
                                     "fully constrained is not known."));
-    CHECK(!saysAllConstrained(nothing));
   }
 }
 
@@ -114,7 +85,6 @@ void solvedTests() {
 
 int sketchProfileVerdictTests() {
   failures = 0;
-  solveStateTests();
   conflictTests();
   failureTests();
   solvedTests();

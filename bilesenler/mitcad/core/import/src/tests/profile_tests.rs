@@ -14,7 +14,7 @@ fn the_history_chooses_the_profile() {
     ];
     let full = timeline_dump(items.clone());
     // What the file has: the same sketch with the small rectangle extruded.
-    let mut reference = Document::new(TestKernel::default());
+    let mut reference = Document::new(replay_kernel());
     import_design(
         &mut reference,
         &timeline_dump(items[..1].to_vec()),
@@ -33,7 +33,7 @@ fn the_history_chooses_the_profile() {
     };
 
     // Without the history the first guess is used, the larger rectangle.
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
     let report = import_design(&mut doc, &full, &mut NoGeometry, &Options::default());
     assert_eq!(report.items[1].outcome, Outcome::Parametric);
     assert_eq!(report.items[1].verified, None);
@@ -41,7 +41,7 @@ fn the_history_chooses_the_profile() {
         serde_json::from_str(&doc.query(r#"{"query": "feature", "uid": "F2"}"#).unwrap()).unwrap();
     assert_ne!(def["def"]["profiles"][0]["region"], small);
 
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
     let report = import_design(&mut doc, &full, &mut geometry, &Options::default());
     assert_eq!(
         report.items[1].outcome,
@@ -60,26 +60,6 @@ fn the_history_chooses_the_profile() {
     assert_eq!(report.bodies[0].volume_difference, Some(0.0));
 }
 
-#[test]
-fn the_decoded_profile_loops_choose_the_profile() {
-    // mitcad#96: the decoder lists the small rectangle's loop (the file's
-    // curve ids with their geometry), so that even without a history the
-    // import extrudes it, not the first guess (the larger one).
-    let mut doc = Document::new(TestKernel::default());
-    let report = import_design(
-        &mut doc,
-        &timeline_dump(decoded_small_rectangle()),
-        &mut NoGeometry,
-        &Options::default(),
-    );
-    assert_eq!(report.items[1].outcome, Outcome::Parametric);
-    let def: Value =
-        serde_json::from_str(&doc.query(r#"{"query": "feature", "uid": "F2"}"#).unwrap()).unwrap();
-    let small = "r{c13[c16,c14],c14[c13,c15],c15[c14,c16],c16[c15,c13]}";
-    assert_eq!(def["def"]["profiles"][0]["region"], small);
-    assert_eq!(def["def"]["profiles"].as_array().unwrap().len(), 1);
-}
-
 /// Imports the decoded small rectangle's extrusion with the given stream
 /// fields (and thin wall `(location, thickness)` of the detail): the
 /// extrusion's definition and the provenance of its inputs (mitcad#186).
@@ -92,7 +72,7 @@ fn decoded_extrusion(raw: Value, thin: Option<(&str, &str)>) -> (Value, Option<I
         detail["thinExtrudeWallLocationOne"] = json!(location);
         detail["thinExtrudeWallThicknessOne"] = param(thickness, "2 mm", 0.2, "mm");
     }
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
     let report = import_design(
         &mut doc,
         &timeline_dump(items),
@@ -165,7 +145,7 @@ fn extrusions_with_every_input_in_the_stream_are_read() {
 fn a_surface_extrusion_comes_in_as_a_surface() {
     let mut items = decoded_small_rectangle();
     items[1]["detail"]["isSolid"] = json!(false);
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
     let report = import_design(
         &mut doc,
         &timeline_dump(items),
@@ -280,7 +260,7 @@ fn through_all_direction_follows_the_flag_byte() {
 /// region it took and how many times regions were probed.
 fn decoded_against_history(region: &str) -> (Outcome, Value, usize) {
     let items = decoded_small_rectangle();
-    let mut reference = Document::new(TestKernel::default());
+    let mut reference = Document::new(replay_kernel());
     import_design(
         &mut reference,
         &timeline_dump(items[..1].to_vec()),
@@ -297,7 +277,7 @@ fn decoded_against_history(region: &str) -> (Outcome, Value, usize) {
         items: HashMap::from([(1, 1)]),
         ..TestGeometry::default()
     };
-    let kernel = TestKernel::default();
+    let kernel = replay_kernel();
     let probes = Arc::clone(&kernel.probes);
     let mut doc = Document::new(kernel);
     let report = import_design(
@@ -389,27 +369,70 @@ fn a_measured_profile_may_be_a_union_of_regions() {
 }
 
 #[test]
-fn prisms_bound_the_change_of_extrusions() {
-    let extrude = |extent: Value| Candidate {
-        core: CandidateCore::new(json!({"type": "extrude", "extent": extent, "operation": "cut"})),
-        note: None,
-        guess: true,
-        predicted: Some(-100.0),
-        input_provenance: crate::InputProvenance::Unknown,
-        first: false,
+fn selected_boundaries_take_the_regions_inside_them() {
+    // Lines across a sketch cut it into six squares of 1 cm² alike; the
+    // file selected a boundary round four of them and one round two, which
+    // share a square (mitcad#6194): the five squares inside them, each
+    // once. The squares' areas alone tell no four of them apart.
+    let line = |id: usize, a: [f64; 2], b: [f64; 2]| {
+        let p = |k: usize, at: [f64; 2]| json!({"id": format!("p{}", 2 * id + k), "xyz": [at[0], at[1], 0.0]});
+        (
+            [p(0, a), p(1, b)],
+            json!({"id": format!("c{id}"), "type": "SketchLine",
+                   "startSketchPoint": format!("p{}", 2 * id),
+                   "endSketchPoint": format!("p{}", 2 * id + 1)}),
+        )
     };
-    assert!(bounded(&extrude(
-        json!({"type": "distance", "distance": "d1"})
-    )));
-    let tapered = json!({"type": "two_sides", "side1": {"type": "distance", "taper": "d2"},
-                         "side2": {"type": "distance"}});
-    assert!(!bounded(&extrude(tapered)));
-    assert!(!bounded(&extrude(
-        json!({"type": "to_object", "object": {}})
-    )));
-    // A cut of at most 100 mm³ can remove 90 but not 120.
-    assert!(can_change(-100.0, -90.0) && !can_change(-100.0, -120.0));
-    assert!(can_change(-100.0, 50.0) && can_change(-100.0, 0.0));
+    let lines: Vec<_> = (0..4)
+        .map(|x| ([f64::from(x), 0.0], [f64::from(x), 2.0]))
+        .chain((0..3).map(|y| ([0.0, f64::from(y)], [3.0, f64::from(y)])))
+        .enumerate()
+        .map(|(id, (a, b))| line(id, a, b))
+        .collect();
+    let mut sketch = two_rectangles(0);
+    sketch["detail"]["points"] = lines.iter().flat_map(|l| l.0.clone()).collect();
+    sketch["detail"]["curves"] = lines.iter().map(|l| l.1.clone()).collect();
+    let selected = |low: [f64; 2], high: [f64; 2]| {
+        json!({"kind": "profile", "sketch": "Sketch1", "sketch_timeline_index": 0,
+               "area": (high[0] - low[0]) * (high[1] - low[1]),
+               "centroid": [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, 0.0],
+               "_ipt_loops": [[low, [high[0], low[1]], high, [low[0], high[1]]]]})
+    };
+    let mut feature = extrude(1, 0, "NewBodyFeatureOperation", "d2");
+    feature["detail"]["profile"] = json!([
+        selected([0.0, 0.0], [2.0, 2.0]),
+        selected([1.0, 0.0], [3.0, 1.0])
+    ]);
+    let mut doc = Document::new(MockKernel::default());
+    let report = import(&mut doc, &timeline_dump(vec![sketch, feature]));
+    assert_eq!(
+        report.items[1].outcome,
+        Outcome::Parametric,
+        "{}",
+        report.text()
+    );
+    // The regions it took: the sketch's five squares inside the boundaries,
+    // each once, without the one at (2.5, 1.5) cm.
+    let def: Value =
+        serde_json::from_str(&doc.query(r#"{"query": "feature", "uid": "F2"}"#).unwrap()).unwrap();
+    let taken: std::collections::BTreeSet<&str> = def["def"]["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["region"].as_str().unwrap())
+        .collect();
+    assert_eq!(def["def"]["profiles"].as_array().unwrap().len(), 5);
+    let output = doc.sketch_output(FeatureUid(1)).unwrap();
+    assert_eq!(output.region_info.len(), 6);
+    for r in &output.region_info {
+        let outside = r.centroid[0] > 20.0 && r.centroid[1] > 10.0;
+        assert_eq!(
+            taken.contains(r.profile.key.to_string().as_str()),
+            !outside,
+            "{:?}",
+            r.centroid
+        );
+    }
 }
 
 #[test]
@@ -436,7 +459,7 @@ fn joins_that_remove_material_are_not_taken() {
 /// 3e-4 larger than the file's (as regions next to the file's would), which
 /// lists new faces with `lists_new_faces` (so it can tell that the larger
 /// body's faces lie on the file's within the geometric tolerance).
-fn approximate_extrusion(lists_new_faces: bool) -> (DesignReport, Document<TestKernel>) {
+fn approximate_extrusion(lists_new_faces: bool) -> (DesignReport, Document<MockKernel>) {
     let items = vec![
         two_rectangles(0),
         extrude(1, 0, "NewBodyFeatureOperation", "d2"),
@@ -447,10 +470,10 @@ fn approximate_extrusion(lists_new_faces: bool) -> (DesignReport, Document<TestK
         items: HashMap::from([(1, 1)]),
         ..TestGeometry::default()
     };
-    let mut doc = Document::new(TestKernel {
+    let mut doc = Document::new(MockKernel {
         skew: true,
         lists_new_faces,
-        ..TestKernel::default()
+        ..replay_kernel()
     });
     let report = import_design(
         &mut doc,
@@ -538,6 +561,12 @@ fn an_approximate_extrusion_does_not_carry_its_difference() {
     let extrude = Candidate::new(json!({"type": "extrude"}));
     assert!(closer(&extrude, 4.0e-4, 4.4e-4) && !closer(&fillet, 4.0e-4, 4.4e-4));
     assert!(closer(&fillet, 5.2e-6, 1.0e-5) && !closer(&extrude, 5e-4, 4.4e-4));
+    // A fillet or chamfer whose faces lie on its state looks for no closer
+    // definition (mitcad#4841); one whose faces were not found on it, and
+    // an extrusion (its faces asked on their own, mitcad#658), still do.
+    let chamfer = Candidate::new(json!({"type": "chamfer", "body": "F2.b0", "sets": []}));
+    assert!(settled_by_faces(&fillet, true) && settled_by_faces(&chamfer, true));
+    assert!(!settled_by_faces(&fillet, false) && !settled_by_faces(&extrude, true));
 }
 
 /// An extrusion of the stream decoder with its raw extent codes and
@@ -618,6 +647,14 @@ fn stream_extent_codes_and_direction_vector_choose_the_extent() {
     );
     assert_eq!(def["extent"]["type"], "symmetric");
     assert_ne!(def["extent"]["full_length"], true);
+    // The distance as the whole length.
+    let def = first(
+        json!({"operation_code": 4, "extent_a": 3, "extent_b": 2, "full_length": true,
+               "direction_vector": [0.0, 0.0, 1.0]}),
+        Some("d2"),
+    );
+    assert_eq!(def["extent"]["type"], "symmetric");
+    assert_eq!(def["extent"]["full_length"], true);
     // One side through all (code 0) of a block below the sketch: the
     // stored vector points away from the extrusion.
     let def = last(vec![
@@ -639,32 +676,6 @@ fn stream_extent_codes_and_direction_vector_choose_the_extent() {
     ]);
     assert_eq!(def["extent"]["type"], "through_all");
     assert_eq!(def["flip"], true);
-}
-
-/// A symmetric extent's length from the stream decoder (mitcad#96): tried
-/// first, without a history the only one.
-#[test]
-fn decoded_symmetric_length_comes_first() {
-    for full in [true, false] {
-        let dump = timeline_dump(vec![
-            rectangle_sketch(0),
-            stream_extrude(
-                1,
-                "NewBodyFeatureOperation",
-                json!({"operation_code": 4, "extent_a": 3, "extent_b": 2,
-                       "direction_vector": [0.0, 0.0, 1.0], "full_length": full}),
-                Some("d2"),
-            ),
-        ]);
-        let mut doc = Document::new(MockKernel::default());
-        import(&mut doc, &dump);
-        let def: Value =
-            serde_json::from_str(&doc.query(r#"{"query": "feature", "uid": "F2"}"#).unwrap())
-                .unwrap();
-        assert_eq!(def["def"]["extent"]["type"], "symmetric");
-        let length = def["def"]["extent"]["full_length"].as_bool();
-        assert_eq!(length.unwrap_or(false), full);
-    }
 }
 
 /// A two-sided extrusion with both sides up to faces the replay does not
@@ -705,59 +716,6 @@ fn two_sided_extrusion_goes_up_to_both_decoded_planes() {
     let origin = |side: &str| extent[side]["object"]["plane"]["origin"][2].as_f64();
     assert_eq!((origin("side1"), origin("side2")), (Some(-3.0), Some(5.0)));
     assert_eq!(def["def"]["flip"], true);
-}
-
-/// A two-sided extrusion up to two objects is read when the stream gives
-/// its side codes and start, side one's code and side two's block of the
-/// object (its nearest-solution byte), and the direction follows the side
-/// of the sketch side one's object lies on.
-#[test]
-fn two_sides_up_to_objects_are_read_with_the_second_objects_block() {
-    let face = |z: f64| {
-        json!({"kind": "face", "objectType": "BRepFace",
-               "point_on_face": [1.0, 1.0, z],
-               "geometry": {"type": "Plane", "origin": [0.0, 0.0, z], "normal": [0.0, 0.0, 1.0]},
-               "_f3d": {"recipe": "bounded_face", "entities": [[{"tag": "9", "kind": 0, "ops": [5]}]]}})
-    };
-    let provenance = |second_minimum: Option<bool>| {
-        let mut items = decoded_small_rectangle();
-        let mut item = stream_extrude(
-            1,
-            "NewBodyFeatureOperation",
-            json!({"operation_code": 4, "extent_a": 2, "extent_b": 1, "flag": 0,
-                   "direction_vector": [0.0, 0.0, 1.0], "slot_roles": [17, 17, 65],
-                   "solid": true, "start": 0, "sides": [2, 0],
-                   "thin": false, "thin_location": 0}),
-            None,
-        );
-        item["detail"]["extentType"] = json!("TwoSidesFeatureExtentType");
-        let one = json!({"_type": "ToEntityExtentDefinition", "entity": face(-0.3),
-                             "isMinimumSolution": false});
-        let mut two = json!({"_type": "ToEntityExtentDefinition", "entity": face(0.5)});
-        if let Some(m) = second_minimum {
-            two["isMinimumSolution"] = json!(m);
-        }
-        item["detail"]["extentOne"] = one;
-        item["detail"]["extentTwo"] = two;
-        let mut doc = Document::new(TestKernel::default());
-        item["detail"]["_f3d_profile_loops"] = items[1]["detail"]["_f3d_profile_loops"].clone();
-        items[1] = item;
-        let report = import_design(
-            &mut doc,
-            &timeline_dump(items),
-            &mut NoGeometry,
-            &Options::default(),
-        );
-        assert_eq!(
-            report.items[1].outcome,
-            Outcome::Parametric,
-            "{}",
-            report.text()
-        );
-        report.items[1].input_provenance
-    };
-    assert_eq!(provenance(Some(false)), Some(InputProvenance::Read));
-    assert_ne!(provenance(None), Some(InputProvenance::Read));
 }
 
 /// An extrusion up to a vertex (mitcad#1329): the vertex comes in by the
@@ -831,9 +789,9 @@ fn an_extrusion_up_to_a_vertex_comes_in_up_to_the_point() {
 /// that face, not as the file's bodies.
 #[test]
 fn an_extrusion_from_a_cylindrical_face_comes_in_as_a_feature() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut items = vec![
         circle_sketch(0),
@@ -891,7 +849,7 @@ fn an_extrusion_from_a_cylindrical_face_comes_in_as_a_feature() {
         "{def}"
     );
     assert_eq!(doc.status(FeatureUid(4)).and_then(|s| s.error()), None);
-    let asked = doc.kernel().mock.specs.borrow().clone();
+    let asked = doc.kernel().specs.borrow().clone();
     assert!(
         asked
             .iter()
@@ -931,7 +889,7 @@ fn profiles_of_two_sketches_come_in_as_one_profile_of_their_curves() {
         {"sketch": "Sketch2", "sketch_timeline_index": 1, "loops": loops}
     ]);
     let items = vec![items[0].clone(), second, extrusion];
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
     let report = import_design(
         &mut doc,
         &timeline_dump(items),
@@ -955,4 +913,440 @@ fn profiles_of_two_sketches_come_in_as_one_profile_of_their_curves() {
     assert!(def["def"].get("profiles").is_none(), "{def}");
     assert_eq!(def["def"]["extent"]["distance"], "d2", "{def}");
     assert_eq!(doc.status(FeatureUid(3)).and_then(|s| s.error()), None);
+}
+
+/// The revolve's definition as the import made it.
+fn revolve_def(doc: &Document<MockKernel>, report: &DesignReport) -> Value {
+    item_def(doc, report, 1)
+}
+
+/// The definition of the feature the timeline item `item` came in as.
+fn item_def(doc: &Document<MockKernel>, report: &DesignReport, item: usize) -> Value {
+    let uid = report.items[item].features.first().expect("a feature");
+    let value: Value = serde_json::from_str(
+        &doc.query(&format!(r#"{{"query": "feature", "uid": "{uid}"}}"#))
+            .unwrap(),
+    )
+    .unwrap();
+    value["def"].clone()
+}
+
+/// A surface extrusion (`isSolid` false) of an open chain of sketch lines
+/// whose profile names those lines (mitcad#4429): the curves are the file's,
+/// exactly, and with the stream's operation, start and extent its inputs are
+/// read. A profile that names no curve takes the sketch's curves as a guess:
+/// inferred.
+#[test]
+fn a_surface_extrusion_along_the_curves_its_profile_names_is_read() {
+    let p = |id: &str, x: f64, y: f64| json!({"id": id, "xyz": [x, y, 0.0]});
+    let line = |id: &str, a: &str, b: &str| json!({"id": id, "type": "SketchLine", "startSketchPoint": a, "endSketchPoint": b});
+    let chain = json!({
+        "index": 0, "name": "Sketch1", "objectType": "Sketch",
+        "detail": {
+            "referencePlane": {"kind": "construction_plane", "name": "XY", "origin": "XY"},
+            "model_frame": {"sketch_to_model": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                                [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]},
+            "points": [p("p0", 3.0, 0.5), p("p1", 1.5, 1.5), p("p2", 0.5, 1.5)],
+            "curves": [line("c0", "p0", "p1"), line("c1", "p1", "p2")]
+        }
+    });
+    let curve = |id: &str| {
+        json!({"_type": "PathEntity", "entity": {"kind": "sketch_entity",
+               "objectType": "SketchLine", "sketch_timeline_index": 0, "id": id}})
+    };
+    let run = |profile: Value| {
+        let mut surface = extrude(1, 0, "NewBodyFeatureOperation", "d2");
+        surface["detail"]["profile"] = profile;
+        surface["detail"]["isSolid"] = json!(false);
+        surface["_f3d"]["extrude"] = json!({"operation_code": 4, "extent_a": 1, "extent_b": 2,
+            "direction": 1.0, "direction_vector": [0.0, 0.0, 1.0], "flag": 0, "solid": false,
+            "start": 0, "sides": [1, 0], "thin": false, "thin_location": 0});
+        let mut doc = Document::new(replay_kernel());
+        let report = import_design(
+            &mut doc,
+            &timeline_dump(vec![chain.clone(), surface]),
+            &mut NoGeometry,
+            &Options::default(),
+        );
+        // The extrusion's feature by the report (the import numbers its
+        // features its own way); none when the item made no feature.
+        let def = report.items[1].features.first().map_or(Value::Null, |uid| {
+            let found: Value = serde_json::from_str(
+                &doc.query(&format!(r#"{{"query": "feature", "uid": "{uid}"}}"#))
+                    .unwrap(),
+            )
+            .unwrap();
+            found["def"].clone()
+        });
+        (report, def)
+    };
+    let (report, def) = run(json!([curve("c0"), curve("c1")]));
+    let item = &report.items[1];
+    assert_eq!(item.outcome, Outcome::Parametric, "{}", report.text());
+    assert_eq!(def["surface"], true, "{def}");
+    assert_eq!(
+        def["curves"]["curves"].as_array().map(Vec::len),
+        Some(2),
+        "{def}"
+    );
+    assert_eq!(
+        item.input_provenance,
+        Some(InputProvenance::Read),
+        "{}",
+        report.text()
+    );
+    // The sketch's curves without the profile naming them: a guess.
+    let (report, _) = run(json!([{"kind": "profile", "sketch": "Sketch1",
+                                  "sketch_timeline_index": 0}]));
+    assert_ne!(
+        report.items[1].input_provenance,
+        Some(InputProvenance::Read),
+        "{}",
+        report.text()
+    );
+}
+
+/// A one-angle revolve (mitcad#4648): the rectangle (10, 0) to (20, 30) mm
+/// beside a centre line on the Y axis, drawn up from the origin or down to
+/// it, turned 60 degrees; its decoded profile loops select the rectangle.
+/// The file's dump.
+fn one_angle_revolve_dump(line_up: bool, with_revolve: bool) -> Dump {
+    dump(one_angle_revolve_value(line_up, with_revolve))
+}
+
+/// [`one_angle_revolve_dump`]'s JSON, for tests that change the revolve.
+fn one_angle_revolve_value(line_up: bool, with_revolve: bool) -> Value {
+    let p = |id: &str, x: f64, y: f64| json!({"id": id, "xyz": [x, y, 0.0]});
+    let points = [
+        ("p0", 0.0, 0.0),
+        ("p1", 1.0, 0.0),
+        ("p2", 2.0, 0.0),
+        ("p3", 2.0, 3.0),
+        ("p4", 1.0, 3.0),
+        ("p5", 0.0, 3.0),
+    ];
+    let at = |id: &str| {
+        let (_, x, y) = points.iter().find(|(p, _, _)| *p == id).unwrap();
+        [*x, *y, 0.0]
+    };
+    let line = |id: &str, a: &str, b: &str, centre: bool| {
+        json!({"id": id, "type": "SketchLine", "startSketchPoint": a, "endSketchPoint": b,
+               "isCenterLine": centre,
+               "geometry": {"type": "Line3D", "startPoint": at(a), "endPoint": at(b)}})
+    };
+    let (start, end) = if line_up { ("p0", "p5") } else { ("p5", "p0") };
+    let sketch = json!({
+        "index": 0, "name": "Section", "objectType": "Sketch",
+        "detail": {
+            "referencePlane": {"kind": "construction_plane", "name": "XY", "origin": "XY"},
+            "model_frame": {"sketch_to_model": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                                [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]},
+            "points": points.iter().map(|(id, x, y)| p(id, *x, *y)).collect::<Vec<_>>(),
+            "curves": [line("c0", "p1", "p2", false), line("c1", "p2", "p3", false),
+                       line("c2", "p3", "p4", false), line("c3", "p4", "p1", false),
+                       line("c4", start, end, true)]
+        }
+    });
+    let record = |id: &str, k: u64| {
+        json!({"id": id, "primary": k, "secondary": 0, "tag": 3, "reversed": false,
+               "piece": 1, "pieces": 1})
+    };
+    let sixty = std::f64::consts::FRAC_PI_3;
+    let revolve = json!({
+        "index": 1, "name": "Revolve1", "objectType": "RevolveFeature",
+        "detail": {
+            "operation": "NewBodyFeatureOperation",
+            "profile": [{"kind": "profile", "sketch": "Section", "sketch_timeline_index": 0}],
+            "axis": {"kind": "sketch_entity", "objectType": "SketchLine", "sketch": "Section",
+                     "sketch_timeline_index": 0, "id": "c4"},
+            "extentDefinition": {"_type": "AngleExtentDefinition",
+                                 "angle": param("d1", "60 deg", sixty, "deg"),
+                                 "isSymmetric": false},
+            "isSolid": true,
+            "_f3d_profile_loops": [{"loops": [{"outer": true, "curves": [
+                record("c0", 10), record("c1", 11), record("c2", 12), record("c3", 13)]}],
+                "children": []}]
+        }
+    });
+    json!({
+        "schema": "mitcad-f3d-dump", "schema_version": 2,
+        "source": {"mode": "f3d_stream", "file": "test.f3d"},
+        "parameters": {"model": [
+            {"name": "d1", "expression": "60 deg", "value": sixty, "unit": "deg"}
+        ]},
+        "timeline": {"items": if with_revolve { vec![sketch, revolve] } else { vec![sketch] }}
+    })
+}
+
+/// The file turns a one-angle revolve's positive angle so that the profile
+/// moves toward the sketch's normal (mitcad#4648): with the profile on the
+/// right of the axis line (seen from the normal) that is MitCad's negative
+/// angle, on its left MitCad's positive one. The sense is read, the turn
+/// the other way stays a guess that a history state turned so picks.
+#[test]
+fn a_one_angle_revolve_turns_the_profile_toward_the_sketch_normal() {
+    // The revolve's angle over the file's `d1`: a negated angle is kept as
+    // a parameter of its own (`-d1` becomes `d2`), so its value tells.
+    let turn = |doc: &Document<MockKernel>, def: &Value| {
+        assert_eq!(def["extent"]["type"], "angle", "{def}");
+        let p = doc.parameters();
+        let value = |name: &str| {
+            p.value(p.find(name).expect("a parameter"))
+                .expect("a value")
+        };
+        value(def["extent"]["angle"].as_str().expect("a parameter name")) / value("d1")
+    };
+    let first = |line_up: bool| {
+        let mut doc = Document::new(replay_kernel());
+        let report = import_design(
+            &mut doc,
+            &one_angle_revolve_dump(line_up, true),
+            &mut NoGeometry,
+            &Options::default(),
+        );
+        let text = report.text();
+        assert_eq!(report.items[1].outcome, Outcome::Parametric, "{text}");
+        assert_eq!(
+            report.items[1].input_provenance,
+            Some(InputProvenance::Read),
+            "{text}"
+        );
+        let def = revolve_def(&doc, &report);
+        let ratio = turn(&doc, &def);
+        (def, ratio)
+    };
+    // The line drawn up the Y axis, the profile on its right: MitCad's
+    // right hand turn about +Y moves the profile away from +Z.
+    let (up, ratio) = first(true);
+    assert!((ratio + 1.0).abs() < 1e-9, "{ratio} {up}");
+    // The line drawn down to the origin, the profile on its left.
+    let (down, ratio) = first(false);
+    assert!((ratio - 1.0).abs() < 1e-9, "{ratio} {down}");
+    // A history state turned the other way: the guess, not read. (The
+    // model turns a negative angle about the reversed axis; the directed
+    // kernel tells the two turns apart, the mock's alone does not.)
+    let directed = || MockKernel {
+        directed: true,
+        ..replay_kernel()
+    };
+    let mut reference = Document::new(directed());
+    import_design(
+        &mut reference,
+        &one_angle_revolve_dump(true, false),
+        &mut NoGeometry,
+        &Options::default(),
+    );
+    let mut def = up.clone();
+    def["extent"] = json!({"type": "angle", "angle": "d1"});
+    add(&mut reference, def);
+    let mut geometry = TestGeometry {
+        states: vec![Vec::new(), shapes(&reference)],
+        items: HashMap::from([(1, 1)]),
+        ..TestGeometry::default()
+    };
+    let mut doc = Document::new(directed());
+    let report = import_design(
+        &mut doc,
+        &one_angle_revolve_dump(true, true),
+        &mut geometry,
+        &Options::default(),
+    );
+    let text = report.text();
+    assert_eq!(report.items[1].outcome, Outcome::Parametric, "{text}");
+    let ratio = turn(&doc, &revolve_def(&doc, &report));
+    assert!((ratio - 1.0).abs() < 1e-9, "{ratio} {text}");
+    assert_ne!(
+        report.items[1].input_provenance,
+        Some(InputProvenance::Read),
+        "{text}"
+    );
+}
+
+/// [`one_angle_revolve_value`] with its revolve changed by `change`,
+/// imported without history: the document, the import's text, the revolve's
+/// definition, and whether its inputs were read.
+fn changed_revolve(
+    line_up: bool,
+    change: impl FnOnce(&mut Value),
+) -> (Document<MockKernel>, String, Value, bool) {
+    let mut value = one_angle_revolve_value(line_up, true);
+    change(&mut value);
+    let mut doc = Document::new(replay_kernel());
+    let report = import_design(&mut doc, &dump(value), &mut NoGeometry, &Options::default());
+    let text = report.text();
+    assert_eq!(report.items[1].outcome, Outcome::Parametric, "{text}");
+    let read = report.items[1].input_provenance == Some(InputProvenance::Read);
+    let def = revolve_def(&doc, &report);
+    (doc, text, def, read)
+}
+
+/// A one-angle revolve about an axis off the sketch plane (mitcad#4779): an
+/// axis of a cylindrical face and a construction axis, both parallel to the
+/// Y axis 5 mm above the sketch, pointing up or down Y. The file's positive
+/// angle turns the profile toward the sketch's normal, as about a line of
+/// the plane (mitcad#4648): MitCad's right hand turn about +Y moves the
+/// rectangle at x 10 to 20 mm away from +Z, so the angle is negated; about
+/// -Y it is taken as it is. Read either way, about the axis where the file
+/// has it.
+#[test]
+fn a_one_angle_revolve_about_an_axis_off_the_sketch_plane_turns_toward_the_normal() {
+    let face = |y: f64| {
+        json!({"kind": "face", "objectType": "BRepFace",
+               "geometry": {"type": "Cylinder", "origin": [0.0, 0.0, 0.5],
+                            "axis": [0.0, y, 0.0], "radius": 0.2}})
+    };
+    let construction = |y: f64| {
+        json!({"kind": "construction_axis", "name": "Axis1", "origin": null,
+               "timeline_index": null,
+               "geometry": {"type": "InfiniteLine3D", "origin": [0.0, 0.0, 0.5],
+                            "direction": [0.0, y, 0.0]}})
+    };
+    for (axis, y, ratio) in [
+        (face(1.0), 1.0, -1.0),
+        (face(-1.0), -1.0, 1.0),
+        (construction(1.0), 1.0, -1.0),
+        (construction(-1.0), -1.0, 1.0),
+    ] {
+        let (doc, text, def, read) = changed_revolve(true, |v| {
+            v["timeline"]["items"][1]["detail"]["axis"] = axis.clone();
+        });
+        assert_eq!(
+            def["axis"],
+            json!({"origin": [0.0, 0.0, 5.0], "direction": [0.0, y, 0.0]}),
+            "{def}"
+        );
+        assert_eq!(def["extent"]["type"], "angle", "{def}");
+        let p = doc.parameters();
+        let value = |name: &str| {
+            p.value(p.find(name).expect("a parameter"))
+                .expect("a value")
+        };
+        let turned =
+            value(def["extent"]["angle"].as_str().expect("a parameter name")) / value("d1");
+        assert!((turned - ratio).abs() < 1e-9, "{turned} {axis} {def}");
+        assert!(read, "{text}");
+    }
+}
+
+/// A revolve with two side angles (mitcad#4779), 60 degrees to the file's
+/// first side and 30 to its second: the file turns its first side so that
+/// the profile moves toward the sketch's normal, as a one-angle revolve's
+/// positive angle (mitcad#3975, mitcad#4648). With the axis line drawn up
+/// the Y axis and the profile on its right (the reference layout), MitCad's
+/// first angle (the right hand turn) moves the profile away from the normal,
+/// so the file's first angle is MitCad's second; with the line drawn down,
+/// the profile on its left, the file's order is MitCad's. Read both ways.
+#[test]
+fn a_two_sided_revolve_turns_its_first_side_toward_the_sketch_normal() {
+    let two_sides = |v: &mut Value| {
+        let thirty = std::f64::consts::FRAC_PI_6;
+        let detail = &mut v["timeline"]["items"][1]["detail"];
+        detail["extentDefinition"] = json!({
+            "_type": "TwoSidesAngleExtentDefinition",
+            "angleOne": param("d1", "60 deg", std::f64::consts::FRAC_PI_3, "deg"),
+            "angleTwo": param("d2", "30 deg", thirty, "deg")});
+        v["parameters"]["model"]
+            .as_array_mut()
+            .expect("the parameters")
+            .push(json!({"name": "d2", "expression": "30 deg", "value": thirty, "unit": "deg"}));
+    };
+    for (line_up, extent) in [
+        (
+            true,
+            json!({"type": "two_sides", "angle1": "d2", "angle2": "d1"}),
+        ),
+        (
+            false,
+            json!({"type": "two_sides", "angle1": "d1", "angle2": "d2"}),
+        ),
+    ] {
+        let (_, text, def, read) = changed_revolve(line_up, two_sides);
+        assert_eq!(def["extent"], extent, "{text}");
+        assert!(read, "{text}");
+    }
+}
+
+/// A first revolution the file stores as a join (mitcad#6011: turned parts
+/// of a reported assembly whose first feature is a join): with no body
+/// before it there is nothing to join, and it makes the first body, as the
+/// file does, read rather than guessed. MitCad's join alone refuses to run
+/// without a body, and the item had come in as the file's stored body.
+#[test]
+fn a_first_revolve_stored_as_a_join_makes_the_first_body() {
+    let (doc, text, def, read) = changed_revolve(true, |v| {
+        v["timeline"]["items"][1]["detail"]["operation"] = json!("JoinFeatureOperation");
+    });
+    assert_eq!(def["operation"], "new_body", "{text}");
+    assert!(read, "{text}");
+    assert_eq!(doc.bodies().len(), 1, "{text}");
+}
+
+/// A later revolution stored as a join that touches no body (mitcad#6709: a
+/// part's second tube, drawn away from the first). Where the file's state
+/// keeps the body before it as it was and has one more, the item is that
+/// body, by its own profile, axis and angle; where the state changes the
+/// body, the join met it and is not taken for a new one.
+#[test]
+fn a_later_revolve_joined_to_no_body_makes_a_body_of_its_own() {
+    let two = |operation: &str| {
+        let mut value = one_angle_revolve_value(true, true);
+        let mut second = value["timeline"]["items"][1].clone();
+        second["index"] = json!(2);
+        second["name"] = json!("Revolve2");
+        second["detail"]["operation"] = json!(operation);
+        value["timeline"]["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        dump(value)
+    };
+    let mut file = Document::new(replay_kernel());
+    import_design(
+        &mut file,
+        &two("NewBodyFeatureOperation"),
+        &mut NoGeometry,
+        &Options::default(),
+    );
+    let both = shapes(&file);
+    assert_eq!(both.len(), 2);
+    let run = |after: Vec<MockShape>| {
+        let mut geometry = TestGeometry {
+            states: vec![Vec::new(), both[..1].to_vec(), after],
+            items: HashMap::from([(1, 1), (2, 2)]),
+            ..TestGeometry::default()
+        };
+        let kernel = replay_kernel();
+        *kernel.touch.borrow_mut() = Some(vec![false]);
+        let mut doc = Document::new(kernel);
+        let report = import_design(
+            &mut doc,
+            &two("JoinFeatureOperation"),
+            &mut geometry,
+            &Options::default(),
+        );
+        (doc, report)
+    };
+    let (doc, report) = run(both.clone());
+    let text = report.text();
+    let item = &report.items[2];
+    assert_eq!(item.outcome, Outcome::Parametric, "{text}");
+    assert_eq!(item.verified, Some(true), "{text}");
+    let (first, own) = (item_def(&doc, &report, 1), item_def(&doc, &report, 2));
+    assert_eq!(own["type"], "revolve", "{text}");
+    assert_eq!(own["operation"], "new_body", "{text}");
+    for input in ["profiles", "axis"] {
+        assert_eq!(own[input], first[input], "{text}");
+    }
+    assert!(
+        text.contains("a join that touches no body: a new body"),
+        "{text}"
+    );
+    assert_eq!(doc.bodies().len(), 2, "{text}");
+    // The file's join changed the body: no body of its own.
+    let mut joined = both[0].clone();
+    joined.history.push_str("(joined)");
+    let (_, report) = run(vec![joined]);
+    let text = report.text();
+    assert_ne!(report.items[2].outcome, Outcome::Parametric, "{text}");
+    assert!(!text.contains("a join that touches no body"), "{text}");
 }

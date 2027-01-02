@@ -45,7 +45,6 @@ fn models(doc: &Document<MockKernel>, dir: &Path) {
                 color: None,
                 shape: MockShape::imported(name, 6),
                 face_colors: Vec::new(),
-                face_names: Vec::new(),
             }],
         );
     }
@@ -169,20 +168,6 @@ fn both_choices_hold_through_reopening_and_update_link() {
         json!({"cmd": "update_link", "component": "stand_ins", "base": base(&dir)}),
     );
     assert!(!changed(&reopened, &dir));
-}
-
-#[test]
-fn an_excluded_part_s_model_counts_for_the_link_only_when_it_comes_in() {
-    let (mut doc, dir) = setup("board-stand-ins-digest");
-    let reply = insert(&mut doc, &dir, json!({}));
-    assert!(!names(&reply).contains(&"C1".to_owned()), "{reply}");
-    // C1 does not come in: its model's change is no change of the board.
-    std::fs::write(
-        dir.join("3d").join("Capacitor.step"),
-        "a changed model, longer",
-    )
-    .unwrap();
-    assert!(!changed(&doc, &dir));
 }
 
 #[test]

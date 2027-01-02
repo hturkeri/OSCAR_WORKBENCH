@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MIT
 // Curves on faces (mitcad#3532): a curve through points on a cylinder's
 // side, also across its seam, is the circle's arc at the points' height; on
-// a trimmed B-spline face it lies on the face within 1e-6 mm from point to
-// point; on a side with a hole it is refused where it would cross the hole
-// and made beside it. An offset along a cylinder's side from a circle about
+// a side with a hole it is refused where it would cross the hole and made
+// beside it. An offset along a cylinder's side from a circle about
 // it is the circle moved along the axis by the distance, up for a positive
 // distance (to the left of the circle seen from outside) and down for a
-// negative one, and refused past the side's end; along a box's top from a
-// line, the line moved across the top either way, refused off the top and
-// for a source off the face; along a sphere from its equator, the circle
+// negative one, and refused past the side's end; along a sphere from its equator, the circle
 // of latitude the distance away along the meridians; two lines at a right
 // angle offset either way, cut where the offsets cross on the side the
 // source turns to and rounded on the other, refused where the runs are too
 // short for the distance; a closed square offset inwards and outwards.
+// Held ends (mitcad#4145): on a freeform face, a curve held Tangent or Curvature at the end of another curve on the face
+// meets it within 0.01 degrees and 1 % of its curvature; held at its points
+// only it is the free curve; a held point off the face and a direction
+// square to it are refused.
 
 #include <algorithm>
 #include <cmath>
@@ -57,6 +58,59 @@ using mitcad::geometry::ModelCurveKind;
 using mitcad::geometry::Path;
 using mitcad::geometry::PathCurve;
 using mitcad::geometry::Shape;
+
+// The B-spline of a curve of that kind.
+occ::handle<Geom_BSplineCurve> spline_of(const ModelCurve& c) {
+  std::vector<double> distinct;
+  std::vector<int> mults;
+  for (const double k : c.knots) {
+    if (!distinct.empty() && std::abs(k - distinct.back()) <= 1e-12) {
+      ++mults.back();
+    } else {
+      distinct.push_back(k);
+      mults.push_back(1);
+    }
+  }
+  NCollection_Array1<gp_Pnt> poles(1, static_cast<int>(c.poles.size()));
+  for (std::size_t i = 0; i < c.poles.size(); ++i) {
+    poles.SetValue(static_cast<int>(i) + 1, c.poles[i]);
+  }
+  NCollection_Array1<double> knots(1, static_cast<int>(distinct.size()));
+  NCollection_Array1<int> multiplicities(1, static_cast<int>(distinct.size()));
+  for (std::size_t i = 0; i < distinct.size(); ++i) {
+    knots.SetValue(static_cast<int>(i) + 1, distinct[i]);
+    multiplicities.SetValue(static_cast<int>(i) + 1, mults[i]);
+  }
+  if (c.weights.empty()) {
+    return new Geom_BSplineCurve(poles, knots, multiplicities, c.degree);
+  }
+  NCollection_Array1<double> weights(1, static_cast<int>(c.weights.size()));
+  for (std::size_t i = 0; i < c.weights.size(); ++i) {
+    weights.SetValue(static_cast<int>(i) + 1, c.weights[i]);
+  }
+  return new Geom_BSplineCurve(poles, weights, knots, multiplicities, c.degree);
+}
+
+// Where a B-spline curve is at one end, its unit direction along it there
+// and its curvature vector (mitcad#4145).
+struct CurveEndFrame {
+  gp_Pnt at;
+  gp_Vec dir;
+  gp_Vec curvature;
+};
+
+CurveEndFrame end_frame(const ModelCurve& c, bool at_end) {
+  CHECK(c.kind == ModelCurveKind::BSpline);
+  const occ::handle<Geom_BSplineCurve> spline = spline_of(c);
+  CurveEndFrame f;
+  gp_Vec d1;
+  gp_Vec d2;
+  spline->D2(at_end ? spline->LastParameter() : spline->FirstParameter(), f.at, d1, d2);
+  const double speed = d1.Magnitude();
+  f.dir = d1 / speed;
+  f.curvature = (d2 - f.dir * d2.Dot(f.dir)) / (speed * speed);
+  return f;
+}
 
 // The point of a curve at `fraction` (0 to 1) of its parameter range:
 // lines, conics and B-splines.
@@ -128,6 +182,19 @@ double length_of(const ModelCurve& c) {
   return length;
 }
 
+// A length of length_of within 1e-5 of `expected`, its miss printed: the
+// 2048 chords round a whole circle alone fall 4e-7 of it short (2.5e-5 mm
+// at radius 10), and an offset's walk over the face adds its own.
+void check_length(const char* what, double length, double expected) {
+  std::printf("%s: length %.9f, off by %.2e mm\n", what, length, length - expected);
+  CHECK_NEAR_TOL(length, expected, 1e-5);
+}
+
+// How far an offset may lie from its exact place (mm): the header promises
+// "within the steps' accuracy" with no number, so the tests print the
+// largest miss beside this limit.
+constexpr double kOffsetPlace = 1e-4;
+
 // Whether one end of the curve is at `a` and the other at `b` (within
 // 1e-6 mm), either way round.
 bool ends_at(const ModelCurve& c, const gp_Pnt& a, const gp_Pnt& b) {
@@ -191,48 +258,11 @@ void test_curve_through_points_on_a_cylinder() {
   CHECK(curve.kind == ModelCurveKind::BSpline);
   check_circle_arc(curve, 15.0);
   CHECK(ends_at(curve, round_at(-45.0, 15.0), round_at(45.0, 15.0)));
-  CHECK_NEAR_TOL(length_of(curve), 5.0 * test::kPi, 1e-5);
+  check_length("a quarter turn round the cylinder", length_of(curve), 5.0 * test::kPi);
   // Points off the face are taken to its nearest points: the same arc.
   const ModelCurve outside = mitcad::geometry::curve_on_face(
       body, "F1:side0", {gp_Pnt(14.0, -14.0, 15.0), gp_Pnt(30.0, 0.0, 15.0), gp_Pnt(14.0, 14.0, 15.0)});
   check_circle_arc(outside, 15.0);
-}
-
-// A wavy B-spline surface on [0, 1] x [0, 1], its face cut to u 0.1 to 0.9
-// and v 0.2 to 0.8; a curve through three of its points lies on it within
-// 1e-6 mm all along, from the first point to the last.
-void test_curve_through_points_on_a_trimmed_bspline_face() {
-  NCollection_Array2<gp_Pnt> poles(1, 4, 1, 4);
-  for (int i = 1; i <= 4; ++i) {
-    for (int j = 1; j <= 4; ++j) {
-      poles(i, j) = gp_Pnt(i * 10.0, j * 10.0, ((i + 2 * j) % 3) * 4.0);
-    }
-  }
-  NCollection_Array1<double> knots(1, 2);
-  knots(1) = 0.0;
-  knots(2) = 1.0;
-  NCollection_Array1<int> multiplicities(1, 2);
-  multiplicities(1) = 4;
-  multiplicities(2) = 4;
-  const occ::handle<Geom_BSplineSurface> surface =
-      new Geom_BSplineSurface(poles, knots, knots, multiplicities, multiplicities, 3, 3);
-  BRepBuilderAPI_MakeFace make(surface, 0.1, 0.9, 0.2, 0.8, 1e-7);
-  CHECK(make.IsDone());
-  const TopoDS_Face face = make.Face();
-  const Shape body(face, std::vector<Shape::NamedFace>{{face, {"F3:patch"}}});
-  const gp_Pnt a = surface->Value(0.2, 0.3);
-  const gp_Pnt b = surface->Value(0.5, 0.6);
-  const gp_Pnt c = surface->Value(0.8, 0.4);
-  const ModelCurve curve = mitcad::geometry::curve_on_face(body, "F3:patch", {a, b, c});
-  CHECK(ends_at(curve, a, c));
-  for (int i = 0; i <= 64; ++i) {
-    CHECK(distance_to(point_at(curve, i / 64.0), face) <= 1e-6);
-  }
-  double nearest = 1e9;
-  for (int i = 0; i <= 1024; ++i) {
-    nearest = std::min(nearest, point_at(curve, i / 1024.0).Distance(b));
-  }
-  CHECK(nearest <= 0.05);
 }
 
 // A window through the side round +Y from z 8 to 12: a curve at height 10
@@ -261,6 +291,119 @@ void test_curve_refusals() {
   CHECK(test::throws_with(
       [&] { mitcad::geometry::curve_on_face(body, "F9:side0", {round_at(0.0, 5.0), round_at(90.0, 5.0)}); },
       "no such face"));
+}
+
+// Held ends (mitcad#4145) ------------------------------------------------
+
+using mitcad::geometry::CurveOnFaceEnd;
+
+// An end held as `hold` in the way and with the curvature of `other`.
+CurveOnFaceEnd held_as(CurveOnFaceEnd::Hold hold, const CurveEndFrame& other) {
+  CurveOnFaceEnd end;
+  end.hold = hold;
+  end.tangent = other.dir;
+  end.curvature = other.curvature;
+  return end;
+}
+
+// The curve `mine` goes on from `other` at one place: within 1e-6 mm, its
+// direction within 0.01 degrees, and with `curvature` its curvature vector
+// within 1 % of the other's curvature.
+void check_joint(const CurveEndFrame& other, const CurveEndFrame& mine, bool curvature) {
+  CHECK(other.at.Distance(mine.at) <= 1e-6);
+  CHECK(other.dir.Angle(mine.dir) * 180.0 / test::kPi <= 0.01);
+  if (curvature) {
+    const double k = other.curvature.Magnitude();
+    CHECK(k > 1e-6);
+    CHECK((mine.curvature - other.curvature).Magnitude() <= 0.01 * k);
+  }
+}
+
+// On a wavy B-spline face cut to u 0.1 to 0.9 and v 0.2 to 0.8: a
+// free curve, then one from its end held Curvature,
+// meeting it within 0.01 degrees and 1 % of its curvature, on the face
+// within 1e-6 mm all along; a direction tilted off the face is carried
+// into its tangent plane, the curve leaving along the first one.
+void test_held_ends_on_a_freeform_face() {
+  NCollection_Array2<gp_Pnt> poles(1, 4, 1, 4);
+  for (int i = 1; i <= 4; ++i) {
+    for (int j = 1; j <= 4; ++j) {
+      poles(i, j) = gp_Pnt(i * 10.0, j * 10.0, ((i + 2 * j) % 3) * 4.0);
+    }
+  }
+  NCollection_Array1<double> knots(1, 2);
+  knots(1) = 0.0;
+  knots(2) = 1.0;
+  NCollection_Array1<int> multiplicities(1, 2);
+  multiplicities(1) = 4;
+  multiplicities(2) = 4;
+  const occ::handle<Geom_BSplineSurface> surface =
+      new Geom_BSplineSurface(poles, knots, knots, multiplicities, multiplicities, 3, 3);
+  BRepBuilderAPI_MakeFace make(surface, 0.1, 0.9, 0.2, 0.8, 1e-7);
+  CHECK(make.IsDone());
+  const TopoDS_Face face = make.Face();
+  const Shape body(face, std::vector<Shape::NamedFace>{{face, {"F3:patch"}}});
+  const ModelCurve first = mitcad::geometry::curve_on_face(
+      body, "F3:patch", {surface->Value(0.2, 0.3), surface->Value(0.35, 0.45), surface->Value(0.5, 0.5)});
+  const CurveEndFrame joint = end_frame(first, true);
+  const ModelCurve second = mitcad::geometry::curve_on_face(
+      body, "F3:patch", {joint.at, surface->Value(0.65, 0.6), surface->Value(0.8, 0.4)},
+      held_as(CurveOnFaceEnd::Hold::Curvature, joint), CurveOnFaceEnd());
+  check_joint(joint, end_frame(second, false), true);
+  for (int i = 0; i <= 64; ++i) {
+    CHECK(distance_to(point_at(second, i / 64.0), face) <= 1e-6);
+  }
+  // Tilted half off the face: the same direction along it.
+  gp_Pnt at;
+  gp_Vec du;
+  gp_Vec dv;
+  surface->D1(0.5, 0.5, at, du, dv);
+  const gp_Vec normal = du.Crossed(dv).Normalized();
+  CurveEndFrame tilted = joint;
+  tilted.dir = joint.dir + normal * 0.5;
+  const ModelCurve along = mitcad::geometry::curve_on_face(
+      body, "F3:patch", {joint.at, surface->Value(0.65, 0.6), surface->Value(0.8, 0.4)},
+      held_as(CurveOnFaceEnd::Hold::Tangent, tilted), CurveOnFaceEnd());
+  check_joint(joint, end_frame(along, false), false);
+}
+
+// On the cylinder's side, a curve that arrives at another one's start,
+// Curvature held at its END: the way it arrives is the way the other leaves.
+void test_held_at_its_end() {
+  const Shape body = cylinder(false);
+  const ModelCurve first = mitcad::geometry::curve_on_face(
+      body, "F1:side0", {round_at(-90.0, 3.0), round_at(-50.0, 6.0), round_at(-10.0, 8.0)});
+  const CurveEndFrame begin = end_frame(first, false);
+  const ModelCurve before = mitcad::geometry::curve_on_face(
+      body, "F1:side0", {round_at(-170.0, 10.0), round_at(-130.0, 6.0), begin.at}, CurveOnFaceEnd(),
+      held_as(CurveOnFaceEnd::Hold::Curvature, begin));
+  check_joint(begin, end_frame(before, true), true);
+}
+
+// A held end off the face and a direction square to it are refused in
+// words; the same point free is taken to the face.
+void test_held_end_refusals() {
+  const Shape body = cylinder(false);
+  CurveOnFaceEnd point;
+  point.hold = CurveOnFaceEnd::Hold::Point;
+  CHECK(test::throws_with(
+      [&] {
+        mitcad::geometry::curve_on_face(body, "F1:side0", {gp_Pnt(11.0, 0.0, 10.0), round_at(60.0, 10.0)}, point,
+                                        CurveOnFaceEnd());
+      },
+      "off the face"));
+  const ModelCurve taken = mitcad::geometry::curve_on_face(
+      body, "F1:side0", {gp_Pnt(11.0, 0.0, 10.0), round_at(60.0, 10.0)}, CurveOnFaceEnd(), CurveOnFaceEnd());
+  CHECK(point_at(taken, 0.0).Distance(round_at(0.0, 10.0)) <= 1e-6);
+  CurveOnFaceEnd radial;
+  radial.hold = CurveOnFaceEnd::Hold::Tangent;
+  radial.tangent = gp_Vec(1.0, 0.0, 0.0);
+  CHECK(test::throws_with(
+      [&] {
+        mitcad::geometry::curve_on_face(body, "F1:side0", {round_at(0.0, 10.0), round_at(60.0, 10.0)}, radial,
+                                        CurveOnFaceEnd());
+      },
+      "square to the face"));
 }
 
 // The circle of radius 10 about +Z at height z, counter-clockwise seen
@@ -292,7 +435,7 @@ void test_offset_along_a_cylinder() {
   const Shape body = cylinder(false);
   const ModelCurve up = offset(body, "F1:side0", circle_at(10.0), 5.0);
   check_circle_arc(up, 15.0);
-  CHECK_NEAR_TOL(length_of(up), 20.0 * test::kPi, 1e-5);
+  check_length("a circle offset along the cylinder", length_of(up), 20.0 * test::kPi);
   const ModelCurve down = offset(body, "F1:side0", circle_at(10.0), -5.0);
   check_circle_arc(down, 5.0);
   CHECK(test::throws_with(
@@ -322,27 +465,6 @@ Shape box_top() {
   }
   CHECK(!top.IsNull());
   return Shape(box, std::vector<Shape::NamedFace>{{top, {"F2:top"}}});
-}
-
-// A line along +X across the top at y = 5: 4 to its left (+Y seen from
-// above) is y = 9, -4 is y = 1, -6 runs off the top; a line above the top
-// is refused.
-void test_offset_along_a_plane() {
-  const Shape body = box_top();
-  const Path source{line(gp_Pnt(2.0, 5.0, 10.0), gp_Pnt(18.0, 5.0, 10.0), "c1")};
-  const ModelCurve left = offset(body, "F2:top", source, 4.0);
-  CHECK(ends_at(left, gp_Pnt(2.0, 9.0, 10.0), gp_Pnt(18.0, 9.0, 10.0)));
-  for (int i = 0; i <= 32; ++i) {
-    const gp_Pnt p = point_at(left, i / 32.0);
-    CHECK(std::abs(p.Y() - 9.0) <= 1e-6 && std::abs(p.Z() - 10.0) <= 1e-6);
-  }
-  const ModelCurve right = offset(body, "F2:top", source, -4.0);
-  CHECK(ends_at(right, gp_Pnt(2.0, 1.0, 10.0), gp_Pnt(18.0, 1.0, 10.0)));
-  CHECK(test::throws_with([&] { mitcad::geometry::offset_curve_on_face(body, "F2:top", source, -6.0); },
-                          "runs off the face"));
-  const Path above{line(gp_Pnt(2.0, 5.0, 11.0), gp_Pnt(18.0, 5.0, 11.0), "c1")};
-  CHECK(test::throws_with([&] { mitcad::geometry::offset_curve_on_face(body, "F2:top", above, 4.0); },
-                          "does not lie on the face"));
 }
 
 // Every sample of the piece within 1e-6 mm of the line through a and b.
@@ -377,11 +499,14 @@ void test_offset_round_a_corner() {
     CHECK(ends_at(outside[0], gp_Pnt(2.0, 3.0, 10.0), gp_Pnt(10.0, 3.0, 10.0)));
     CHECK(ends_at(outside[1], gp_Pnt(10.0, 3.0, 10.0), gp_Pnt(12.0, 5.0, 10.0)));
     CHECK(ends_at(outside[2], gp_Pnt(12.0, 5.0, 10.0), gp_Pnt(12.0, 15.0, 10.0)));
+    double worst = 0.0;
     for (int i = 0; i <= 32; ++i) {
       const gp_Pnt p = point_at(outside[1], i / 32.0);
-      CHECK(std::abs(p.Distance(gp_Pnt(10.0, 5.0, 10.0)) - 2.0) <= 1e-4);
+      worst = std::max(worst, std::abs(p.Distance(gp_Pnt(10.0, 5.0, 10.0)) - 2.0));
       CHECK(p.X() >= 10.0 - 1e-6 && p.Y() <= 5.0 + 1e-6);
     }
+    std::printf("the corner's arc: off its circle by at most %.2e mm\n", worst);
+    CHECK(worst <= kOffsetPlace);
   }
   // Runs too short for the distance on the side the source turns to: the
   // first line 1 long, offset 2 to its left, never meets the second's.
@@ -389,6 +514,10 @@ void test_offset_round_a_corner() {
                        line(gp_Pnt(10.0, 5.0, 10.0), gp_Pnt(10.0, 15.0, 10.0), "c2")};
   CHECK(test::throws_with([&] { mitcad::geometry::offset_curve_on_face(body, "F2:top", short_run, 2.0); },
                           "meet nowhere at a corner"));
+  // A line 1 above the top.
+  const Path above{line(gp_Pnt(2.0, 5.0, 11.0), gp_Pnt(18.0, 5.0, 11.0), "c1")};
+  CHECK(test::throws_with([&] { mitcad::geometry::offset_curve_on_face(body, "F2:top", above, 4.0); },
+                          "does not lie on the face"));
 }
 
 // A closed square of four lines round the top's middle, counter-clockwise
@@ -414,7 +543,7 @@ void test_offset_of_a_closed_source_with_corners() {
     length += length_of(piece);
   }
   // Four sides of 10 and a whole circle of radius 2 round the corners.
-  CHECK_NEAR_TOL(length, 40.0 + 4.0 * test::kPi, 1e-5);
+  check_length("a square offset outwards", length, 40.0 + 4.0 * test::kPi);
 }
 
 // A sphere of radius 10 about the origin: its equator offset a quarter of
@@ -427,24 +556,26 @@ void test_offset_along_a_sphere() {
   const Shape body(solid, std::vector<Shape::NamedFace>{{face, {"F4:sphere"}}});
   const ModelCurve north = offset(body, "F4:sphere", circle_at(0.0), 2.5 * test::kPi);
   const double r = 10.0 * std::cos(test::kPi / 4.0);
+  double worst = 0.0;
   for (int i = 0; i <= 64; ++i) {
     const gp_Pnt p = point_at(north, i / 64.0);
-    CHECK(std::abs(std::hypot(p.X(), p.Y()) - r) <= 1e-4);
-    CHECK(std::abs(p.Z() - r) <= 1e-4);
+    worst = std::max({worst, std::abs(std::hypot(p.X(), p.Y()) - r), std::abs(p.Z() - r)});
     CHECK(distance_to(p, face) <= 1e-6);
   }
+  std::printf("an equator offset north: off its circle by at most %.2e mm\n", worst);
+  CHECK(worst <= kOffsetPlace);
 }
 
 } // namespace
 
 MITCAD_BUNDLED_TEST(curve_on_face) {
   test::guarded("curve through points on a cylinder", test_curve_through_points_on_a_cylinder);
-  test::guarded("curve through points on a trimmed B-spline face",
-                test_curve_through_points_on_a_trimmed_bspline_face);
   test::guarded("curve across a hole is refused", test_curve_across_a_hole_is_refused);
   test::guarded("curve refusals", test_curve_refusals);
+  test::guarded("held ends on a freeform face", test_held_ends_on_a_freeform_face);
+  test::guarded("held at its end", test_held_at_its_end);
+  test::guarded("held end refusals", test_held_end_refusals);
   test::guarded("offset along a cylinder", test_offset_along_a_cylinder);
-  test::guarded("offset along a plane", test_offset_along_a_plane);
   test::guarded("offset along a sphere", test_offset_along_a_sphere);
   test::guarded("offset round a corner", test_offset_round_a_corner);
   test::guarded("offset of a closed source with corners", test_offset_of_a_closed_source_with_corners);

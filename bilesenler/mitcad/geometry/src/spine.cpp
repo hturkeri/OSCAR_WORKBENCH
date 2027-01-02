@@ -22,6 +22,7 @@
 #include <BRepCheck_Status.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -33,7 +34,16 @@
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRepFill_TypeOfContact.hxx>
+#include <BndLib_Add2dCurve.hxx>
+#include <Bnd_Box2d.hxx>
+#include <ElCLib.hxx>
+#include <GeomAPI_Interpolate.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
+#include <GeomAbs_CurveType.hxx>
+#include <GeomAbs_Shape.hxx>
+#include <NCollection_HArray1.hxx>
+#include <gp.hxx>
+#include <gp_Ax2.hxx>
 #include <ShapeAnalysis_Surface.hxx>
 #include <ShapeExtend_WireData.hxx>
 #include <ShapeFix_Wire.hxx>
@@ -52,8 +62,12 @@
 #include <gp_Vec2d.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_Curve.hxx>
+#include <Geom_Line.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <TopLoc_Location.hxx>
 #include <Geom_Surface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <ShapeConstruct_ProjectCurveOnSurface.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Type.hxx>
@@ -69,9 +83,12 @@
 #include <TopoDS_Solid.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Elips.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Quaternion.hxx>
 
 #include "history.hpp"
+#include "measured_distance.hpp"
 #include "util.hpp"
 
 namespace mitcad::geometry::detail {
@@ -359,21 +376,35 @@ std::optional<gp_Dir> Spine::plane_normal() const {
   return normal;
 }
 
-double Spine::nearest(const gp_Pnt& near) const {
-  // Samples, then golden-section refinement in the best sample's bracket.
+std::vector<gp_Pnt> Spine::samples() const {
   const int count = 64 * static_cast<int>(m_pieces.size());
+  const double step = m_length / count;
+  std::vector<gp_Pnt> points;
+  points.reserve(static_cast<std::size_t>(count) + 1);
+  for (int i = 0; i <= count; ++i) {
+    points.push_back(point(i * step));
+  }
+  return points;
+}
+
+std::pair<double, double> Spine::around_nearest(const gp_Pnt& near, const std::vector<gp_Pnt>& samples) const {
+  const int count = static_cast<int>(samples.size()) - 1;
   const double step = m_length / count;
   int best = 0;
   double distance = std::numeric_limits<double>::infinity();
   for (int i = 0; i <= count; ++i) {
-    const double d = point(i * step).Distance(near);
+    const double d = samples[static_cast<std::size_t>(i)].Distance(near);
     if (d < distance) {
       distance = d;
       best = i;
     }
   }
-  double a = std::max(0.0, (best - 1) * step);
-  double b = std::min(m_length, (best + 1) * step);
+  return {std::max(0.0, (best - 1) * step), std::min(m_length, (best + 1) * step)};
+}
+
+double Spine::nearest_between(const gp_Pnt& near, const std::pair<double, double>& ends) const {
+  double a = ends.first;
+  double b = ends.second;
   const double ratio = (std::sqrt(5.0) - 1.0) / 2.0;
   for (int k = 0; k < 80 && b - a > 1e-12 * std::max(1.0, m_length); ++k) {
     const double c = b - ratio * (b - a);
@@ -387,7 +418,12 @@ double Spine::nearest(const gp_Pnt& near) const {
   return (a + b) / 2.0;
 }
 
-std::vector<double> Spine::crossings(const gp_Pln& plane, double tolerance) const {
+double Spine::nearest(const gp_Pnt& near) const {
+  // Samples, then golden-section refinement in the best sample's bracket.
+  return nearest_between(near, around_nearest(near, samples()));
+}
+
+std::vector<double> Spine::crossings(const gp_Pln& plane, double tolerance, bool closing) const {
   const gp_Vec normal(plane.Axis().Direction());
   const auto side = [&](double s) { return gp_Vec(plane.Location(), point(s)).Dot(normal); };
   const int count = std::max(64, 32 * static_cast<int>(m_pieces.size()));
@@ -428,6 +464,17 @@ std::vector<double> Spine::crossings(const gp_Pln& plane, double tolerance) cons
       found.push_back((a + b) / 2.0);
     }
     previous = value;
+  }
+  // (mitcad#6896) A closed wire that crosses where it closes: its two ends
+  // lie on either side of the plane, by a rounding, with no change of side
+  // between the samples there.
+  const double start_side = side(0.0);
+  if (closing && m_closed && start_side != 0.0 && previous != 0.0 && (start_side < 0.0) != (previous < 0.0)) {
+    const gp_Pnt start = point(0.0);
+    if (found.empty() || (point(found.front()).Distance(start) > tolerance &&
+                          point(found.back()).Distance(start) > tolerance)) {
+      found.insert(found.begin(), 0.0);
+    }
   }
   if (!m_closed) {
     const gp_Pnt first = point(0.0);
@@ -528,6 +575,12 @@ TopoDS_Wire Spine::part(double from, double to) const {
   if (to - from <= std::max(tolerance, Precision::Confusion())) {
     throw std::invalid_argument("the swept part of the path has no length");
   }
+  // (mitcad#6993) A part that ends before a closed wire's start: one side of
+  // a sweep over the start, from a profile before it.
+  if (m_closed && to < -tolerance) {
+    from += m_length;
+    to += m_length;
+  }
   if (from >= -tolerance && from <= tolerance && to >= m_length - tolerance) {
     return m_wire;
   }
@@ -540,6 +593,10 @@ TopoDS_Wire Spine::part(double from, double to) const {
     add_part(edges, 0.0, to);
   } else {
     add_part(edges, from, to);
+    if (m_closed && to > m_length + tolerance) {
+      // (mitcad#7001) On through the closed wire's start.
+      add_part(edges, 0.0, to - m_length);
+    }
   }
   if (edges.empty()) {
     throw std::invalid_argument("the swept part of the path has no length");
@@ -607,6 +664,11 @@ std::optional<gp_Circ> Spine::edge_circle(int i) const {
 Spine::EdgeCurve Spine::edge_curve(int i) const {
   const Piece& piece = m_pieces.at(static_cast<std::size_t>(i));
   return {piece.curve, piece.first, piece.last, piece.forward};
+}
+
+double Spine::edge_parameter(int i, double local) const {
+  const Piece& piece = m_pieces.at(static_cast<std::size_t>(i));
+  return parameter(piece, std::clamp(local, 0.0, piece.length));
 }
 
 bool Spine::edge_straight(int i) const {
@@ -751,6 +813,16 @@ constexpr int kCurvatureStations = 16;
 // this small runs straight all along (OCCT takes it as a line).
 constexpr double kStraightRatio = 1.0e-6;
 
+// (mitcad#3489) Whether the spine turns no corner where its curves meet.
+bool smooth_joints(const Spine& spine) {
+  for (int i = 0; i + 1 < spine.edge_count(); ++i) {
+    if (spine.edge_tangent(i, spine.edge_length(i)).Angle(spine.edge_tangent(i + 1, 0.0)) > kCarriedKink) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // The spans of the B-spline and Bézier curves of a wire.
 int curve_spans(const TopoDS_Wire& wire) {
   int spans = 0;
@@ -789,42 +861,103 @@ bool frenet_undefined(const Spine& spine) {
   return false;
 }
 
+bool normal_turns_over(const Spine& spine) {
+  // The stations of OCCT's law along an edge, and the windows looked at: one
+  // step long, a quarter of a step apart, each at so many places inside.
+  constexpr int kLawSteps = 10;
+  constexpr int kWindows = 4 * kLawSteps;
+  constexpr int kInside = 16;
+  // Where the bend changes evenly and its normal turns by a quarter turn over
+  // a window, the bend in the middle is at most 0.71 of that at the window's
+  // ends; along a helix, whose normal turns all along, it is the same.
+  constexpr double kDip = 0.75;
+  // A turn of the normal (radians) that is a jump where it is left in an
+  // eighth of the way between two of the places inside, 1/1280 of the edge:
+  // one that turns evenly makes 160 turns along the edge then.
+  constexpr double kJump = 0.7853981633974483;
+  constexpr int kHalvings = 3;
+  if (spine.closed() || spine.plane_normal() || !smooth_joints(spine)) {
+    return false;
+  }
+  for (int i = 0; i < spine.edge_count(); ++i) {
+    const double length = spine.edge_length(i);
+    if (spine.edge_straight(i) || spine.edge_circle(i) || length <= Precision::Confusion()) {
+      continue;
+    }
+    // The curvature times the normal.
+    const auto bend_at = [&](double local) {
+      const std::optional<std::pair<double, gp_Dir>> bend = spine.edge_bend(i, local);
+      return bend ? gp_Vec(bend->second) * bend->first : gp_Vec(0.0, 0.0, 0.0);
+    };
+    // (Carried back without twisting to where the other one is.)
+    const auto bend_carried = [&](double from, double to) {
+      const gp_Quaternion back(gp_Vec(spine.edge_tangent(i, to)), gp_Vec(spine.edge_tangent(i, from)));
+      return back.Multiply(bend_at(to));
+    };
+    // How far the normal turns from one place to another (radians).
+    const auto turn_between = [&](double from, double to) {
+      const gp_Vec before = bend_at(from);
+      const gp_Vec after = bend_carried(from, to);
+      return std::atan2(before.Crossed(after).Magnitude(), before.Dot(after));
+    };
+    const double step = length / kLawSteps;
+    for (int k = 0; k <= kWindows; ++k) {
+      const double middle = length * k / kWindows;
+      const double from = std::max(0.0, middle - step / 2.0);
+      const double to = std::min(length, middle + step / 2.0);
+      const gp_Vec before = bend_at(from);
+      const gp_Vec after = bend_carried(from, to);
+      const double lesser = std::min(before.Magnitude(), after.Magnitude());
+      const double greater = std::max(before.Magnitude(), after.Magnitude());
+      if (greater * length <= kStraightRatio || before.Dot(after) > 0.0) {
+        continue;
+      }
+      for (int n = 1; n < kInside; ++n) {
+        if (bend_at(from + (to - from) * n / kInside).Magnitude() <= kDip * lesser) {
+          return true;
+        }
+      }
+      // Where the bend jumps (a fit point of a spline with a tangent of its
+      // own) the normal turns at once and the bend need not lessen: most of
+      // the turn is then still within a small part of the window, where one
+      // that turns evenly has turned next to nothing.
+      for (int n = 0; n < kInside; ++n) {
+        double low = from + (to - from) * n / kInside;
+        double high = from + (to - from) * (n + 1) / kInside;
+        for (int halved = 0; halved < kHalvings && turn_between(low, high) > kJump; ++halved) {
+          const double half = (low + high) / 2.0;
+          (turn_between(low, half) > turn_between(half, high) ? high : low) = half;
+        }
+        if (turn_between(low, high) > kJump) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 std::optional<PipeMode> carried_mode(const Spine& spine) {
   const double length = spine.length();
   if (spine.closed() || length <= Precision::Confusion() || spine.plane_normal()) {
     return std::nullopt;
   }
   const int edges = spine.edge_count();
-  for (int i = 0; i + 1 < edges; ++i) {
-    if (spine.edge_tangent(i, spine.edge_length(i)).Angle(spine.edge_tangent(i + 1, 0.0)) > kCarriedKink) {
-      return std::nullopt;
-    }
-  }
-  if (!frenet_undefined(spine)) {
+  if (!smooth_joints(spine) || !frenet_undefined(spine)) {
     return std::nullopt;
   }
-  // Stations along each curve, about 64 along the spine, and the greatest
-  // curvature met there.
-  std::vector<double> stations;
+  // The greatest curvature along the curves, at about 64 points along the
+  // spine (each curve's ends among them).
   double tightest = 0.0;
-  const double apart = 1.0e-9 * std::max(1.0, length);
   for (int i = 0; i < edges; ++i) {
-    const double start = spine.edge_start(i);
     const double piece = spine.edge_length(i);
     const int steps = std::clamp(static_cast<int>(std::ceil(64.0 * piece / length)), 4, 64);
     for (int k = 0; k <= steps; ++k) {
-      const double local = piece * static_cast<double>(k) / steps;
-      if (const std::optional<std::pair<double, gp_Dir>> bend = spine.edge_bend(i, local)) {
+      if (const std::optional<std::pair<double, gp_Dir>> bend =
+              spine.edge_bend(i, piece * static_cast<double>(k) / steps)) {
         tightest = std::max(tightest, bend->first);
       }
-      const double s = std::min(length, start + local);
-      if (stations.empty() || s > stations.back() + apart) {
-        stations.push_back(s);
-      }
     }
-  }
-  if (stations.size() < 2) {
-    return std::nullopt;
   }
   // The curve beside the spine through the frames' normals, nearer to it
   // than a quarter of its tightest bend's radius, so that each plane square
@@ -833,26 +966,115 @@ std::optional<PipeMode> carried_mode(const Spine& spine) {
   if (tightest > 0.0) {
     beside = std::min(beside, 0.25 / tightest);
   }
-  const std::vector<gp_Ax3> frames = follow_frames(spine, 0.0, any_normal(spine.tangent(0.0)), stations);
-  NCollection_Array1<gp_Pnt> points(1, static_cast<int>(frames.size()));
-  NCollection_Array1<double> parameters(1, static_cast<int>(frames.size()));
-  for (std::size_t i = 0; i < frames.size(); ++i) {
-    points.SetValue(static_cast<int>(i) + 1,
-                    frames[i].Location().Translated(gp_Vec(frames[i].XDirection()) * beside));
-    parameters.SetValue(static_cast<int>(i) + 1, stations[i]);
+  // (mitcad#5958) The curve a piece of the spine at a time, each piece
+  // starting where the one before ends: along a line the line beside it and
+  // along a circular arc the circle that the point beside it turns on about
+  // the arc's axis (the frames carried along a line move straight along it,
+  // along an arc turn about its axis: exactly), along any other curve a
+  // spline through the frames carried along it, its tangents at its ends
+  // the frames' own. One spline fitted through the frames along the whole
+  // spine wavered where a line meets an arc (the spine's curvature jumps
+  // there, the fit is C2): the frames turned by about 1.5e-4 rad along a
+  // line, a square profile's sides there 4.6e-4 mm off their planes.
+  const auto failed = [] { return std::runtime_error("the frames along the path could not be built"); };
+  BRepBuilderAPI_MakeWire guide;
+  int spans = 0;
+  gp_Pnt at = spine.point(0.0).Translated(gp_Vec(any_normal(spine.tangent(0.0))) * beside);
+  for (int i = 0; i < edges; ++i) {
+    const double start = spine.edge_start(i);
+    const double piece = spine.edge_length(i);
+    if (piece <= Precision::Confusion()) {
+      continue;
+    }
+    const std::optional<gp_Circ> arc = spine.edge_circle(i);
+    TopoDS_Edge edge;
+    gp_Pnt to;
+    if (spine.edge_straight(i)) {
+      to = at.Translated(gp_Vec(spine.edge_tangent(i, 0.0)) * piece);
+      BRepBuilderAPI_MakeEdge make(at, to);
+      if (!make.IsDone()) {
+        throw failed();
+      }
+      edge = make.Edge();
+    } else if (arc && piece < (kTwoPi - 1.0e-6) * arc->Radius()) {
+      const gp_Dir axis = arc->Axis().Direction();
+      const gp_Pnt& origin = arc->Location();
+      const gp_Pnt centre = origin.Translated(gp_Vec(axis) * gp_Vec(origin, at).Dot(gp_Vec(axis)));
+      const double radius = centre.Distance(at);
+      if (radius <= Precision::Confusion()) {
+        throw failed();
+      }
+      const gp_Circ around(gp_Ax2(centre, axis, gp_Dir(gp_Vec(centre, at))), radius);
+      const double angle = piece / arc->Radius();
+      to = ElCLib::Value(angle, around);
+      BRepBuilderAPI_MakeEdge make(around, 0.0, angle);
+      if (!make.IsDone()) {
+        throw failed();
+      }
+      edge = make.Edge();
+    } else {
+      // The frames carried from the curve's point at the piece's start.
+      const gp_Vec t0(spine.edge_tangent(i, 0.0));
+      gp_Vec off(spine.edge_point(i, 0.0), at);
+      off -= t0 * off.Dot(t0);
+      if (off.Magnitude() <= Precision::Confusion()) {
+        throw failed();
+      }
+      const int steps = std::clamp(static_cast<int>(std::ceil(128.0 * piece / length)), 16, 128);
+      std::vector<double> stations;
+      for (int k = 0; k <= steps; ++k) {
+        stations.push_back(std::min(length, start + piece * static_cast<double>(k) / steps));
+      }
+      const std::vector<gp_Ax3> frames = follow_frames(spine, start, gp_Dir(off), stations);
+      const occ::handle<NCollection_HArray1<gp_Pnt>> points = new NCollection_HArray1<gp_Pnt>(1, steps + 1);
+      const occ::handle<NCollection_HArray1<double>> parameters = new NCollection_HArray1<double>(1, steps + 1);
+      for (int k = 0; k <= steps; ++k) {
+        const gp_Ax3& frame = frames[static_cast<std::size_t>(k)];
+        points->SetValue(k + 1, k == 0 ? at : frame.Location().Translated(gp_Vec(frame.XDirection()) * beside));
+        parameters->SetValue(k + 1, piece * static_cast<double>(k) / steps);
+      }
+      // The curve's tangent per unit of the spine's arc length: the
+      // spine's, shortened where the point beside it lies towards the
+      // centre of the bend (frames that do not twist turn their x as
+      // dx/ds = -(x . k n) t).
+      const auto pace = [&](double local, const gp_Ax3& frame) {
+        double stretch = 1.0;
+        if (const std::optional<std::pair<double, gp_Dir>> bend = spine.edge_bend(i, local)) {
+          stretch -= beside * bend->first * gp_Vec(bend->second).Dot(gp_Vec(frame.XDirection()));
+        }
+        return gp_Vec(spine.edge_tangent(i, local)) * stretch;
+      };
+      GeomAPI_Interpolate interpolate(points, parameters, false, Precision::Confusion());
+      interpolate.Load(pace(0.0, frames.front()), pace(piece, frames.back()), false);
+      interpolate.Perform();
+      if (!interpolate.IsDone() || interpolate.Curve().IsNull()) {
+        throw failed();
+      }
+      const occ::handle<Geom_BSplineCurve> curve = interpolate.Curve();
+      spans += curve->NbKnots() - 1;
+      to = points->Value(steps + 1);
+      BRepBuilderAPI_MakeEdge make(curve);
+      if (!make.IsDone()) {
+        throw failed();
+      }
+      edge = make.Edge();
+    }
+    guide.Add(edge);
+    if (!guide.IsDone()) {
+      throw failed();
+    }
+    at = to;
   }
-  // Within a millionth of a radian of the frames.
-  GeomAPI_PointsToBSpline fit(points, parameters, 3, 8, GeomAbs_C2, std::max(1.0e-7, 1.0e-6 * beside));
-  if (!fit.IsDone() || fit.Curve().IsNull()) {
-    throw std::runtime_error("the frames along the path could not be built");
+  if (!guide.IsDone()) {
+    throw failed();
   }
   PipeMode mode;
   mode.kind = PipeMode::Kind::Carried;
-  mode.auxiliary = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(fit.Curve()).Edge()).Wire();
+  mode.auxiliary = guide.Wire();
   mode.curvilinear = false;
   // (Along an auxiliary curve OCCT approximates the swept surfaces in at
   // most 30 pieces by default; the frames' law follows the curve's spans.)
-  mode.max_segments = std::max(30, 4 * (curve_spans(spine.wire()) + fit.Curve()->NbKnots() - 1));
+  mode.max_segments = std::max(30, 4 * (curve_spans(spine.wire()) + spans));
   return mode;
 }
 
@@ -890,37 +1112,202 @@ occ::handle<Geom2d_Curve> curve_on(const TopoDS_Face& face, const occ::handle<Ge
   return pcurve;
 }
 
+// A path's edge with its curve on a face: `on` counts among the faces.
+struct LaidEdge {
+  TopoDS_Edge edge;
+  occ::handle<Geom_Curve> curve;
+  double first = 0.0;
+  double last = 0.0;
+  occ::handle<Geom2d_Curve> pcurve;
+  std::size_t on = 0;
+};
+
+// The plane of a face, or null for any other surface.
+occ::handle<Geom_Plane> plane_under(const TopoDS_Face& face) {
+  const occ::handle<Geom_Surface> surface = BRep_Tool::Surface(face);
+  if (const occ::handle<Geom_RectangularTrimmedSurface> trimmed =
+          occ::down_cast<Geom_RectangularTrimmedSurface>(surface);
+      !trimmed.IsNull()) {
+    return occ::down_cast<Geom_Plane>(trimmed->BasisSurface());
+  }
+  return occ::down_cast<Geom_Plane>(surface);
+}
+
+// (mitcad#7059) A face that has the plane's normal all along the laid edge
+// and is no plane itself, and the edge's curve on it: for a straight edge the
+// cylinder that touches the plane along it (the kernel still sees a straight
+// path with a constant normal and sweeps exact faces), for any other the
+// plane written as a line moved along its other axis, with the same
+// parameters.
+TopoDS_Face along_plane(LaidEdge& laid, const occ::handle<Geom_Plane>& plane) {
+  gp_Pnt origin;
+  gp_Vec du;
+  gp_Vec dv;
+  plane->D1(0.0, 0.0, origin, du, dv);
+  const GeomAdaptor_Curve curve(laid.curve, laid.first, laid.last);
+  if (curve.GetType() == GeomAbs_Line) {
+    const gp_Lin line = curve.Line();
+    constexpr double kTouching = 1.0; // its radius: any
+    // (The line lies opposite the cylinder's seam.)
+    gp_Ax3 axes(line.Location(), line.Direction(), gp_Dir(du.Crossed(dv)).Reversed());
+    axes.Translate(gp_Vec(axes.XDirection()) * kTouching);
+    const double half = kTwoPi / 2.0;
+    laid.pcurve = new Geom2d_Line(gp_Pnt2d(half, 0.0), gp_Dir2d(0.0, 1.0));
+    const occ::handle<Geom_Surface> touching = new Geom_CylindricalSurface(axes, kTouching);
+    return BRepBuilderAPI_MakeFace(touching, half - 1.0, half + 1.0, laid.first - 1.0, laid.last + 1.0,
+                                   Precision::Confusion())
+        .Face();
+  }
+  Bnd_Box2d box;
+  BndLib_Add2dCurve::Add(laid.pcurve, laid.first, laid.last, 1.0, box);
+  double u0 = 0.0;
+  double v0 = 0.0;
+  double u1 = 0.0;
+  double v1 = 0.0;
+  box.Get(u0, v0, u1, v1);
+  const occ::handle<Geom_Curve> moved = new Geom_Line(origin, gp_Dir(du));
+  const occ::handle<Geom_Surface> same = new Geom_SurfaceOfLinearExtrusion(moved, gp_Dir(dv));
+  return BRepBuilderAPI_MakeFace(same, u0, u1, v0, v1, Precision::Confusion()).Face();
+}
+
 } // namespace
 
-TopoDS_Wire on_faces(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>& faces, double tolerance) {
+TopoDS_Wire on_faces(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>& faces, double tolerance,
+                     TopoDS_Compound& support) {
   BRepBuilderAPI_Copy copy(wire, true, false);
   const TopoDS_Wire result = TopoDS::Wire(copy.Shape());
-  BRep_Builder builder;
+  std::vector<LaidEdge> edges;
   for (TopExp_Explorer e(result, TopAbs_EDGE); e.More(); e.Next()) {
     const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
     if (BRep_Tool::Degenerated(edge)) {
       continue;
     }
-    double first = 0.0;
-    double last = 0.0;
-    const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge, first, last);
-    if (curve.IsNull()) {
+    LaidEdge laid;
+    laid.edge = edge;
+    laid.curve = BRep_Tool::Curve(edge, laid.first, laid.last);
+    if (laid.curve.IsNull()) {
       throw std::invalid_argument("a path curve has no geometry");
     }
-    bool found = false;
-    for (const TopoDS_Face& face : faces) {
-      const occ::handle<Geom2d_Curve> pcurve = curve_on(face, curve, first, last, tolerance);
-      if (!pcurve.IsNull()) {
-        builder.UpdateEdge(edge, pcurve, face, std::max(tolerance, BRep_Tool::Tolerance(edge)));
-        found = true;
+    for (; laid.on < faces.size(); ++laid.on) {
+      laid.pcurve = curve_on(faces[laid.on], laid.curve, laid.first, laid.last, tolerance);
+      if (!laid.pcurve.IsNull()) {
         break;
       }
     }
-    if (!found) {
+    if (laid.pcurve.IsNull()) {
       throw std::invalid_argument("the path must lie on the guide surface: a path curve lies on none of its faces");
     }
+    edges.push_back(laid);
+  }
+  // The kernel takes for each edge the first face of the support that gives a
+  // curve of it, and a plane gives one of every edge: its projection. On more
+  // faces than one no plane may be among them (mitcad#7059).
+  const bool one_face = std::all_of(edges.begin(), edges.end(),
+                                    [&](const LaidEdge& laid) { return laid.on == edges.front().on; });
+  BRep_Builder builder;
+  builder.MakeCompound(support);
+  std::vector<bool> added(faces.size(), false);
+  for (LaidEdge& laid : edges) {
+    TopoDS_Face face = faces[laid.on];
+    const occ::handle<Geom_Plane> plane = one_face ? occ::handle<Geom_Plane>() : plane_under(face);
+    if (!plane.IsNull()) {
+      face = along_plane(laid, plane);
+      builder.Add(support, face);
+    } else if (!added[laid.on]) {
+      builder.Add(support, face);
+      added[laid.on] = true;
+    }
+    builder.UpdateEdge(laid.edge, laid.pcurve, face, std::max(tolerance, BRep_Tool::Tolerance(laid.edge)));
   }
   return result;
+}
+
+// Fixed binormals (mitcad#397).
+
+namespace {
+
+// How far the surface a path sweeps along a fixed binormal reaches from
+// the path (mm; mitcad#397: only its normal along the path is used).
+constexpr double kBinormalReach = 10.0;
+
+// Throws where the wire's curves (its closing joint included) meet at a
+// corner: the frames on either side do not meet in a mitre.
+void require_no_corners(const TopoDS_Wire& wire) {
+  std::vector<std::pair<gp_Vec, gp_Vec>> ends;
+  for (BRepTools_WireExplorer e(wire); e.More(); e.Next()) {
+    const BRepAdaptor_Curve curve(e.Current());
+    gp_Pnt p;
+    gp_Vec a;
+    gp_Vec b;
+    curve.D1(curve.FirstParameter(), p, a);
+    curve.D1(curve.LastParameter(), p, b);
+    if (e.Current().Orientation() == TopAbs_REVERSED) {
+      ends.emplace_back(-b, -a);
+    } else {
+      ends.emplace_back(a, b);
+    }
+  }
+  const std::size_t joints =
+      ends.size() < 2 ? 0 : (BRep_Tool::IsClosed(wire) ? ends.size() : ends.size() - 1);
+  for (std::size_t i = 0; i < joints; ++i) {
+    const gp_Vec& out = ends[i].second;
+    const gp_Vec& in = ends[(i + 1) % ends.size()].first;
+    if (out.Magnitude() > 0.0 && in.Magnitude() > 0.0 && out.Angle(in) > kBinormalKink) {
+      throw std::invalid_argument("unsupported: a fixed binormal along a path with corners");
+    }
+  }
+}
+
+} // namespace
+
+void require_binormal_frames(const TopoDS_Wire& wire, const gp_Dir& binormal) {
+  const Spine spine(wire);
+  constexpr int kStations = 64;
+  for (int i = 0; i < spine.edge_count(); ++i) {
+    for (int k = 0; k <= kStations; ++k) {
+      const gp_Dir tangent = spine.edge_tangent(i, spine.edge_length(i) * k / kStations);
+      if (gp_Vec(tangent).Crossed(gp_Vec(binormal)).Magnitude() < 1.0e-6) {
+        throw std::invalid_argument("the path runs along the sweep's binormal");
+      }
+    }
+  }
+  require_no_corners(wire);
+}
+
+TopoDS_Compound binormal_support(const TopoDS_Wire& wire, const gp_Dir& binormal, TopoDS_Wire& spine) {
+  require_no_corners(wire);
+  BRepBuilderAPI_Copy copy(wire, true, false);
+  spine = TopoDS::Wire(copy.Shape());
+  BRep_Builder builder;
+  TopoDS_Compound support;
+  builder.MakeCompound(support);
+  for (TopExp_Explorer e(spine, TopAbs_EDGE); e.More(); e.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
+    if (BRep_Tool::Degenerated(edge)) {
+      continue;
+    }
+    TopLoc_Location location;
+    double first = 0.0;
+    double last = 0.0;
+    occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge, location, first, last);
+    if (curve.IsNull()) {
+      throw std::invalid_argument("a path curve has no geometry");
+    }
+    if (!location.IsIdentity()) {
+      curve = occ::handle<Geom_Curve>::DownCast(curve->Transformed(location.Transformation()));
+    }
+    const gp_Dir along = edge.Orientation() == TopAbs_REVERSED ? binormal.Reversed() : binormal;
+    const occ::handle<Geom_SurfaceOfLinearExtrusion> surface = new Geom_SurfaceOfLinearExtrusion(curve, along);
+    BRepBuilderAPI_MakeFace face(surface, first, last, -kBinormalReach, kBinormalReach, Precision::Confusion());
+    if (!face.IsDone()) {
+      throw std::runtime_error("the path could not be swept along the binormal");
+    }
+    // (The edge's own location is taken into account by the builder.)
+    builder.UpdateEdge(edge, new Geom2d_Line(gp_Pnt2d(0.0, 0.0), gp_Dir2d(1.0, 0.0)), face.Face(),
+                       BRep_Tool::Tolerance(edge));
+    builder.Add(support, face.Face());
+  }
+  return support;
 }
 
 // Paths beside guide surfaces (mitcad#161).
@@ -948,9 +1335,10 @@ bool lies_on_faces(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>& face
 }
 
 // The unit normal of the faces (with their orientation) at their point
-// nearest to `point`, or nothing where none is found.
-std::optional<gp_Dir> guide_normal(const TopoDS_Shape& faces, const gp_Pnt& point) {
-  BRepExtrema_DistShapeShape distance(BRepBuilderAPI_MakeVertex(point).Vertex(), faces);
+// nearest to `point`, or nothing where none is found; `to_faces` measures to
+// them.
+std::optional<gp_Dir> guide_normal(const TopoDS_Shape& faces, DistanceTo& to_faces, const gp_Pnt& point) {
+  const BRepExtrema_DistShapeShape& distance = to_faces.measure(point);
   if (!distance.IsDone() || distance.NbSolution() < 1) {
     return std::nullopt;
   }
@@ -984,6 +1372,11 @@ std::optional<gp_Dir> guide_normal(const TopoDS_Shape& faces, const gp_Pnt& poin
   return best;
 }
 
+std::optional<gp_Dir> guide_normal(const TopoDS_Shape& faces, const gp_Pnt& point) {
+  DistanceTo to_faces(faces);
+  return guide_normal(faces, to_faces, point);
+}
+
 TopoDS_Wire normal_spine(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>& faces, double offset) {
   BRep_Builder builder;
   TopoDS_Compound compound;
@@ -991,6 +1384,7 @@ TopoDS_Wire normal_spine(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>
   for (const TopoDS_Face& face : faces) {
     builder.Add(compound, face);
   }
+  DistanceTo to_compound(compound);
   std::vector<gp_Pnt> points;
   for (BRepTools_WireExplorer e(wire); e.More(); e.Next()) {
     const TopoDS_Edge& edge = e.Current();
@@ -1016,7 +1410,7 @@ TopoDS_Wire normal_spine(const TopoDS_Wire& wire, const std::vector<TopoDS_Face>
         continue;
       }
       const gp_Dir tangent(reversed ? d.Reversed() : d);
-      const std::optional<gp_Dir> normal = guide_normal(compound, p);
+      const std::optional<gp_Dir> normal = guide_normal(compound, to_compound, p);
       if (!normal) {
         throw std::invalid_argument("the guide surface's normal is not found beside the path");
       }
@@ -1118,7 +1512,11 @@ TopoDS_Shape oriented_solid(const TopoDS_Shape& shape, const char* what) {
 void set_mode(BRepOffsetAPI_MakePipeShell& pipe, const PipeMode& mode) {
   switch (mode.kind) {
   case PipeMode::Kind::CorrectedFrenet:
-    pipe.SetMode(false);
+    if (mode.discrete) {
+      pipe.SetDiscreteMode();
+    } else {
+      pipe.SetMode(false);
+    }
     break;
   case PipeMode::Kind::Binormal:
     pipe.SetMode(mode.binormal);
@@ -1149,6 +1547,86 @@ void set_mode(BRepOffsetAPI_MakePipeShell& pipe, const PipeMode& mode) {
   if (mode.max_segments > 0) {
     pipe.SetMaxSegments(mode.max_segments);
   }
+}
+
+bool allow_turns(PipeMode& mode, double turns, double fit_within) {
+  // The pieces a turn that approximate a swept side at most, as
+  // screwed_loop's. The sides need up to four a turn, halved together, so a
+  // helix of some 30 turns asked for 128 of OCCT's 100: the last piece took
+  // the turns that were left (four, tens of mm off), and the end's corners,
+  // farther off than they are apart, were merged (mitcad#7887).
+  constexpr double kPiecesPerTurn = 16.0;
+  constexpr double kOcctPieces = 100.0;
+  // (OCCT sets room aside for all of them: 1e5 take some 300 MB.)
+  constexpr double kMostPieces = 1.0e5;
+  const double pieces = std::ceil(turns * kPiecesPerTurn);
+  if (!(pieces > kOcctPieces)) {
+    return false;
+  }
+  mode.max_segments = std::max(mode.max_segments, static_cast<int>(std::min(pieces, kMostPieces)));
+  mode.fit_within = fit_within;
+  return true;
+}
+
+double frame_turns(const Spine& spine) {
+  // Points looked at along each span, and the turn between two of them (rad)
+  // that is no turning but a jump: the normal changes sides where a curve
+  // bends the other way.
+  constexpr int kPerSpan = 32;
+  constexpr double kJump = 1.0;
+  // Where a curve bends less than this part of its sharpest bend it runs
+  // straight, and its normal says nothing.
+  constexpr double kStraight = 1.0e-3;
+  double most = 0.0;
+  for (int i = 0; i < spine.edge_count(); ++i) {
+    if (spine.edge_straight(i) || spine.edge_circle(i)) {
+      continue;
+    }
+    const Spine::EdgeCurve edge = spine.edge_curve(i);
+    const int spans = GeomAdaptor_Curve(edge.curve, edge.first, edge.last).NbIntervals(GeomAbs_CN);
+    const int count = kPerSpan * std::max(1, spans);
+    struct Bent {
+      gp_Vec tangent;
+      gp_Vec binormal;
+      double curvature = 0.0;
+    };
+    std::vector<Bent> places;
+    places.reserve(static_cast<std::size_t>(count));
+    double sharpest = 0.0;
+    for (int k = 0; k < count; ++k) {
+      gp_Pnt at;
+      gp_Vec first;
+      gp_Vec second;
+      edge.curve->D2(edge.first + (edge.last - edge.first) * (k + 0.5) / count, at, first, second);
+      const double speed = first.Magnitude();
+      const gp_Vec across = first.Crossed(second);
+      if (speed <= gp::Resolution() || across.Magnitude() <= gp::Resolution()) {
+        continue;
+      }
+      places.push_back({first / speed, across.Normalized(), across.Magnitude() / (speed * speed * speed)});
+      sharpest = std::max(sharpest, places.back().curvature);
+    }
+    double turned = 0.0;
+    const Bent* before = nullptr;
+    for (const Bent& place : places) {
+      if (place.curvature < kStraight * sharpest) {
+        continue;
+      }
+      if (before != nullptr) {
+        // The angle of the turn that takes one frame to the other.
+        const double trace =
+            place.tangent.Dot(before->tangent) + place.binormal.Dot(before->binormal) +
+            place.binormal.Crossed(place.tangent).Dot(before->binormal.Crossed(before->tangent));
+        const double angle = std::acos(std::clamp((trace - 1.0) / 2.0, -1.0, 1.0));
+        if (angle < kJump) {
+          turned += angle;
+        }
+      }
+      before = &place;
+    }
+    most = std::max(most, turned / kTwoPi);
+  }
+  return most;
 }
 
 PipeMode frame_mode(bool frenet, const Path& auxiliary, bool curvilinear,
@@ -1192,13 +1670,13 @@ ShapePtr pipe_shell_with(const NamedWire& loop, const TopoDS_Wire& spine, const 
   // (Along an auxiliary curve the frames' law is approximated in at most
   // 30 pieces by default: along a spline of more spans, a Flex route's,
   // the swept surface then lay up to 0.9 mm off the path, mitcad#1713.)
-  const bool check_fit = mode.kind == PipeMode::Kind::ClosedCircularFrenet;
+  const bool check_fit = mode.check_fit || mode.kind == PipeMode::Kind::ClosedCircularFrenet;
   if (check_fit) {
     // Sharp changes of Frenet frame can require several pieces per knot
     // span. OCCT can return a solid even when that budget is exhausted.
-    pipe.SetMaxSegments(std::max(120, 16 * spline_spans(spine)));
+    pipe.SetMaxSegments(std::max({120, 16 * spline_spans(spine), mode.max_segments}));
   } else if (mode.kind == PipeMode::Kind::Auxiliary) {
-    pipe.SetMaxSegments(std::max(30, 4 * spline_spans(spine)));
+    pipe.SetMaxSegments(std::max({30, 4 * spline_spans(spine), mode.max_segments}));
   }
   if (transition == BRepBuilderAPI_RightCorner) {
     // Mitred from a turn of 1e-4 rad on (port patch 1662): through a smaller
@@ -1209,10 +1687,17 @@ ShapePtr pipe_shell_with(const NamedWire& loop, const TopoDS_Wire& spine, const 
   } else {
     pipe.SetTransitionMode(transition);
   }
-  pipe.Add(loop.wire, false, false);
+  if (mode.place.IsNull()) {
+    pipe.Add(loop.wire, false, false);
+  } else {
+    pipe.Add(loop.wire, mode.place, false, false);
+  }
   detail::build(pipe);
   if (!pipe.IsDone()) {
-    throw std::runtime_error("the profile could not be swept along the path");
+    throw std::runtime_error(kNotSwept);
+  }
+  if (mode.fit_within > 0.0 && !(pipe.ErrorOnSurface() <= mode.fit_within)) {
+    throw std::runtime_error(kTooManyTurns);
   }
   if (check_fit && !(pipe.ErrorOnSurface() <= tolerance)) {
     throw std::runtime_error("the swept surface could not be fitted within tolerance");
@@ -1457,7 +1942,8 @@ std::optional<NamedWire> halved(const NamedWire& loop) {
 } // namespace
 
 ShapePtr pipe_shell(const NamedWire& loop, const TopoDS_Wire& spine, const PipeMode& mode,
-                    const NameList& first, const NameList& last, double tolerance, PipeCorners corners) {
+                    const NameList& first, const NameList& last, double tolerance, PipeCorners corners,
+                    bool leaning) {
   int edges = 0;
   for (TopExp_Explorer e(spine, TopAbs_EDGE); e.More(); e.Next()) {
     ++edges;
@@ -1482,7 +1968,7 @@ ShapePtr pipe_shell(const NamedWire& loop, const TopoDS_Wire& spine, const PipeM
   }
   ShapePtr built;
   std::exception_ptr error;
-  const char* const first_try = rounded ? "rounded" : "mitred";
+  const char* const first_try = rounded ? "rounded" : "mitered";
   try {
     built = pipe_shell_with(loop, spine, mode, first, last, tolerance, asked);
     trace_try(first_try, *built);
@@ -1502,7 +1988,7 @@ ShapePtr pipe_shell(const NamedWire& loop, const TopoDS_Wire& spine, const PipeM
   // two halves joined a quarter turn from that seam builds them (the
   // corners asked for, rounded ones too).
   if (const std::optional<NamedWire> other = halved(loop)) {
-    const char* const halved_try = rounded ? "rounded, halved section" : "mitred, halved section";
+    const char* const halved_try = rounded ? "rounded, halved section" : "mitered, halved section";
     try {
       ShapePtr again = pipe_shell_with(*other, spine, mode, first, last, tolerance, asked);
       trace_try(halved_try, *again);
@@ -1517,8 +2003,11 @@ ShapePtr pipe_shell(const NamedWire& loop, const TopoDS_Wire& spine, const PipeM
     }
   }
   for (const BRepBuilderAPI_TransitionMode transition : {instead, BRepBuilderAPI_Transformed}) {
+    if (transition == BRepBuilderAPI_Transformed && !leaning) {
+      break;
+    }
     const char* const next_try = transition == BRepBuilderAPI_RoundCorner   ? "rounded"
-                                 : transition == BRepBuilderAPI_RightCorner ? "mitred"
+                                 : transition == BRepBuilderAPI_RightCorner ? "mitered"
                                                                             : "turned through";
     try {
       ShapePtr other = pipe_shell_with(loop, spine, mode, first, last, tolerance, transition);
@@ -1596,11 +2085,7 @@ ShapePtr with_holes(const ShapePtr& outer, const std::vector<ShapePtr>& holes, c
 
 namespace {
 
-double area_of(const TopoDS_Shape& face) {
-  GProp_GProps props;
-  BRepGProp::SurfaceProperties(face, props);
-  return props.Mass();
-}
+double area_of(const TopoDS_Shape& face) { return detail::spanned_area_of(face); }
 
 // The cap of the outer sweep with the holes' caps at the same end as its
 // holes: a new face on the cap's plane, its outer wire the cap's, each

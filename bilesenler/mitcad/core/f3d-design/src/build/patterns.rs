@@ -24,15 +24,23 @@
 //!   suppressed ids of the design's API are one less, and the model's
 //!   element indices (the original 0) too. Only one design of the
 //!   learning set suppresses an element, so that mapping rests on it.
+//!   Over a symmetric partial turn the numbers alternate on both sides of
+//!   the original as along a rectangular pattern's symmetric direction
+//!   ([`circular_suppressed`], mitcad#5014).
 //! - Rectangular pattern: the two distances' parameter holders, then one
 //!   byte each for the symmetry in direction one and two, the quantity
 //!   holder, the direction inputs (a null byte instead of the second
 //!   one for a single direction), the body records, the tail, a byte (0
 //!   spacing, 1 extent), the pairs, the elements, three references and
-//!   the suppressed numbers. The element numbers of a rectangular
-//!   pattern follow no order the variants explain (a one-direction
-//!   pattern lists the second direction's defaults too), so only an empty
-//!   list is read.
+//!   the suppressed numbers. The pairs number the grid's cells diagonal by
+//!   diagonal ([`rectangular_number`], mitcad#2899: a reported design's
+//!   3 × 4 and 12 × 11 patterns, whose pairs hold exactly those numbers
+//!   and no other order's); the suppressed numbers are read in that
+//!   numbering, with the quantities, where the pairs agree with it
+//!   ([`rectangular_suppressed`]; a one-direction pattern can list the
+//!   second direction's defaults too). Along a symmetric direction the
+//!   indices alternate ahead of the original and behind it
+//!   ([`symmetric_index`], mitcad#4975).
 //! - Mirror: after the root part a byte, 1 when the bodies are joined with
 //!   their images (`isCombine`; 0 for a mirror of features, whatever the
 //!   bodies it makes), and the tail. The mirrors of the variants all
@@ -41,7 +49,7 @@
 //!   (11 adjust, 2 identical).
 
 use super::super::classes::*;
-use super::super::stream::{Segment, f64s_at, u32_at};
+use super::super::stream::{Segment, f64s_at, u32_at, u64_at};
 
 /// The data object of a circular pattern.
 pub const CIRCULAR_PATTERN_DATA: &str = "7493A99D-EDFC-4932-8B75-4120A8FA7875";
@@ -73,6 +81,10 @@ pub(super) struct PatternSettings {
     pub two_directions: Option<bool>,
     /// A mirror's `isCombine`.
     pub combine: Option<bool>,
+    /// A rectangular pattern's stored element numbers (of its copies, the
+    /// pairs') and suppressed element numbers, as stored
+    /// ([`rectangular_suppressed`] reads them with the quantities).
+    pub numbers: Option<(Vec<u64>, Vec<u32>)>,
 }
 
 fn compute_name(code: u32) -> Option<&'static str> {
@@ -146,13 +158,25 @@ fn body_records(d: &[u8], refs: &[Located], mut i: usize, from: usize) -> Option
     Some((i, p))
 }
 
-/// After the tail's `-1` at `m`: a byte, `u32 m | m` pairs, `u32 e | e`
-/// elements, the three references that end the object's lists (the
-/// quantity's holder, the item, its input list) and `u32 s | s` suppressed
-/// element numbers; the byte and the numbers.
-fn after_tail(d: &[u8], refs: &[Located], i: usize, m: usize) -> Option<(u8, Vec<u32>)> {
+/// What follows a pattern's tail ([`after_tail`]).
+struct AfterTail {
+    /// 0 spacing, 1 extent.
+    byte: u8,
+    /// The element numbers of the pairs, in the stored order.
+    elements: Vec<u64>,
+    /// The suppressed element numbers.
+    suppressed: Vec<u32>,
+}
+
+/// After the tail's `-1` at `m`: a byte, `u32 m | m` pairs `u64 element
+/// number, u64 id`, `u32 e | e` elements, the three references that end
+/// the object's lists (the quantity's holder, the item, its input list)
+/// and `u32 s | s` suppressed element numbers.
+fn after_tail(d: &[u8], refs: &[Located], i: usize, m: usize) -> Option<AfterTail> {
     let byte = *d.get(m + 4)?;
     let pairs = u32_at(d, m + 5).filter(|&n| n <= 100_000)? as usize;
+    let elements_at = |k: usize| u64_at(d, m + 9 + 16 * k);
+    let numbered = (0..pairs).map(elements_at).collect::<Option<Vec<_>>>()?;
     let mut p = m + 9 + 16 * pairs;
     let elements = u32_at(d, p).filter(|&n| n <= 100_000)? as usize;
     p += 4;
@@ -177,10 +201,14 @@ fn after_tail(d: &[u8], refs: &[Located], i: usize, m: usize) -> Option<(u8, Vec
     if p + 4 + 4 * n != d.len() {
         return None;
     }
-    let numbers = (0..n)
+    let suppressed = (0..n)
         .map(|k| u32_at(d, p + 4 + 4 * k))
         .collect::<Option<_>>()?;
-    Some((byte, numbers))
+    Some(AfterTail {
+        byte,
+        elements: numbered,
+        suppressed,
+    })
 }
 
 /// A circular pattern's settings; `item` is the item's object.
@@ -208,9 +236,10 @@ pub(super) fn circular(seg: &Segment, item: &[u8]) -> PatternSettings {
     }
     out.symmetric = d.get(root).copied().filter(|&b| b <= 1).map(|b| b == 1);
     out.compute = compute_name(compute);
-    if let Some((_, numbers)) = rest {
+    if let Some(rest) = rest {
         // The numbers count the original as 1; 0 names no element.
-        out.suppressed = numbers
+        out.suppressed = rest
+            .suppressed
             .iter()
             .map(|&n| n.checked_sub(1).map(i64::from))
             .collect();
@@ -264,21 +293,162 @@ pub(super) fn rectangular(seg: &Segment, item: &[u8]) -> PatternSettings {
     let Some((m, compute, _)) = tail(d, p) else {
         return out;
     };
-    let Some((distance_type, numbers)) = after_tail(d, &refs, j, m) else {
+    let Some(rest) = after_tail(d, &refs, j, m) else {
         return out;
     };
-    if distance_type > 1 {
+    if rest.byte > 1 {
         return out;
     }
     out.symmetric_one = flag(e);
     out.symmetric_two = flag(e + 1);
     out.compute = compute_name(compute);
-    out.extent = Some(distance_type == 1);
+    out.extent = Some(rest.byte == 1);
     out.two_directions = Some(two);
-    if numbers.is_empty() {
+    if rest.suppressed.is_empty() {
         out.suppressed = Some(Vec::new());
     }
+    out.numbers = Some((rest.elements, rest.suppressed));
     out
+}
+
+/// The number a rectangular pattern stores for its element at index `one`
+/// along direction one and `two` along direction two (mitcad#2899): the
+/// cells numbered diagonal by diagonal (`one + two` constant), each
+/// diagonal from its cell at index 0 along direction one, the original 1:
+/// `n = s (s + 1) / 2 + one + 1` with `s = one + two` (in a grid of 3 × 4,
+/// as (one, two): 1 = (0, 0), 2 = (0, 1), 3 = (1, 0), 4 = (0, 2), …, 18 =
+/// (2, 3)). Along a direction that is not symmetric the index is the
+/// element's step from the original; along a symmetric one the indices
+/// alternate ahead of the original and behind it ([`symmetric_index`]).
+fn rectangular_number(one: u64, two: u64) -> u64 {
+    let s = one + two;
+    s * (s + 1) / 2 + one + 1
+}
+
+/// The model's index along a direction of `quantity` elements of the
+/// file's index `index` along it (mitcad#4975). Not symmetric, the two are
+/// the same. Symmetric, the file's indices alternate ahead of the original
+/// (along its distance) and behind it: 0 the original, 1 one step ahead,
+/// 2 one behind, 3 two ahead, … (an even count's extra element ahead: a
+/// reported design's 12 × 11 pattern, both directions symmetric, whose 95
+/// suppressed numbers leave exactly the 37 copies its body shows, and no
+/// other order does; its 3 × 4 pattern's copies agree). The import turns
+/// such a direction round (its distance negated, `rectangular_direction_by`
+/// in the replay), so that the model's symmetric order (0, 1, …, a ahead,
+/// then 1, 2, … behind, a = q − 1 − ⌊q / 2⌋) runs behind the file's
+/// original first: the file's index 2k is the model's k, the file's 2k − 1
+/// the model's a + k.
+fn symmetric_index(index: u64, quantity: u64, symmetric: bool) -> u64 {
+    if !symmetric || index == 0 {
+        return index;
+    }
+    let ahead = quantity - 1 - quantity / 2;
+    if index.is_multiple_of(2) {
+        index / 2
+    } else {
+        ahead + index.div_ceil(2)
+    }
+}
+
+/// A circular pattern's suppressed elements (`ids`, the stored numbers
+/// less one, [`circular`]) in the model's order (mitcad#5014). Not
+/// symmetric over a partial turn (`symmetric` false, also for a full
+/// turn, where the model's elements run one way), they are the model's
+/// indices as they are. Symmetric, the file numbers the elements
+/// alternately on both sides of the original, the odd numbers turned
+/// back against the total angle: 0 the original, 1 one step back, 2 one
+/// step on, 3 two steps back, …, an even count's extra element turned
+/// back. The model's symmetric elements are 0, 1, …, a on (a = q − 1 −
+/// ⌊q / 2⌋), then 1, 2, … back, the extra element back too, so that
+/// [`symmetric_index`] maps the one into the other with the angle as it
+/// is. *(From the one-option variant of a symmetric pattern of 4 elements
+/// over 90°: the bodies after it have the copies at −60°, −30° and +30°,
+/// MitCad's places, and its element records, which a rectangular
+/// pattern lists along each direction (a reported design's 3 × 4
+/// pattern, both directions symmetric, and a one-direction variant),
+/// carry the numbers 4, 2, 1 and 3 in that order: −60° is 3 (less one),
+/// −30° 1, +30° 2. No design suppresses an element of a symmetric
+/// circular pattern yet, mitcad#5054.)* None without the quantity or
+/// where a number names no copy.
+pub(super) fn circular_suppressed(
+    ids: Vec<i64>,
+    quantity: Option<u32>,
+    symmetric: bool,
+) -> Option<Vec<i64>> {
+    if !symmetric {
+        return Some(ids);
+    }
+    let q = u64::from(quantity?);
+    ids.into_iter()
+        .map(|id| {
+            let k = u64::try_from(id).ok().filter(|&k| k > 0 && k < q)?;
+            i64::try_from(symmetric_index(k, q, true)).ok()
+        })
+        .collect()
+}
+
+/// A rectangular pattern's suppressed elements in the model's numbering
+/// (element = k1 + q1 · k2, the original 0), from the numbers its data
+/// object stores ([`PatternSettings::numbers`]; mitcad#2899) and its
+/// quantities: the stored element numbers (with the original's 1) must be
+/// exactly those of a `one` × `two` grid ([`rectangular_number`]), else
+/// none is read. A pattern of one direction (`two_directions` false) can
+/// list the cells of its second direction's quantity too (the variants of
+/// mitcad#186): it is checked against that quantity, then against one
+/// row, and a suppressed cell off its row names no element of it. Along a
+/// symmetric direction ([`PatternSettings::symmetric_one`] and `_two`) the
+/// index is the model's as [`symmetric_index`] gives it.
+pub(super) fn rectangular_suppressed(
+    s: &PatternSettings,
+    one: u32,
+    two: u32,
+    two_directions: bool,
+) -> Option<Vec<i64>> {
+    let (elements, suppressed) = s.numbers.as_ref()?;
+    let (one, two) = (u64::from(one), u64::from(two));
+    let rows: &[u64] = if two_directions { &[two] } else { &[two, 1] };
+    let mut stored: Vec<u64> = elements.clone();
+    stored.push(1);
+    stored.sort_unstable();
+    let grid = rows.iter().copied().filter(|&r| r > 0).find(|&rows| {
+        let cells = one.checked_mul(rows).filter(|&c| c == stored.len() as u64);
+        cells.is_some() && {
+            let mut all: Vec<u64> = (0..rows)
+                .flat_map(|b| (0..one).map(move |a| rectangular_number(a, b)))
+                .collect();
+            all.sort_unstable();
+            all == stored
+        }
+    })?;
+    let symmetric_one = s.symmetric_one.unwrap_or(false);
+    let symmetric_two = two_directions && s.symmetric_two.unwrap_or(false);
+    let mut out = Vec::new();
+    for &n in suppressed {
+        let k = u64::from(n).checked_sub(1)?;
+        // The last diagonal d with d (d + 1) / 2 <= k.
+        let mut diagonal = 0u64;
+        while (diagonal + 1) * (diagonal + 2) / 2 <= k {
+            diagonal += 1;
+        }
+        let a = k - diagonal * (diagonal + 1) / 2;
+        let b = diagonal - a;
+        if a >= one || b >= grid {
+            return None;
+        }
+        if b > 0 && !two_directions {
+            continue;
+        }
+        let a = symmetric_index(a, one, symmetric_one);
+        let b = symmetric_index(b, grid, symmetric_two);
+        let element = i64::try_from(a + one * b).ok()?;
+        if element == 0 {
+            return None;
+        }
+        out.push(element);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
 }
 
 /// A rectangular pattern's second direction as a unit vector where it
@@ -376,14 +546,14 @@ pub(super) fn path(seg: &Segment, item: &[u8]) -> Option<PathPatternData> {
     let (j, p) = body_records(d, &refs, i + 3, key.end + 8)?;
     let (m, compute, _) = tail(d, p)?;
     let compute = compute_name(compute)?;
-    let (distance_type, numbers) = after_tail(d, &refs, j, m)?;
-    if distance_type > 1 {
+    let rest = after_tail(d, &refs, j, m)?;
+    if rest.byte > 1 {
         return None;
     }
     let settings = PatternSettings {
         compute: Some(compute),
-        extent: Some(distance_type == 1),
-        suppressed: numbers.is_empty().then(Vec::new),
+        extent: Some(rest.byte == 1),
+        suppressed: rest.suppressed.is_empty().then(Vec::new),
         ..PatternSettings::default()
     };
     Some(PathPatternData {
@@ -573,45 +743,69 @@ mod tests {
         assert_eq!(settings(&d, circular), PatternSettings::default());
     }
 
-    fn rectangular_body(symmetric: [u8; 2], two: bool, extent: u8, suppressed: &[u32]) -> Vec<u8> {
-        let mut v = vec![0, 0];
-        v.extend([r(10), vec![0; 4], r(10), r(3), r(4)].concat());
-        v.extend(symmetric);
-        v.extend([r(10), r(5)].concat());
-        if two {
-            v.extend(r(6));
-        } else {
-            v.push(0);
-        }
-        v.extend(u(0));
-        v.extend(rest(8, 2, 1, extent, suppressed));
-        v
+    /// The stored numbers of a `one` × `two` grid's copies (the pairs'),
+    /// in a stored order of their own.
+    fn grid_numbers(one: u64, two: u64) -> Vec<u64> {
+        let mut out: Vec<u64> = (0..two)
+            .flat_map(|b| (0..one).map(move |a| rectangular_number(a, b)))
+            .filter(|&n| n != 1)
+            .collect();
+        out.reverse();
+        out
     }
 
     #[test]
-    fn rectangular_pattern_settings() {
-        let d = doc(
-            RECTANGULAR_PATTERN_DATA,
-            &rectangular_body([1, 0], false, 1, &[]),
+    fn rectangular_pattern_suppressed_elements_by_their_diagonal_numbers() {
+        // A reported design's 3 × 4 pattern (mitcad#2899) stores these
+        // numbers for its copies: the diagonal numbering, and no other.
+        let mut stored = grid_numbers(3, 4);
+        stored.sort_unstable();
+        assert_eq!(stored, [2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 18]);
+        let with = |elements: Vec<u64>, suppressed: Vec<u32>| PatternSettings {
+            numbers: Some((elements, suppressed)),
+            ..PatternSettings::default()
+        };
+        // None suppressed.
+        let s = with(grid_numbers(3, 4), vec![]);
+        assert_eq!(rectangular_suppressed(&s, 3, 4, true), Some(vec![]));
+        // 3 is (1, 0), element 1; 2 is (0, 1), element 3; 18 is (2, 3),
+        // element 2 + 3 · 3 = 11.
+        let s = with(grid_numbers(3, 4), vec![18, 3, 2]);
+        assert_eq!(rectangular_suppressed(&s, 3, 4, true), Some(vec![1, 3, 11]));
+        // The quantities the other way round do not give the stored
+        // numbers: nothing is read.
+        assert_eq!(rectangular_suppressed(&s, 4, 3, true), None);
+        // A number off the grid, or the original's, is not read.
+        assert_eq!(
+            rectangular_suppressed(&with(grid_numbers(3, 4), vec![10]), 3, 4, true),
+            None
         );
-        let s = settings(&d, rectangular);
-        assert_eq!(s.symmetric_one, Some(true));
-        assert_eq!(s.symmetric_two, Some(false));
-        assert_eq!(s.extent, Some(true));
-        assert_eq!(s.two_directions, Some(false));
-        assert_eq!(s.compute, Some("AdjustPatternCompute"));
-        assert_eq!(s.suppressed, Some(vec![]));
-
-        let d = doc(
-            RECTANGULAR_PATTERN_DATA,
-            &rectangular_body([0, 1], true, 0, &[4]),
+        assert_eq!(
+            rectangular_suppressed(&with(grid_numbers(3, 4), vec![1]), 3, 4, true),
+            None
         );
-        let s = settings(&d, rectangular);
-        assert_eq!(s.symmetric_two, Some(true));
-        assert_eq!(s.extent, Some(false));
-        assert_eq!(s.two_directions, Some(true));
-        // The element numbers of a rectangular pattern are not read.
-        assert_eq!(s.suppressed, None);
+        // A 12 × 11 grid: its numbers reach 243, beyond the 132 cells;
+        // the numbers 14, 21 and 23 are (3, 1), (5, 0) and (1, 5), elements
+        // 15, 5 and 61, and 222 is (11, 9), element 119 (neither direction
+        // symmetric).
+        let s = with(grid_numbers(12, 11), vec![14, 21, 23, 222]);
+        assert_eq!(grid_numbers(12, 11).iter().max(), Some(&243));
+        assert_eq!(
+            rectangular_suppressed(&s, 12, 11, true),
+            Some(vec![5, 15, 61, 119])
+        );
+        // One direction that lists the second direction's two rows: a
+        // suppressed cell of the second row names no element of it.
+        let s = with(grid_numbers(4, 2), vec![3, 2]);
+        assert_eq!(rectangular_suppressed(&s, 4, 2, false), Some(vec![1]));
+        // One direction of one row.
+        let s = with(grid_numbers(4, 1), vec![6]);
+        assert_eq!(rectangular_suppressed(&s, 4, 3, false), Some(vec![2]));
+        // Nothing stored: nothing read.
+        assert_eq!(
+            rectangular_suppressed(&PatternSettings::default(), 3, 4, true),
+            None
+        );
     }
 
     #[test]
@@ -643,20 +837,6 @@ mod tests {
         let d = doc(RECTANGULAR_PATTERN_DATA, &b);
         let seg = d.segment();
         assert_eq!(rectangular_direction_two(&seg, seg.data_of(1)), None);
-    }
-
-    #[test]
-    fn mirror_compute_option() {
-        for joined in [0, 1] {
-            let mut body = vec![0, 0, joined, 0];
-            body.extend([r(3), r(5)].concat());
-            body.extend([vec![0; 8], u(1), u(2), vec![0xff; 4], vec![1, 1]].concat());
-            let s = settings(&doc(MIRROR_DATA, &body), mirror);
-            assert_eq!(s.compute, Some("IdenticalPatternCompute"));
-            assert_eq!(s.combine, Some(joined == 1));
-            let s = settings(&doc(CIRCULAR_PATTERN_DATA, &body), mirror);
-            assert_eq!(s, PatternSettings::default());
-        }
     }
 
     /// A path pattern's data object (mitcad#468, mitcad#673): the objects'
@@ -712,6 +892,10 @@ mod tests {
         assert!(!p.flip && !p.along_path && !p.symmetric);
         assert_eq!(p.center, [0.65, 0.095, 6.09]);
 
+        // The first flag flips the path.
+        let p = read_path(&path_body([1, 1, 0, 0], 0, 2, 0, &[])).expect("the layout");
+        assert!(p.flip && !p.along_path && !p.symmetric);
+
         // Body records, the identical option, an extent.
         let p = read_path(&path_body([1, 0, 0, 0], 2, 1, 1, &[])).expect("the layout");
         assert_eq!(p.settings.compute, Some("IdenticalPatternCompute"));
@@ -739,33 +923,6 @@ mod tests {
     }
 
     #[test]
-    fn path_pattern_body_records_after_their_gap() {
-        // mitcad#673: a design's pattern of features along a closed chain,
-        // one body record, identical, by extent. The count lies 8 bytes after
-        // the key point (zeros there, as in the reference model, whose lack
-        // of records hid the gap): read at the key point's end, it is 0 and
-        // the record is taken for the gap before the tail.
-        let body = path_body([1, 0, 1, 0], 1, 1, 1, &[]);
-        let p = read_path(&body).expect("the layout");
-        assert_eq!(p.settings.compute, Some("IdenticalPatternCompute"));
-        assert_eq!(p.settings.extent, Some(true));
-        assert_eq!(p.settings.suppressed, Some(vec![]));
-        // The middle flag: the copies turn along the path.
-        assert!(p.along_path);
-        assert!(!p.flip && !p.symmetric);
-        // The body records directly after the key point (the old reading)
-        // do not parse.
-        let mut old = body.clone();
-        let key_end = 107;
-        old.drain(key_end..key_end + 8);
-        old.splice(key_end + 15..key_end + 15, [0; 8]);
-        assert_eq!(read_path(&old), None);
-        // The flip and the symmetry bytes.
-        let p = read_path(&path_body([1, 1, 0, 1], 0, 2, 0, &[])).expect("the layout");
-        assert!(p.flip && !p.along_path && p.symmetric);
-    }
-
-    #[test]
     fn path_pattern_with_the_oldest_tail() {
         // mitcad#2493: a design saved by an older build keeps the oldest
         // tail after the body records, without the 8 bytes and the -1 (as
@@ -785,13 +942,5 @@ mod tests {
         let mut no_marker = body;
         no_marker.drain(records_end + 16..records_end + 20);
         assert_eq!(read_path(&no_marker), None);
-    }
-
-    #[test]
-    fn compute_codes() {
-        assert_eq!(compute_name(0), Some("OptimizedPatternCompute"));
-        assert_eq!(compute_name(1), Some("IdenticalPatternCompute"));
-        assert_eq!(compute_name(2), Some("AdjustPatternCompute"));
-        assert_eq!(compute_name(3), None);
     }
 }

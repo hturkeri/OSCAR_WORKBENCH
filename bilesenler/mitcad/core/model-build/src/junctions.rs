@@ -14,6 +14,7 @@ use crate::geometry::{
 };
 use crate::parts::PartInfo;
 use crate::prelude::*;
+use crate::wood::Members;
 use mitcad_model::Document;
 use mitcad_model::ids::{ComponentUid, OccurrenceUid};
 use mitcad_model::kernel::{BoundingBox, Kernel};
@@ -150,9 +151,10 @@ pub trait JunctionCutsBuild<K: Kernel> {
     /// passes through, and how many it has (mitcad#521): the shaft from
     /// `from` to `to` along the unit `axis` from `entry` (in the BUILD
     /// host), its points every half millimetre (from half a millimetre in)
-    /// in a member's material.
+    /// in a member's material. The members are looked up in `known`.
     fn shaft_members(
         &self,
+        known: &Members<'_, K>,
         junction: &str,
         entry: V3,
         axis: V3,
@@ -164,6 +166,7 @@ pub trait JunctionCutsBuild<K: Kernel> {
 impl<K: Kernel> JunctionCutsBuild<K> for Document<K> {
     fn shaft_members(
         &self,
+        known: &Members<'_, K>,
         junction: &str,
         entry: V3,
         axis: V3,
@@ -179,7 +182,7 @@ impl<K: Kernel> JunctionCutsBuild<K> for Document<K> {
         let met = members
             .iter()
             .filter(|c| {
-                let Some(m) = self.member(**c) else {
+                let Some(m) = known.get(**c) else {
                     return false;
                 };
                 let length = m
@@ -228,12 +231,19 @@ impl<K: Kernel> JunctionCutsCrateOps<K> for Document<K> {
             if angle.abs() <= 1e-12 {
                 return None;
             }
-            mitcad_model::internal::features::end_plane(
+            // One trimmed to a face leans any way (mitcad#8196).
+            let lean = match info.end_turns[usize::from(b)] {
+                Some(turn) => mitcad_model::features::end_trim::turned_lean(turn),
+                None => cut.tilt.unwrap_or_default().lean(),
+            };
+            let low = cut.low.and_then(|id| params.value(id));
+            mitcad_model::internal::features::turned_end_plane(
                 Some(&section),
                 b,
                 length,
                 angle,
-                cut.tilt.unwrap_or_default(),
+                lean,
+                low,
             )
         })
     }

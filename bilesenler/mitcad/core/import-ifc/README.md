@@ -2,7 +2,7 @@
 
 The IFC import (mitcad#273): an IFC file's building model, read by
 [`mitcad-ifc`](../ifc/README.md), as a MitCad design, generic over the
-model's `Kernel` (`mitcad-ffi` runs it with OCCT: `core/ffi/src/ifc_import.rs`,
+model's `Kernel` (`mitcad-ffi` runs it with OCCT: `core/ffi-imports/src/ifc_import.rs`,
 the `import_ifc` command, `mitcad-cli import-ifc`).
 
 | Module | What it holds |
@@ -21,5 +21,4 @@ It depends on `mitcad-import-base` (the import's `Progress`, its memory
 guard) and on no other import.
 
 Tests: `cargo test -p mitcad-import-ifc` (ctest `core.import-ifc`). The
-IFC corpus (`MITCAD_IFC_CORPUS`) is read by the reader's tests and the CLI
-corpus runs, not here.
+IFC corpus (`MITCAD_IFC_CORPUS`) is read by the CLI corpus runs, not here.

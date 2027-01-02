@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/projects app/files/MainWindowFiles.cpp app/files/MainWindowArrivals.cpp
+# check-all sources: app/projects app/files/MainWindowFiles.cpp app/files/MainWindowArrivals.cpp app/browser/BrowserPanel.cpp
 # check-all sources: app/framework/TestDriver.cpp app/framework/TestDriverOrbitCenter.cpp
 # check-all sources: core/model/src/document/link_copies.rs core/model-api/src/components.rs tools/cli
 # check-all sources: tools/ui-scripts/project-design-drop.mitcad-ui tools/ui-scripts/project-design-drop-assembly.json
 # check-all sources: tools/ui-scripts/project-design-drop-part.json tools/ui-scripts/project-design-drop-back.json
 # A design of the Projects panel dragged onto the 3D view (mitcad#2428,
 # GitHub mitcad/Mitcad#561) through the real UI, the shared input script
-# tools/ui-scripts/project-design-drop.mitcad-ui (also run by
-# tools/ui-windows-project-design-drop-test.ps1 and
-# tools/ui-macos-project-design-drop-test.sh), once in the Floating layout
+# tools/ui-scripts/project-design-drop.mitcad-ui, once in the Floating layout
 # (project Shop) and once in the Docked one (project Lab). mitcad-cli makes
-# each Local project with assembly.mitcad (a 20 mm cube), bracket.mitcad (a
-# block) and back.mitcad (linking assembly.mitcad); the app opens
-# assembly.mitcad. The script drags bracket.mitcad onto the cube's top face
-# (Linked, at the face's point, one undo step), again while Extrude is open
-# (it waits, the camera turns, then Copy, still at the drop's point,
-# mitcad#2527), and back.mitcad and assembly.mitcad (refused).
+# each Local project with assembly.mitcad (a 20 mm cube), bracket.mitcad and
+# washer.mitcad (blocks) and back.mitcad (linking assembly.mitcad); the app
+# opens assembly.mitcad. The script drags bracket.mitcad onto the cube's top
+# face (Linked, at the face's point, one undo step, its Browser row folded),
+# again while Extrude is open (it waits, the camera turns, then Copy, still at
+# the drop's point, mitcad#2527), back.mitcad and assembly.mitcad (refused),
+# and washer.mitcad and bracket.mitcad selected with Ctrl+click and dropped
+# together (mitcad#5418: one question, one undo step, the dragged one at the
+# drop and the other beside it, both rows folded).
 #
 # git's configuration and HOME are the test's own. Runs headless on Xvfb
 # (see ui-test-lib.sh).
@@ -27,7 +28,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-project-design-drop.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-project-design-drop.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
 mkdir -p "$HOME"
@@ -39,7 +40,6 @@ printf '[user]\n\tname = Ada Tester\n\temail = ada@example.invalid\n[init]\n\tde
 AUTHOR="Ada Tester <ada@example.invalid>"
 # The projects folder: the panel lists its projects.
 export MITCAD_PROJECTS_DIR=$work/projects
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/project-design-drop.mitcad-ui
 
 cli() {
@@ -64,6 +64,7 @@ make_project() {
   mkdir -p "$dir"
   cli run "$here/ui-scripts/project-design-drop-assembly.json" --save "$dir/assembly.mitcad"
   cli run "$here/ui-scripts/project-design-drop-part.json" --save "$dir/bracket.mitcad"
+  cli run "$here/ui-scripts/project-design-drop-part.json" --save "$dir/washer.mitcad"
   (cd "$dir" && cli run "$here/ui-scripts/project-design-drop-back.json" --save "$dir/back.mitcad") || exit 1
   cli project create "$dir" --author "$AUTHOR"
   echo "ok   the project $1 is made"
@@ -71,7 +72,9 @@ make_project() {
 
 command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2; exit 2; }
 mkdir -p "$MITCAD_PROJECTS_DIR"
-make_project Shop
+if ui_layout_pass floating; then
+  make_project Shop
+fi
 make_project Lab
 
 # The panel shown at the start, as for a user who turned it on (mitcad#1020:
@@ -81,17 +84,22 @@ printf '[projects]\npanel=true\npanelTopBar=true\n' >> "$UI_CONFIG/Mitcad/Mitcad
 
 ui_start_display
 
-echo "--- 1. Floating: the project Shop"
-MITCAD_TEST_PROJECT=Shop ui_start_app --ui=qt --no-mcp --no-recovery --no-native-dialogs --chrome=floating \
-  --open "$MITCAD_PROJECTS_DIR/Shop/assembly.mitcad"
-wait_driver 'Floating'
-ui_expect_log 'TestDriver: done' 'Floating: inserted linked and as a copy where dropped, the drop waited for Extrude, links back refused'
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  echo "--- 1. Floating: the project Shop"
+  MITCAD_TEST_PROJECT=Shop ui_start_app --ui=qt --no-mcp --no-recovery --no-native-dialogs --chrome=floating \
+    --open "$MITCAD_PROJECTS_DIR/Shop/assembly.mitcad"
+  wait_driver 'Floating'
+  ui_expect_log 'TestDriver: done' 'Floating: inserted linked and as a copy where dropped, the drop waited for Extrude, links back refused'
+fi
 
 echo "--- 2. Docked: the project Lab"
 UI_MARK=0 # a new log
-MITCAD_TEST_PROJECT=Lab ui_start_app --ui=qt --no-mcp --no-recovery --no-native-dialogs --chrome=docked \
-  --open "$MITCAD_PROJECTS_DIR/Lab/assembly.mitcad"
-wait_driver 'Docked'
-ui_expect_log 'TestDriver: done' 'Docked: inserted linked and as a copy where dropped, the drop waited for Extrude, links back refused'
+if ui_layout_part docked; then
+  MITCAD_TEST_PROJECT=Lab ui_start_app --ui=qt --no-mcp --no-recovery --no-native-dialogs --chrome=docked \
+    --open "$MITCAD_PROJECTS_DIR/Lab/assembly.mitcad"
+  wait_driver 'Docked'
+  ui_expect_log 'TestDriver: done' 'Docked: inserted linked and as a copy where dropped, the drop waited for Extrude, links back refused'
+fi
 
 ui_finish 'UI project design drop'

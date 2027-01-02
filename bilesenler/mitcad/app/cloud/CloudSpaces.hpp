@@ -131,7 +131,8 @@ public:
   using Published = std::function<void(const QString& error, bool nameTaken, const QJsonObject& project,
                                        const QString& tagsError)>;
   void publishDesign(const QString& parentId, const QString& name, const QString& licence, bool makePrivate,
-                     const QString& design, const QStringList& tags, Published done);
+                     const QString& design, const QStringList& tags, Published done,
+                     const QJsonObject& instructions = QJsonObject());
   // A project's or a design's tags, the whole list replaced
   // (mitcad-cloud#52, #55); `name` names a design, which is not listed.
   void setTags(const QString& id, const QStringList& tags, Done done, const QString& name = QString());
@@ -160,8 +161,10 @@ public:
   // as one project (`parts` empty), or a project per part in a new folder
   // named `name`, each with `tags`. Nothing is opened here: `done` gets the
   // projects made, the one project's create_project answer (its "root" the
-  // working copy to open; empty for a split or a failure) and a failure of
-  // the tags in words ("" kept or none), once the tags were set. Logs
+  // working copy to open; without one for a split or a failure, then only
+  // the designs whose saved versions wait or stay out, mitcad#6491,
+  // MoveProject.hpp) and a failure of the tags in words ("" kept or none),
+  // once the tags were set. Logs
   // "Cloud spaces: moved the local project Lamp to MitCad Cloud", "Cloud
   // spaces: moved the part legs", "Cloud spaces: moved 3 parts to Lamp".
   using Moved = std::function<void(const QString& error, bool nameTaken, int made, const QJsonObject& answer,
@@ -191,7 +194,7 @@ private:
   void runUndo(const QVector<QJsonObject>& commands, int at, Done done);
   void movePart(const QString& source, const QString& folderId, const QString& licence, bool allHistory,
                 const QVector<spaces::Part>& parts, int at, const QStringList& madeIds, const QStringList& tags,
-                Moved done);
+                const QJsonObject& versions, Moved done);
   // `tags` set on each of `ids` from `at` on; the first failure in words
   // ("" none) told at the end.
   void tagEach(const QStringList& ids, const QStringList& tags, int at, const QString& failure,

@@ -18,9 +18,11 @@
 #      near end B makes an L corner (a junction stud more in the first
 #      wall), one mid-side a T; each with a typed length, the panel naming
 #      where it starts and the corner, each placed with the members
-#      previewed; the next Wall start remembers Lapped plates. Then, in a
-#      new design (mitcad#515), two walls flush with the first one's ends
-#      and a wall started on the first of them towards the other: no End
+#      previewed; the next Wall start remembers Lapped plates. Then
+#      (mitcad#515), in a design mitcad-cli made of a wall and two flush
+#      with its ends, as the Linux test's wall_design (mitcad#6062;
+#      ui-windows-timber-floor-roof-test.ps1 places the three by hand), a
+#      wall started on the first of the two towards the other: no End
 #      clicked, it ends butting the other's side.
 #   2. A wall with Wall, then Timber's Two points from a stud's side to the
 #      next stud's (mitcad#509): the sides are not one plane, so the member
@@ -37,6 +39,49 @@ param(
 $TimberTest = 'UI Windows timber wall test'
 . (Join-Path $PSScriptRoot 'ui-windows-timber-lib.ps1')
 Timber-Init
+
+# Walls-Design NAME WALLS: the file of a design with a wall for each of
+# WALLS, made by mitcad-cli (tools/ui-timber-lib.sh, wall_design):
+# build_frame's fields besides its kind, part, height and spacing, butting
+# and without fasteners; LEAD1 in them is Wall 1's lead. Each wall is a run
+# of its own, its answers in NAME.wall<n>.answers, the bodies at the end in
+# NAME.bodies.
+function Walls-Design([string]$Name, [string[]]$Walls) {
+  $query = Join-Path $work 'bodies-query.json'
+  Set-Content -Encoding ascii $query '{"query": "bodies", "volumes": true}'
+  # The path as library fetch had it, escaped for JSON.
+  $url = $library.Replace('\', '\\')
+  $lead = ''
+  $open = @()
+  for ($i = 1; $i -le $Walls.Count; $i++) {
+    $stem = Join-Path $work "$Name.wall$i"
+    $fields = $Walls[$i - 1].Replace('LEAD1', $lead)
+    Set-Content -Encoding ascii "$stem.json" (
+      '[{"cmd": "build_frame", "kind": "wall", "height": 2400, "spacing": 600, "corner": "butt",' + "`n" +
+      ' "part": {"library": "test-timber", "url": "' + $url + '", "rev": "HEAD", "component": "timber-48-test"},' + "`n" +
+      ' ' + $fields + '}]')
+    Run-Cli "wall $i of $Name" (@('run', "$stem.json") + $open + @('--save', "$stem.mitcad", '--answers', "$stem.answers",
+                                 '--query', $query, (Join-Path $work "$Name.bodies")))
+    $open = @('--open', "$stem.mitcad")
+    if (-not $lead) {
+      $answers = Get-Content -Raw -Encoding UTF8 "$stem.answers" | ConvertFrom-Json
+      $lead = [string]$answers[0].frame
+      if (-not $lead) { Ui-Fail "mitcad-cli: no lead of wall 1 of $Name" }
+    }
+  }
+  return "$stem.mitcad"
+}
+# Design-Studs NAME N: the 2304 mm studs (Stud-Bodies' volume) of
+# Walls-Design's wall N, as the design has them at the end.
+function Design-Studs([string]$Name, [int]$N) {
+  $answers = Get-Content -Raw -Encoding UTF8 (Join-Path $work "$Name.wall$N.answers") | ConvertFrom-Json
+  $members = @($answers[0].members | ForEach-Object { $_.component })
+  $bodies = Get-Content -Raw -Encoding UTF8 (Join-Path $work "$Name.bodies") | ConvertFrom-Json
+  $studs = @($bodies | Where-Object { $members -contains $_.component -and [Math]::Abs([double]$_.volume - 10838016) -lt 1 } |
+    ForEach-Object { $_.uid })
+  if ($studs.Count -lt 3) { Ui-Fail "only $($studs.Count) stud(s) of wall $N in $Name" }
+  return $studs
+}
 
 Write-Host "--- 1. Walls: butting from a wall's side and its end, Lapped plates an L and a T (mitcad#493, mitcad#510)"
 First-Wall 'timber-walls' 'butt'
@@ -70,12 +115,12 @@ Ui-ExpectNew 'View hint Wall: Click where the wall ends, or press Enter: Length 
   'the end next, else Length square to the wall'
 Ui-Mark
 Ui-Step '3000 mm long'                   { Ui-TypeIn 'Panel Wall input frame_length' '3000' }
-Expect-Inspect 'Wall' @("frame wall Wall 2, wall 3000 ${Times} 2400 mm", "; Wall 2: from Wall 1's side, flush with end A (butt)",
+Expect-Inspect 'Wall' @("frame wall Wall 2, wall 3000 ${Times} 2400 mm", "; Wall 2: from Wall 1's side, flush with End A (butt)",
   '; corner butt', '; length typed') 'Wall 2 previewed flush with end A, the length typed'
 Ui-Mark
 Ui-Step 'Offset 600'                     { Ui-TypeIn 'Panel Wall input frame_offset' '600' }
 Ui-ExpectNew 'BUILD frame offset typed: from End A' 'the offset typed'
-Expect-Inspect 'Wall' @("; Wall 2: from Wall 1's side, 600 mm from end A (butt)") 'the preview 600 mm from end A'
+Expect-Inspect 'Wall' @("; Wall 2: from Wall 1's side, 600 mm from End A (butt)") 'the preview 600 mm from end A'
 Ui-Sync
 Ui-Mark
 Ui-Step 'the mouse over the wall'        { [UiInput]::Move($script:UiWindow, ($corner[0] + 40), $corner[1], 0x04) }
@@ -83,7 +128,7 @@ Ui-Step 'the mouse off the parts'        { Off-Parts (View-Area) }
 No-Inspect 'Wall' 'the preview stays where the offset put it while the mouse moves'
 Ui-Mark
 Ui-Step 'Offset 0'                       { Ui-TypeIn 'Panel Wall input frame_offset' '0' }
-Expect-Inspect 'Wall' @("; Wall 2: from Wall 1's side, flush with end A (butt)") 'Offset 0: flush with end A again'
+Expect-Inspect 'Wall' @("; Wall 2: from Wall 1's side, flush with End A (butt)") 'Offset 0: flush with end A again'
 $line = Ui-NewLines |
   Where-Object { $_.StartsWith('Inspect Wall: ') -and $_.Contains('; Wall 2: ') } | Select-Object -Last 1
 if ("$line" -notmatch ', (\d+) member\(s\) \(') { Ui-Fail "no member count in: $line" }
@@ -91,7 +136,7 @@ $previewed = [int]$Matches[1]
 Ui-Mark
 Ui-Step 'Place (Enter)'                  { Ui-Key 'Return' }
 Ui-ExpectNew 'Placed frame Wall 2 (wall, lead ' 'Wall 2 placed' 60
-Ui-ExpectNew "Frame junction: Wall 2: from Wall 1's side, flush with end A (butt)" 'Wall 2 placed flush with end A'
+Ui-ExpectNew "Frame junction: Wall 2: from Wall 1's side, flush with End A (butt)" 'Wall 2 placed flush with end A'
 $placed = [int](Ui-LastMatch '^Placed frame Wall 2 \(wall, lead [^)]*\): (\d+) member')
 if ($placed -ne $previewed) { Ui-Fail "Wall 2 placed $placed member(s), the preview showed $previewed" }
 if (@(New-Bodies).Count -lt $placed + 1) { Ui-Fail "no backing stud more in Wall 1 after Wall 2" }
@@ -105,7 +150,7 @@ Start-Picks
 $ends = @(Wall-Ends $wall1)
 if ($ends.Count -lt 1) { Ui-Fail "no end face of Wall 1 to click" }
 $end = $ends[0]
-Wall-From 'Wall 3' @($end[2], $end[3]) '2000' "from Wall 1's end B (butt corner)" 0
+Wall-From 'Wall 3' @($end[2], $end[3]) '2000' "from Wall 1's End B (butt corner)" 0
 Ui-Step 'Close (Escape)'                 { Ui-Key 'Escape' }
 
 # Lapped plates: an L corner near end B, a T mid-side (mitcad#493).
@@ -115,7 +160,7 @@ Start-Picks
 $sides = @(Wall-Sides $wall1)
 if ($sides.Count -lt 3) { Ui-Fail "only $($sides.Count) side face(s) of Wall 1 to click" }
 $right = $sides | Sort-Object { $_[2] } | Select-Object -Last 1
-Wall-From 'Wall 2' @($right[2], $right[3]) '3000' "an L corner at Wall 1's end B (lapped plates)" 1 'lapped'
+Wall-From 'Wall 2' @($right[2], $right[3]) '3000' "an L corner at Wall 1's End B (lapped plates)" 1 'lapped'
 Start-Picks
 $sides = @(Wall-Sides $wall1)
 if ($sides.Count -lt 3) { Ui-Fail "only $($sides.Count) side face(s) of Wall 1 to click" }
@@ -137,13 +182,20 @@ Ui-Step 'Close (Escape)'                 { Ui-Key 'Escape' }
 # 3: no End clicked, Length Auto, it previews and is placed between the
 # two, butting Wall 3's side, 3453 mm from Wall 2's centre line, 3404 mm
 # between the faces.
-First-Wall 'timber-walls-run' 'butt'
-$studs1 = $script:Studs1
-Start-Picks
-Wall-From 'Wall 2' (Stud-Face $studs1 'first') '3000' "from Wall 1's side, flush with end A (butt)" 1
-$studs2 = @(Stud-Bodies)
-Start-Picks
-Wall-From 'Wall 3' (Stud-Face $studs1 'last') '3000' "from Wall 1's side, flush with end B (butt)" 1
+$runFile = Walls-Design 'walls-run' @(
+  '"start": [0, 0, 0], "end": [3600, 0, 0]',
+  '"start": [49, -49, 0], "square": true, "joins": {"start": "LEAD1"}, "length": 3000, "auto_end": false',
+  '"start": [3551, -49, 0], "square": true, "joins": {"start": "LEAD1"}, "length": 3000, "auto_end": false')
+$studs2 = @(Design-Studs 'walls-run' 2)
+Ui-StartApp 'timber-walls-run' @('--open', $runFile)
+Ui-Step 'the BUILD tab'                  { Ui-ClickTab 'BUILD' }
+Ui-Mark
+Ui-Step 'Wall (F7)'                      { Ui-Key 'F7' }
+Ui-ExpectNew 'Command Wall started' 'Wall started'
+Expect-Inspect 'Wall' @("frame wall Wall 4, wall 3600 ${Times} 2400 mm", '; corner butt') 'a fourth wall, Corner Butt'
+Ui-Mark
+Ui-Step 'no fasteners'                   { Ui-ClickLogged 'Panel Wall input frame_fasteners' }
+Expect-Inspect 'Wall' @("frame wall Wall 4, wall 3600 ${Times} 2400 mm", 'fasteners no') 'without fasteners'
 Start-Picks
 $side = Stud-Face $studs2 'middle'
 Ui-Mark
@@ -193,7 +245,7 @@ $studs = @($volumes.Keys | Where-Object { $volumes[$_] -eq $studVolume })
 if ($studs.Count -lt 3) { Ui-Fail "only $($studs.Count) stud(s) of one size in the wall" }
 Ui-Step 'Close Wall (Escape)'            { Ui-Key 'Escape' }
 Ui-Mark
-Ui-Step 'Timber (F4)'                    { Ui-Key 'F4' }
+Ui-Step 'Timber (Shift+F3)'              { Ui-Key 'shift+F3' }
 Ui-ExpectNew 'Command Timber started' 'Timber started'
 Ui-Mark
 Ui-Step 'Mode: Two points'               { Ui-ClickLogged 'Panel Timber input how=points' }

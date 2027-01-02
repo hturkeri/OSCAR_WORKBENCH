@@ -9,7 +9,6 @@
 #include "UnitTests.hpp"
 #include "commands/PrintAnalysis.hpp"
 #include "commands/SurfaceAnalysis.hpp"
-#include "commands/SurfaceInspections.hpp"
 
 #include <array>
 #include <cmath>
@@ -67,17 +66,13 @@ mitcad::SurfaceColors testColors() {
   colors.scale = {QColor(0x00, 0x00, 0xff), QColor(0x80, 0x80, 0x80), QColor(0xff, 0x00, 0x00)};
   colors.isocurve = QColor(0x10, 0x20, 0x30);
   colors.studio = {QColor(0xc0, 0xd0, 0xe0), QColor(0x30, 0x30, 0x30), QColor(0xff, 0xff, 0xff)};
-  colors.deviation = {QColor(0x00, 0x00, 0xff), QColor(0x80, 0x80, 0x80), QColor(0xff, 0x00, 0x00)};
-  colors.unmeasured = QColor(0xcf, 0xcf, 0xcf);
   return colors;
 }
 
 void definitionTests() {
   using namespace mitcad;
   CHECK(surfaceAnalysisTypes() == (QStringList{QStringLiteral("zebra"), QStringLiteral("curvature"),
-                                                QStringLiteral("isocurve"), QStringLiteral("environment"),
-                                                QStringLiteral("highlight"), QStringLiteral("section_curvature"),
-                                                QStringLiteral("surface_deviation")}));
+                                                QStringLiteral("isocurve"), QStringLiteral("environment")}));
   CHECK(isSurfaceAnalysis(QStringLiteral("curvature")) && !isSurfaceAnalysis(QStringLiteral("draft")));
   CHECK(surfaceAnalysisCommand(QStringLiteral("zebra")) == QStringLiteral("inspect.zebra"));
   CHECK(surfaceAnalysisCommand(QStringLiteral("curvature")) == QStringLiteral("inspect.curvature_map"));
@@ -366,136 +361,6 @@ void designUnitTests() {
   CHECK(millimetres.legend.size() == 3 && millimetres.legend[0].second == QStringLiteral("Bulging, 0.2 1/mm or more"));
 }
 
-// Highlight Lines, Section Curvature and Surface Deviation
-// (SurfaceInspections.hpp).
-void inspectionTests() {
-  using namespace mitcad;
-  const QJsonArray bodies{QStringLiteral("F2.b0")};
-  const SurfaceColors colors = testColors();
-  CHECK(surfaceAnalysisCommand(QStringLiteral("highlight")) == QStringLiteral("inspect.highlight_lines"));
-  CHECK(surfaceAnalysisIcon(QStringLiteral("section_curvature")) == QStringLiteral("section-curvature"));
-  CHECK(surfaceAnalysisTitle(QStringLiteral("surface_deviation")) == QStringLiteral("Surface Deviation"));
-
-  // The automatic lengths are left out of the definitions.
-  HighlightSettings lights;
-  QJsonObject def = highlightAnalysisDef(bodies, QJsonArray(), lights);
-  CHECK(def.value(QStringLiteral("direction")).isNull() && def.value(QStringLiteral("count")).toInt() == 12);
-  for (const char* key : {"angle", "spacing", "distance", "width", "faces", "occurrence"}) {
-    CHECK(!def.contains(QLatin1String(key)));
-  }
-  lights.spacing = 5.0;
-  lights.angle = 30.0;
-  def = highlightAnalysisDef(bodies, one(kFace), lights);
-  CHECK(same(def.value(QStringLiteral("spacing")).toDouble(), 5.0) &&
-        same(def.value(QStringLiteral("angle")).toDouble(), 30.0) && def.contains(QStringLiteral("faces")));
-  SectionCurvatureSettings cuts;
-  def = sectionCurvatureDef(bodies, QJsonArray(), cuts);
-  CHECK(!def.contains(QStringLiteral("start")) && !def.contains(QStringLiteral("teeth")));
-  cuts.start = 0.0;
-  CHECK(sectionCurvatureDef(bodies, QJsonArray(), cuts).value(QStringLiteral("start")).isDouble());
-  SurfaceDeviationSettings deviation;
-  deviation.against = QStringLiteral("F4.b0");
-  deviation.bands = {0.2, 0.5};
-  def = surfaceDeviationDef(bodies, QJsonArray(), deviation);
-  CHECK(def.value(QStringLiteral("against")).toString() == QStringLiteral("F4.b0"));
-  CHECK(def.value(QStringLiteral("bands")).toArray().size() == 2 && !def.contains(QStringLiteral("limit")));
-
-  // The bands as they are typed.
-  CHECK(deviationBands(QStringLiteral("0.2; 0.5 1")) == (QVector<double>{0.2, 0.5, 1.0}));
-  CHECK(deviationBands(QString()) == QVector<double>());
-  CHECK(!deviationBands(QStringLiteral("0.2; no")) && !deviationBands(QStringLiteral("-1")));
-  CHECK(deviationBandsText(QJsonArray{0.2, 0.5}) == QStringLiteral("0.2; 0.5"));
-
-  // A deviation: one triangle measured, one with a corner past a border.
-  const auto extreme = [](double value, double x) {
-    return QJsonObject{{QStringLiteral("value"), value}, {QStringLiteral("at"), QJsonArray{x, 0.0, 0.0}}};
-  };
-  const QJsonObject mesh{
-      {QStringLiteral("positions"), QJsonArray{0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0}},
-      {QStringLiteral("indices"), QJsonArray{0, 1, 2, 1, 3, 2}},
-      {QStringLiteral("values"), QJsonArray{-1.0, 0.05, 1.0, QJsonValue(QJsonValue::Null)}}};
-  const QJsonArray bands{
-      QJsonObject{{QStringLiteral("from"), QJsonValue()}, {QStringLiteral("to"), -0.1}, {QStringLiteral("share"), 0.25}},
-      QJsonObject{{QStringLiteral("from"), -0.1}, {QStringLiteral("to"), 0.1}, {QStringLiteral("share"), 0.5}},
-      QJsonObject{{QStringLiteral("from"), 0.1}, {QStringLiteral("to"), QJsonValue()}, {QStringLiteral("share"), 0.25}}};
-  const QJsonObject body{{QStringLiteral("body"), QStringLiteral("F2.b0")}, {QStringLiteral("name"), QStringLiteral("Body1")},
-                         {QStringLiteral("mesh"), mesh}, {QStringLiteral("largest"), extreme(1.0, 2.0)},
-                         {QStringLiteral("smallest"), extreme(-1.0, 3.0)}, {QStringLiteral("mean"), 0.0333},
-                         {QStringLiteral("rms"), 0.5774}, {QStringLiteral("within"), 0.5},
-                         {QStringLiteral("bands"), bands}, {QStringLiteral("past_area"), 0.5},
-                         {QStringLiteral("spacing"), 0.5}, {QStringLiteral("complete"), true}};
-  const QJsonObject answer{{QStringLiteral("type"), QStringLiteral("surface_deviation")},
-                           {QStringLiteral("against_name"), QStringLiteral("Body2")}, {QStringLiteral("tolerance"), 0.1},
-                           {QStringLiteral("limit"), 1.0}, {QStringLiteral("largest"), extreme(1.0, 2.0)},
-                           {QStringLiteral("smallest"), extreme(-1.0, 3.0)}, {QStringLiteral("bodies"), one(body)}};
-  CHECK(surfaceAnalysisLog(answer, name) ==
-        QStringLiteral("against Body2, tolerance 0.1 mm: Body1 from -1.0000 to 1.0000 mm, mean 0.0333, RMS 0.5774, "
-                       "50.0 % within, past 0.5 mm^2"));
-  const QString text = surfaceInspectionText(answer, name, colors, QString());
-  for (const char* words : {"Largest: 1.0000 mm at", "Within ±0.1 mm: 50.0 %", "More than 0.1 mm inside: 25.0 %",
-                            "Past an open border, not measured: 0.5 mm²"}) {
-    CHECK(text.contains(QString::fromUtf8(words)));
-  }
-  PrintOverlay overlay;
-  addSurfaceOverlay(surfaceOverlayJson(def, answer, QStringLiteral("SurfaceDeviation1")), colors, overlay);
-  CHECK(overlay.surface && overlay.title == QStringLiteral("SurfaceDeviation1"));
-  CHECK(overlay.shaded.size() == 18 && overlay.shadedColors.size() == 6);
-  CHECK(overlay.shadedColors.size() == 6 && overlay.shadedColors[0] == colors.deviation[0].rgb() &&
-        overlay.shadedColors[1] == colors.deviation[1].rgb() && overlay.shadedColors[2] == colors.deviation[2].rgb() &&
-        overlay.shadedColors[4] == colors.unmeasured.rgb());
-  CHECK(overlay.markers.size() == 2 && overlay.markers[0].label == QStringLiteral("1.0000 mm"));
-  CHECK(overlay.legend.size() == 4);
-
-  // A section: its curve, envelope and two of its three teeth (one is
-  // straight), the inflection and the largest curvature marked.
-  const QJsonObject teeth{{QStringLiteral("points"), QJsonArray{0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0}},
-                          {QStringLiteral("normals"), QJsonArray{0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0}},
-                          {QStringLiteral("curvatures"), QJsonArray{0.2, 0.0, -0.1}}};
-  QJsonObject curve = teeth;
-  curve.insert(QStringLiteral("teeth"), teeth);
-  curve.insert(QStringLiteral("inflections"), one(QJsonArray{1.0, 0.0, 0.0}));
-  const QJsonObject cut{{QStringLiteral("type"), QStringLiteral("section_curvature")},
-                        {QStringLiteral("direction"), QJsonArray{0.0, 0.0, 1.0}},
-                        {QStringLiteral("places"), QJsonArray{1.0, 3.0}}, {QStringLiteral("spacing"), 2.0},
-                        {QStringLiteral("scale"), 10.0}, {QStringLiteral("largest"), 0.2},
-                        {QStringLiteral("largest_at"), QJsonArray{0.0, 0.0, 0.0}},
-                        {QStringLiteral("bodies"), one(QJsonObject{{QStringLiteral("name"), QStringLiteral("Body1")},
-                                                                   {QStringLiteral("count"), 1},
-                                                                   {QStringLiteral("inflections"), 1},
-                                                                   {QStringLiteral("largest"), 0.2},
-                                                                   {QStringLiteral("curves"), one(curve)}})}};
-  CHECK(surfaceAnalysisLog(cut, name) ==
-        QStringLiteral("direction (0, 0, 1), 2 planes 2 mm apart: Body1 1 curves, largest 0.2, 1 inflections"));
-  PrintOverlay comb;
-  addSurfaceOverlay(surfaceOverlayJson(cut, cut, QStringLiteral("SectionCurvature1")), colors, comb);
-  CHECK(comb.isoLines.size() == 4 && comb.isoColors.size() == 4);
-  // The first tooth: 0.2 x 10 mm long, in the bulging color.
-  CHECK(comb.isoLines.size() == 4 && same(comb.isoLines[2][4], 2.0) && comb.isoColors[2][0] == colors.scale[2].rgb());
-  CHECK(comb.markers.size() == 2 && comb.markers[1].label == QStringLiteral("R 5 mm"));
-
-  // Highlight lines: the bands as a Zebra's, the exact lines over them.
-  const QJsonObject lit{
-      {QStringLiteral("type"), QStringLiteral("highlight")}, {QStringLiteral("direction"), QJsonArray{0.0, 0.0, 1.0}},
-      {QStringLiteral("lines"), 4}, {QStringLiteral("spacing"), 5.0}, {QStringLiteral("width"), 2.5},
-      {QStringLiteral("bodies"),
-       one(QJsonObject{{QStringLiteral("name"), QStringLiteral("Body1")}, {QStringLiteral("count"), 1},
-                       {QStringLiteral("dark_area"), 400.0}, {QStringLiteral("light_area"), 300.0},
-                       {QStringLiteral("triangles"), QJsonObject{{QStringLiteral("dark"), triangles(2, 0.0)},
-                                                                  {QStringLiteral("light"), triangles(1, 0.0)}}},
-                       {QStringLiteral("curves"),
-                        one(QJsonObject{{QStringLiteral("points"), QJsonArray{0.0, 0.0, 0.0, 1.0, 0.0, 0.0}},
-                                        {QStringLiteral("normals"), QJsonArray{0.0, 0.0, 1.0, 0.0, 0.0, 1.0}}})}})}};
-  CHECK(surfaceAnalysisLog(lit, name) ==
-        QStringLiteral("direction (0, 0, 1), 4 lines 5 mm apart, 2.5 mm wide: Body1 1 curves, lit 400.0 mm^2, not lit "
-                       "300.0 mm^2"));
-  PrintOverlay stripes;
-  addSurfaceOverlay(surfaceOverlayJson(lit, lit, QStringLiteral("Highlight1")), colors, stripes);
-  CHECK(stripes.zebra[0].size() == 18 && stripes.zebra[1].size() == 9 && stripes.isoLines.size() == 1);
-  CHECK(stripes.legend.size() == 3);
-  // Before the bands, which are drawn 0.05 mm off the face.
-  CHECK(stripes.isoLines.size() == 1 && stripes.isoLines[0][2] > 0.05F);
-}
-
 } // namespace
 
 int surfaceAnalysisTests() {
@@ -505,7 +370,6 @@ int surfaceAnalysisTests() {
   answerTests();
   overlayTests();
   designUnitTests();
-  inspectionTests();
   return failures;
 }
 MITCAD_UNIT_TEST(surfaceAnalysisTests);

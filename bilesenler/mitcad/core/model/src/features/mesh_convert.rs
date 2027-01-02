@@ -6,15 +6,18 @@
 //! (`third_party/solidcraft/mesh_convert.rs`): the extrusion direction among
 //! the triangles' normals, the two caps' boundary loops (which must be the
 //! same), every side vertex on them; a loop of corners on one circle with
-//! its chords within the tolerance is that circle, other loops polygons. A
-//! mesh of any other shape is refused and nothing is converted.
+//! its chords within the tolerance is that circle, other loops polygons in
+//! which a run of corners on one circle within the tolerance is one arc (a
+//! rounded corner, a slot's round end; mitcad#5013, `outline.rs`). A mesh
+//! of any other shape is refused and nothing is converted.
 //!
 //! The solid is the kernel's extrusion of the section, so its faces are
 //! named as an extrusion's: `<feature>:side(<segment>)`, `start(<region>)`
 //! at the low cap and `end(<region>)` at the high one, the section's edges
 //! numbered as curves `c1`, `c2`, ... loop by loop (an outer loop
 //! counter-clockwise from its lowest corner, a hole clockwise, a circle one
-//! curve). The body keeps its id, name and appearance; the mesh it was
+//! curve, an arc one curve and so one cylindrical side face). The body
+//! keeps its id, name and appearance; the mesh it was
 //! stays as the features before this one left it.
 //!
 //! The Faceted solid mode (mitcad#1082, `faceted.rs`) takes any closed
@@ -24,21 +27,26 @@
 //! `<feature>:import(<n>)`); the mesh body stays, and adding the feature
 //! hides it (`document/mesh_convert.rs`).
 
-mod faceted;
-mod faceted_detail;
+use mitcad_model_leaves::features::mesh_convert::faceted;
+use mitcad_model_leaves::features::mesh_convert::faceted_detail;
 #[cfg(test)]
 mod faceted_tests;
 #[path = "../../../../third_party/solidcraft/mesh_convert.rs"]
 mod prism;
 #[cfg(test)]
 mod tests;
-mod validity;
+use mitcad_model_leaves::features::mesh_convert::validity;
+// Arcs inside the section's loops (mitcad#5013).
+use mitcad_model_leaves::features::mesh_convert::outline;
+#[cfg(test)]
+mod outline_tests;
 
 use serde::{Deserialize, Serialize};
 
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References,
 };
 use crate::boundary::BoundaryReport;
 use crate::exchange::MeshTolerance;
@@ -50,6 +58,7 @@ use crate::profile::{ProfileLoop, ProfileRegion, ProfileSegment, SegmentGeometry
 use crate::topo::{RegionKey, SegmentKey};
 
 pub use faceted::{Faceted, MAX_ANGLE, MAX_TRIANGLES, faceted_solid};
+pub use outline::{OutlineEdge, SectionArc};
 pub use prism::{
     MAX_TOLERANCE, MIN_TOLERANCE, Prism, SectionLoop, SectionRegion, convert_prismatic_mesh,
 };
@@ -156,6 +165,17 @@ impl FeatureInfo for MeshConvertDef {
 
     fn creates_bodies(&self) -> bool {
         self.mode == ConvertMode::Faceted
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        match self.mode {
+            ConvertMode::Analytic => ChangedBodies::these([self.body]),
+            ConvertMode::Faceted => ChangedBodies::uses([self.body]),
+        }
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 
@@ -386,5 +406,41 @@ fn loop_segments(section: &SectionLoop, next: &mut u32) -> Vec<ProfileSegment> {
                 })
                 .collect()
         }
+        SectionLoop::Outline(edges) => {
+            let n = edges.len();
+            let first = *next;
+            *next += n as u32;
+            let curve = |i: usize| EntityUid(first + (i % n) as u32);
+            (0..n)
+                .map(|i| ProfileSegment {
+                    key: SegmentKey::between(curve(i), curve(i + n - 1), curve(i + 1)),
+                    geometry: outline_geometry(edges[i], edges[(i + 1) % n].start),
+                })
+                .collect()
+        }
+    }
+}
+
+/// An edge of a loop of lines and arcs (mitcad#5013) as a segment's curve:
+/// a line, or an arc counter-clockwise between its ends, which lie on its
+/// circle.
+fn outline_geometry(edge: OutlineEdge, end: [f64; 2]) -> SegmentGeometry {
+    let Some(arc) = edge.arc else {
+        return SegmentGeometry::Line {
+            start: edge.start,
+            end,
+        };
+    };
+    let angle = |p: [f64; 2]| (p[1] - arc.center[1]).atan2(p[0] - arc.center[0]);
+    let (from, to) = if arc.sweep > 0.0 {
+        (edge.start, end)
+    } else {
+        (end, edge.start)
+    };
+    SegmentGeometry::Arc {
+        center: arc.center,
+        radius: arc.radius,
+        start_angle: angle(from),
+        end_angle: angle(to),
     }
 }

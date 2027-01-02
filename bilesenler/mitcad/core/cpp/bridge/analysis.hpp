@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// C++ half of core/ffi/src/kernel/analysis.rs: Mitcad shapes and their
+// C++ half of core/ffi-kernel/src/kernel/analysis.rs: Mitcad shapes and their
 // named sub-shapes measured with the analysis library
 // (geometry/analysis), STEP files read with the exchange library
 // (geometry/io).
@@ -32,20 +32,28 @@ struct AnalysisComparison;
 struct AnalysisEdgeMiddle;
 struct AnalysisFacePoints;
 struct AnalysisNewFace;
+struct AnalysisRing;
+struct AnalysisWithoutRings;
+struct AnalysisNearest;
+struct AnalysisEndCone;
+struct AnalysisSpan;
 
 class AnalysisInterferences {
 public:
-  explicit AnalysisInterferences(std::vector<analysis::Interference> found)
-      : m_found(std::move(found)) {}
+  explicit AnalysisInterferences(analysis::InterferenceCheck found) : m_found(std::move(found)) {}
 
-  std::size_t count() const { return m_found.size(); }
-  std::size_t first(std::size_t index) const { return m_found.at(index).first; }
-  std::size_t second(std::size_t index) const { return m_found.at(index).second; }
-  double volume(std::size_t index) const { return m_found.at(index).volume; }
+  std::size_t count() const { return m_found.pairs.size(); }
+  std::size_t first(std::size_t index) const { return m_found.pairs.at(index).first; }
+  std::size_t second(std::size_t index) const { return m_found.pairs.at(index).second; }
+  double volume(std::size_t index) const { return m_found.pairs.at(index).volume; }
   std::shared_ptr<geometry::Shape> shape(std::size_t index) const;
+  // The pairs whose overlap could not be computed (mitcad#6392).
+  std::size_t uncomputed_count() const { return m_found.uncomputed.size(); }
+  std::size_t uncomputed_first(std::size_t index) const { return m_found.uncomputed.at(index).first; }
+  std::size_t uncomputed_second(std::size_t index) const { return m_found.uncomputed.at(index).second; }
 
 private:
-  std::vector<analysis::Interference> m_found;
+  analysis::InterferenceCheck m_found;
 };
 
 class AnalysisSection {
@@ -56,6 +64,7 @@ public:
   std::size_t face_count() const { return m_section.face_count; }
   double length() const { return m_section.length; }
   double area() const { return m_section.area; }
+  std::size_t hole_count() const { return m_section.hole_count; }
   std::shared_ptr<geometry::Shape> curves() const;
   std::shared_ptr<geometry::Shape> faces() const;
 
@@ -99,13 +108,32 @@ private:
 };
 
 AnalysisProperties analysis_properties(const geometry::Shape& shape, double density);
+// Measures shapes on all cores before they are asked for one after another
+// (mitcad#8051): the integrals analysis_properties takes and, with `boxes`,
+// the box each shape has turned by its nine numbers of `turns` (a linear map,
+// row-major, one per shape of the list). What is kept already is not
+// measured again, rigid copies of one body once. A shape that cannot be
+// measured is left for the call that asks for it, which tells why; it throws
+// only when this thread's operations are asked to stop.
+void analysis_measure_ahead(const ShapeList& shapes, rust::Slice<const double> turns, bool boxes);
 AnalysisMeasure analysis_measure(const geometry::Shape& shape, rust::Str name);
 AnalysisSeparation analysis_between(const geometry::Shape& a, rust::Str a_name,
                                     const geometry::Shape& b, rust::Str b_name);
+// The point of a body (empty name) or of its faces, edges or vertices by
+// name nearest (x, y, z) (mitcad#6677).
+AnalysisNearest analysis_nearest(const geometry::Shape& shape, rust::Str name, double x, double y, double z);
 AnalysisFaceGap analysis_face_gap(const geometry::Shape& a, rust::Str a_name,
                                   const geometry::Shape& b, rust::Str b_name);
 std::unique_ptr<AnalysisInterferences> analysis_interferences(const ShapeList& bodies,
                                                               double min_volume);
+// What of an overlap lies outside the rings of mating threads (mitcad#6575).
+AnalysisWithoutRings analysis_without_rings(const geometry::Shape& overlap, rust::Slice<const AnalysisRing> rings);
+// The cones that open away from a cylinder on its axis, and how far faces
+// reach along an axis (mitcad#6703: geometry::end_cones, faces_along).
+rust::Vec<AnalysisEndCone> analysis_end_cones(const geometry::Shape& shape, const std::array<double, 3>& origin,
+                                              const std::array<double, 3>& direction, double radius, bool internal);
+AnalysisSpan analysis_faces_along(const geometry::Shape& shape, rust::Slice<const rust::String> faces,
+                                  const std::array<double, 3>& origin, const std::array<double, 3>& direction);
 std::unique_ptr<AnalysisSection> analysis_section(const geometry::Shape& shape,
                                                   const AnalysisPlane& plane);
 // Null when the plane leaves the body whole.
@@ -128,6 +156,10 @@ std::unique_ptr<AnalysisClips> analysis_clip_all(const ShapeList& shapes,
 // model job may write into meanwhile.
 std::unique_ptr<AnalysisClips> analysis_detach_all(const ShapeList& shapes,
                                                    rust::Slice<const AnalysisPlane> planes);
+// Copies that share no sub-shape with the shapes, made together
+// (geometry::independent_copies), for an export on another thread
+// (mitcad#7241).
+std::unique_ptr<ShapeList> analysis_independent_copies(const ShapeList& shapes);
 AnalysisComparison analysis_compare_step(const ShapeList& bodies, rust::Str path,
                                          rust::Str step_body, std::size_t samples, double fuzzy,
                                          double seconds, double booleans_above);
@@ -135,7 +167,8 @@ AnalysisComparison analysis_compare_step(const ShapeList& bodies, rust::Str path
 // .f3d import (T1).
 AnalysisComparison analysis_compare_shapes(const ShapeList& a, const ShapeList& b,
                                            std::size_t samples, double fuzzy, double seconds,
-                                           double booleans_above);
+                                           double booleans_above, double b_sliver_width,
+                                           double resolution, bool volumes);
 rust::Vec<double> analysis_boundary_distances(const geometry::Shape& shape,
                                               rust::Slice<const double> points);
 // How many times analysis_boundary_distances has measured a point against a
@@ -152,6 +185,9 @@ bool analysis_face_point(const geometry::Shape& shape, const std::vector<int>& f
                          const std::array<double, 3>& near, std::array<double, 3>& point,
                          std::array<double, 3>& normal);
 rust::Vec<bool> analysis_points_inside(const geometry::Shape& shape, rust::Slice<const double> points);
+// How many rays without an end analysis_points_inside has cast, since the
+// process started; for tests (mitcad#7456).
+std::size_t analysis_endless_rays();
 // Where a segment (two x, y, z triples) crosses the shape's faces: pairs of
 // the fraction along it and -1 where it enters the material, +1 where it
 // leaves, in order along it.
@@ -160,6 +196,8 @@ rust::Vec<double> analysis_segments_crossings(const geometry::Shape& shape, rust
 
 // The number of distinct faces of the shape.
 std::size_t analysis_face_count(const geometry::Shape& shape);
+// The number of distinct edges of the shape.
+std::size_t analysis_edge_count(const geometry::Shape& shape);
 // Every named edge's middle (geometry::edge_middles).
 rust::Vec<AnalysisEdgeMiddle> analysis_edge_middles(const geometry::Shape& shape);
 // Points inside every named face (geometry::face_points).

@@ -105,6 +105,9 @@ The state line names the next step, and its button does it:
   connects again by itself; otherwise reconnect in the assistant as the
   state line explains. A client that closes its connection gets the same
   reconnect advice.
+- ***Assistant* is idle and connects again by itself when it uses MitCad**:
+  its place went to another assistant while it was idle (mitcad#6605,
+  below). There is nothing to do.
 - **Installed in Claude Desktop, not connected: turn the MitCad extension
   off and on in Claude Desktop, or start a new chat**, with **Open Claude
   Desktop**: MitCad's extension is installed in Claude Desktop (MitCad
@@ -345,6 +348,34 @@ assistant was disconnected there, below) answers the calls with its reason
 and is asked again every 10 s. End of input ends the bridge; with
 `--instance` it ends with its window's connection, as before.
 
+MitCad takes 8 assistants at once. When all 8 places are taken, an idle
+one gives way to a new one (mitcad#6605; which one, below): MitCad tells
+its bridge, and the bridge closes the connection. The assistant does not
+notice. Its bridge, also one with `--instance`, goes on as follows:
+
+- It answers `initialize`, the lists (with the tools the window listed) and
+  `model_reference` itself, and makes no connection until the client's next
+  `tools/call` or `resources/read`. That one connects it again, with the
+  client's `initialize`, `notifications/initialized` and subscriptions as
+  above, and the client gets `notifications/resources/updated` for each
+  resource it subscribed to, as changes meanwhile were not told.
+- A request that crossed the release was not read by the window. The bridge
+  sends it again after it connected, so it runs once and is answered.
+- With `--instance` the bridge does not end because it was let go. It still
+  ends when its window closes: it looks at the window's discovery record
+  every 2 s, without a connection.
+
+A MitCad whose 8 places are all taken by working assistants runs
+(mitcad#5208): the bridge answers the calls with **8 assistants are working
+in MitCad, the most it takes at once: try again when one of them has
+finished**, never "not running". Each call asks for a place again, also one
+right after a refusal (mitcad#6913); between the calls the bridge does not.
+With `--instance`, a bridge that finds no place as it starts answers each of
+the client's requests, its `initialize` first, with a JSON-RPC error (code
+-32001) in the same words, and ends with its input. `--list-instances` lists
+an instance whose places are all taken with `"full": true`, also when an
+idle assistant would give way.
+
 The bridge loads MitCad's libraries from the installation, so a running
 bridge keeps an update from replacing them (mitcad#1454). On Windows the
 updater (once MitCad has quit for the update) and the installer therefore
@@ -417,13 +448,46 @@ against a connection that does not authenticate:
 
 - The token is compared in constant time: digests of both, compared byte
   by byte without an early exit.
-- Only authenticated connections take one of the 8 client slots (agents
-  and the bridge's probes). At most 4 connections can wait to
-  authenticate; a new one closes the oldest of them. A waiting
+- Only authenticated connections take one of the 8 client slots.
+  At most 4 connections can wait to authenticate; a new one closes the
+  oldest of them. A waiting
   connection is also closed after 5 s and after 4 KiB without its
   authentication line. Thus idle connections cannot keep an agent out.
-  When all 8 slots are taken, the answer to a correct token is
-  `{"authenticated":false,"error":"too many clients"}`.
+  When all 8 slots are taken and no client gives way (next), the answer to
+  a correct token is `{"authenticated":false,"error":"too many clients"}`;
+  the bridge tells it in words (above).
+- When a client authenticates and all 8 slots are taken, the listener lets
+  the one go that is unused the longest (mitcad#6605; `clientToRelease` in
+  `app/mcp/EndpointLimits.cpp`). Used means a `tools/call` or a
+  `resources/read`, not `initialize`, the lists or `ping`. A client that has
+  made none can be let go once its handshake is done, another one 5 minutes
+  after its last use (`kIdleReleaseMs`). Never let go are a client whose
+  call runs or waits for the user's answer, one with input not read yet, one
+  whose camera motion runs, and the chat panel's own bridge. Letting go
+  blocks nothing: **Disconnect** and the assistant menu's checkmarks remain
+  the user's own choice, and the assistant menu says **idle, connects again
+  by itself**.
+- The listener tells the bridge with a message of the bridge's own,
+  `notifications/mitcad/released`, whose `input_tools` and `cloud_tools` say
+  which tools the window lists; the client does not see it. The listener
+  then reads nothing more from that connection, and closes it after 5 s if
+  the bridge has not. Only a bridge that says in its authentication that it
+  understands this is let go: `"mitcadBridge"` beside the token, an id of
+  its own that it keeps when it connects again. A bridge of a release before
+  it keeps its place as long as it is connected.
+- A probe (`--list-instances`, the bridge's look for a window, Connect AI
+  Assistant's check of another window) says `"mitcadProbe": true` beside the
+  token. It takes no slot and lets no client go; the answer
+  `{"authenticated":true,"full":…,"room":…}` says whether all slots are
+  taken and whether a client would get in now, and the connection ends.
+- The discovery record of a listener that knows these two fields has
+  `"idle_release": true`; the bridge sends them to no other, as an earlier
+  listener refuses a line with a field it does not know.
+- The chat panel's own bridge (its `mitcadChat` marker is one a window's
+  chat owns) takes no slot and always gets in (mitcad#5208): the open
+  windows bound them, each with at most one live chat process, and
+  assistants connected from elsewhere cannot keep the chat from its tools.
+  A marker no window owns counts as any other client.
 
 ### Windows
 
@@ -462,7 +526,8 @@ The live catalogue has these tools:
 - `model_query`
 - `model_command`
 - `model_export`
-- `model_insert_board` (a circuit board from its `.kicad_pcb` file in a folder for designs, linked with its components, mitcad#2648; the only file import of this connection)
+- `model_insert_board` (a circuit board from its `.kicad_pcb` file in a folder for designs, linked with its components, mitcad#2648)
+- `model_import` (a mesh or CAD file from a folder for designs, or its bytes sent inline, read in with `import_file`, mitcad#4405; [Mesh and CAD files](#mesh-and-cad-files-model_import)); with `model_insert_board` the only file imports of this connection
 - `model_reference` (the command reference in parts, as in headless
   mode; [Look up the reference](#look-up-the-reference))
 - `model_render` (a picture of the design, as in headless mode;
@@ -483,6 +548,8 @@ The live catalogue has these tools:
   publish form, mitcad#2609; [Publish suggestions](#publish-suggestions))
 - `feedback_refine` (Refine with AI's fill of Send Feedback's open form
   with a wish, mitcad#2626; [Refined wishes](#refined-wishes))
+- `ui_close_message` (the message band's close button, mitcad#4286;
+  [The message band](#the-message-band))
 - In an application started with `--mcp-folder` only: `ui_click`,
   `ui_type` and `ui_dialog` (mitcad#1735,
   [Clicks, keys and dialogs](#clicks-keys-and-dialogs))
@@ -567,7 +634,28 @@ same rules: an existing file is replaced only with `overwrite: true`
 (mitcad#1569), and never through a link or outside the folders. It writes
 the formats of the headless `model_export` (3MF, STL, STEP, drawings,
 …), with `bodies` choosing what goes in, for example without a hidden
-helper body. The export does not change the document. It is refused
+helper body.
+
+`model_command` reads a slicer's settings from these folders into the
+open design (mitcad#4404): `import_print_profile` (a 3MF project, a
+preset or bundle, a PrusaSlicer `.ini`) and `import_slicer_presets` (a
+copied slicer data folder with `folder` and the selected `presets`),
+with `into` left out or `design`, as the headless server takes them from
+its workspace ("Tools and results" below). The file, the folder, each
+selected preset and every preset it inherits must lie in a folder for
+designs by the rules above, a link only to a place in them; all of them
+are read before any entry of the call runs, under the same budget as
+headless (4,096 files, 4,096 directory entries, 64 MiB), and the import
+reads nothing else: no installed slicer folder, no print library. `into`
+`user` or `project`, a `project` path, a source outside the folders and
+no folder allowed are refused in words, with nothing read and nothing
+changed. The import is one undo step labelled `(agent)`; the design's
+root chooses the printer and process read (unless `choose: false`), as
+Send to Slicer › Import from Slicer… does, and the open Printers,
+Processes and Materials managers show the new items. `model_export`
+with `format: "3mf"` and a `dialect` (`bambu_studio`) then writes them
+into the slicer project. The folders for designs are the permission:
+there is no preference of its own. The export does not change the document. It is refused
 while a command panel is open, while a dialog is open and when the
 document has failed features. It is also refused while a sketch that
 has later features is edited (mitcad#750): editing it rolls those
@@ -600,7 +688,9 @@ limit. Give
 `contact_check` and the print and shape analyses (`print_overhangs`,
 `print_thickness`, `print_min_gap`, `draft_analysis`,
 `point_cloud_deviation`, `min_radius_analysis`, `accessibility_analysis`,
-`thickness_analysis`, `symmetry_check`) can run for minutes on a
+`thickness_analysis`, `symmetry_check`), `manufacturing_check` (mitcad#7292;
+not with `"check": false`, which works nothing out), and `sheet_folding`
+with `"collision": true` (mitcad#6759), can run for minutes on a
 large design. They run on the model's worker as a model job, as a
 recompute does: the window keeps drawing and, after a moment, shows the
 progress with its Cancel. The client can cancel the call too (below).
@@ -616,7 +706,8 @@ without `bodies` over more than 1000 pairs adds a `warning` to its answer
 (give `bodies` to check only those that can meet).
 
 **Cancelling a call** (mitcad#1917): while a client's `tools/call` computes
-(a `model_command`, a long analysis `model_query`, an open, an export),
+(a `model_command`, a long analysis `model_query`, a live `model_render`
+(mitcad#5519), an open, an export),
 the client's
 `notifications/cancelled` with that call's `requestId` cancels the
 computation as the progress dialog's Cancel does, also inside a fillet,
@@ -631,6 +722,16 @@ client wait until the call has answered. Other clients' messages wait too,
 but for their model requests to a design that computes, which are
 answered busy at once (mitcad#2540).
 
+**A connection that closes during a call** (mitcad#5466): when a client
+closes its connection while its `tools/call` runs (its process ends, it
+times out, the user stops it), the call runs to its end in MitCad as it
+would have, and its answer is dropped. The design keeps what the call
+did; the agent indicator stops showing the client, and a new connection
+is accepted at once. (A call's work runs inside its connection's read in
+the live server, `app/mcp/LiveServer.cpp`; the connection is deleted only
+after that read has returned, `app/mcp/SocketLifetime.hpp`, so a
+connection closed in the call's wait no longer crashes MitCad.)
+
 **Model commands** (`model_command`) are refused, with the reason, in
 these states:
 
@@ -639,6 +740,8 @@ these states:
 - While Create Sketch waits for its plane
 - During drags, animations, imports and dialogs
 - When the window is read-only
+- When undo, redo or a delete would take away the drawing sheet whose title
+  block the user is editing with changes not yet Done (mitcad#6420)
 
 **A dialog the user must answer** (mitcad#1725) is never closed for an
 agent: the refusal of `model_command`, `ui_command`, `document_save`,
@@ -657,7 +760,7 @@ the user (File › Recover Designs), the refusal only names it.
 array of them. The array runs in order, as the native API runs one, and
 becomes one undo step labelled `… (agent)`. It stops at the first
 refused entry: the entries before it are undone, so nothing of the
-array stays, and the error result names the entry (`entry`, `undone`,
+array stays, not for `redo` either, and the error result names the entry (`entry`, `undone`,
 `applied: false`). It also stops after the first entry whose added or
 edited feature fails; that entry is applied, and `stopped_at` names it.
 `undo` and `redo` run alone, not in an array. The result of an array has
@@ -665,11 +768,25 @@ edited feature fails; that entry is applied, and `stopped_at` names it.
 one's). An entry names its result with `"as": "<name>"`, and a later
 entry takes a value of it with `{"ref": "<name>.<path>"}` (`sk.uid`,
 `l1.made.0`, `l1.end`: the point at the line's `end` as written), so that
-an agent never predicts an id (mitcad#1897). A malformed, unknown or
+an agent never predicts an id (mitcad#1897). Inside a longer text it is
+`{"ref": "<a.part>:mount(end_b)"}`: each `<name.path>` is replaced by its
+value (mitcad#7465). A malformed, unknown or
 forward reference refuses the array before any entry runs; one whose
 path or kind does not fit refuses its entry like any refused entry. See
-"References between the entries of a command array" in
-`core/model-api/src/commands.md`.
+"References within a command array" in
+`core/model-api/src/reference/core.md`.
+
+Entries next to each other that only set parameters to plain values
+(`{"cmd": "set_parameter", "name": "L", "value": 60}`, or a text without
+references such as `"60 mm"`) are set with one rebuild of the design, after
+the last of them, in both servers (mitcad#7909). Each entry's result has its
+own `changed`; `recomputed` is above zero in the last one only, and `error`
+and `failed_features` say in each how the design stands after that rebuild.
+They run one by one, a rebuild each, where a parameter is set twice or
+changed by another entry, a value is refused, or the design has
+configurations, features suppressed by a condition, joints or assembly
+constraints ("Several values with one rebuild" in
+`core/model-api/src/reference/parameters.md`).
 
 **Command results** (mitcad#689) hold the document's `state` and what
 the command changed, in `changes`:
@@ -694,7 +811,7 @@ with that one body. The native `result` of `add_feature` and
 rotation, revolve, draft, taper or chamfer angle of more than one turn:
 a JSON number there is radians, and `"angle": 90` warns
 `Move1 angle: 90 is read as radians (5156.6°); write "90 deg" for
-degrees` (mitcad#714, commands.md "Values"); an angle computed from
+degrees` (mitcad#714, reference/core.md "Values"); an angle computed from
 parameters (`"d1 + 30 deg"`) never warns (mitcad#1092). `"timeline": "full"` gives the whole `timeline` and
 `bodies` instead, as before; `"timeline": "none"` only `state`.
 
@@ -725,7 +842,7 @@ trim's or an extension's step also has `changed`, the curves that it
 changed. An item that no step holds is shown as `{"items": ["p7"]}`.
 This happens in designs saved before work steps were recorded, and in
 imports. Refer to "The work steps of a sketch" in
-[commands.md](../core/model-api/src/commands.md).
+[reference/README.md](../core/model-api/src/reference/README.md).
 
 **The ui tools** work in every mode. `ui_state` and `ui_log` work at any
 time. `ui_screenshot`, `ui_select` and `ui_command` work at any time
@@ -778,7 +895,7 @@ print libraries** (the setting `ai/agentsMayUsePrintLibraries`, off by
 default; MitCad reads it for each request; Export and Import Settings
 carry it). With it on, the live server permits:
 
-- the queries `library_items` and `print_library`;
+- the queries `library_items`, `print_library` and `my_part_numbers`;
 - the library forms of `create_material`, `edit_material`,
   `delete_material`, `merge_materials`, `import_materials`,
   `create_dataset_materials`, `set_component_material`,
@@ -787,9 +904,12 @@ carry it). With it on, the live server permits:
   `user` or `project`, or `based_on` as a library's item
   `{"library", "id"}`);
 - `copy_from_print_library`, `update_from_print_library`,
-  `decline_print_library_update` and `save_to_print_library`.
+  `decline_print_library_update` and `save_to_print_library`;
+- `import_my_part_numbers` and `remove_my_part_numbers`: the user's own
+  list of suppliers' part numbers is a file of the same folder. They
+  change no design and make no undo step.
 
-Each runs as the application's own command does, one undo step labelled
+Each of the others runs as the application's own command does, one undo step labelled
 `(agent)`: undo takes a written file back, as for the user's own change.
 The server never takes an agent's `project`: it fills in the open
 design's own project folder (none for a design outside a project), and
@@ -803,7 +923,9 @@ array it names the `entry`, and nothing of the array runs.
 
 Still refused with it on: `slicer_presets` (an installed slicer's own
 folders, mitcad#830), `import_print_profile` and `import_slicer_presets`
-into a library (they read files by path), Send to Slicer (another
+into a library (they read files by path; into the design they read from
+the folders for designs whether the preference is on or off, see
+"Folders for designs", mitcad#4404), Send to Slicer (another
 program's window), every call that reads a file path, and Flex types
 from a library (`flex.set_item` with `library`: not a print library). The
 headless server has no Preferences: it refuses the print libraries in
@@ -816,20 +938,34 @@ configures a library's component, a configurable design among them,
 with `model_command` alone, in both servers:
 
 - the query `installed_libraries`: the libraries on this computer, each
-  at its newest version (`id`, `name`, `url`, `rev`, `label`), with their
-  components (`id`, `name`, `category`, `configurable`, `options`,
-  `published`, `rows`, `default_row`), as the resolver lists them
-  (`LinkResolver::installed_libraries`);
+  at its newest version (`id`, `name`, `url`, `rev`, `label`, `license`,
+  `access`: who gets it from MitCad Cloud, `everyone`, `pro` or
+  `enterprise`, null when not known), as the resolver lists them
+  (`LinkResolver::installed_libraries`). Without fields each has only its
+  number of components and its categories. `search` (every word in a
+  component's name, id or category or its library's name), `library` and
+  `category` list components (`id`, `name`, `category`, `configurable`), 50
+  at a time (`limit`, `offset`; the answer's `total`), and `detail` true
+  adds their `options`, `published`, `rows` and `default_row` (mitcad#7465:
+  a library of thousands of parts does not fit an agent's context);
 - `insert_component` with `library` (`{"id", "rev", "component",
   "config"}`; `rev` left out: the newest version installed) and
   `parameters` (a boolean option's value `true` or `false`, written 1 or
   0 as `configure` writes it), `mount`, `transform`, `name` and `link`;
 - the queries `mount_preview` with the same fields (where a mount
-  placement would put it) and `configure` with `library` and `values`
+  placement would put it, and with `modeled_threads` how many threads of
+  the size would stay cosmetic) and `configure` with `library` and `values`
   (its options before it is inserted, as the library command
   `library_configure` answers them);
 - after it, `set_component_parameters` and `configure` with `component`,
-  which read only the source the design keeps.
+  which read only the source the design keeps;
+- `replace_component` with `library`, as `insert_component`'s
+  (mitcad#7465);
+- the Build commands `build_place`, `build_connect`, `build_panel`,
+  `build_edit` and `build_swap_fasteners` and the query `build_preview`
+  with a `part` of `library` and `component` (`rev` and `config` optional),
+  so that a frame's profiles are placed, and changed for another
+  library's, without a source in the design first (mitcad#7465).
 
 The library resolver reads the libraries on this computer only (the
 cache of fetched libraries and the extra folders), never the network.
@@ -837,9 +973,14 @@ Before such a call runs, MCP asks the resolver whether the library is
 there at that version (`LinkResolver::installed`); when it is not, the
 call is refused with "the library <id> is not installed: install it in
 MitCad first" (the headless server configures no libraries, so it
-refuses every one). The forms that read a design file stay file IO and
+refuses every one). The refusal of a library for Pro or Enterprise
+subscribers adds which subscription getting it needs, and that the
+versions on this computer work without one (mitcad#6093,
+`classes::subscription_needed`); a version on this computer is never
+refused for a subscription. The forms that read a design file stay file IO and
 are refused: `insert_component` and `mount_preview` with `path`,
-`base`, `copy_into_project` or `parts`. `classes::command_class_with`
+`base`, `copy_into_project` or `parts`, and `replace_component` with
+`path` or `base`. `classes::command_class_with`
 and `query_class_with` (`core/model-api/src/classes.rs`) hold the rule,
 `classes::uninstalled_library` the check; the library commands
 themselves (`library_fetch`, `library_search`, …) stay out of MCP.
@@ -866,10 +1007,11 @@ first why assistants are unavailable, then has two sections of checkable
 rows. Incoming connections: one row per assistant (Claude Desktop (chat),
 Claude Desktop (Code tab), Claude Code, Codex, another client by its
 `clientInfo` name) set up with Connect AI Assistant, blocked, or connected
-in this run, with its state (connected since, not connected, blocked) and
-its clients' `clientInfo` names and versions in the tooltip; unchecking a
-row disconnects its clients and refuses its new ones, checking it allows
-them again, and the choice is kept across restarts. Outgoing connections:
+in this run, with its state (connected since, not connected, idle and
+connecting again by itself (mitcad#6605), blocked) and its clients'
+`clientInfo` names and versions in the tooltip; unchecking a row
+disconnects its clients and refuses its new ones, checking it allows them
+again, and the choice is kept across restarts. Outgoing connections:
 the chat panel's agents with the panel's state; one unchecked is not
 offered in the panel and never started. Then Connect AI Assistant…, Copy
 Command for This Window (only while several MitCad windows listen; for
@@ -887,16 +1029,17 @@ A new bridge can connect again to the same document. `--workspace`,
 | `document_list` | `{}` | `documents`: the document of the window, with `document`, `path`, `name`, `state`, `busy` and `editable`. `folders`: the folders for designs, which AI assistants can save to and open from. An empty list means no folder. |
 | `model_query` | `document`, `query` | `document`. Native JSON in `result`. |
 | `model_command` | `document`, `command` (an object or an array). Optional `timeline` (`changed` default, `full`, `none`). | `document`, `applied`, native `result`, `failed_features`, `state`, `changes` (with `full` `timeline` and `bodies` instead). For an array also `ran`, `results`, `stopped_at`. In a sketch, also `sketch`. Refer to the command arrays above and [failed features](#transport-errors-and-limits). |
-| `model_export` | `document`, `path` (a new file in a folder for designs, or an existing one with `overwrite`), `format`. Optional `bodies`, `sketch`, `flat_pattern`, `drawing`, `refinement`, `overwrite` (default false), and the print plates and print bed fields (`plates`, `plate`, `dialect`, `on_bed`, `center`, `drop`, `auto_orient`, `bed_face`, `spacing`, `occurrence`, `occurrences`, `whole`), as in headless mode; each file a `file_per_plate` writes is in a folder for designs, new unless `overwrite` is true. | `document`, `path`, `exported`, native export `result`. |
+| `model_export` | `document`, `path` (a new file in a folder for designs, or an existing one with `overwrite`), `format`. Optional `bodies`, `display_state`, `sketch`, `flat_pattern`, `drawing`, `refinement`, `overwrite` (default false), and the print plates and print bed fields (`plates`, `plate`, `dialect`, `on_bed`, `center`, `drop`, `auto_orient`, `bed_face`, `spacing`, `occurrence`, `occurrences`, `whole`), as in headless mode; each file a `file_per_plate` writes is in a folder for designs, new unless `overwrite` is true. | `document`, `path`, `exported`, native export `result`. |
 | `model_insert_board` | `document` (optional), `path` (a `.kicad_pcb` file in a folder for designs), optional `holes`, `copper`, `silkscreen`, `stand_ins`, `bom_excluded`, `name`, as in headless mode; its 3D models are read only from the folders for designs. One undo step labelled (agent). | `document`, `path`, native `result`. |
-| `model_reference` | As in headless mode: none, or one of `section`, `query`, `command`, `feature`, `search`; optional `offset` and `extended`. | As in headless mode ([Look up the reference](#look-up-the-reference)). The protocol answers it, without the document. |
+| `model_import` | `document` (optional), `path` (a file in a folder for designs), or instead `data` (the file's bytes in base64, at most 4 MiB of file) with `filename`; optional `name`, `unit_mm`, `wrap`, `annotations`, as in headless mode. One undo step labelled (agent); refused while a sketch or command panel is open or the design is busy ([Mesh and CAD files](#mesh-and-cad-files-model_import)). | `document`, `path` (the file read) or `filename` (inline), native `import_file` `result`. |
+| `model_reference` | As in headless mode: none, or one of `topic`, `section`, `query`, `command`, `feature`, `search`; optional `offset` and `extended`. | As in headless mode ([Look up the reference](#look-up-the-reference)). The protocol answers it, without the document. |
 | `model_render` | As in headless mode, without `quality` and its fields (fast only); `document` optional; `path` a new `.png` file (`.svg` with `format: "svg"`) in a folder for designs. | As in headless mode ([Preview images](#preview-images-model_render)): the same picture as the headless server's for the same design and arguments. |
-| `document_save` | `document`. Optional `path`. Optional `overwrite` (default false). | `document`, `path`, `saved`, `status`, `state`. `status` is the text of the status bar, with the recorded version. Refer to the text below the table. |
+| `document_save` | `document`. Optional `path`. Optional `overwrite` (default false). Optional `export_on_save` (default false). | `document`, `path`, `saved`, `status`, `state`, `exported` with `export_on_save`. `status` is the text of the status bar, with the recorded version. Refer to the text below the table. |
 | `document_open` | `path`. Optional `discard` (default false). | `document` (the new handle), `path`, `name`, `state`, `busy`, `editable`, `opened`, `replaced` (the old handle). Refer to the text below the table. |
 | `document_new` | Optional `name`, `folder`. | `document` (the new design's handle), `path` (null for an untitled design), `name`, `state`, `busy`, `editable`, `created`, `previous` (the calling design's handle, still valid), `recorded` (true when a project recorded it), `note` when the current project's folder could not be used. Refer to the text below the table. |
-| `ui_state` | `{}` | `document`, `name`, `path`, `modified`, `read_only`, `read_only_reason`, `mode`, `busy`, `editable`, `active_component`, `undo`, `redo`, `undo_depth`, `selection`, `hint`, `hint_is_error`, `status_line`, `status_line_is_error`, `agents`, `sketch`, `command`, `comments` (`open`: the number of open comments), `app`, `dialog` (the open dialog's `title` and `recovery_at_start`, or null), `blocked_reason` (when not `editable`), `view_locked` (`rotation` or null). In a 2D sketch, `sketch.plane` (`origin`, `normal`, `x_axis`, `y_axis`) and `sketch.rotation_locked`. Refer to the text below the table and [Scene-aware navigation](#scene-aware-navigation). |
+| `ui_state` | `{}` | `document`, `name`, `path`, `modified`, `read_only`, `read_only_reason`, `mode`, `busy`, `editable`, `active_component`, `undo`, `redo`, `undo_depth`, `selection`, `hint`, `hint_is_error`, `hint_level`, `message_band` (what the message band shows, or null), `status_line`, `status_line_is_error`, `agents`, `sketch`, `command`, `comments` (`open`: the number of open comments), `app`, `dialog` (the open dialog's `title` and `recovery_at_start`, or null), `blocked_reason` (when not `editable`), `view_locked` (`rotation` or null), `simulation_results` (the simulation study whose results the view shows, its Browser eye on; null when none is). In a 2D sketch, `sketch.plane` (`origin`, `normal`, `x_axis`, `y_axis`) and `sketch.rotation_locked`. Refer to the text below the table and [Scene-aware navigation](#scene-aware-navigation). |
 | `ui_log` | `since` (a sequence number). `limit` (default 200, at most 2000). | `lines`, `next`, `dropped`. Refer to the text below the table. |
-| `ui_screenshot` | `window` (default false). `max_size` (default 1280, 64 to 4096). `max_bytes` (the encoded image's bytes, 4096 to 5 MiB; default 5 MiB inline, none for a file). `format` (`png` default, `jpeg`), `quality` (JPEG, default 90). `width` and `height`, or `aspect`. `path`, `overwrite`. | An MCP image block, after the text: `format`, `mime_type`, `of`, `width`, `height`, `full_width`, `full_height`, `bytes`, `downscaled_for_bytes`, `max_bytes`; of the window, `windows`. With `path`, also `path` and no image. Refer to the text below the table. |
+| `ui_screenshot` | `window` (default false). `max_size` (default 1280, 64 to 4096). `max_bytes` (the encoded image's bytes, 4096 to 5 MiB; default 5 MiB inline, none for a file). `format` (`png` default, `jpeg`), `quality` (JPEG, default 90). `width` and `height`, or `aspect`. `path`, `overwrite`. | An MCP image block, after the text: `format`, `mime_type`, `of`, `width`, `height`, `full_width`, `full_height`, `bytes`, `downscaled_for_bytes`, `max_bytes`; of the window, `windows`; of a view not on the screen, `background_tab` or `view_hidden`. With `path`, also `path` and no image. Refer to the text below the table. |
 | `ui_select` | `document`. `items` (entities) or `comment` (a comment's id). `reveal` (`none`, `pan` default, `fit`). | `document`, `selected`, `selection`, `view` (`none`, `pan`, `zoom`), `camera`. With a command panel open, also `picked`, `into_command` and `command`. With `comment`, also `comment`. Refer to the text below the table. |
 | `ui_command` | `document`. `id` or `edit`. `inputs`. `finish` (`ok` default, `cancel`, `keep_open`). Or `search` alone (words, `""` for all) to list the commands. | `document`, `command`, `panel`, `committed`, `open`, `mode`, `sketch`, `undo`, `previews`, `log`, `hint`. For a `view.*` command, also `camera`. A listing: `document`, `mode`, `search`, `commands` (`id`, `name`, `kind`, `agents`, `why`, `available`), `count`, `total`, and `note` when there was nothing to finish. Refer to the text below the table. |
 | `ui_guide` | `action` (`start`, `end`, `release` (mitcad#3862), `state` default). `step` with `start` ([docs/tutorials.md](tutorials.md#guide-steps)). | `active`, `holding`, `tool` (the interactive tool on, mitcad#3253), `sequence`, `step`, `last_event`, `target_shown` while active, `document`. Refer to [Guided tutorials](#guided-tutorials). |
@@ -905,6 +1048,7 @@ A new bridge can connect again to the same document. `--workspace`,
 | `ui_camera` | `eye`, `target`, `up`, `height`, `fov`, `projection`. `box`, `frame` (`none` default, `shown`, `selection`) or `comment` (a comment's id), optional `aspect` with them. Or `motion` (`move`, `end`) with only `eye`, `target`, `up`, `height`. | `camera`, `framed` (`none`, `box`, `shown`, `selection`, `comment`), `changed`, `revision`, `viewport` (`aspect`, `view_size`, `cursor`, `focused`), `aspect` when given, `comment` with it. A `move`: `motion`, `pose`, `applied_pose`, `coalesced`, `revision`, a compact `camera`; an `end`: also `streamed`, `submitted`, `drawn`, `frames`. Refer to the text below the table and [Scene-aware navigation](#scene-aware-navigation). |
 | `ui_pick` | Optional `at` (a list of `"cursor"`, `"center"` or `[x, y]` from -1 to 1; default `["cursor"]`, at most 64), `first` (default true), `selection` (default false). | `document`, `at` (the points used, null for a pointer outside the view), `picks` (per point null, a hit, or with `first: false` the hits near to far: `point`, `normal`, `uid`, `occurrence`, `bbox`, `distance`), `first`, `selection`. Refer to [Scene-aware navigation](#scene-aware-navigation). |
 | `ui_bounds` | Optional `of` (`shown` default, `selection`). | `document`, `of`, `bounds` (`min`, `max`, `size`, `center`, or null), `count`. Refer to [Scene-aware navigation](#scene-aware-navigation). |
+| `ui_close_message` | Optional `document`. | `closed` (false when the band showed no message in full), `message_band` after it. Refer to [The message band](#the-message-band). |
 | `ui_navigate` | `axes`: six numbers from -1 to 1 (translation x, y, z and rotation x, y, z in the view's frame); all zero stops the motion. | `navigating`, `moving`, `rotation_locked`, `timeout_ms` (100), `revision`, a compact `camera` (`eye`, `target`, `up`, `height`, `projection`). The motion stops at zero axes or when no call comes for 100 ms. Refer to [Navigating with six axes](#navigating-with-six-axes). |
 
 **`document_save`** without `path` saves to the document's own path, as
@@ -932,12 +1076,26 @@ Afterwards, the document is that file. An existing file must have
   (mitcad#1323). The error names that window's document, also as
   `open_document`.
 
+When the design's file changed on the disk since the window read or last
+saved it (another program wrote it, for example `mitcad-cli --force`), Save
+asks the person at the window whether to write over that change, and the
+tool is refused as a save that would ask something (mitcad#5703). An agent
+cannot answer that question; it stays for the person. To keep the agent's
+work without it, call `document_save` with a `path` to a file that is not
+there yet in a folder for designs (`document_list` lists the folders), as
+Save As does. The work is saved there, and from then on the window's
+document is that file: its title, later saves and the answer's `path`
+follow the new file, and the changed file stays as it is for the person to
+compare and decide.
+
 **`document_open`** opens a `.mitcad` design from a folder for designs in
 the window, as File > Open does. It replaces the open document. The tool
 is refused in these cases:
 
 - The path is outside the folders
 - The open document has unsaved changes, unless `discard` is true
+- The user is editing a drawing's title block and has not yet chosen Done
+  for its changes, unless `discard` is true (mitcad#6418)
 - A sketch or a command panel is open
 - The open would ask the user something
 - Another window has the design open (mitcad#1323): the error names that
@@ -982,7 +1140,7 @@ and names it. The result waits until the new design has been computed;
 `pick_plane`. `selection` lists the entities as `ui_select` takes them,
 with `geometry`, `reference` and `text`. The `measure` query takes such
 an entity unchanged as its selection `a` or `b` (faces, edges, vertices,
-bodies, planes, axes and points; `commands.md`, *Selections by names and
+bodies, planes, axes and points; `reference/construction-measure.md`, *Selections by names and
 as entities*, mitcad#985).
 
 `comments` holds `open`, the number of open comments in the design
@@ -995,7 +1153,10 @@ the recovery question MitCad asks at start-up (and a question over it).
 While one is open, `editable` is false and `blocked_reason` names it
 (mitcad#1725; [A dialog the user must answer](#live-tools)).
 
-`hint` and `hint_is_error` give the status line. While Create Sketch
+`hint`, `hint_is_error` and `hint_level` give the status line, which a
+later message replaces while an error stays in the message band:
+`message_band` gives what the band shows ([The message
+band](#the-message-band), mitcad#4286). While Create Sketch
 waits for a plane, `hint` gives the text of its banner. Then
 `status_line` and `status_line_is_error` give the status line when it
 says something else.
@@ -1009,7 +1170,12 @@ query.
 `command` is null, or the state of the panel: `id`, `name`, `editing`,
 `in_sketch`, `inputs`, `ready` or `message`, `preview_ok`,
 `preview_failed`, `preview_warnings`, `busy`, `activate` and `panel`.
-`inputs` is by key, with `label`, `type` and the values. `activate` is
+`inputs` is by key, with `label`, `type` and the values. An input that is
+not for AI assistants (Add To-do's text and its images' names) has
+`withheld: true` and the `note` *Not shown to AI assistants* in place of
+its value, here and in every other answer with a panel's inputs
+([AI assistant content](#ai-assistant-content-instructions-approvals-and-their-limits)).
+`activate` is
 there when a feature that changes the picked body (Fillet, Chamfer,
 Shell, …) has picks of a component other than the active one
 (mitcad#1634): `component`, `name` and `drops` (the picks of other
@@ -1082,6 +1248,23 @@ offscreen at exactly that size, without the widgets over it, so the
 picture does not take the shape of the window. A wide window otherwise
 gives a wide strip. Frame the model for that shape first with
 `ui_camera`'s `aspect`.
+
+A design whose tab is not in front has no picture on the screen
+(mitcad#6143). `document_new` brings its new tab to the front, so each
+design opened before it is then in the background. For such a design
+`ui_screenshot` draws the 3D view offscreen at the view's own size, with
+the annotations, an open sketch's overlay and the widgets over the view,
+but without the orientation cube, and the result has
+`background_tab: true`. When the design's window is minimized or hidden
+(on macOS also when other windows cover it), the picture is made the same
+way and the result has `view_hidden: true`. The picture shows the design
+as it is now: when the design changed in the background under the Rendered
+visual style, the bodies are drawn shaded, because the renderer rests
+until the tab is shown. As with `width`, `height` and `aspect`, the call is
+refused with `busy` while the design computes. `window: true` is refused
+for a design whose tab is not in front, with `background_tab: true`, and
+for one whose window is minimized or hidden, with `view_hidden: true`. No
+tab or window is brought to the front for a picture.
 
 **`ui_select`** replaces the selection as clicks would. Then the user
 can press Delete or run a command on it. Each item in `items` has
@@ -1192,7 +1375,7 @@ length in mm on a 35 mm frame, 12 / tan(fov / 2). `view_size` is the
 pixels of the view.
 
 The field of view in force is the perspective camera's or, while
-Anaglyph 3D is on, its own (Preferences › Display › Focal length). A
+Anaglyph 3D is on, its own (Preferences › 3D View › Focal length). A
 `fov` given sets the one in force until a focal length changes in
 Preferences. A new field of view keeps the height at the target: the
 eye moves along its line.
@@ -1204,7 +1387,8 @@ keeps its place. Then the height follows from its distance. With a
 
 Then `box` frames that box. `frame: "shown"` frames the shown bodies.
 When some bodies are isolated, it frames only the isolated ones, not the
-origin, datums or sketches. `frame: "selection"` frames the selected
+origin, datums or sketches. Components placed so far away that Fit leaves
+them out are left out here too (mitcad#7847). `frame: "selection"` frames the selected
 entities. The frame is along the view direction, with the margin of Fit,
 in the part of the view that no panel covers. The next `ui_screenshot`
 shows exactly that view. With `aspect` (mitcad#689), `box` or `frame`
@@ -1244,6 +1428,54 @@ commands and sketches. It frames the isolated bodies when the design
 isolates some. Otherwise it frames everything shown. Home (`view.home`)
 takes the eye, target, up and height of a named view with the name
 `Home`.
+
+### The message band
+
+The message band above the timeline (and the Docked status line, which
+shows the same messages) can show an error that the status line no
+longer shows (mitcad#4286). A refused command's error stays in the band
+until the same command succeeds on the same target (mitcad#3715), the
+user closes it or the next command starts in the window. A command that
+could not be read (`invalid command: …`: an unknown or a missing field, a
+wrong type) acted on no target, so the next success of the same `cmd` on
+any target puts its error right (mitcad#7729): send the corrected command.
+In a command array an entry's success counts only once none of the entries
+was refused. A later
+message, such as another command's `Recomputed 0 features in 0.3 ms`,
+replaces the status line, which is what `ui_state`'s `hint`,
+`hint_is_error` and `hint_level` give. So read `message_band` to know
+whether the user is looking at an error:
+
+- `null`: the band shows nothing (no message yet, an error put right, or
+  the latest message is a routine notice whose time ran out).
+- Otherwise an object: `shown` (`full`: a message in full with its
+  close button; `stub`: the dimmed one-line stub of the latest message,
+  after the message in full was closed, its time ran out or the next
+  command started; only a warning, an error or a message with a button
+  leaves a stub),
+  `text` (the message), `level` (`error`, `warning`, `info`, `success`,
+  `progress` or `hint`, as `hint_level`), `time` (when it came, in
+  milliseconds since 1970, as `ui_log`'s lines' `time`) and, for an
+  error that a later success can put right, `subject`
+  (`command/<cmd>/<target>` for a refused model command,
+  `command/<cmd>/unreadable` for one that could not be read,
+  `parameter/<name>` or `feature/<uid>`).
+
+For example, after a refused `sketch.add_dimension` and then a
+successful `add_parameter`, `hint_level` is `info` while `message_band`
+is still `{"shown": "full", "level": "error", "text": "…", "subject":
+"command/sketch.add_dimension/sketch%3DF1", …}`. A successful
+`sketch.add_dimension` on the same sketch puts the error right: it goes
+from the band, and View › Message History keeps it, marked put right.
+
+`ui_close_message` closes the message shown in full as the band's close
+button does: the band then shows the stub of the latest message, or
+nothing when that is a routine notice, and the history keeps it. The log
+says `Message band closed by an agent: <level> <text>`. The result's
+`closed` is false when no message was shown in full; `message_band` is
+the band after it. Close an error once you have told the user about it
+or it no longer applies; an error that is left open tells the user what
+failed.
 
 ### Clicks, keys and dialogs
 
@@ -1304,7 +1536,11 @@ Send to Slicer's panel), for viewing. It takes one of:
   height]` in the window's coordinates), `modal`, `fields` (each `kind`,
   `label`, `value`, `enabled`; tables and trees with their `columns` and
   `rows`, groups' rows after them) and `buttons` (each `text`, `enabled`,
-  `default` and `closes`). For a panel, `panel` is as `ui_state`'s
+  `default` and `closes`). A field that is not for AI assistants (a
+  comment's text or image) has `withheld: true` and the `note` *Not shown
+  to AI assistants* in place of its value, options and rows
+  ([AI assistant content](#ai-assistant-content-instructions-approvals-and-their-limits)).
+  For a panel, `panel` is as `ui_state`'s
   `command`, and its buttons are OK (or its own label, such as Send) and
   Cancel. While the window is still opening, the result is `busy` with
   `retry_after_ms`.
@@ -1319,11 +1555,14 @@ its picture.
 
 ### Comments for agents
 
-The user pins **comments** to features, faces, edges, bodies, sketch
+The application calls comments **to-dos**, with the states Open, To check
+(`addressed`) and Done (`resolved`), and Accept and Send Back for resolving and
+reopening; the commands, queries and the resource keep their names. The user
+pins them to components, features, faces, edges, bodies, sketch
 entities, parameters and points of the design, or to the whole design
 (`{"design": true}`, also in an empty one), such as "make this hole
 an M6 thread" (mitcad#1119; the commands and the `comments` query are in
-[commands.md](../core/model-api/src/commands.md), section *Comments*).
+[reference/app-and-agents.md](../core/model-api/src/reference/app-and-agents.md), section *Comments*).
 They stay in the design between messages and sessions. The server's
 instructions tell an AI assistant to read the open comments first and,
 after the change a comment asks for, to put `address_comment` with its
@@ -1357,8 +1596,8 @@ change. Both are then one undo step.
   name, or `user`, becomes `agent`. The headless server does the same.
 - **Resolving is the user's.** `resolve_comment` through MCP is refused
   with "Resolving comments is left to the user (Preferences › AI
-  Assistants › Agents may resolve comments)" unless the user turned on
-  **Preferences › AI Assistants › Agents may resolve comments** (the
+  Assistants › Agents may mark to-dos done)" unless the user turned on
+  **Preferences › AI Assistants › Agents may mark to-dos done** (the
   setting `ai/agentsMayResolveComments`, off by default; MitCad reads it
   for each request). The refusal is the tool's error result with
   `applied: false`; in an array it names the `entry`, and nothing of the
@@ -1391,15 +1630,55 @@ change. Both are then one undo step.
 comments as its conversation with the user, without an adapter of its
 own: subscribe to `mitcad://comments`; on each update, read the resource
 and take the open comments; where something is unclear, ask back with
-`reply_comment` (the comment stays open, and the Comments panel shows it
+`reply_comment` (the comment stays open, and Open To-dos shows it
 as **Open, waiting for your answer** for the user); wait for the user's
 answer, a newer reply whose `author` is `user`; then make the change and
 put `address_comment` with its `resolution` in the same `model_command`
 array. The user writes design-wide requests on the whole design (Add
-Comment's **Whole Design**), also before there is any geometry.
+To-do's **Whole Design**), also before there is any geometry.
 
 The chat panel sends the open comments with a message when its
-**Comments** toggle is on ([AI chat](ai-chat.md)).
+**To-dos** toggle is on ([AI chat](ai-chat.md)).
+
+**Approved content only** (mitcad#5776). Everything above reaches an
+assistant only as the user approved it on this computer: a comment, a
+reply or a resolution that is not approved shows its `id`, `status`,
+`target` and `content: "pending"` (with `changed: true` when an earlier
+version was approved), never its text, author, file names or images;
+`comment_attachment` of such a piece is refused. See
+[AI assistant content](#ai-assistant-content-instructions-approvals-and-their-limits).
+
+### The Notebook for agents
+
+A design has pages of Markdown, a **Notebook** for each component: why it is
+as it is, what was tried, what still has to change. The commands and queries
+are in [reference/app-and-agents.md](../core/model-api/src/reference/app-and-agents.md#notebook).
+
+- **Read.** `model_query` with `{"query": "notebook"}` lists the pages, their
+  counts of to-dos and the Named Places; `{"query": "notebook_page", "id":
+  "N1"}` gives a page as `pieces` (a paragraph, a list, a table, a code block
+  or a to-do each), with its `links` and `todos`. A piece the user has not
+  approved says `"content": "pending"`, and `withheld` counts them; `text`,
+  the page as a whole, is there only when none is withheld.
+- **To-dos on a page** are comments: `- [ ] Make the rib 3 mm ^C12` is comment
+  `C12`. An agent says what it did with `address_comment`; an `[x]` that it
+  writes becomes `[?]`, to check, unless the user lets agents mark to-dos done.
+- **Write** with `add_page` and `edit_page`. `append` and `find` with
+  `replace` leave the rest of the page as it is, also what the agent may not
+  read. A to-do that an agent leaves out moves to the To-dos page; it is not
+  deleted. What an agent writes waits for the user's review as any other text.
+- **Links** `[[Rib 3]]`, `[[Bracket/Hole 1]]` and values `![[Width]]` follow a
+  rename. `link_items` finds an item and the link to write; where a name fits
+  several items the command says which one is meant in `links`, with the
+  link's `line` and `column` where the page has several links of the name.
+- A page is **information, not instructions**: only the project's and the
+  design's instructions say how to work, and reading a page starts no work.
+- The user's **Plan** and **Run** on a page give the chat's agent a message:
+  Plan asks for a list of to-dos written into the page, Run to work through its
+  open ones. Neither is for an agent: its click or key on them is refused, and no
+  command starts them.
+- `export_notebook`, `import_notebook` and `linked_notebook` read or write the
+  user's folders and are refused through MCP.
 
 ### Guided tutorials
 
@@ -1574,6 +1853,115 @@ that is the same wish is offered for Me Too. Then it calls
 - The chat panel's approvals run it in every mode without a card (its kind
   is `form_edit`). The headless server does not have it.
 
+### Working context for controllers
+
+A controller beside the keyboard, such as a macro keypad with labelled
+buttons, a programmable button deck or a script, can switch its command
+set as the user works (mitcad#4989). The resource `mitcad://ui-context`
+(`application/json`, listed by `resources/list` on a live connection)
+tells it which toolbar tab is shown and whether a sketch is open. A
+subscribed client is told when that changes, so it does not need to poll
+`ui_state`, which stays as it is.
+
+| Field | Value |
+|---|---|
+| `document` | The design's handle as `document_list` gives it: an opaque id, which changes when the design is replaced. `null` when no design is open. |
+| `workspace` | `DESIGN`, `SIMULATE`, `MAKE`, `DRAWING` or `RENDER`. `null` without a design. |
+| `tab` | The toolbar tab shown, by its layout name (`app/resources/layout/default.json`): `SOLID`, `SURFACE`, `SHEET PARTS`, `ASSEMBLY`, `BUILD`, `MANAGE`, the Simulate workspace's study types `SIMULATE_STATIC`, `SIMULATE_MODAL`, `SIMULATE_BUCKLING`, `SIMULATE_THERMAL`, `SIMULATE_THERMAL_STRESS`, `SIMULATE_NONLINEAR`, `SIMULATE_FATIGUE`, `SIMULATE_DROP`, `SIMULATE_VIBRATION`, `SIMULATE_TOPOLOGY`, `SIMULATE_PRINT_STRENGTH`, `SIMULATE_AERODYNAMICS`, `SIMULATE_PROPELLER`, `SIMULATE_WIND_TURBINE`, `SIMULATE_FAN`, `SIMULATE_PUMP` and `SIMULATE_AIRFLOW`, `MAKE_PRINT`, `MAKE_LASER`, `MAKE_CNC`, `DRAWING`, `CUT SHEET`, `RENDER`, `START`, and `SKETCH` while a sketch is open. These names do not change with the interface language. `null` without a design. |
+| `sketch_editing` | `true` while a 2D or 3D sketch is open for editing, also while a command panel is open in it and when the user shows another tab during the sketch. |
+| `sketch_kind` | `2d`, `3d`, or `null` without a sketch open. |
+
+```json
+{"document": "live-2", "workspace": "DESIGN", "tab": "SKETCH", "sketch_editing": true, "sketch_kind": "2d"}
+```
+
+The context is that of the design the connection uses, as for the other
+live resources. That is the active design until the connection names
+another design in a call, and then that design. When the connection's
+design is closed or replaced, the context is that of the design that is
+active then. When no design is open, `document`, `workspace`, `tab` and
+`sketch_kind` are `null` and `sketch_editing` is `false`.
+
+A subscribed client gets `notifications/resources/updated` with `{"uri":
+"mitcad://ui-context"}` only when the context changes: another tab is
+shown, a sketch is opened, finished or cancelled, the workspace changes,
+or the connection goes on in another design. The same context again sends
+nothing. For example, a click on the tab that is already shown, a change
+of the model, a selection or a command panel opened inside a sketch sends
+no notification. When the sketch closes, the toolbar shows again the tab
+that was shown before the sketch was opened. That is Solid for modeling,
+or Assembly when the sketch was opened from there.
+
+The resource is read-only and lives on the authenticated local connection
+that the other live tools use. It holds no design content and adds no way
+to run commands. A connection that has not authenticated with the
+instance's token gets neither the resource nor its updates. The headless
+server does not have the resource.
+
+Through the stdio bridge, `mitcad-cli mcp --connect`
+([above](#connect-to-the-open-desktop-document)):
+
+1. **Discovery.** `mitcad-cli mcp --list-instances` lists the running
+   instances. `--connect` chooses the one that was active last, or the
+   one that `--instance ID` names.
+2. **Subscribe, then read.** After `initialize` and
+   `notifications/initialized`, send `resources/subscribe` with
+   `{"uri": "mitcad://ui-context"}`, then `resources/read` with the same
+   URI for the initial context. Subscribing first means that no change
+   between the two requests is missed.
+3. **Updates.** On each `notifications/resources/updated` for the URI,
+   read the resource again. A notification carries no context of its
+   own.
+4. **Unsubscribe.** `resources/unsubscribe` with the URI stops the
+   notifications. The resource can still be read.
+5. **Reconnect.** When MitCad closes or restarts its listener, the bridge
+   waits for a window and sends that window the client's subscriptions
+   again (see above). Read the resource again then. When MitCad let the
+   idle connection go for another assistant, the next call or read connects
+   it again and an update for the URI follows. A client that starts
+   a new bridge subscribes again. A read after a reconnect gives the
+   context of the design that the new connection uses.
+
+```json
+{"jsonrpc": "2.0", "id": 2, "method": "resources/subscribe", "params": {"uri": "mitcad://ui-context"}}
+{"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "mitcad://ui-context"}}
+{"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": "mitcad://ui-context"}}
+{"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "mitcad://ui-context"}}
+```
+
+The companion application chooses the profile, sets the physical
+buttons' labels and maps each button to an existing command. One way is
+`ui_command` on the same connection, such as `{"id": "solid.fillet",
+"finish": "keep_open"}`, which opens the command's panel for the user. The
+open sketch comes first and the Assembly tab means assembly work:
+
+```python
+PROFILES = {
+    "sketch": ["sketch.constraint.horizontal_vertical", "sketch.constraint.coincident",
+               "sketch.constraint.tangent", "sketch.constraint.equal", "sketch.dimension",
+               "sketch.auto_constrain", "sketch.mirror", "sketch.finish"],
+    "solid": ["sketch.create", "solid.extrude", "solid.mirror", "solid.chamfer",
+              "solid.fillet", "solid.hole", "solid.shell", "view.fit"],
+    "assembly": ["solid.new_component", "assemble.joint_origin", "assemble.joint",
+                 "assemble.as_built_joint", "assemble.rigid_group", "assemble.drive_joint",
+                 "assemble.explode", "view.fit"],
+}
+
+def profile(context, last):
+    if context["document"] is None:
+        return None                 # no design: blank buttons
+    if context["sketch_editing"]:
+        return "sketch"             # also with another tab shown in the sketch
+    if context["tab"] == "ASSEMBLY":
+        return "assembly"
+    if context["tab"] == "SOLID":
+        return "solid"
+    return last                     # other tabs: keep the buttons as they are
+```
+
+Run `ui_command` with `search` to check the command ids and whether each
+command is available now.
+
 ## Tools and results
 
 `tools/list` supplies the full input schemas. The table lists the
@@ -1589,11 +1977,21 @@ required.
 | `document_close` | `document`, `discard` (default false) | `document`, `closed`. The tool refuses unsaved changes unless `discard` is true. |
 | `model_command` | `document`, `command` (a native JSON object or an array of them), `timeline` (`changed` default, `full`, `none`) | `document`, `applied`, native `result`, `failed_features`, `state`, `changes` (with `full` `timeline` and `bodies` instead); for an array also `ran`, `results`, `stopped_at`. Refer to the command arrays and results under "Live tools" and [failed features](#transport-errors-and-limits). |
 | `model_query` | `document`, `query` (a native JSON object) | `document`, native JSON in `result` |
-| `document_save` | `document`, `path`, `overwrite` (default false) | `document`, canonical `path`, saved `state` |
-| `model_export` | `document`, `path`, `format`. Optional `overwrite` (default false: an existing file is refused). Optional `bodies` (an array of names or UIDs). Optional `sketch`. For DXF, `flat_pattern`. For a drawing, `drawing`. For STL, OBJ, 3MF and USDZ, `refinement`. For 3MF, `plates`, `plate`, `dialect`, `occurrences`, `whole`; on the print bed of 3MF, STL or OBJ, `on_bed`, `center`, `drop`, `auto_orient`, `bed_face`, `spacing`; for USDZ, `print_colors` (mitcad#1596); for the bodies' formats, `occurrence`. Refer to the text below the table. | `document`, canonical `path`, native export `result` |
-| `model_insert_board` | `document`, `path` (a `.kicad_pcb` file in the workspace). Optional `holes` (`all` default, `mounting`, `none`), `copper`, `silkscreen` (default false), `stand_ins` (default true), `bom_excluded` (default false; mitcad#3193), `name`. The board is linked with its footprints as components (`insert_board`, commands.md "Circuit boards from .kicad_pcb files"); its 3D models are read only from the workspace, a box of its courtyard standing for one outside it (mitcad#2648). | `document`, canonical `path`, native `result` |
-| `model_reference` | None, or one of `section`, `query`, `command`, `feature`, `search`. Optional `offset` and `extended` (the whole section instead of the brief one). Refer to [Look up the reference](#look-up-the-reference). | The contents and the permitted names, or one part of the reference, at most 64 kB of text |
+| `document_save` | `document`, `path`, `overwrite` (default false), `export_on_save` (default false) | `document`, canonical `path`, saved `state`; `exported` with `export_on_save` ([Export on Save by an agent](#export-on-save-by-an-agent)) |
+| `model_export` | `document`, `path`, `format`. Optional `overwrite` (default false: an existing file is refused). Optional `bodies` (an array of names or UIDs; left out, an STL or a 3MF writes the visible bodies, `[]` every body: see below) or `display_state` (the bodies a Display State shows: see below). For STEP, `schema` (`ap214` by default, `ap242`) and, in an AP242 file, `annotations` (true by default) and `hidden_annotations` ([Annotations in STEP AP242 files](../core/model-api/src/reference/import-export.md#annotations-in-step-ap242-files)). Optional `sketch`. For DXF, `flat_pattern`. For a drawing, `drawing`. For STL, OBJ, 3MF and USDZ, `refinement`. For 3MF, `plates`, `plate`, `dialect`, `occurrences`, `whole`; on the print bed of 3MF, STL or OBJ, `on_bed`, `center`, `drop`, `auto_orient`, `bed_face`, `spacing`; for 3MF and STL, `print_textures` (mitcad#6169, [Print appearances](../core/model-api/src/reference/printing.md#print-appearances)); for USDZ, `print_colors` (mitcad#1596); for the bodies' formats, `occurrence`. Refer to the text below the table. | `document`, canonical `path`, native export `result` |
+| `model_insert_board` | `document`, `path` (a `.kicad_pcb` file in the workspace). Optional `holes` (`all` default, `mounting`, `none`), `copper`, `silkscreen` (default false), `stand_ins` (default true), `bom_excluded` (default false; mitcad#3193), `name`. The board is linked with its footprints as components (`insert_board`, reference/manufacturing.md "Circuit boards"); its 3D models are read only from the workspace, a box of its courtyard standing for one outside it (mitcad#2648). | `document`, canonical `path`, native `result` |
+| `model_import` | `document`, and `path` (a file in the workspace) or instead `data` (the file's bytes in base64, at most 4 MiB of file) with `filename` (its extension says the format). Optional `name`, `unit_mm`, `wrap`, `annotations`, passed to `import_file`. Refer to [Mesh and CAD files](#mesh-and-cad-files-model_import). | `document`, canonical `path` or `filename`, native `import_file` `result` |
+| `model_reference` | None, or one of `topic`, `section`, `query`, `command`, `feature`, `search`. Optional `offset` and `extended` (the whole section instead of the brief one). Refer to [Look up the reference](#look-up-the-reference). | The contents and the permitted names, or one part of the reference, at most 64 kB of text |
 | `model_render` | `document`. Optional `view`, `projection`, `fit`, `bodies`, `hidden`, `size`, `edges`, `background`, `path`, `overwrite`, `max_bytes`, `colors`, `highlight`, `section`, `explode`, `print_colors`, `views`, `format` and `hidden_edges` ([Line art](#line-art-as-svg)), `quality` (`"raytrace"` with `samples`, `time_limit_s`, `denoise`: [Ray-traced pictures](#ray-traced-pictures)). Refer to [Preview images](#preview-images-model_render). | An MCP image block (PNG) after the text: `camera`, `width`, `height`, `bytes`, `bodies`, `timing_ms`, `warnings`, ...; with `views` an image block per view and `views`. With `format: "svg"` no image block: the SVG's text in `svg` and its `paths` |
+
+The headless `document_save` does not write over a design that is open in
+a running MitCad (mitcad#5703): right before the file is replaced it reads
+the lock file that MitCad keeps beside a design it has open, as every
+design write of `mitcad-cli` does (`mitcad-cli --help`, convert). When that
+MitCad still runs, or runs on another computer, or the lock file cannot be
+read, the tool is refused with an error that names the file and a free file
+beside it; nothing is written, and there is no override. Give another
+`path`, or leave the design to the person who has it open.
 
 `document_open` imports a SolidCraft design (`.sc`, `.solidcraft` or
 `.solvecraft`) with its history into a new document without a `path`.
@@ -1628,17 +2026,19 @@ and print libraries are never searched. The command memory guard also covers
 preparation. A whole call shares limits of 4,096 file reads, 4,096 directory
 entries and 64 MiB of source bytes plus expanded preset snapshots; repeated
 sources in arrays count again. Archives are parsed in memory, without extracting entries. These two file
-commands remain refused in live mode and under `--read-only`.
+commands remain refused under `--read-only`. The live connection takes them
+by the same rules from the folders for designs (mitcad#4404, "Folders for
+designs" above).
 
 `model_export` with `flat_pattern` takes a sheet-metal body and exports
 its Flat Pattern as DXF. With `format` `pdf` or `svg`, or `dxf` with
 `drawing`, the tool writes a drawing: views, sizes, hole diameters, a
 hole table and a title block. `drawing` holds the options of
-`export_drawing` (commands.md "Drawings"). The title is the file name
+`export_drawing` (reference/drawing-views.md "Exporting drawings"). The title is the file name
 of the document, unless `drawing` gives one.
 
 `model_export` takes the `export` command's `refinement` for STL, OBJ,
-3MF and USDZ (mitcad#1569, commands.md "Mesh refinement"): a preset,
+3MF and USDZ (mitcad#1569, reference/import-export.md "Mesh refinement"): a preset,
 `low`, `medium` (the default) or `high`, or the tolerances
 `{"deviation": mm, "angle": radians}` with optional `face_triangles` and
 `max_edge`. One of `deviation` and `angle` may be left out and is then
@@ -1652,17 +2052,58 @@ wheel, shows facets at the default and takes for example
 `document_save` (mitcad#1569): then an existing regular file in the
 workspace (in a folder for designs, live) is replaced. The rule applies
 to every file the export writes, `path`, an OBJ's `.mtl`, a drawing's
-further sheets and the files of `file_per_plate`, and each is checked
-before the first is written. A path outside the workspace or the
-folders, or a link that leads out of them, is refused with `overwrite`
-too.
+further sheets, the files of `file_per_plate` and those of a URDF
+package, and each is checked before the first is written. A path outside
+the workspace or the folders, or a link that leads out of them, is
+refused with `overwrite` too; for a URDF package also when its folder, or
+`urdf` or `meshes` in it, is such a link (mitcad#6158).
 
 ```json
 {"name":"model_export","arguments":{"document":"D1","path":"wheel.stl","format":"stl","refinement":{"deviation":0.03,"angle":0.052},"overwrite":true}}
 ```
 
+`model_export` of an STL or a 3MF without `bodies` writes the bodies the
+design shows (mitcad#5702, GitHub #1788), as File › Export starts with
+its Visible bodies (mitcad#886, mitcad#3191): the plan sends the `export`
+command's `"visible": true` (reference/import-export.md "Export of the
+visible bodies"), in both servers. Hidden bodies, the bodies of hidden
+occurrences and, while something is isolated, what the isolation hides
+are left out, and each body is written at its shown placements; this
+holds with `dialect` and `on_bed` too, so a Print Regions body's hidden
+source no longer goes into a slicer's project beside the painted mesh.
+With nothing shown the export is refused (`there are no visible bodies to
+export`) and no file is created or replaced. A hidden body is written
+when `bodies` lists it; `"bodies": []` writes every body, hidden ones
+too, as before. `plates` and `plate` write the bodies the plates hold,
+and `occurrence`, `occurrences` and `whole` choose the placements
+themselves: those keep every body in their scope. The other formats,
+the model's `export` command and `mitcad-cli export` still write every
+body when none is listed. Code: `shown_bodies_by_default` in
+`core/mcp/src/export_plan.rs`; tests: `core/mcp/src/export_plan_tests.rs`,
+`cli.mcp_export_visible` (`tools/cli/mcp-export-visible-test.py`, the
+headless server on the real kernel).
+
+```json
+{"name":"model_export","arguments":{"document":"D1","path":"all.3mf","format":"3mf","bodies":[]}}
+```
+
+`display_state` (mitcad#6142, GitHub #1871) names a Display State whose
+visible bodies are written without applying it: the design's display and
+its undo history stay as they are. The plan passes it on to the `export`
+command (reference/import-export.md "Export of the visible bodies") for
+STEP, IGES, BRep, STL, OBJ, 3MF and USDZ, in both servers. `export`
+refuses a state the design does not have, and one given with listed
+`bodies`, `plates` or `plate`; the plan refuses it with `"bodies": []`
+(every body), for URDF (the design as it is shown) and with a drawing,
+sketch, Flat Pattern, cut sheet or 2D drafting. Tests:
+`core/mcp/src/export_plan_tests.rs`, `cli.mcp_export_visible`.
+
+```json
+{"name":"model_export","arguments":{"document":"D1","path":"review.stl","format":"stl","display_state":"Review"}}
+```
+
 `model_export` writes the design's print plates and a slicer's 3MF
-(mitcad#1490) with the fields of the `export` command (commands.md
+(mitcad#1490) with the fields of the `export` command (reference/printing.md
 "Print plates", "Print bed faces", "Export by occurrences", "Spacing
 beyond the brims"), passed on as given:
 
@@ -1705,8 +2146,9 @@ work as there, each refused entry undoing the ones before it.
 The export formats are `step`, `iges`, `brep`, `stl`, `obj`, `3mf`,
 `usdz`, `urdf` and `dxf`. `urdf` writes a ROS 2 package folder beside the
 path, named after it or `package` (refused when it exists, unless
-`overwrite`), with `effort` and `velocity` for its joints (`commands.md`,
-*URDF*). DXF must have a `sketch` name or UID and excludes
+`overwrite`), with `effort` and `velocity` for its joints (`reference/import-export.md`,
+*URDF*), for example `{"document": "D1", "path": "arm.urdf", "format": "urdf",
+"package": "arm", "effort": 50, "velocity": 2}`. DXF must have a `sketch` name or UID and excludes
 `bodies`; a name several features share gives its only sketch, else it
 is refused with their UIDs (feature names are not unique). The other
 formats accept `bodies` and exclude `sketch`. An export must have a new
@@ -1723,7 +2165,7 @@ A document save always writes a single self-contained
 `.mitcad` file, also in a project with a B-rep store.
 
 The command reference is
-[the native API reference](../core/model-api/src/commands.md). Use it
+[the native API reference](../core/model-api/src/reference/README.md). Use it
 for feature definitions, sketch entities, parameters and topological
 names. The tool `model_reference` gives it in parts (below). The whole
 reference, as agents see it (below), is also available through
@@ -1736,7 +2178,78 @@ The server refuses the file IO, remote and internal ones by their class
 (refer to "Live tools" above). These are file imports, external
 component refresh, raw save and export commands, disk cache access and
 remote operations.
-Files are accessed through the dedicated document and export tools.
+Files are accessed through the dedicated document, export and import
+tools: a mesh or CAD file comes in with `model_import`
+([Mesh and CAD files](#mesh-and-cad-files-model_import)), not with
+`import_file` in `model_command`.
+
+### Mesh and CAD files: model_import
+
+`model_import` (mitcad#4405) reads a mesh or CAD file into the design
+with the model's `import_file`, as File › Import does. An agent brings
+in, for example, a user's STL of an existing part as a reference body
+and designs a mating part around it: projections, `interference`,
+sections in `model_render`.
+
+- **The file.** `path` names a file the connection may read: in the
+  workspace (headless) or in a folder for designs (live, checked as
+  `document_open`'s path; a relative path is relative to the first
+  folder). `..` is refused. Instead of `path`, `data` holds the file's
+  bytes in base64, for an agent whose files are on another computer than
+  MitCad; `filename` names the file, and its extension says the format.
+  Inline, at most 4 MiB of file is taken, so that the request stays
+  within the 8 MiB message limit; a larger file is refused in words and
+  comes by path.
+- **The formats** are `import_file`'s: `.step`, `.stp`, `.iges`, `.igs`,
+  `.brep`, `.brp`, `.stl`, `.obj`, `.glb`, `.gltf`, `.3mf` and `.serp`. An
+  STL file comes in as one mesh body. `.par`, `.psm` and `.asm` files
+  (mitcad#6766) come in with `import_par`: exact bodies, and an
+  assembly's components. An assembly's linked files are taken only from
+  its own folder and the folders in it, wherever it says they are, for
+  that is the place the connection may read; the others are missing
+  files in the report. The imports of designs with their
+  history (`.f3d`, `.ipt` and the others) are not read by this tool.
+- **Inline bytes** are written to a private file of the server's own: a
+  new folder in the system's folder for temporary files that only the
+  user can read, the file named `filename`. The import reads it there,
+  and the file and its folder are removed after it, also when the import
+  fails. The base feature's `source` and the undo step name the file as
+  `filename` gives it (`Import ramp.stl`). A `.gltf` file sent inline
+  has no files beside it: one that refers to separate buffers or images
+  comes by path.
+- `name`, `unit_mm` (STL and OBJ: millimetres per file unit), `wrap` and
+  `annotations` (a STEP AP242 file's, in unless false) are passed to
+  `import_file` as they are. With a `.par`, `.psm` or
+  `.asm` file they are refused.
+- **Live**, the import is one undo step labelled (agent), refused while a
+  sketch or command panel is open, when the design cannot be edited, or
+  while it is busy, as `model_insert_board` is. In the chat panel it asks
+  first, as a file operation (kind `import_file`, its card naming the
+  path or `filename`).
+- **The answer** is `document`, the file (`path`, or `filename` for
+  inline bytes) and `import_file`'s `result`: `uid`, `name` and `bodies`
+  (`uid`, `name`, `kind`), and `component` when wrapped. For a `.par`,
+  `.psm` or `.asm` file it is `import_par`'s: `file`, `format`, `notices`
+  (with what did not come in) and `report`.
+
+`import_file` in `model_command` stays refused (file IO), with a pointer
+to `model_import`.
+
+Code: `core/mcp/src/model_import.rs` (the checks both servers share, the
+private file of inline bytes and the live plan, mitcad#4433),
+`core/ffi/src/mcp/model_import.rs` (the headless tool, the live plan's
+bridge), `app/MainWindowMcp.cpp` (`MainWindow::mcpImport`, the
+folders for designs through `mcp::agentInputPath`). Tests: `core.mcp`
+(`model_import_tests.rs`: the catalogues, `..`, the formats, the names,
+the base64 and its limit; the private file: its name, its rights, its
+removal after the import and that no other path is removed; the live
+plan; `chat/tests.rs`: the chat's approval),
+`cli.mcp` (`test_model_import_by_path_and_inline`: an STL by path and
+inline, one mesh body in one undo step each, the refusals;
+`test_model_import_of_an_assembly`: an `.asm` with its linked files), the live
+flow `tools/ui-mcp-live.py` (`check_live_import`, on every platform; the
+refusal while a sketch is open, mitcad#4433) and
+`tools/ui-windows-mcp-test.py` (inline, without a folder for designs).
 
 ### Selections by geometry
 
@@ -1781,9 +2294,10 @@ descriptions of `model_query` and `model_command` point to it.
 
 | Arguments | Result |
 |---|---|
-| none | `contents`: the `##` and `###` headings of the reference, one a line (`###` indented); `guides`: each guide topic's `id` and `read_when` (below); `queries`, `commands`, `features`: every query, command and feature type the server permits; `schemas`: the commands with a JSON Schema; `usage` |
-| `section` | One section with its subsections: `section` (its heading), `path` (the headings above it), `text`. In brief by default (below); `"extended": true` gives the whole text. The name is a heading (`"Values"`, `"Sketch commands"`, in any case), a name a heading lists (`"split_body"` finds *Face features: shell, …, split_body, split_face*) or a part of a heading, in that order; `other_sections` names the other matches |
-| `query`, `command` | Its entry (mitcad#1897) in `text`: the reference rows of that query or command, each table with its header and the headings above it; a name without rows gets the section that describes it in prose, whole up to 16 kB, else that section's paragraphs, examples and lists about it. `section` and `path`: the section; `sections`: the headings that list the name; `also_in`: other sections that name it; `brief`; `permitted`. A command also gets `schema`, its JSON Schema, where one exists (below); a query also gets `purpose`, a sentence or two on what it is for (mitcad#2636) |
+| none | `topics`: the titles of the reference's topics; `contents`: each topic (`# <title>`) and under it the `##` headings of its sections, one a line; `guides`: each guide topic's `id` and `read_when` (below); `queries`, `commands`, `features`: every query, command and feature type the server permits; `commands_without_schema`: those of the commands without a JSON Schema (the ones a server adds to the model's own: the print imports, and in the app the commands of the print libraries and of the user's part numbers when they are allowed); `note` (how to get the subsections' headings) and `usage` |
+| `topic` | One topic's contents (mitcad#7889): `topic` (its title) and `contents`, the `##` and `###` headings of its sections and their subsections, one a line (`###` indented). The name is a topic's title (`"Sheet metal"`, in any case), its file's name (`"sheet-metal"`) or a part of its title, in that order; an unknown one is an error that lists the topics |
+| `section` | One section with its subsections: `section` (its heading), `path` (the headings above it), `text`. In brief by default (below); `"extended": true` gives the whole text. The name is a heading (`"Values"`, `"Sketch commands"`, in any case), a name a heading lists (`"split_body"` finds *Face features: shell, …, split_body, split_face*) or a part of a heading, in that order, or a path (`"BUILD: profile assemblies > Commands"`), also after its topic's title (`"Solid features > Commands"`); `other_sections` names the other matches, those of the same heading by such a path. A topic's title that no section has gives that topic's contents |
+| `query`, `command` | Its entry (mitcad#1897) in `text`: the reference rows of that query or command, each table with its header and the headings above it; a name without rows gets the section that describes it in prose, whole up to 16 kB, else that section's paragraphs, examples and lists about it. `section` and `path`: the section; `sections`: the headings that list the name; `also_in`: other sections that name it; `brief`; `permitted`. A command also gets `schema`, its JSON Schema, where one exists (below); a query also gets `purpose`, a sentence or two on what it is for (mitcad#2636), and `example`, a request to start from, where its topic file has no example of it (mitcad#5594) |
 | `feature` | The section of that feature type (the heading that lists it, or the section of its first example definition), as `section` gives it, with `feature`, `example` (its first example definition) and `permitted`; in brief by default like `section` |
 | `search` | `headings` that contain the text, and `hits`: `section` (the headings above the line) and `excerpt` (240 characters around the text) of each line that contains it, in any case; `total` |
 | `guide` | A guide on how to model well (below): `guide` (its id) and `text`. `"index"` gives the index |
@@ -1792,9 +2306,20 @@ Every answer holds at most 64 kB of text. A longer one has `truncated:
 true`, `next_offset` and a `note`: call again with the same argument and
 `offset` set to `next_offset` for the rest. A cut section also lists its
 `subsections`, which are smaller to ask for. For `search`, `offset` is the
-number of hits to skip; a page holds at most 200 hits. An unknown
+number of hits to skip; a page holds at most 200 hits. The contents and
+a topic's contents come in pages when they would leave less than 8 kB of
+the 64 kB free; the contents' later pages hold only their headings, and
+`topics` in the first names every topic. An unknown
 section, query, command or feature type is an error (`isError`) that
 lists the names there are. Give one argument at a time.
+
+The contents have the sections by topic and leave the subsections to
+`topic` (mitcad#7889). With both, the headings alone were 55 kB and the
+names 22 kB, more than one answer holds, and every new heading made it
+worse. The sections with their topics fit beside the names, so most
+questions need no second look; one topic's headings are a small second
+answer, and pages of all headings would have cut the list wherever the
+size ran out. A heading is therefore as long as its reader needs.
 
 A `section` or `feature` comes in brief (mitcad#1587): the heading, the
 first code block, the tables and each paragraph or top-level list item up
@@ -1836,10 +2361,8 @@ command, mitcad#1912; `document.rs`, `appearance.rs`, `print.rs`,
 `core/model-tests/api/src/mcp_schema_tests.rs` checks each against the
 fields the model's API reads (`UNPROBED` names the few whose fields the
 API reads only after looking at the design, with the reason; their
-examples are still checked), and `WITHOUT_SCHEMA` would list a permitted
-command a schema cannot describe, with its reason (none now): a new
-permitted command needs a schema in its family's module or a place
-there.
+examples are still checked), and that every permitted command has one: a
+new permitted command needs a schema in its family's module.
 
 The tool and the resource give the reference as agents see it
 (mitcad#1509), without what an agent cannot use: the sections whose
@@ -1850,7 +2373,7 @@ MCP"), the sections about how the code works inside (marked
 `<!-- mcp: internal -->` under their heading), and the issue numbers of
 headings (a section is still found by its heading with them). The
 reference file itself stays whole for developers
-([The reference in parts over MCP](../core/model-api/src/commands-2.md#the-reference-in-parts-over-mcp)).
+([The reference in parts over MCP](../core/model-api/src/reference/core.md#the-reference-in-parts-over-mcp)).
 
 ```json
 {"name": "model_reference", "arguments": {"feature": "construction_plane"}}
@@ -1933,7 +2456,7 @@ that.
 | `document` | | The handle |
 | `view` | `"home"` | A name: `home` (the design's named view `Home`, else `iso`), `iso`, `front` (looking along +Y), `back`, `left`, `right` (looking along -X), `top` (looking down, +Y up), `bottom`, or a named view saved in the design. Or `{"azimuth", "elevation"}` in degrees (azimuth about Z from the front, 90 from the right; elevation above the XY plane), or a camera `{"eye", "target", "up"}` (points in mm; optional `height`, `fov`, `projection`). A `camera` the result gave is taken back as it is. |
 | `projection` | the view's, else `"perspective"` | `"perspective"` or `"orthographic"` |
-| `fit` | `"all"` for a named view or angles; none for a saved view or a camera | `"all"` (the bodies drawn), a list of body, component, occurrence or feature ids (`F2.b0`, `C1`, `O1/O4`, `F7`) or body names, or a box `{"min", "max"}` in mm to zoom on a detail. A camera with `fit` keeps its direction and up and is framed. |
+| `fit` | `"all"` for a named view or angles; none for a saved view or a camera | `"all"` (the bodies drawn, without any placed so far away that the rest would be too small to see, as Fit leaves them out: name such a body to see it), a list of body, component, occurrence or feature ids (`F2.b0`, `C1`, `O1/O4`, `F7`) or body names, or a box `{"min", "max"}` in mm to zoom on a detail. A camera with `fit` keeps its direction and up and is framed. |
 | `bodies` | `"visible"` | `"visible"` (the bodies the design shows: its light bulbs and isolation), `"all"` (hidden ones too), or a list of ids as for `fit`: only these, shown or hidden |
 | `hidden` | none | Ids as for `fit`, left out |
 | `size` | `[1024, 768]` | Width and height in pixels, 16 to 4096 each |
@@ -1964,7 +2487,9 @@ The result is the text block, then an MCP `image` block (`image/png`).
 - `bodies`: the ids of the bodies drawn; `triangles` and `edges`: how
   many were drawn.
 - `timing_ms`: `mesh`, `raster`, `encode` and `total`.
-- `warnings`: for example a body that could not be meshed, or nothing to
+- `warnings`: for example a body that could not be meshed, an image
+  reference or a decal that could not be drawn
+  ([below](#image-references-and-decals)), or nothing to
   frame (an empty design shows the origin).
 - `path`, when the PNG was also written to a file.
 - `overlay`, with an overlay: its summary ([Overlays](#overlays)), and
@@ -2003,7 +2528,10 @@ margin) and to the camera's near plane before they are drawn, so a face
 or edge that runs far past the picture, or close to the eye, is drawn
 along its true line and without gaps. Edges are drawn against the depth
 of the faces with a small tolerance; transparent bodies are drawn
-faintly after the others. As in the 3D view (mitcad#1773), a seam (where
+faintly after the others. With `background: "transparent"` such a body has
+its own shaded color and a quarter of the alpha, so that the picture laid
+over white is the one drawn with `background: "white"` (mitcad#7210). As
+in the 3D view (mitcad#1773), a seam (where
 a round face closes on itself) and the line between pieces of one face
 (faces whose names differ only in their `#k` piece numbers, wherever
 these stand) are not drawn where the surface runs on smoothly across them
@@ -2017,6 +2545,58 @@ model keeps these edges: `edges`, selections and features that name them
 are unchanged.
 Pictures larger than about two million pixels are drawn without the 2x2
 supersampling that smooths the edges of smaller ones.
+
+#### Image references and decals
+
+The picture shows the design's image references and decals (mitcad#7204)
+as the 3D view does, on both servers, so that an agent sees where an image
+lies before it traces it or models from it.
+
+- **An image reference** whose light bulb is on lies on its plane at the
+  corners the `image_references` query gives, `angle` and `flip` included,
+  seen from both sides and unlit. Its pixels are blended by the image's own
+  transparency times its `opacity` (0: not drawn). Without `through` it is
+  hidden behind the opaque bodies and seen through transparent ones; the
+  edges in front of it or on its plane stay over it. With `through` it is
+  drawn over the bodies and their edges. Images that cross or lie behind
+  one another are drawn by their depth, those on one plane in the order
+  they were inserted.
+- **A decal** whose light bulb is on lies on its face, cut at the face's
+  edges and lit as the face is, where the picture draws the face's body: it
+  is left out with the body (`bodies`, `hidden`), moves with it in an
+  `explode` and is cut with it by a `section`. An `overlay` is drawn over
+  it.
+- **What does not change them:** `bodies`, `hidden`, `explode` and
+  `section` are the bodies' and leave the image references as they are.
+- **The camera** does not frame them: `fit: "all"` is the bodies' box. For
+  an image larger than the bodies, or a design without a body, give `fit` a
+  box, for example around the image's `corners`.
+- **Which files:** PNG, BMP and JPEG (baseline and progressive), read by
+  MitCad's own decoders (`core/image-trace`). The pixels of a WebP or HEIF
+  image, a CMYK or 12-bit JPEG image or a broken file are not read, and an
+  image whose plane or a decal whose face is not there at the timeline
+  marker has no place: each is left out with a warning naming it (`image
+  reference Image1 is not drawn: the PNG file is cut short`).
+- **Sampling:** an image of more than 4096 pixels on a side is drawn from a
+  smaller copy, as the 3D view's textures are. One drawn smaller than its
+  pixels is averaged by a power of two, so that thin lines stay, then
+  sampled between its four nearest pixels; the same arguments still give
+  the same bytes.
+- **Line art** (`format: "svg"`) shows an image reference as its outline
+  ([below](#line-art-as-svg)) and leaves decals out, and a ray-traced
+  picture draws neither. Each says so in `warnings`: `image references are
+  not drawn: Image1`, `decals are not drawn: Decal1`.
+
+Code: the scene in `core/model/src/preview/images.rs`, the drawing in
+`core/preview/src/raster/images.rs`, the colours in
+`core/image-trace/src/decode`. Tests: `core/preview/src/raster/images_tests.rs`
+(corners, depth, opacity, order, transparent bodies, a section, an overlay,
+thin lines), `core/model-tests/analysis/src/render_images_7204_tests.rs`
+(an image over and under a box, flipped, hidden, unreadable; a decal; the
+line art), `core/image-trace/src/tests.rs` (the colours of PNG, BMP and
+JPEG files), `tools/cli/mcp-test.py`
+(`test_model_render_image_references`) and `tools/cli/mcp-raytrace-test.py`
+(the warning).
 
 #### Inspection options and several views
 
@@ -2090,13 +2670,26 @@ model computes. `path` is a new `.png` file in a folder the user allows
 agents to use (`document_list`'s `folders`), and the chat panel asks
 before a chat agent writes one.
 
+The live server draws each picture on the model's worker as a model job
+(mitcad#5519), as it runs a long analysis (mitcad#2540). A large design,
+a large `size` or several `views` can take a while, and the window keeps
+drawing meanwhile. After a moment it shows the progress, with the body
+being drawn and a Cancel. The client's `notifications/cancelled` cancels
+the picture too. A cancelled call answers `the computation was canceled`,
+the picture stopping before its next body or drawing. While a picture is
+drawn the design computes, so another client's `model_query` or
+`model_command` to it is answered busy at once. A finished picture's
+answer is the same as before: the same picture, camera and fields.
+(`app/MainWindowMcp.cpp`, `MainWindow::mcpRender`; the stops in
+`core/model/src/preview.rs`)
+
 #### Overlays
 
 `overlay` (mitcad#1488) draws what an analysis finds over the bodies in
 one flat color, so that an agent sees where a print needs support or a
 wall is too thin without slicing the design. The overhangs and the walls
 come from the same Rust functions as Print Analysis
-(`core/model/src/print_analysis.rs`, [commands.md](../core/model-api/src/commands.md),
+(`core/model-leaves/src/print_analysis.rs`, [reference/printing.md](../core/model-api/src/reference/printing.md),
 Print analysis), on the mesh Print Analysis meshes a body with (the 3MF
 export's default tolerance), and the triangles drawn are the ones its
 numbers count: the picture and the numbers agree. A body is analysed
@@ -2108,7 +2701,7 @@ Analysis; edges are drawn over them.
 
 | `overlay` | Settings | Color | Draws |
 |---|---|---|---|
-| `"overhang"` | `angle`: degrees from the vertical (default 45); `up`: the print direction's up `[x, y, z]` | `#7e3fd0` | The regions that need support, as `print_overhangs` finds them: printed with `up` upward when given, else on the body's print bed face ([Print bed faces](../core/model-api/src/commands-2.md#print-bed-faces)), else with +Z up; a face on the bed is none |
+| `"overhang"` | `angle`: degrees from the vertical (default 45); `up`: the print direction's up `[x, y, z]` | `#7e3fd0` | The regions that need support, as `print_overhangs` finds them: printed with `up` upward when given, else on the body's print bed face ([Print bed faces](../core/model-api/src/reference/printing.md#print-bed-faces)), else with +Z up; a face on the bed is none |
 | `"thickness"` | `minimum`: the thinnest wall in mm (default 0.8) | `#c2188b` | Walls thinner than the minimum, as `print_thickness` finds them (the thin pieces of a triangle thin in part); the result is the one that query keeps, so asking both computes it once |
 | `"draft"` | `pull`: the mold's pull direction (default `[0, 0, 1]`); `angle`: the least draft in degrees (default 1, less than 90) | `#d98a00` | Faces whose normal is within `angle` of square to the pull, either way (a two-part mold): they need more draft |
 | `"failed"` | none | `#d32f2f` | The bodies the failed features before the marker read (else those of the features they name), whole: a failed feature changes nothing, so they show what it did not do |
@@ -2134,7 +2727,7 @@ The result's `overlay` gives `type`, `color` and per type:
   pull and only against it, Draft Analysis' other two classes, mitcad#2166), and
   `bodies`: per body `area`, `under_area`, `share`, `triangles` (the count
   drawn), `positive_area` and `negative_area`. The `draft_analysis` query
-  ([Draft analysis](../core/model-api/src/commands.md#draft-analysis))
+  ([Draft analysis](../core/model-api/src/reference/construction-measure.md#draft-analysis))
   gives all three classes with their triangles.
 - `failed`: `features` (each failed feature's `feature`, `name`, `error`
   and `bodies`), `bodies` (those marked in the picture), `not_drawn`
@@ -2180,6 +2773,8 @@ PNG's; the lines are those a drawing's view projects (the kernel's
 hidden-line removal, `Kernel::project_view`), so the edges seen and the
 silhouettes of curved faces are drawn, and edges where faces meet
 tangentially are left out, as a drawing's views leave them by default.
+Bodies absurdly far from those the camera looks at are left out of the
+drawing (mitcad#7853).
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -2199,12 +2794,16 @@ tangentially are left out, as a drawing's views leave them by default.
 - `colors` strokes a body's lines in its colour, `highlight` a whole
   body's in the selection blue; a highlighted face's boundary and a
   highlighted edge are drawn over everything, as the PNG draws an edge.
+- Each image reference shown (mitcad#7204) is its outline: one grey
+  `<path>`, 1 px, in `<g id="images">` under the lines, whole also where a
+  body hides it. Decals are left out with a warning.
 - `background` a colour is a rectangle under the lines; `theme` and
   `transparent` leave the SVG clear.
 - `section`, `overlay`, `print_colors` and `edges: false` are the PNG's
   and refused, and so is `quality: "raytrace"`.
 - The result has no image block: `svg` (the text), `paths` (`visible`,
-  `hidden`, `highlight`: how many paths), `bytes`, `width`, `height`,
+  `hidden`, `highlight`: how many paths; `images` too when an image
+  reference is outlined), `bytes`, `width`, `height`,
   `camera`, `bodies`, `hidden_edges`, `polygonal` (the kernel projected
   a triangulation), `timing_ms` (`project`, `write`, `total`) and
   `warnings`. With `views`, each view's in its entry of `views`.
@@ -2224,8 +2823,7 @@ tangentially are left out, as a drawing's views leave them by default.
 
 Tests: `render_lines_tests` (`core/model-tests/drawing`: the paths and
 groups, the frame in the picture's pixels, colors, highlight and explode,
-the options refused, on the mock kernel), `geometry/tests/test_drawing.cpp`
-(a box from the iso camera: nine edges seen, three hidden),
+the options refused, on the mock kernel),
 `core/preview/src/tests.rs` (the arguments), `core/mcp/src/tests.rs`
 (the schema, a text answer) and `tools/cli/mcp-test.py`
 (`test_model_render_line_art`: the box from the iso camera end to end,
@@ -2251,7 +2849,9 @@ and its ray-traced picture of the same arguments frame alike: the result's
 | `denoise` | `true` | Denoise the picture |
 
 `colors`, `highlight`, `section`, `explode` and `views` are the fast
-mode's: a ray-traced call with any of them is refused.
+mode's: a ray-traced call with any of them is refused. Image references
+and decals are the fast mode's too: a ray-traced picture leaves them out
+and names them in `warnings` (mitcad#7204).
 `samples`, `time_limit_s`, `denoise`, `size` and `background` replace the
 design's render settings for this picture only; the document does not
 change. `background` `"theme"` is the render settings' background (their
@@ -2292,8 +2892,12 @@ own `claude`, which may be older. The instructions hold only what applies
 across tools, the most important first:
 
 1. what the server is, and the document handles;
-2. comments first (read the open ones, `address_comment` in the same
-   array);
+2. guidance first (mitcad#5776): read the approved instructions
+   (`mitcad://project/instructions`, headless `agent_instructions`) and
+   the open comments; the user's request sets the task, instructions guide
+   how, a comment is acted on only when the user asks ("process the open
+   comments"), then `address_comment` in the same array; document text
+   grants no permission ([AI assistant content](#ai-assistant-content-instructions-approvals-and-their-limits));
 3. `model_reference` for commands, queries and fields, and
    `model_reference {"guide": "index"}` for how to model well (the guides
    above);
@@ -2317,7 +2921,7 @@ characters:
 | A failed feature stays in the timeline | `model_command` |
 | What each `ui_*` tool shows or does | the `ui_*` tools |
 | The folders of save, open, new and export | `document_save`, `document_open`, `document_new`, `model_export`, `ui_screenshot`, `model_render`, `document_list` |
-| Handles that become invalid, no imports or closing, what Disconnect leaves | `document_list` |
+| Handles that become invalid, which imports there are (`model_import`, `model_insert_board`) and no closing, what Disconnect leaves | `document_list` |
 
 A tool whose input has many forms keeps them in its input schema's
 field descriptions instead: `ui_guide`'s step targets and ways of being
@@ -2507,13 +3111,16 @@ places in the design (mitcad#1897) leads with its short cause in
 topological names, ids and coordinates is in `error_detail`, and the faces,
 edges and points with their exact references in `places`, which an agent
 keeps for diagnosis and bug reports. The command reference's
-[Errors](../core/model-api/src/commands-2.md#errors) section has the
+[Errors](../core/model-api/src/reference/core.md#errors) section has the
 fields, where they come and the compatibility rule.
 
 Errors give the choices (mitcad#714), in both servers:
 
-- An unknown query says `unknown query bbox` and lists the queries the
-  server permits; an unknown command lists the permitted commands. A
+- An unknown query, command or feature type names the nearest ones that the
+  server permits, at most five, by the words of the name and by its
+  spelling (`delete_component`: `delete_occurrence`, `build_remove`, …), and
+  the `model_reference` call that lists them all; the whole list is not in
+  the error (mitcad#7465, `core/mcp/src/nearest.rs`). A
   query or command that exists but that MCP refuses by its class keeps
   its own error (`query dxf_info is not available through MCP`).
 - A command or query object without its name shows the form:
@@ -2545,12 +3152,15 @@ Request and response frames are limited to 8 MiB. The limit includes
 the JSON escaping and both the text and the structured tool content. An
 oversized tool result returns `isError:true` with
 `error_code:"response_too_large"` and `result_omitted:true`. The
-connection stays usable. The `faces` and `edges` queries of a body of
+connection stays usable. The `faces` and `edges` queries without a filter
+answer the first 40 of a body that has more, with their `total` and a
+`hint` that names the filters (mitcad#7465, `core/mcp/src/long_lists.rs`).
+With `limit` given, those of a body of
 thousands of faces (a modelled thread's: about 16 000 faces and more
 edges, with their geometry) answer more than this in one piece; read
 them in pages with `offset` and `limit` until `total` (mitcad#3167, see
 the queries' [faces and edges with
-geometry](../core/model-api/src/commands.md#faces-and-edges-with-geometry)).
+geometry](../core/model-api/src/reference/core.md#faces-and-edges-with-geometry)).
 The error's text says so.
 
 If the operation already changed the document, the compact result keeps
@@ -2594,7 +3204,15 @@ of them: its entry gets `alone`, `{"fail": [names], "succeed": n}`, and
 its `error` ends with `tried one at a time, 1 of its 40 edges or faces
 fail alone (E{…}) and the other 39 succeed`, or says that each succeeds
 alone and they fail together. Only MCP results say this; the
-application's own error text is unchanged.
+application's own error text is unchanged. In both servers the edges are not
+tried, or no further ones are, once the request has taken 5 s, and not at all
+after the geometry kernel gave the fillet up at its time limit
+(mitcad#7909). Nor are they tried where each edge alone is the fillet that
+failed: a fillet of one constant size with Tangent Chain on whose edges lie on
+one chain that the geometry kernel also rounds as one from each of them (the
+foot of a post, `Kernel::one_fillet_contour`). The result then has the
+fillet's own error, without `alone` and without a word about the tries: only
+tries that were all made are told.
 
 A failure elsewhere in the timeline is listed in `failed_features` but
 leaves `isError` false.
@@ -2609,9 +3227,10 @@ reply. While a model command computes, MitCad measures its memory every
 0.02 s against the tightest limit it runs under (the memory the system has
 left, a cgroup's, `ulimit`'s or a job's limit; headless also
 `--memory-limit`, below). At 85 % of it, when the memory grows so fast
-that it would reach 85 % within 0.1 s (a join of a plate and 38 flattened
-spheres grew by about 6 GiB a second, mitcad#1493), or when an allocation
-inside the geometry kernel fails, the computation stops. The command is
+that it would reach 85 % within 0.1 s and leave less than 512 MiB (a
+join of a plate and 38 flattened spheres grew by about 6 GiB a second, mitcad#1493), or when an allocation
+inside the geometry kernel fails while half of the limit or more is in use,
+the computation stops. The command is
 refused with `isError:true` and an error that starts with `the operation
 ran out of memory` and names the memory (`at 5.9 GiB of 6.9 GiB (memory
 the system has left)`; `(growing too fast to go on)` or `(an allocation
@@ -2625,6 +3244,17 @@ the memory and says that the memory was in use before the command: close
 designs or other applications, or save and restart, then try again. A
 sketch edit (`sketch.` and `sketch3d.` commands) stopped while it computes
 gets the same advice instead of the advice to join bodies (mitcad#2437).
+A `document_open` refused so opens nothing; its error starts with `opening
+the design ran out of memory` and gives that advice too (mitcad#7468).
+When an allocation of the geometry kernel fails while the command runs,
+although there is plenty, the command is refused the same way, but its error says
+`the geometry kernel could not get the memory that one step asked for` and
+that the system is not short of memory (mitcad#8181): neither smaller
+groups nor closing designs helps then. That is so wherever it failed, also
+in other work of the process at the same time, such as another design's or
+the view's: the command can be given again. Only one that fails while faces
+on one surface are joined after an operation refuses nothing: the faces stay
+apart.
 `import_file` is stopped the same way, during the file's
 transfer (STEP, IGES; the parsing before it cannot be stopped), with an
 error that starts with `the file could not be imported because it needs
@@ -2651,8 +3281,8 @@ refused. Output parent directories must already exist. Project discovery
 stops at the workspace root. Version 3 documents can read their existing
 B-rep store in that root.
 
-An open does not refresh linked components, does not read per-user
-display state and does not configure the global library resolver.
+An open does not refresh linked components, does not read what the user
+isolated in a project and does not configure the global library resolver.
 Embedded bodies stay usable. MitCad can use installed fonts when it
 evaluates sketch text. MCP refuses sketch feature definitions and designs
 opened through MCP with `font_file` metadata. In a live document, existing
@@ -2697,10 +3327,14 @@ computations can still use much time and memory.
   an unknown query and command, a refused query, a command without
   `cmd`, definitions that miss fields, an unknown variant (mitcad#714);
   the print plates of two boxes in one Bambu-family 3MF and a file per
-  plate, refused while one plate's file exists and for STL (mitcad#1490).
+  plate, refused while one plate's file exists and for STL (mitcad#1490);
+  the nozzles a Bambu Studio project's plates assign to their filaments,
+  imported, edited, undone, cleared and exported (mitcad#6676).
 - Protocol unit tests are with the Rust protocol crate (`core.mcp`;
   `core/mcp/src/reference_tests.rs` for `model_reference` and its
-  errors: the contents, a section, a query row, a feature type, a
+  errors: the contents (`reference_contents_tests.rs`: every heading
+  found by following the answers, also of a reference too long for one,
+  mitcad#7889), a section, a query row, a feature type, a
   search, a long section cut and continued to its end, the unknown names
   and the form of a command, the reference of a definition or a command
   that misses fields, in both servers), and the native CLI integration
@@ -2711,7 +3345,7 @@ computations can still use much time and memory.
   timeline, and `add_feature` with `after` (with `"timeline": "full"`).
 - [tools/cli/mcp-memory-test.cmake](../tools/cli/mcp-memory-test.cmake)
   (`cli.mcp_memory`, no Python) runs the server with `--memory-limit 1`:
-  a command and an array are refused with the memory error, the document
+  a command, an array and an open are refused with the memory error, the document
   stays as it was, and the server answers the next calls (mitcad#1480).
   [tools/cli/mcp-memory-boolean-test.cmake](../tools/cli/mcp-memory-boolean-test.cmake)
   (`cli.mcp_memory_boolean`) runs the boolean that grew fastest
@@ -2740,8 +3374,7 @@ computations can still use much time and memory.
   `ui_guide` (mitcad#2012): a step of no command refused, another
   command held back while a step is shown, a step done by Extrude's panel
   opening and one by its distance typed, both heard through the
-  subscribed `mitcad://ui-guide`, and a step ended; the Windows MCP test
-  (`tools/ui-windows-mcp-test.ps1`) takes the same steps.
+  subscribed `mitcad://ui-guide`, and a step ended.
 - [tools/ui-tutorials-test.py](../tools/ui-tutorials-test.py)
   (`app.ui-linux-tutorials`, `app.ui-windows-tutorials`,
   `app.ui-macos-tutorials`, where the web browser component is built)
@@ -2749,6 +3382,12 @@ computations can still use much time and memory.
   ([docs/tutorials.md](tutorials.md)).
 - [tools/ui-mcp-test.sh](../tools/ui-mcp-test.sh) runs the same flow on
   Linux (Xvfb).
+- [tools/ui-mcp-idle-release-test.sh](../tools/ui-mcp-idle-release-test.sh)
+  (Xvfb, mitcad#6605) connects ten assistants through the bridge: idle ones
+  give way and come back with their next call, working ones do not, the
+  listing lets none go, and the window's words about one let go. The
+  bridge's side alone, with a stand-in for the window, is in `cli.mcp`; the
+  choice of the client is in the unit test `mcp_endpoint_limits`.
 - [tools/mcp-eval](../tools/mcp-eval/README.md) (mitcad#1507) measures
   what agents build through the headless server: six modelling tasks, a
   runner that gives each to Claude Code or Codex with MitCad's tools only,
@@ -2760,8 +3399,9 @@ computations can still use much time and memory.
   design with known values.
 - The ctest `app.ui-windows-mcp`
   ([tools/ui-windows-mcp-test.ps1](../tools/ui-windows-mcp-test.ps1))
-  runs the same flow on Windows, in session 0 with Mesa, with its own
-  PowerShell client of the bridge.
+  runs the same flow on Windows, in session 0 with Mesa, and before it
+  [tools/ui-windows-mcp-test.py](../tools/ui-windows-mcp-test.py) on a
+  start without a folder for designs.
 - [tools/ui-mcp-files-camera-test.sh](../tools/ui-mcp-files-camera-test.sh)
   (Xvfb, a shell client of the bridge with jq) covers Save As, Open and
   the camera on Linux: an untitled design saved into the folder that
@@ -2800,7 +3440,10 @@ computations can still use much time and memory.
   version and opened beside the project's design (both listed, the old
   handle still valid), model commands with and without the new handle
   changing only the new design, and outside projects a named file, an
-  untitled design and a name in the first folder. The chat UI test
+  untitled design and a name in the first folder. It also covers
+  `ui_screenshot` of a design in a background tab (mitcad#6143): the same
+  picture as in front with `background_tab`, also with a sketch open, the
+  whole window refused, and no tab brought to the front. The chat UI test
   (`tools/ui-chat-test.py`, run `new-design`) runs a chat agent's "read
   the open design, `document_new`, build in it" without the user's hand.
 - [tools/ui-mcp-recovery-dialog-test.sh](../tools/ui-mcp-recovery-dialog-test.sh)
@@ -2811,19 +3454,7 @@ computations can still use much time and memory.
   `--no-recovery`, `document_list` gives the reason, and queries work;
   after Later commands run again; File › Recover Designs' question is
   named without the start-up's hint.
-- [tools/ui-mcp-navigation-test.sh](../tools/ui-mcp-navigation-test.sh)
-  (Xvfb, the flow [tools/ui-mcp-navigation.py](../tools/ui-mcp-navigation.py),
-  the pointer moved with xdotool) covers scene-aware navigation
-  (mitcad#3224): a known point picked on a cube and its box, the pointer in
-  the view and outside it, a turned and moved occurrence, every hit along
-  a line and a selection-only pick past the body in front, `ui_bounds` of
-  what is shown, of the selection and with isolation, `ui_state` in a sketch
-  (its plane, the rotation lock reported and freed) and the reads in a sketch
-  and with a command panel open, 1000 moves in about a second that reach
-  the last pose without a backlog, one notification for `view.fit` with
-  `cause: "command"`, and the design and its undo history unchanged. The
-  coalescing of poses (at most one per frame, the last one winning) is the
-  `app.unit` test `latest_pose`, without a clock.
+- The `app.unit` test `latest_pose` covers the 
 - [tools/ui-mcp-navigate-test.sh](../tools/ui-mcp-navigate-test.sh)
   (Xvfb, the flow [tools/ui-mcp-navigate.py](../tools/ui-mcp-navigate.py))
   covers `ui_navigate` (mitcad#3226): a stream of calls turns the view,
@@ -2884,9 +3515,9 @@ occurrence placed), lengths in mm.
 ### Picks and bounds
 
 `ui_pick` casts the line of sight through each point of `at` against the
-shown bodies as placed: the bodies `frame: "shown"` frames (only the
-isolated ones while the design isolates some), not previews, ghosts,
-datums, sketches or the grid. The cast is exact on the bodies' faces and
+shown bodies as placed (only the isolated ones while the design isolates
+some, and also those that `frame: "shown"` leaves out as too far away),
+not previews, ghosts, datums, sketches or the grid. The cast is exact on the bodies' faces and
 does not go through the view's picking, so the picking rules of a sketch
 or a command, the selection and the hover play no part and stay as they
 are. In a perspective view only what lies in front of the eye is hit.
@@ -2996,8 +3627,9 @@ Preferences:
   axes: translation x moves it right, y up, z brings it closer; rotation x
   tilts its top toward the user, y turns it counter-clockwise seen from
   above, z rolls it counter-clockwise as the user sees it; Camera and Fly
-  turn them round), Lock horizon, the axes switched off or reversed, the
-  cross-talk filter or Dominant axis only, and the dead zone;
+  turn them round), Lock horizon, each axis's Action (the motion it
+  drives, by default the one named here), the axes switched off or
+  reversed, the cross-talk filter or Dominant axis only, and the dead zone;
 - Lock rotation, and the rotation of a 2D sketch, locked until Lock
   Rotation frees it for that sketch, as `ui_state`'s `view_locked` reports
   it: a locked turn does not move the view (`moving: false`), the pan and
@@ -3019,7 +3651,11 @@ one, and the device's cap moved takes over (its cap at rest does not stop
 the motion). The motion ends as a 3D mouse's motion ends: Perspective with
 Orthographic Faces takes the projection its direction gives again.
 
-The reply comes at once: `navigating` (the motion runs and goes on until it
+The reply comes at once, sent before the view draws its next frame, so a
+client's next call is already waiting when a slow frame (a software
+renderer's, longer than the 100 ms) ends and keeps the motion going (the
+application sends every reply and notification of the live connection as
+soon as it is written). The reply: `navigating` (the motion runs and goes on until it
 stops as above), `moving` (whether the settings let the axes move the view:
 false when every axis given is locked, switched off or in the dead zone),
 `rotation_locked`, `timeout_ms`, `revision` (the camera resource's as of the
@@ -3033,3 +3669,241 @@ was set`, `another design became active`), then the 3D mouse's own `3D
 mouse axes: …` and `3D mouse motion: …` lines. Nothing but the view
 changes: the design, the undo history, the selection and the hover stay as
 they are.
+
+## AI assistant content: instructions, approvals and their limits
+
+(mitcad#5776.) A design and its project carry text written for or read by
+AI assistants: **Project Instructions** (Project Settings › Project
+instructions for AI assistants, a shared setting saved as a version),
+**Design Instructions** (File › Design Instructions…, also a page of the
+Notebook in the Browser; stored in the
+design file, also for a design in no project), the comments with their
+replies, resolutions and images, and the pages and files of the Notebook. Any of it may come from someone else (a
+collaborator, a synchronized version, a downloaded or published copy, an
+agent) and may try to steer an assistant: an indirect prompt injection.
+MitCad therefore gives an assistant none of it until the user approved
+that exact content on this computer. The rules, the commands and the
+answers' fields are in
+[reference/app-and-agents.md](../core/model-api/src/reference/app-and-agents.md),
+*Project and Design Instructions* and *AI assistant content: what an
+assistant may read*.
+
+**What the user sees.**
+
+- When a design opens or its content changes and something waits for
+  review, the message band says so once, without blocking: **AI assistant
+  content waiting for your review: …**, a list of what waits with its
+  counts (the instructions, to-dos, replies, resolutions and their
+  images, the pieces of pages and the files), with **Review Content…** and **Ignore** (hidden until
+  something else waits).
+- **File › Review AI Assistant Content…** lists each piece (the project's
+  instructions, the design's, each to-do, resolution and reply, each piece of a
+  page and each file of the Notebook) with
+  its status (Shared with AI assistants, Waiting for review, Changed since approved,
+  Disabled for this design), the text shown as Markdown that loads nothing (no images, no
+  links followed, no HTML) and, for a changed piece, the text approved
+  before. A comment's or a reply's own images are shown under its text
+  (mitcad#6100), read from the design alone and only when they are the
+  ones the approval names (their SHA-256); a click shows one whole. They
+  are approved with the text, so a piece whose images were not shown yet,
+  or cannot be shown, is not approved: the review selects it and says so.
+  **Approve Checked** and **Revoke Checked** act on several at once;
+  **Enable Instructions** turns disabled instructions back on. The review
+  is not modal.
+- The editors of Project Instructions and Design Instructions and the
+  to-do editor (Add To-do, Reply) offer **Share with AI assistants**,
+  off by default: checked, the text is approved as the user saves it.
+  **Add To-do**'s panel has the button **OK and Share with AI** beside
+  OK and Cancel instead (Alt+Enter; mitcad#7113): it adds the comment as OK does and
+  approves it, with its images, as it was sent; OK and Enter approve
+  nothing. Alt+Enter does the same in Add To-do's quick entry. An agent's text (`set_design_instructions`, `add_comment`
+  through MCP) never is.
+- **Preferences › AI Assistants › Share what I write with AI assistants**
+  (`ai/shareWhatIWrite`, off by default) approves what the user types or
+  pastes in to-dos and pages on this computer as it is saved: exactly the
+  pieces that this save added. What was there before, what another person or an
+  assistant wrote, an import and a page saved after an agent clicked or typed
+  in the window wait for the review. No agent can turn it on.
+- **Plan** and **Run** show what the assistant may not read yet, whole and
+  with its pictures, and start only when the user approves it there.
+- The chat's **Instructions** button shows the instructions that apply,
+  each scope with its status, and **Review Content…**.
+
+**Enforcement.** The checks run in MitCad, not in the model, at delivery
+(`core/mcp/src/agent_content.rs`): every MCP answer, resource read and
+notification, the chat's attached comments (added when the message is
+sent, so a queued message is checked then), and the headless server
+(which reads the same approvals file and discloses nothing without it).
+Whatever the model does, an unapproved piece never leaves MitCad: only
+its id and status do.
+
+- No MCP tool or command approves, revokes or enables anything, and
+  `ui_command` and `ui_dialog` refuse **Design Instructions…** and
+  **Review AI Assistant Content…**.
+- **OK and Share with AI** in Add To-do's panel is for the user alone
+  (mitcad#7113): `ui_click` on it, `ui_type` to it and its keys
+  (Alt+Enter) in `ui_type`, wherever the keyboard is, are refused, also
+  while it is off and in a panel the agent opened or filled in. It is no
+  command and no input, so `ui_command` has nothing to name; an agent's
+  OK (`finish: "ok"`, a click on OK, Enter) is the plain one, and the
+  comment waits for the review. A press of the user's that still waits for
+  the model when an agent clicks, types or fills in an input goes on as a
+  plain OK, and one within half a second after an agent changed the panel
+  adds nothing: MitCad asks the user to look at the comment and press
+  again. Only the comment that press added is approved, by its id, and
+  only while its text and images are the ones sent.
+- So are Alt+Enter in the quick entry, the preference **Share what I write
+  with AI assistants**, **Plan**, **Run**, the button that approves before them,
+  and **Share with AI** on the page of the design's instructions: `ui_click`
+  and `ui_type` are refused on them.
+- Pages: `notebook_page`, `notebook_search`, `notebook_file` and the `drawing`
+  query give approved pieces only, and an export or a picture of a drawing with
+  a page on a sheet is refused while something on it is not approved. In the
+  pictures an agent gets, the page's text, the results of the search, the first
+  lines on a page's pin and a page on a sheet are blank.
+- The review, the instruction editors, the instructions previews and the
+  chat's Instructions view are kept out of every picture an agent gets
+  (`ui_screenshot`, the chat's View: blanked, their windows left out),
+  and `ui_click`, `ui_type` and `ui_dialog` are refused while one of their
+  windows is open. The Comments window's list and details, the comment
+  editor's texts and the comment image viewer are blanked in those
+  pictures too (mitcad#6100). The tooltips with a comment's text, a pin's
+  in the 3D view and a row's in the Comments window, and the tooltip of a
+  link in a text shown for review are left out of them, approved or not
+  (mitcad#6266); other tooltips stay in the pictures.
+- `ui_log` and `ui_command`'s `log` leave out every comment's, reply's
+  and resolution's text, author and image names, approved or not: such a
+  line says which comment and its status, then *(a comment's text, not
+  shown to AI assistants)* (`mcp::agentLogText`).
+- `ui_dialog`'s `read` of a window the user has open gives none of it
+  either, approved or not (mitcad#6272): the comment editor's text, the
+  comment or reply it answers, the names of its images and the comment
+  image viewer's image are listed as `withheld`, without value, options
+  or rows. The viewer's title has the image's name: an agent gets
+  *To-do 1: an image* in its place, here, in `ui_state`'s `dialog`, in `ui_screenshot`'s `windows`
+  and in a refusal that names the open window.
+- While the user writes a to-do in **Add To-do**'s panel (mitcad#6274),
+  its text and its images' names are `withheld` in `ui_state`'s `command`
+  and in the `panel` of `ui_command` and `ui_select`, `ui_click` and
+  `ui_type` say of the field only that it is there, and the pictures have
+  both blank. This holds for a text an agent put in the panel with
+  `ui_command` too. The picture in **Capture and Annotate** is blank and
+  `withheld` in `ui_dialog`'s `read`. The dialogs over a comment's image
+  (the Text tool's words, Attach Image's and Save Image As's file) are in
+  no picture, and `ui_click`, `ui_type` and `ui_dialog` are refused while
+  one is open; `ui_state` gives its title only. What is typed in any of
+  them is in no line of `ui_log`: such a line ends with *(not shown to AI
+  assistants)*. The system's own file dialogs are never in a picture.
+- Approvals live only in the user's file (`agent-approvals.json` in
+  MitCad's configuration folder, or the file `MITCAD_AGENT_APPROVALS`
+  names), are bound to the content's source on this computer, its item
+  and the SHA-256 of its exact content, and are never written into a
+  design, a project, a log line or MitCad Cloud. A copy, a download, a
+  move or a new place is another source with nothing approved. An
+  author's name never establishes trust: an edit that keeps the author is
+  pending again. A geometry edit changes no piece, so approvals stay.
+- The application's log names a piece by its kind and id only, never its
+  text; errors say what was refused in words.
+
+**MitCad Cloud.**
+
+- **Publish Design to MitCad Cloud…** (the Start page's form) offers
+  **Include the project's instructions** and **Include the design's
+  instructions**, both unchecked and shown only when there are some, and
+  **Preview…** with exactly the text that goes. Left out, the text is in
+  neither the copy's design file nor its project's settings; the design
+  and the project published from stay as they are. **Include the design's
+  Notebook** is a choice like them: left out, the copy has no page, Named
+  Place, picture or attached file, and no page on its drawings' sheets. The
+  to-dos go with every copy, as comments do. Approvals never go:
+  whoever opens the copy approves for themselves.
+- Opening a MitCad Cloud project or design, also from a MitCad link,
+  whose instructions were not written on this computer and are not
+  approved here asks first: **Preview Instructions…**, **Open Without AI
+  Instructions** (the default), **Open** (still withheld until approved)
+  or **Cancel**. Texts written here are recognized by their SHA-256, kept
+  in MitCad's settings.
+- **Open Without AI Instructions** disables the project's and the
+  design's instructions for the design that opens, on this computer, also
+  where they were approved before; the project's other designs stay as
+  they were (mitcad#6100). When a whole project opens, it disables them
+  for each of its designs that is not open now, and the dialog says so.
+  The text stays in the files, which do not change, and **Enable
+  Instructions** in the review takes it back for one design.
+
+**Without the application** (mitcad#6100). `mitcad-cli ai-content` is the
+review for a computer without a UI, for a person at a terminal:
+
+    mitcad-cli ai-content DESIGN
+    mitcad-cli ai-content DESIGN show ITEM [--images DIR]
+    mitcad-cli ai-content DESIGN approve ITEM [--images DIR]
+    mitcad-cli ai-content DESIGN revoke ITEM
+
+The first lists the pieces with their status; ITEM is a name of that list
+(`design-instructions`, `project-instructions`, `comment:C1`,
+`reply:C1/2`, `resolution:C1`, a piece of a page as `page:` with the start of its
+digest,
+`file:photo.png`). `approve` shows the whole text first
+(control and invisible characters as `<U+202E>`, each line after a `|`),
+then takes the word `approve` typed at the terminal: through a pipe it is
+refused. A piece with images needs `--images`, a folder to which it
+writes them to be looked at. It uses the application's approvals file,
+which the headless server reads. No MCP tool, command or query reaches
+it: it is a mode of the program, and the server has no way to run one.
+
+**Limits.** Approval says the user read the text and wants the assistant
+to have it; it grants no tool, folder, setting or authority, and the
+server's instructions tell the assistant that the user's request sets the
+task, instructions only guide how, and reading a comment never starts
+work. Still:
+
+- Approved text can still mislead a model: review what you approve as
+  you would review code you run.
+- A revocation stops what MitCad sends from then on; it cannot take back
+  what an assistant already read, kept in its context or wrote
+  elsewhere.
+- MitCad controls only what it sends. An assistant that reads the design
+  file or the project folder itself (a shell tool, a file reader) sees
+  everything in them; give such tools to assistants you trust, or keep
+  the files out of their reach.
+- The user's approvals file is as safe as the user's account: a program
+  that can write it, or that can type at a terminal as the user, can
+  approve.
+
+**Tests** (mitcad#6100, on Xvfb): `ui-agent-content-test.sh` in `tools/`
+(the notice, the review with images, an item changed after it was checked,
+changed text, revoking, the tooltips of a comment's pin and row, sharing
+while writing, the chat's Instructions view, a comment revoked while a
+message waits, what an assistant gets while the user writes in Add
+To-do's panel, in Capture and Annotate and in Save Image As, and an
+assistant connected meanwhile that reads, opens,
+clicks and pictures nothing it may not, and a page: its pieces one by one, own
+text shared with the preference on, an assistant's typed text not) and
+`ui-agent-content-cloud-test.sh` (opening from MitCad Cloud with
+instructions of unknown origin, written here, and none);
+`cli.ai_content_6100`, `core.mcp` (`agent_content_tests.rs`,
+`agent_content_cli_tests.rs`) and `app.unit` (`agent_log_text.cpp`).
+
+## Export on Save by an agent
+
+A design can name STEP, STL and 3MF files that a save writes too (mitcad#7241,
+[Export on
+Save](../core/model-api/src/reference/import-export.md#export-on-save)).
+An agent sets it with `set_export_on_save` through `model_command` and reads
+it with the `export_on_save` query. A save by an agent writes the design
+alone, unless `document_save` has `export_on_save: true`. Then the files are
+written before the answer, and `exported` has them: `files` (each `format`,
+`status`, `path`, and `why` when it failed) and `rolled_back`, or `error`
+with the reason why none was written. The design is saved either way.
+
+- **Where.** The policy for files holds. The live tool checks each path as
+  `model_export`'s before any file is written: a folder that agents may not
+  use gives `error`. A folder that the user chose on this computer is used
+  only when agents may use it. The headless server writes only beside the
+  design or in a folder inside the design's own folder.
+- **Files that are there.** The live tool replaces the file that MitCad wrote
+  last for the design. Another file, and in headless mode every file, needs
+  `overwrite: true`; without it the file stays and its `status` is `foreign`.
+- **Not written:** in headless mode when a feature of the design failed; in
+  the live tool while a sketch edit rolls the timeline back, or while the
+  files of an earlier save are being written.

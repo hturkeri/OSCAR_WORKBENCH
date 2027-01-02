@@ -4,6 +4,7 @@
 #include <functional>
 #include <vector>
 
+#include <QHash>
 #include <QJsonObject>
 #include <QMap>
 #include <QObject>
@@ -39,6 +40,17 @@ struct LayoutEntry {
   // anywhere, but never the command's home while it has a place without
   // this mark.
   bool repeat = false;
+  // Where in a drawing the entry shows (mitcad#6208): kModelSpace only
+  // while its Model tab shows the model space, kSheetSpace only on a
+  // sheet; empty: on both, as on every tab that is no drawing's. Left out
+  // elsewhere, not disabled (forSpace).
+  QString space;
+  // A command shown in its toolbar group only while something lasts
+  // ("while" in the file, mitcad#6569): "block", a sketch block edited in
+  // place, "sheet_sketch", a drawing sketch edited on its sheet
+  // (mitcad#6869) (Ribbon::setDuring). Such entries are the last of their
+  // group, in no submenu. Empty: always.
+  QString during;
   // A submenu of the menu bar: its icon's name (app/icons without .svg).
   QString icon;
   // A submenu's entries.
@@ -46,12 +58,20 @@ struct LayoutEntry {
 
   static LayoutEntry command(const QString& id, bool button = false);
   static LayoutEntry separator();
+
+  // The values of `space`, as the layout file has them.
+  static const QString kModelSpace; // "model"
+  static const QString kSheetSpace; // "sheet"
 };
 
 // A toolbar group and a tab of them.
 struct LayoutGroup {
   QString key; // "CREATE", "SHEET PARTS"
   std::vector<LayoutEntry> entries;
+  // Its buttons stay in sight in a narrow window, whatever the other groups
+  // give up ("keep": true, mitcad#6479: the Simulate tabs' Solve;
+  // RibbonFitGroup::keep).
+  bool keep = false;
 };
 struct LayoutTab {
   QString key; // "SOLID"
@@ -102,6 +122,10 @@ public:
   // submenu) that is no repeat, else its first repeat; empty when on no
   // tab.
   LayoutPlace home(const QString& id) const;
+  // The same for every command on a tab, by its id: one walk of the layout
+  // for all of them, not one for each (mitcad#7101). A command on no tab
+  // has no entry.
+  QHash<QString, LayoutPlace> homes() const;
   // Every place that holds the command, the home first: the tabs' places
   // where it is no repeat, then its repeats, then the menus, each in the
   // layout's order, as
@@ -109,6 +133,10 @@ public:
   // "menu/TOOLS"); empty for a command in none (mitcad#1983: the command
   // search's place line).
   QStringList placesOf(const QString& id) const;
+  // The same for every command of the layout, by its id: one walk of the
+  // layout for all of them, not one for each (mitcad#6577: the command
+  // search lists every command). A command in no place has no entry.
+  QHash<QString, QStringList> placesOfAll() const;
   // Every command id of the tabs and the menus, once each, in order.
   QStringList placedCommands() const;
   // Every toolbar group's and submenu's key, for the captions to translate.
@@ -122,11 +150,25 @@ public:
   // MODIFY: no such command"), silently for an `optional` command.
   CommandLayout resolved(const std::function<QString(const QString& id)>& canonical) const;
 
+  // The layout without the toolbar entries of a drawing's other space
+  // (LayoutEntry::space, mitcad#6208): the DRAFTING tab as it shows on the
+  // Model tab (kModelSpace) or on a sheet (kSheetSpace). A group left
+  // without commands stays, empty, so that the tab's groups keep their
+  // order; the toolbar does not show it.
+  CommandLayout forSpace(const QString& space) const;
+  // Where the command shows on the toolbar: the `space` of its entry, or
+  // of the submenu it is in, at its first place that is no repeat; empty
+  // for one shown in both or placed on no tab.
+  QString spaceOf(const QString& id) const;
+
   // The place that holds the command's own entry at `place` or in one of
   // its submenus ("SOLID/CREATE" or "SOLID/CREATE/Pattern"), the place
   // itself first; empty when neither has it (mitcad#1991: a group menu's
   // row of a submenu of one command is the group's row).
   QString commandPlace(const QString& place, const QString& id) const;
+  // What the command's entry at the place, or in one of its submenus, shows
+  // during (LayoutEntry::during); empty for one always shown or not there.
+  QString duringAt(const QString& place, const QString& id) const;
   // Whether the command's entry at the place (no submenu of it) has a
   // button of its own.
   bool hasButton(const QString& place, const QString& id) const;
@@ -167,8 +209,14 @@ public:
   // Assembly tab (mitcad#2859, moveGroupToTab), not both. 3 (the merge of
   // the two, mitcad#2988): both. A layer below 3 is moved to the File menu
   // (again for a 2 that has it: nothing changes then); only a layer of 1
-  // has its Assemble changes copied (a 2's are the Solid group's own).
-  static constexpr int kVersion = 3;
+  // has its Assemble changes copied (a 2's are the Solid group's own). 4
+  // (the Mesh tab, mitcad#5250): a layer below 4 has its changes of the
+  // Solid tab's Mesh menu and Convert Mesh given to the Mesh tab once
+  // (migrateMeshTab). 5 (the Assembly tab's Inspect group, mitcad#7585): a
+  // layer below 5 has its changes of Motion Study in the Assemble groups
+  // given to the Inspect groups once (moveCommandToGroup) and its order of
+  // the Assembly tab's groups kept beside the new one (keepGroupOrder).
+  static constexpr int kVersion = 5;
   int version = kVersion;
   std::vector<LayoutChange> changes;
   // The commands pinned to the toolbar (mitcad#1001, mitcad#1084), per tab
@@ -267,6 +315,9 @@ public:
   // pins dropped. Other tabs and
   // menus keep their settings.
   void resetTab(const QString& tab);
+  // Whether resetTab would change the layer (mitcad#6026): Reset Toolbar's
+  // enabled state, which follows every field resetTab drops.
+  bool tabChanged(const QString& tab) const;
   // Reset This Group of one toolbar group (mitcad#3291, GitHub #1006):
   // every change of the group's place and its submenus ("SKETCH/CREATE",
   // "SKETCH/CREATE/Lines": commands hidden, added and ordered, buttons
@@ -326,6 +377,72 @@ public:
   bool moveGroupToTab(const CommandLayout& defaults, const QString& from, const QString& to, const QString& group,
                       const QString& oldAfter);
 
+  // A layer saved before a version renamed a group of a tab (mitcad#4609:
+  // the Build tab's PROFILE is PLACE), upgraded: its changes of the group's
+  // place and its submenus ("BUILD/PROFILE", "BUILD/PROFILE/...") go to the
+  // new name's, the tab's group moves name the group by its new key, and
+  // the hidden groups, the submenus' button choices and the button orders
+  // follow. Done only while `defaults` has `to` on the tab and no `from`,
+  // so a layer already upgraded stays as it is. True when the layer
+  // changed.
+  bool renameGroup(const CommandLayout& defaults, const QString& tab, const QString& from, const QString& to);
+  // A layer saved before a version moved a command to another group
+  // (mitcad#4609: Mount Component from the Build tab's CONNECT to PLACE),
+  // upgraded: the user's hide and button change of the command at `from`
+  // go to `to` (a hide stays where the user also added the command at
+  // `to`: the user's own move there). Done only while `defaults` has the
+  // command at `to` (no submenu of it) and not at `from`, and the user
+  // did not add it to `from` again. True when the layer changed.
+  bool moveCommandChanges(const CommandLayout& defaults, const QString& id, const QString& from, const QString& to);
+  // A layer saved before the Mesh tab (mitcad#5250, GitHub #1711: every
+  // mesh tool on the MESH tab, at home there; the Solid tab's Modify › Mesh
+  // menu kept as second places, Convert Mesh moved into it from Modify),
+  // upgraded once (the caller does it for a layer below version 4):
+  // - Convert Mesh's hide and button change in SOLID/MODIFY follow it into
+  //   SOLID/MODIFY/Mesh (a button there makes it the menu's split button,
+  //   as the button the user gave it in Modify), and a command the user
+  //   added after it in Modify goes after Wrap Body, the place it had;
+  // - every change of SOLID/MODIFY/Mesh stays there and is copied to the
+  //   MESH group that holds its command (a hide, a button change, the
+  //   menu's order: of each group the commands it holds; a command the
+  //   user added goes after the same command in its group, else at the end
+  //   of MESH/MODIFY), once each;
+  // - a mesh command pinned to the Solid tab without a group stays in
+  //   Solid › Modify (pinned "id@MODIFY"; ToolbarPins would otherwise move
+  //   it to its new home on MESH).
+  // Done only while `defaults` has the MESH tab and Convert Mesh in Solid's
+  // Mesh menu; the other changes, hidden groups, hidden tabs and the
+  // submenus' button choices stay as they are. True when the layer changed.
+  bool migrateMeshTab(const CommandLayout& defaults);
+
+  // A layer saved before a version moved a command between two groups of a
+  // tab (mitcad#7585: Motion Study from ASSEMBLE to INSPECT, on ASSEMBLY and
+  // on SOLID), upgraded once (the caller does it for a layer below version
+  // 5): what the user did with the command in `from` goes to `to`:
+  // - hidden in `from`, it is hidden in `to` as well, unless the user had
+  //   added it to `to` (their own move there);
+  // - its button in `from` is its button in `to`, unless `defaults` gives it
+  //   one there;
+  // - its pin in `from` ("id@ASSEMBLE", or the id alone, which names its one
+  //   place) is its pin in `to` ("id@INSPECT"), at the same place among the
+  //   tab's pins; none where it has a button of its own there.
+  // Changes that say nothing any more go: those the layer had of the command
+  // in `to` while the group did not have it, an addition of it in either
+  // group, its places in `from`'s orders. A command the user added after it
+  // in `from` goes after `before`, the command it followed there. Every
+  // other change stays. Done only while `defaults` has the command at `to`
+  // (no submenu of it) and not at `from`. True when the layer changed.
+  bool moveCommandToGroup(const CommandLayout& defaults, const QString& tab, const QString& id, const QString& from,
+                          const QString& to, const QString& before);
+  // A layer saved before a version gave a tab a new group (mitcad#7585:
+  // ASSEMBLY's INSPECT), upgraded once: the user's order of the tab's other
+  // groups is kept and the new group follows the group it follows in
+  // `defaults`, wherever the user moved that one (the moves alone would put
+  // it at the row's start when they moved the group before it to the end).
+  // Nothing without a move of the tab's groups. True when the layer
+  // changed.
+  bool keepGroupOrder(const CommandLayout& defaults, const QString& tab, const QString& added);
+
   // `base` with the changes applied, in order; a change of a place the
   // layout does not have is skipped with a log line.
   CommandLayout applied(const CommandLayout& base) const;
@@ -364,12 +481,25 @@ public:
   static int loadCount();
 
   const CommandLayout& defaults() const { return m_defaults; }
+  // defaults().home(id), looked up in what load() worked out: a drawing asks
+  // it of every command (MainWindow::leavesDrawing, mitcad#7101).
+  LayoutPlace defaultHome(const QString& id) const { return m_defaultHomes.value(id); }
   // The default with the user's layer.
   const CommandLayout& layout() const { return m_layout; }
   const LayoutUserLayer& userLayer() const { return m_user; }
   // The notice in words when the user's layer could not be read and the
   // default is used (empty when it was read).
   QString notice() const { return m_notice; }
+
+  // The commands left out of layout() for now, whatever the user's layer
+  // says of them (mitcad#7161: Piping without a piping library for
+  // subscribers at hand); a group or a submenu left without commands is not
+  // shown.
+  // defaults() and the layer keep them. changed() follows a change. The
+  // unfinished features' commands and tabs are left out the same way for the
+  // whole run (Unfinished.hpp, mitcad#7998).
+  void setWithheld(const QStringList& ids);
+  const QStringList& withheld() const { return m_withheld; }
 
   // A new layer, saved and applied; changed() follows.
   void setUserLayer(const LayoutUserLayer& layer);
@@ -409,9 +539,11 @@ private:
 
   QString m_defaultPath;
   CommandLayout m_defaults;
+  QHash<QString, LayoutPlace> m_defaultHomes; // m_defaults' homes()
   LayoutUserLayer m_user;
   CommandLayout m_layout;
   QString m_notice;
+  QStringList m_withheld;
   QString m_stored; // the user's layer as the settings had it, read or saved last
 };
 

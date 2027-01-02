@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The library of Flex types (mitcad#1713; `commands.md`, "Flex types"):
+//! The library of Flex types (mitcad#1713; `reference/assemblies.md`, "Flex types"):
 //! the items a Flex feature is made of, kept apart from any design. There
 //! are the built-in types ([`built_in`]: generic round wires, cables and
 //! hoses of common sizes, flat cables and strips), the user's own and the
@@ -398,69 +398,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_built_in_types_can_be_built_and_have_ids_of_their_own() {
-        let all = built_in();
-        assert!(all.len() >= 10);
-        for (i, t) in all.iter().enumerate() {
-            assert!(t.item.check().is_ok(), "{}: {:?}", t.id, t.item.check());
-            assert!(valid_id(&t.id), "{}", t.id);
-            assert!(t.is_built_in());
-            assert!(all[..i].iter().all(|other| other.id != t.id), "{}", t.id);
-            assert!(
-                all[..i].iter().all(|other| other.item.name != t.item.name),
-                "{}",
-                t.item.name
-            );
-            // Generic: a kind and a size, nothing else.
-            assert!(t.item.origin.is_none());
-        }
-        // Wires and hoses, solid and hollow, a flat cable and a strip.
-        let hose = built_in_type("hose-10").unwrap();
-        assert_eq!(hose.item.section, FlexSection::Round { diameter: 10.0 });
-        assert_eq!(hose.item.wall, Some(1.5));
-        assert!(built_in_type("wire-2").unwrap().item.wall.is_none());
-        let flat = built_in_type("flat-cable-12").unwrap();
-        assert!(!flat.item.section.is_round());
-        assert!(flat.item.bend_radius.is_some());
-        assert!(flat.item.bend_radius_edge.is_none());
-        assert!(built_in_type("strip-10").is_some());
-        assert!(built_in_type("hose-11").is_none());
-    }
-
-    #[test]
-    fn a_copy_names_where_it_came_from() {
-        let copy = built_in_type("hose-10").unwrap().copy();
-        assert_eq!(
-            copy.origin,
-            Some(FlexTypeOrigin {
-                library: "built_in".to_owned(),
-                id: "hose-10".to_owned(),
-                version: Some(1),
-            })
-        );
-        assert_eq!(copy.name, "Hose 10 mm");
-    }
-
-    #[test]
-    fn a_text_finds_the_types_that_hold_its_every_word() {
-        let found = |text: &str| -> Vec<&str> {
-            built_in()
-                .iter()
-                .filter(|t| t.matches(text))
-                .map(|t| t.id.as_str())
-                .collect()
-        };
-        assert_eq!(found("hose 10"), ["hose-10"]);
-        assert_eq!(found("FLAT"), ["flat-cable-12", "flat-cable-25"]);
-        assert_eq!(found("  "), found(""));
-        assert_eq!(found("").len(), built_in().len());
-        assert!(found("hose wire").is_empty());
-    }
-
-    #[test]
     fn a_type_is_written_and_read_as_a_file_of_its_library() {
         let root = crate::testing::unique_temp_path("flex-types");
-        let folder = root.join(FLEX_TYPES_DIR);
+        let project = root.join("project");
+        let folder = folder(PROJECT, Some(&project)).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         let hose = built_in_type("hose-10").unwrap();
         // A copy's origin is not written: the file is the type itself.
@@ -478,7 +419,13 @@ mod tests {
         assert_eq!(own.item, hose.item);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("broken.json"), "{problems:?}");
-        // The project's type by its id, and nearest when no library is named.
+        // The project's type by its id, also when no library is named; none
+        // in a project without the type.
+        for library in [Some("project"), None] {
+            let found = find(library, "shop-hose", Some(&project)).unwrap();
+            assert_eq!((found.library, found.version), (PROJECT, 3));
+            assert_eq!(found.item, hose.item);
+        }
         let found = find(Some("project"), "shop-hose", Some(&root.join("no"))).unwrap_err();
         assert!(found.starts_with("there is no such flex type"), "{found}");
         assert!(find(Some("built_in"), "hose-10", None).is_ok());

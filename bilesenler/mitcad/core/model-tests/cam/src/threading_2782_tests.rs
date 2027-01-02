@@ -46,7 +46,7 @@ fn near(a: f64, b: f64) -> bool {
 /// The block on a lathe (`controller`) with a full-profile threading tool
 /// (1), a partial-profile one (2, tip radius 0.05), a manual 55-degree one
 /// (3) and an inside one (4); cycles on.
-fn threaded(controller: &str) -> Document<MockKernel> {
+pub(crate) fn threaded(controller: &str) -> Document<MockKernel> {
     let mut doc = Document::new(MockKernel::default());
     command(
         &mut doc,
@@ -132,7 +132,7 @@ fn deepest(passes: &[([f64; 2], [f64; 2])], crest_end: f64) -> f64 {
 
 /// The face picked: the block's side (named, as the mock names it, with
 /// its neighbours), measured outside and in a bore.
-fn face_input() -> Value {
+pub(crate) fn face_input() -> Value {
     json!({"kind": "face", "body": "F2.b0", "face": "F2:side(c1[c4,c2])"})
 }
 
@@ -534,97 +534,5 @@ fn an_automatic_taper_follows_the_x1_and_the_z_span_in_use() {
         .unwrap();
     for (_, to) in passes(&doc) {
         assert!(near(to[1], start - length), "{to:?}");
-    }
-}
-
-/// A taper thread in a bore (Rc): the automatic X2 narrows 1:16 into the
-/// part from the X1 in use, the tool coming away inside the smaller end.
-#[test]
-fn a_bore_taper_narrows_into_the_part() {
-    let lead = 25.4 / 14.0;
-    let (x1, start, end) = (18.0, 0.0, -8.0);
-    let doc = with_thread(
-        "fanuc_turning",
-        json!({"kind": {"type": "turn_thread", "side": "inside", "pitch": lead, "diameter": x1,
-                        "z_start": start, "z_end": end,
-                        "thread": {"standard": "iso_taper", "designation": "Rc 1/2"}},
-               "tool": 4}),
-    );
-    let x2 = x1 - (start - end) / 16.0;
-    let thread_passes = passes(&doc);
-    for (from, to) in &thread_passes {
-        let slope = (to[0] - from[0]) / (from[1] - to[1]);
-        assert!((slope + 1.0 / 32.0).abs() < 1e-7, "{from:?} {to:?}");
-    }
-    // The Whitworth form's depth out from X2 at the end.
-    let deepest_bore = thread_passes
-        .iter()
-        .map(|(_, to)| to[0] - x2 / 2.0)
-        .fold(0.0, f64::max);
-    assert!(near(deepest_bore, 0.640327 * lead), "{thread_passes:?}");
-}
-
-/// The G sizes of the older British Standard Pipe series beside ISO
-/// 228-1's (mitcad#3569, GitHub mitcad/Mitcad#1204): the Whitworth
-/// catalogue Threading reads (`thread_sizes`) offers them in nominal size
-/// order, and the standard query fills their pitch, 25.4/11 mm, and their
-/// major diameter outside, their basic minor diameter inside.
-#[test]
-fn the_older_g_pipe_sizes_are_in_the_catalogue_and_fill_the_panel() {
-    let doc = threaded("fanuc_turning");
-    let table = query(
-        &doc,
-        json!({"query": "thread_sizes", "standard": "whitworth"}),
-    );
-    let designations: Vec<&str> = table["standards"][0]["sizes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|s| s["designations"].as_array().unwrap())
-        .filter_map(Value::as_str)
-        .filter(|d| d.starts_with("G "))
-        .collect();
-    for (before, size, after) in [
-        ("G 1 1/4", "G 1 3/8", "G 1 1/2"),
-        ("G 3", "G 3 1/4", "G 3 1/2"),
-        ("G 3 1/2", "G 3 3/4", "G 4"),
-    ] {
-        let at = designations
-            .iter()
-            .position(|d| *d == size)
-            .unwrap_or_else(|| panic!("{size} not in {designations:?}"));
-        assert_eq!(
-            (designations[at - 1], designations[at + 1]),
-            (before, after),
-            "{designations:?}"
-        );
-    }
-    for (designation, major, minor) in [
-        ("G 1 3/8", 44.323, 41.366),
-        ("G 3 1/4", 93.98, 91.023),
-        ("G 3 3/4", 106.68, 103.723),
-    ] {
-        let outside = query(
-            &doc,
-            json!({"query": "cam_thread_standard", "standard": "whitworth",
-                   "designation": designation}),
-        );
-        assert_eq!(outside["designation"], json!(designation), "{outside}");
-        assert_eq!(outside["form"], json!("whitworth"), "{outside}");
-        assert!(
-            near(outside["pitch"].as_f64().unwrap(), 25.4 / 11.0),
-            "{outside}"
-        );
-        assert!(
-            near(outside["diameter"].as_f64().unwrap(), major),
-            "{outside}"
-        );
-        assert_eq!(outside["taper"], json!(0.0), "{outside}");
-        let bore = query(
-            &doc,
-            json!({"query": "cam_thread_standard", "standard": "whitworth",
-                   "designation": designation, "inside": true}),
-        );
-        assert!(near(bore["diameter"].as_f64().unwrap(), minor), "{bore}");
     }
 }

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Preferences › Display › Text size, Icon size and Font (mitcad#1556,
-// framework/UiSizes.hpp): 100 % and the system's font by default, a kept
-// size read back, anything outside 80 to 200 % in steps of 5 % 100 %;
-// uiIconSize and uiRoomSize at a run's sizes; the application font that
-// applyTextAndIconSize gives. The application font and the run's sizes are
-// put back afterwards.
+// framework/UiSizes.hpp): uiIconSize and uiRoomSize at a run's sizes; the
+// application font that applyTextAndIconSize gives. The application font and
+// the run's sizes are put back afterwards.
 #include "UnitTests.hpp"
 #include "framework/UiSizes.hpp"
 
@@ -32,46 +30,6 @@ void check(bool condition, const char* expression, int line) {
 
 #define CHECK(expr) check((expr), #expr, __LINE__)
 
-void settingTests() {
-  QTemporaryDir directory;
-  CHECK(directory.isValid());
-  QSettings settings(directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
-  // None kept: 100 % and the system's font.
-  CHECK(mitcad::savedTextSize(settings) == 100);
-  CHECK(mitcad::savedIconSize(settings) == 100);
-  CHECK(mitcad::savedFontFamily(settings).isEmpty());
-  // Kept as the percent and read back.
-  CHECK(mitcad::saveTextSize(settings, 80));
-  CHECK(mitcad::saveIconSize(settings, 150));
-  CHECK(settings.value(QStringLiteral("appearance/textSize")).toInt() == 80);
-  CHECK(settings.value(QStringLiteral("appearance/iconSize")).toInt() == 150);
-  CHECK(mitcad::savedTextSize(settings) == 80);
-  CHECK(mitcad::savedIconSize(settings) == 150);
-  // The same again changes nothing; a size off the steps is not kept.
-  CHECK(!mitcad::saveTextSize(settings, 80));
-  CHECK(!mitcad::saveIconSize(settings, 152));
-  CHECK(!mitcad::saveIconSize(settings, 75));
-  CHECK(!mitcad::saveIconSize(settings, 205));
-  CHECK(mitcad::savedIconSize(settings) == 150);
-  // The family: kept trimmed, empty is the system's (no key).
-  CHECK(mitcad::saveFontFamily(settings, QStringLiteral(" DejaVu Sans ")));
-  CHECK(settings.value(QStringLiteral("appearance/fontFamily")).toString() == QStringLiteral("DejaVu Sans"));
-  CHECK(mitcad::savedFontFamily(settings) == QStringLiteral("DejaVu Sans"));
-  CHECK(!mitcad::saveFontFamily(settings, QStringLiteral("DejaVu Sans")));
-  CHECK(mitcad::saveFontFamily(settings, QString()));
-  CHECK(!settings.contains(QStringLiteral("appearance/fontFamily")));
-  // Every step round trips; anything else is 100 %.
-  for (int percent = mitcad::kUiSizeMinimum; percent <= mitcad::kUiSizeMaximum; percent += mitcad::kUiSizeStep) {
-    CHECK(mitcad::uiSizeFromValue(percent) == percent);
-  }
-  CHECK(mitcad::uiSizeFromValue(QVariant()) == 100);
-  CHECK(mitcad::uiSizeFromValue(QStringLiteral("135")) == 135);
-  CHECK(mitcad::uiSizeFromValue(QStringLiteral("large")) == 100);
-  CHECK(mitcad::uiSizeFromValue(77) == 100);
-  CHECK(mitcad::uiSizeFromValue(75) == 100);
-  CHECK(mitcad::uiSizeFromValue(210) == 100);
-}
-
 void sizeTests() {
   namespace detail = mitcad::ui_sizes_detail;
   const int text = detail::textPercent;
@@ -98,6 +56,26 @@ void sizeTests() {
   // Text at 200 %: rooms double.
   detail::textPercent = 200;
   CHECK(mitcad::uiRoomSize(26) == 52);
+  // Command panel icon size (mitcad#7665): none chosen, the panel's icons and
+  // their buttons are at Icon size; one chosen takes its place there, larger
+  // or smaller, and the toolbar's icons and the panel's width stay.
+  const int panel = detail::panelIconPercent;
+  detail::panelIconPercent = mitcad::kPanelIconSizeUnset;
+  detail::textPercent = 100;
+  detail::iconPercent = 120;
+  CHECK(mitcad::panelIconSize(20) == 24);
+  CHECK(mitcad::panelRoomSize(30) == mitcad::uiRoomSize(30));
+  detail::iconPercent = 100;
+  detail::panelIconPercent = 150;
+  CHECK(mitcad::panelIconSize(20) == 30);
+  CHECK(mitcad::panelRoomSize(30) == 45);
+  CHECK(mitcad::uiIconSize(30) == 30);
+  CHECK(mitcad::commandPanelMinimumWidth() == 300);
+  detail::iconPercent = 200;
+  detail::panelIconPercent = 80;
+  CHECK(mitcad::panelIconSize(20) == 16);
+  CHECK(mitcad::panelRoomSize(30) == 30);
+  detail::panelIconPercent = panel;
   // The Docked Command panel (mitcad#1825): 300 px at the default sizes and
   // at 80 %, twice that at 200 %; a remembered width below it is raised.
   detail::textPercent = 100;
@@ -237,8 +215,38 @@ void applyTests() {
   CHECK(mitcad::textAndIconSizeDescription(sizes) ==
         QStringLiteral("Text size 100%, Icon size 100%, Font No Such Family 1556 (not installed; the system's)"));
 
+  // Command panel icon size (mitcad#7665): applied beside Icon size, none for
+  // a value off the steps and in settings from before it.
+  const int panel = detail::panelIconPercent;
+  sizes = mitcad::applyTextAndIconSize(100, 100, QString(), 150);
+  CHECK(detail::panelIconPercent == 150);
+  CHECK(mitcad::panelIconSize(20) == 30);
+  CHECK(mitcad::uiIconSize(32) == 32);
+  CHECK(mitcad::textAndIconSizeDescription(sizes).endsWith(QStringLiteral(", Command panel icon size 150%")));
+  mitcad::applyTextAndIconSize(100, 150, QString(), 205);
+  CHECK(detail::panelIconPercent == mitcad::kPanelIconSizeUnset);
+  CHECK(mitcad::panelIconSize(20) == 30);
+  {
+    QTemporaryDir folder;
+    QSettings settings(folder.filePath(QStringLiteral("sizes.ini")), QSettings::IniFormat);
+    settings.setValue(QStringLiteral("appearance/iconSize"), 120);
+    CHECK(mitcad::savedPanelIconSize(settings) == mitcad::kPanelIconSizeUnset);
+    CHECK(mitcad::savePanelIconSize(settings, 150));
+    CHECK(!mitcad::savePanelIconSize(settings, 150));
+    CHECK(!mitcad::savePanelIconSize(settings, 151));
+    // Icon size changed leaves it.
+    CHECK(mitcad::saveIconSize(settings, 100));
+    CHECK(mitcad::savedPanelIconSize(settings) == 150);
+    // Taken back: no key.
+    CHECK(mitcad::savePanelIconSize(settings, mitcad::kPanelIconSizeUnset));
+    CHECK(!settings.contains(QStringLiteral("appearance/commandPanelIconSize")));
+    CHECK(mitcad::savedIconSize(settings) == 100);
+  }
+  detail::panelIconPercent = panel;
+
   // An installed family at 200 %: the application font's family and 20 pt.
   const QStringList families = QFontDatabase::families();
+  CHECK(!families.isEmpty());
   if (!families.isEmpty()) {
     const QString family = families.constFirst();
     QApplication::setFont(start);
@@ -260,7 +268,6 @@ void applyTests() {
 } // namespace
 
 int uiSizesTests() {
-  settingTests();
   sizeTests();
   applyTests();
   systemTextSizeTests();

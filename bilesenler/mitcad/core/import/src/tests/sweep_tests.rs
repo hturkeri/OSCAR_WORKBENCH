@@ -159,9 +159,9 @@ fn sweeps_pipes_and_lofts_of_the_stream_decoder() {
 /// replayed.
 #[test]
 fn sweeps_along_guide_surfaces_take_the_faces_found() {
-    let kernel = || TestKernel {
+    let kernel = || MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let base = vec![
         rectangle_sketch(0),
@@ -262,9 +262,9 @@ fn a_decoded_face_is_resolved_uniquely_only_with_its_names_and_side() {
         rectangle_sketch(0),
         extrude(1, 0, "NewBodyFeatureOperation", "d2"),
     ];
-    let mut doc = Document::new(TestKernel {
+    let mut doc = Document::new(MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     });
     import_design(
         &mut doc,
@@ -418,48 +418,6 @@ fn closed_and_surface_lofts_come_in_as_definitions() {
 }
 
 #[test]
-fn a_loft_merges_its_tangent_edges_where_the_dump_says_so() {
-    // Tangent Edges (mitcad#2162): the dump's isTangentEdgesMerged true is
-    // `merge`; false or left out keeps them (the field left out).
-    let section = |i: i64| {
-        json!({"_type": "LoftSection", "index": i,
-               "entity": {"kind": "profile", "sketch": format!("Sketch{}", i + 1),
-                          "sketch_timeline_index": i, "area": 8.0, "centroid": [2.0, 1.0, 0.0]}})
-    };
-    for merged in [Some(true), Some(false), None] {
-        let mut detail = json!({"loftSections": [section(0), section(1)], "isClosed": false,
-                                "isSolid": true, "operation": "NewBodyFeatureOperation"});
-        if let Some(merged) = merged {
-            detail["isTangentEdgesMerged"] = json!(merged);
-        }
-        let loft =
-            json!({"index": 2, "name": "Loft1", "objectType": "LoftFeature", "detail": detail});
-        let dump = dump(json!({
-            "schema": "mitcad-f3d-dump", "schema_version": 2,
-            "source": {"mode": "f3d_stream", "file": "lofts.f3d"},
-            "timeline": {"items": [rectangle_sketch(0), rectangle_sketch(1), loft]}
-        }));
-        let mut doc = Document::new(MockKernel::default());
-        let report = import(&mut doc, &dump);
-        assert_eq!(
-            report.items[2].outcome,
-            Outcome::Parametric,
-            "{}",
-            report.text()
-        );
-        let query = json!({"query": "feature", "uid": "F3"}).to_string();
-        let answer: Value = serde_json::from_str(&doc.query(&query).unwrap()).unwrap();
-        let def = &answer["def"];
-        let expected = if merged == Some(true) {
-            json!("merge")
-        } else {
-            Value::Null
-        };
-        assert_eq!(def["tangent_edges"], expected, "{def}");
-    }
-}
-
-#[test]
 fn a_loft_section_of_edges_is_the_face_they_go_round() {
     // A tangent condition is taken only at a section of edges: here the
     // loop round the block's top, as a Path of its BRepEdges (cm).
@@ -467,7 +425,7 @@ fn a_loft_section_of_edges_is_the_face_they_go_round() {
         rectangle_sketch(0),
         extrude(1, 0, "NewBodyFeatureOperation", "d2"),
     ];
-    let mut reference = Document::new(TestKernel::default());
+    let mut reference = Document::new(replay_kernel());
     import_design(
         &mut reference,
         &timeline_dump(block_items.clone()),
@@ -504,9 +462,9 @@ fn a_loft_section_of_edges_is_the_face_they_go_round() {
             "isClosed": false, "isSolid": true, "operation": "NewBodyFeatureOperation"}})
     };
     let replay = |entity: Value| {
-        let mut doc = Document::new(TestKernel {
+        let mut doc = Document::new(MockKernel {
             edge_points: true,
-            ..TestKernel::default()
+            ..replay_kernel()
         });
         let mut items = block_items.clone();
         items.push(loft(entity));
@@ -549,4 +507,36 @@ fn a_loft_section_of_edges_is_the_face_they_go_round() {
         "{}",
         report.text()
     );
+}
+
+/// A sweep whose path the decoder gives in MitCad's own form (the
+/// `.sldprt` import's helix, mitcad#2930): the path as given.
+#[test]
+fn a_sweep_along_a_path_given_in_mitcad_s_form() {
+    let helix = json!({"helix": {"center": [20.0, 10.0, 0.0], "axis": [0.0, 0.0, 1.0],
+        "x_axis": [1.0, 0.0, 0.0], "radius": 30.0, "pitch": 5.0,
+        "start_angle": 0.0, "end_angle": 12.566370614359172}});
+    let profile = json!({"kind": "profile", "sketch": "Sketch1", "sketch_timeline_index": 0});
+    let sweep = json!({"index": 1, "name": "Sweep1", "objectType": "SweepFeature", "detail": {
+        "profile": [profile], "operation": "NewBodyFeatureOperation", "isSolid": true,
+        "path": {"_fixed_path": helix}}});
+    let dump = dump(json!({
+        "schema": "mitcad-f3d-dump", "schema_version": 2,
+        "source": {"mode": "sldprt", "file": "helix.sldprt"},
+        "timeline": {"items": [rectangle_sketch(0), sweep]}
+    }));
+    let mut doc = Document::new(MockKernel::default());
+    let report = import(&mut doc, &dump);
+    assert_eq!(
+        report.items[1].outcome,
+        Outcome::Parametric,
+        "{}",
+        report.text()
+    );
+    let query = json!({"query": "feature", "uid": "F2"}).to_string();
+    let answer: Value = serde_json::from_str(&doc.query(&query).unwrap()).unwrap();
+    assert_eq!(answer["def"]["type"], "sweep");
+    let path = &answer["def"]["path"]["helix"];
+    assert_eq!(path["radius"], 30.0, "{answer}");
+    assert_eq!(path["pitch"], 5.0, "{answer}");
 }

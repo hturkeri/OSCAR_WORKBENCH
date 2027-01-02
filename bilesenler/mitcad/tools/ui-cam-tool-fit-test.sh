@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/cam/CamToolFit.cpp app/cam/CamToolFit.hpp app/cam/MainWindowCam.cpp
 # check-all sources: app/framework/CommandPanel.cpp app/framework/CommandSession.cpp
-# check-all sources: core/cam/src/ops core/model/src/cam core/model/src/document/cam.rs tools/cli
+# check-all sources: core/cam/src/ops core/model/src/cam core/model-cam/src/cam core/model-cam/src/document/cam.rs tools/cli
 # check-all sources: tools/ui-scripts/cam-tool-fit.mitcad-ui tools/ui-scripts/cam-tool-fit.json
 # The milling panels' Tool (mitcad#2590, GitHub mitcad/Mitcad#748;
 # app/COMMANDS.md "The CNC group"), the input script
@@ -11,7 +11,8 @@
 # a saved pocket's ball end mill flagged and replaced; Pocket, Contour,
 # Facing starting with the flat end mill and generating, Adaptive Clearing
 # starting with it; Contour on the line taking the engraving cutter; a setup
-# whose machine has no end mill refused at Tool.
+# whose machine has no end mill refused at Tool; Facing with a face mill
+# where that is what the machine has (mitcad#8001).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-cam-tool-fit-test.sh
@@ -21,10 +22,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-tool-fit.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-tool-fit.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-tool-fit.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-tool-fit.json" --save "$WORK/cam-tool-fit.mitcad" > "$WORK/cli.log" 2>&1 ||

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/BrowserPanel.cpp app/browser/BrowserPanel.hpp app/browser/DocumentSnapshot.cpp
 # check-all sources: app/browser/DocumentSnapshot.hpp app/browser/BrowserController.cpp app/icons/component-link.svg
-# check-all sources: app/framework/TestDriver.cpp tools/cli core/model/src/geometry_links.rs core/model/src/policy.rs
+# check-all sources: app/framework/TestDriver.cpp tools/cli core/model-commands/src/geometry_links.rs core/model/src/policy.rs
 # check-all sources: tools/ui-scripts/browser-geometry-links.mitcad-ui tools/ui-scripts/browser-geometry-links.json
 # Geometry links between components in the Browser (mitcad#3288, GitHub
 # mitcad/Mitcad#969) through the real UI, the input script
@@ -25,9 +25,8 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-browser-geometry-links.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-browser-geometry-links.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_WORK=$work
 "$cli" run "$here/ui-scripts/browser-geometry-links.json" --save "$work/links.mitcad" > "$work/cli.log" 2>&1 || {
   cat "$work/cli.log"
@@ -36,6 +35,7 @@ export MITCAD_TEST_WORK=$work
 ui_start_display
 export MITCAD_TEST_INPUT=$here/ui-scripts/browser-geometry-links.mitcad-ui
 for chrome in floating docked; do
+  ui_layout_pass "$chrome" || continue
   ui_start_app --ui=qt --no-mcp --chrome=$chrome --open "$work/links.mitcad"
   for _ in $(seq 1 900); do
     kill -0 "$UI_RUNNER" 2> /dev/null || break

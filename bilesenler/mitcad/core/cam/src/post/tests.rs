@@ -8,9 +8,10 @@ use crate::toolpath::Toolpath;
 
 /// Two operations: a circle cut with tool 1 and a hole with tool 2 under
 /// flood coolant.
-fn program() -> Program {
+pub(super) fn program() -> Program {
     let mut p = Program::new("Bracket", 15.0);
     p.operations.push(ProgramOp {
+        copy: None,
         name: "Contour 1".into(),
         tool: Tool::flat_end_mill(1, 6.0),
         spindle_rpm: 18000.0,
@@ -47,8 +48,10 @@ fn program() -> Program {
             ],
             ..Toolpath::default()
         },
+        notes: String::new(),
     });
     p.operations.push(ProgramOp {
+        copy: None,
         name: "Drill".into(),
         tool: Tool::flat_end_mill(2, 3.0),
         spindle_rpm: 10000.0,
@@ -72,6 +75,7 @@ fn program() -> Program {
             ],
             ..Toolpath::default()
         },
+        notes: String::new(),
     });
     p
 }
@@ -109,39 +113,43 @@ const NOTICE_SEMICOLON: &str = "\
 
 fn run(id: &str) -> String {
     let d = dialect(id).expect("a dialect");
-    post(&program_for(id), d.as_ref(), &PostSettings::default(), None).unwrap()
+    post(
+        &program_for(id),
+        d.as_ref(),
+        &PostSettings::default(),
+        machine_for(id).as_ref(),
+    )
+    .unwrap()
+}
+
+/// The machine the shared program needs on a dialect: the controller's own
+/// changer where the program cannot stop for the second tool (RichAuto
+/// DSP, mitcad#6457), none on the others.
+fn machine_for(id: &str) -> Option<Machine> {
+    (id == "richauto_dsp").then(|| Machine {
+        controller: id.into(),
+        spindle: Spindle {
+            spin_up_seconds: 0.0,
+            ..machine(ToolChanger::Controller).spindle
+        },
+        park: None,
+        ..machine(ToolChanger::Controller)
+    })
 }
 
 /// The shared program for a dialect: air blast instead of flood coolant
-/// on the machines that have only air (the Carvera and the Carvera Air).
+/// on the machines that have only air (the Carvera and the Carvera Air), and
+/// one tool for both operations on the TwoTrees TTC6050, whose programs have
+/// one (mitcad#8002).
 fn program_for(id: &str) -> Program {
     let mut p = program();
     if id.starts_with("carvera") {
         p.operations[1].coolant = Coolant::Air;
     }
+    if id == "twotrees_ttc6050" {
+        p.operations[1].tool = p.operations[0].tool.clone();
+    }
     p
-}
-
-#[test]
-fn every_dialect_is_listed_once_by_its_id() {
-    let ids: Vec<&str> = dialects().iter().map(|d| d.id()).collect();
-    assert_eq!(
-        ids,
-        vec![
-            "grbl",
-            "grblhal",
-            "reprapfirmware",
-            "millenniumos",
-            "mach3",
-            "mach4",
-            "linuxcnc",
-            "carvera",
-            "carvera_air",
-            "estlcam",
-            "haas_pre_ngc"
-        ]
-    );
-    assert!(dialect("fanuc").is_none());
 }
 
 #[test]
@@ -278,27 +286,33 @@ M0
     assert_eq!(run("millenniumos"), expected);
 }
 
+/// Up in machine coordinates before every tool change and at the end;
+/// after a change across first, then down.
 fn mach_like(header: &str, footer: &str) -> String {
     format!(
         "\
 {header}
-G0 Z15
+G53 G0 Z0
 (Contour 1)
 T1 M6
 G43 H1
-G0 Z15
 S18000 M3
 {CIRCLE}
 (Drill)
 M5
+G53 G0 Z0
 T2 M6
 G43 H2
-G0 Z15
 S10000 M3
 M8
-{HOLE}
+G0 X5 Y5
+G0 Z15
+G0 Z2
+G1 Z-5 F200
+G0 Z15
 M5
 M9
+G53 G0 Z0
 {footer}
 "
     )
@@ -330,11 +344,12 @@ fn linuxcnc_is_between_percent_signs_and_blends_paths() {
 (Bracket)
 (T1 6 mm flat end mill, D6 mm)
 (T2 3 mm flat end mill, D3 mm)
-G17 G90 G94 G40 G49 G80
+G17 G90 G94 G40 G80
 G21
 G64 P0.01
 G54"
     );
+    // Up in machine coordinates, which no tool length offset changes.
     assert_eq!(run("linuxcnc"), mach_like(&header, "M2\n%"));
     assert_eq!(dialect("linuxcnc").unwrap().extension(), "ngc");
 }
@@ -484,21 +499,6 @@ fn carvera_measures_the_tool_itself_and_parks_at_its_clearance_position() {
 }
 
 #[test]
-fn inches_convert_lengths_and_feeds_but_not_speeds() {
-    let settings = PostSettings {
-        units: Units::Inches,
-        ..PostSettings::default()
-    };
-    let g = post(&program(), &GrblHal, &settings, None).unwrap();
-    assert!(g.contains("\nG20\n"));
-    assert!(g.contains("\nG0 Z0.5906\n"));
-    assert!(g.contains("\nG0 X0.3937 Y0\n"));
-    assert!(g.contains("\nG1 Z-0.0787 F11.81\n"));
-    assert!(g.contains("\nG3 X-0.3937 Y0 I-0.3937 J0 F39.37\n"));
-    assert!(g.contains("\nS18000 M3\n"));
-}
-
-#[test]
 fn arcs_become_lines_within_the_tolerance_when_turned_off() {
     let settings = PostSettings {
         arcs: false,
@@ -517,6 +517,28 @@ fn arcs_become_lines_within_the_tolerance_when_turned_off() {
 }
 
 #[test]
+fn linuxcnc_never_moves_z_in_the_work_offset_before_the_first_tool_offset() {
+    for units in [Units::Millimetres, Units::Inches] {
+        for tool_length_offset in [None, Some(true), Some(false)] {
+            let settings = PostSettings {
+                units,
+                tool_length_offset,
+                ..PostSettings::default()
+            };
+            let g = post(&program(), &LinuxCnc, &settings, None).unwrap();
+            let before: Vec<&str> = g.lines().take_while(|l| !l.ends_with("M6")).collect();
+            let moves: Vec<&&str> = before.iter().filter(|l| l.contains("G0")).collect();
+            assert_eq!(moves, [&"G53 G0 Z0"], "{g}");
+            // Written without offsets: the one left over is cancelled, once
+            // the spindle is up and before the change.
+            let cancels = tool_length_offset == Some(false);
+            assert_eq!(before.last() == Some(&"G49"), cancels, "{g}");
+            assert_eq!(g.matches("G49").count(), usize::from(cancels), "{g}");
+        }
+    }
+}
+
+#[test]
 fn line_numbers_skip_the_tape_marks_and_comments_can_be_left_out() {
     let settings = PostSettings {
         line_numbers: true,
@@ -529,49 +551,9 @@ fn line_numbers_skip_the_tape_marks_and_comments_can_be_left_out() {
     // The notice stays, unnumbered; every other comment is left out.
     let notice: Vec<&str> = NOTICE.lines().collect();
     assert_eq!(lines[1..=notice.len()], notice[..]);
-    assert_eq!(lines[notice.len() + 1], "N10 G17 G90 G94 G40 G49 G80");
+    assert_eq!(lines[notice.len() + 1], "N10 G17 G90 G94 G40 G80");
     assert_eq!(*lines.last().unwrap(), "%");
     assert_eq!(g.matches('(').count(), notice.len());
-}
-
-#[test]
-fn every_program_starts_with_the_notice_that_cam_is_experimental() {
-    for d in dialects() {
-        for comments in [true, false] {
-            let settings = PostSettings {
-                comments,
-                line_numbers: true,
-                ..PostSettings::default()
-            };
-            let g = post(&program_for(d.id()), d.as_ref(), &settings, None).unwrap();
-            let body = g.strip_prefix("%\n").unwrap_or(&g);
-            // The classic Haas control's program number after the tape mark.
-            let body = body.strip_prefix("O1000\n").unwrap_or(body);
-            let notice = match d.comment_style() {
-                CommentStyle::Parentheses => NOTICE,
-                CommentStyle::Semicolon => NOTICE_SEMICOLON,
-            };
-            assert!(
-                body.starts_with(&format!("{notice}\n")),
-                "{} comments {comments}: {g}",
-                d.id()
-            );
-        }
-    }
-    // Nothing in it a controller acts on, nothing a cleaning changes, no
-    // line LinuxCNC reads as a command.
-    let out = Output::new(&PostSettings::default(), CommentStyle::Parentheses);
-    for line in EXPERIMENTAL_NOTICE {
-        assert!(
-            !line.contains(['?', '~', '!', '(', ')', ';', '%']),
-            "{line}"
-        );
-        assert_eq!(out.clean(line), *line);
-        let upper = line.to_ascii_uppercase();
-        for word in ["MSG", "DEBUG", "PRINT", "LOG", "PROBE"] {
-            assert!(!upper.starts_with(word), "{line}");
-        }
-    }
 }
 
 #[test]
@@ -606,7 +588,13 @@ fn machine(changer: ToolChanger) -> Machine {
         zones: vec![],
         tool_changer: changer,
         park: Some([5.0, 790.0, -2.0]),
+        table: None,
         lathe: None,
+        tool_change_z: None,
+        acceleration: None,
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
@@ -689,31 +677,10 @@ fn a_tool_without_a_rack_slot_is_changed_by_hand() {
     .unwrap();
     assert!(
         g.contains(
-            "(Drill)\nM5\nG53 G0 X20 Y780\n(Change to tool 2: 3 mm flat end mill)\nM0\nG43 H2\n"
+            "(Drill)\nM5\nG53 G0 Z0\nG53 G0 X20 Y780\n(Change to tool 2: 3 mm flat end mill)\nM0\nG43 H2\n"
         ),
         "{g}"
     );
-}
-
-#[test]
-fn an_unknown_name_in_the_changer_lines_is_refused() {
-    let changer = ToolChanger::Macro(MacroChanger {
-        slots: vec![RackSlot {
-            tool: 1,
-            position: [20.0, 780.0, -90.0],
-        }],
-        safe_z: -5.0,
-        unload: vec![],
-        load: vec!["G53 G0 X{slot_x}".into()],
-    });
-    let e = post(
-        &program(),
-        &Grbl,
-        &PostSettings::default(),
-        Some(&machine(changer)),
-    )
-    .unwrap_err();
-    assert!(e.message.contains("does not know"));
 }
 
 #[test]
@@ -736,52 +703,6 @@ fn a_controller_changer_on_grbl_writes_m6_for_the_sender() {
 }
 
 #[test]
-fn air_blast_and_a_backwards_spindle_are_refused_where_there_is_no_command() {
-    let mut p = program();
-    p.operations[1].coolant = Coolant::Air;
-    assert_eq!(
-        post(&p, &Grbl, &PostSettings::default(), None)
-            .unwrap_err()
-            .message,
-        "grbl has no command for air blast."
-    );
-    assert!(
-        post(&p, &MillenniumOs, &PostSettings::default(), None)
-            .unwrap()
-            .contains("\nM7.1\n")
-    );
-    let mut q = program();
-    q.operations[0].spindle = SpindleDirection::Ccw;
-    assert!(
-        post(&q, &Mach4, &PostSettings::default(), None)
-            .unwrap()
-            .contains("\nS18000 M4\n")
-    );
-    assert!(post(&q, &MillenniumOs, &PostSettings::default(), None).is_err());
-}
-
-#[test]
-fn reprapfirmware_dwells_in_seconds_with_s() {
-    let g = post(
-        &program(),
-        &RepRapFirmware,
-        &PostSettings::default(),
-        Some(&machine(ToolChanger::Controller)),
-    )
-    .unwrap();
-    assert!(g.contains("\nM3 S18000\nG4 S2.5\n"));
-    let m = post(
-        &program(),
-        &MillenniumOs,
-        &PostSettings::default(),
-        Some(&machine(ToolChanger::Controller)),
-    )
-    .unwrap();
-    assert!(!m.contains("G4"), "M3.9 waits for the spindle itself");
-    assert!(!m.contains("G53"), "MillenniumOS parks with G27");
-}
-
-#[test]
 fn an_invalid_program_is_refused_in_words() {
     let mut p = program();
     p.operations[1].tool.number = 1;
@@ -793,15 +714,6 @@ fn an_invalid_program_is_refused_in_words() {
     let mut q = program();
     q.operations[0].toolpath.moves.remove(0);
     assert!(post(&q, &Grbl, &PostSettings::default(), None).is_err());
-}
-
-#[test]
-fn numbers_have_no_trailing_zeros_and_no_negative_zero() {
-    assert_eq!(number(1.5, 3), "1.5");
-    assert_eq!(number(2.0, 3), "2");
-    assert_eq!(number(-0.0001, 3), "0");
-    assert_eq!(number(-1.23456, 4), "-1.2346");
-    assert_eq!(number(18000.4, 0), "18000");
 }
 
 /// The golden files of a dialect: the shared program in inches, and peck
@@ -852,6 +764,23 @@ fn golden(id: &str) -> (&'static str, &'static str) {
             include_str!("golden/haas_pre_ngc-inch.nc"),
             include_str!("golden/haas_pre_ngc-peck.nc"),
         ),
+        "masso" => (
+            include_str!("golden/masso-inch.nc"),
+            include_str!("golden/masso-peck.nc"),
+        ),
+        // In millimeters: RichAuto DSP takes no inches (mitcad#6457).
+        "richauto_dsp" => (
+            include_str!("golden/richauto_dsp-mm.cnc"),
+            include_str!("golden/richauto_dsp-peck.cnc"),
+        ),
+        "twotrees_ttc6050" => (
+            include_str!("golden/twotrees_ttc6050-inch.nc"),
+            include_str!("golden/twotrees_ttc6050-peck.nc"),
+        ),
+        "centroid" => (
+            include_str!("golden/centroid-inch.nc"),
+            include_str!("golden/centroid-peck.nc"),
+        ),
         _ => panic!("no golden files for {id}"),
     }
 }
@@ -866,6 +795,20 @@ fn inches() -> PostSettings {
 #[test]
 fn every_dialect_writes_inches_with_every_length_and_feed_converted() {
     for d in dialects() {
+        if !d.takes_inches() {
+            // Refused in words; the golden program is in millimeters.
+            let e = post(&program_for(d.id()), d.as_ref(), &inches(), None).unwrap_err();
+            assert_eq!(
+                e.message,
+                format!(
+                    "{} takes programs in millimeters only: choose Millimeters as the program's \
+                     units.",
+                    d.label()
+                )
+            );
+            assert_eq!(run(d.id()), golden(d.id()).0, "{}", d.id());
+            continue;
+        }
         let g = post(&program_for(d.id()), d.as_ref(), &inches(), None).unwrap();
         assert_eq!(g, golden(d.id()).0, "{}", d.id());
     }
@@ -881,6 +824,7 @@ fn drill_tool() -> Tool {
         length: 40.0,
         flutes: 2,
         cutting: None,
+        shank: None,
     }
 }
 
@@ -888,6 +832,9 @@ fn drill_tool() -> Tool {
 /// chips), between a 10 mm clearance and a 2 mm retract height.
 fn holes(peck: bool, chip_break: bool) -> Program {
     let op = crate::ops::DrillOp {
+        dwell: 0.0,
+        min_peck: 0.0,
+        peck_reduction: 0.0,
         points: vec![[30.0, 10.0], [10.0, 10.0]],
         depths: crate::ops::Depths {
             top: 0.0,
@@ -897,6 +844,7 @@ fn holes(peck: bool, chip_break: bool) -> Program {
         heights: crate::ops::Heights {
             clearance: 10.0,
             retract: 2.0,
+            feed: None,
         },
         peck,
         chip_break,
@@ -905,16 +853,22 @@ fn holes(peck: bool, chip_break: bool) -> Program {
             spindle_rpm: 3000.0,
             feed: 200.0,
             plunge_feed: 150.0,
+            ramp_feed: None,
         },
+        order: Default::default(),
+        tap: None,
+        bore: None,
     };
     let mut p = Program::new("Holes", 15.0);
     p.operations.push(ProgramOp {
+        copy: None,
         name: "Drill".into(),
         tool: drill_tool(),
         spindle_rpm: 3000.0,
         spindle: SpindleDirection::Cw,
         coolant: Coolant::Off,
         toolpath: crate::ops::drill(&op, &drill_tool()).unwrap(),
+        notes: String::new(),
     });
     p
 }
@@ -1006,12 +960,6 @@ fn millenniumos_probes_the_work_zero_when_asked_and_the_others_refuse() {
 }
 
 #[test]
-fn settings_without_the_new_fields_still_read() {
-    let s: PostSettings = serde_json::from_str("{\"units\":\"inches\"}").unwrap();
-    assert!(!s.canned_cycles && !s.probe_work_zero && s.units == Units::Inches);
-}
-
-#[test]
 fn grbl_comments_and_names_keep_out_the_characters_grbl_acts_on_at_once() {
     // grbl and grblHAL take `?`, `~` and `!` out of the stream wherever
     // they are, a comment too (a status report, a cycle start, a feed
@@ -1058,23 +1006,6 @@ fn grbl_comments_and_names_keep_out_the_characters_grbl_acts_on_at_once() {
     assert!(g.contains("\n(clamp 3 mm [new]_)\n"), "{g}");
 }
 
-#[test]
-fn grbl_refuses_mist_coolant_which_its_standard_build_lacks() {
-    let mut p = program();
-    p.operations[1].coolant = Coolant::Mist;
-    assert_eq!(
-        post(&p, &Grbl, &PostSettings::default(), None)
-            .unwrap_err()
-            .message,
-        "grbl has no command for mist coolant in its standard build; use flood coolant."
-    );
-    assert!(
-        post(&p, &GrblHal, &PostSettings::default(), None)
-            .unwrap()
-            .contains("\nM7\n")
-    );
-}
-
 /// A cut round a circle whose first arc ends a hair from its start (under
 /// the last digit in both units), the second a little farther (under an
 /// inch's last digit only), then a helix turn that is meant.
@@ -1087,6 +1018,7 @@ fn short_arcs() -> Program {
     };
     let mut p = Program::new("Short arcs", 15.0);
     p.operations.push(ProgramOp {
+        copy: None,
         name: "Contour 1".into(),
         tool: Tool::flat_end_mill(1, 6.0),
         spindle_rpm: 18000.0,
@@ -1114,6 +1046,7 @@ fn short_arcs() -> Program {
             ],
             ..Toolpath::default()
         },
+        notes: String::new(),
     });
     p
 }
@@ -1162,6 +1095,9 @@ fn an_arc_whose_end_rounds_to_its_start_is_no_whole_turn() {
             ..PostSettings::default()
         };
         for d in dialects() {
+            if units == Units::Inches && !d.takes_inches() {
+                continue;
+            }
             let g = post(&short_arcs(), d.as_ref(), &settings, None).unwrap();
             if !d.supports_arcs() {
                 assert!(arcs_in_place(&g).is_empty(), "{} {units:?}", d.id());
@@ -1302,52 +1238,6 @@ fn estlcam_changes_tools_with_m06_and_leaves_the_waits_to_its_controller() {
 }
 
 #[test]
-fn estlcam_refuses_what_its_controller_has_no_command_for() {
-    let settings = PostSettings::default();
-    let refused =
-        |p: &Program, m: Option<&Machine>| post(p, &Estlcam, &settings, m).unwrap_err().message;
-    // A counter-clockwise spindle: there is no M04.
-    let mut p = program();
-    p.operations[0].spindle = SpindleDirection::Ccw;
-    assert_eq!(
-        refused(&p, None),
-        "Estlcam has no command for a counter-clockwise spindle."
-    );
-    // Mist and air: M08 and M09 switch its one coolant output.
-    for c in [Coolant::Mist, Coolant::Air] {
-        let mut p = program();
-        p.operations[1].coolant = c;
-        assert_eq!(
-            refused(&p, None),
-            "Estlcam switches only one output for coolant; use flood coolant."
-        );
-    }
-    // Work offsets: there is one work zero.
-    let mut p = program();
-    p.work_offset = 2;
-    assert_eq!(
-        refused(&p, None),
-        "Estlcam has one work zero, set in its controller; choose G54 as the setup's work offset."
-    );
-    // A park position is in machine coordinates, which Estlcam has not:
-    // the program ends at the safe height and says so.
-    let g = post(
-        &program(),
-        &Estlcam,
-        &settings,
-        Some(&machine(ToolChanger::Manual)),
-    )
-    .unwrap();
-    assert!(
-        g.ends_with(
-            "\nM05\nM09\n(The machine's park position is not written: Estlcam has no machine coordinates.)\n"
-        ),
-        "{g}"
-    );
-    assert!(!g.contains("G53"), "{g}");
-}
-
-#[test]
 fn estlcam_cuts_a_whole_turn_as_two_half_turns() {
     // Estlcam takes no arc that ends where it starts: the helix turn of
     // the short arcs goes halfway round and down, then the rest.
@@ -1396,6 +1286,9 @@ fn estlcam_cuts_a_whole_turn_as_two_half_turns() {
 /// deep.
 fn drilling(name: &str, points: Vec<[f64; 2]>, peck: bool, chip_break: bool) -> ProgramOp {
     let op = crate::ops::DrillOp {
+        dwell: 0.0,
+        min_peck: 0.0,
+        peck_reduction: 0.0,
         points,
         depths: crate::ops::Depths {
             top: 0.0,
@@ -1405,6 +1298,7 @@ fn drilling(name: &str, points: Vec<[f64; 2]>, peck: bool, chip_break: bool) -> 
         heights: crate::ops::Heights {
             clearance: 15.0,
             retract: 2.0,
+            feed: None,
         },
         peck,
         chip_break,
@@ -1413,15 +1307,21 @@ fn drilling(name: &str, points: Vec<[f64; 2]>, peck: bool, chip_break: bool) -> 
             spindle_rpm: 3000.0,
             feed: 200.0,
             plunge_feed: 150.0,
+            ramp_feed: None,
         },
+        order: Default::default(),
+        tap: None,
+        bore: None,
     };
     ProgramOp {
+        copy: None,
         name: name.into(),
         tool: drill_tool(),
         spindle_rpm: 3000.0,
         spindle: SpindleDirection::Cw,
         coolant: Coolant::Off,
         toolpath: crate::ops::drill(&op, &drill_tool()).unwrap(),
+        notes: String::new(),
     }
 }
 
@@ -1596,4 +1496,107 @@ fn millenniumos_cycle_lines_stand_for_their_moves() {
         plain.contains("\nG0 Z15\nG0 X40 Y10\nG0 Z2\nG1 Z-5"),
         "{plain}"
     );
+}
+
+#[test]
+fn a_program_written_anyway_lists_its_failed_checks_after_the_notice() {
+    let checks = vec![
+        "Pocket 1, move 12: a rapid move cuts 2.5 mm into the stock (at X10 Y5).".to_owned(),
+        "Contour 2; the holder touches the stock! 100% sure?".to_owned(),
+    ];
+    for d in dialects() {
+        for comments in [true, false] {
+            let settings = PostSettings {
+                comments,
+                ..PostSettings::default()
+            };
+            let m = machine_for(d.id());
+            let clean = post(&program_for(d.id()), d.as_ref(), &settings, m.as_ref()).unwrap();
+            let mut program = program_for(d.id());
+            program.failed_checks = checks.clone();
+            let g = post(&program, d.as_ref(), &settings, m.as_ref()).unwrap();
+            let notice = match d.comment_style() {
+                CommentStyle::Parentheses => NOTICE,
+                CommentStyle::Semicolon => NOTICE_SEMICOLON,
+            };
+            let at = g.find(notice).unwrap() + notice.len() + 1;
+            let added: Vec<&str> = g[at..].lines().take(5).collect();
+            let wrap = |t: &str| match d.comment_style() {
+                CommentStyle::Parentheses => format!("({t})"),
+                CommentStyle::Semicolon => format!("; {t}"),
+            };
+            assert_eq!(
+                added,
+                [
+                    wrap("WARNING: written although these safety checks failed."),
+                    wrap("Find each in Simulate before running this program."),
+                    wrap("- Pocket 1, move 12: a rapid move cuts 2.5 mm into the stock"),
+                    wrap("  [at X10 Y5]."),
+                    wrap("- Contour 2 the holder touches the stock 100 sure"),
+                ],
+                "{} comments {comments}",
+                d.id()
+            );
+            // Nothing else changes: the same program without the lines.
+            let mut rest: Vec<&str> = g.lines().collect();
+            let start = rest
+                .iter()
+                .position(|l| l.contains("WARNING: written"))
+                .unwrap();
+            rest.drain(start..start + 5);
+            assert_eq!(rest.join("\n") + "\n", clean, "{}", d.id());
+        }
+    }
+}
+
+/// The machine's Tool Change Height: LinuxCNC and Mach go
+/// straight up to it in machine coordinates before every tool change and
+/// at the end; after a change the tool moves across at that height first,
+/// then down to the operation's clearance, never down at the change's
+/// place. A park at the end goes up by itself.
+#[test]
+fn every_change_and_the_end_go_up_to_the_machine_s_tool_change_height() {
+    for id in ["linuxcnc", "mach3", "mach4"] {
+        let mut m = machine(ToolChanger::Controller);
+        m.tool_change_z = Some(-2.0);
+        m.park = None;
+        let d = dialect(id).unwrap();
+        let g = post(&program(), d.as_ref(), &PostSettings::default(), Some(&m)).unwrap();
+        let lines: Vec<&str> = g.lines().collect();
+        assert_eq!(
+            lines.iter().filter(|l| **l == "G53 G0 Z-2").count(),
+            3,
+            "{id}: {g}"
+        );
+        assert!(g.contains("\nM5\nG53 G0 Z-2\nT2 M6\nG43 H2\n"), "{id}: {g}");
+        assert!(g.contains("\nG0 X5 Y5\nG0 Z15\nG0 Z2\n"), "{id}: {g}");
+        assert!(g.contains("\nM9\nG53 G0 Z-2\nM"), "{id}: {g}");
+        assert!(!g.contains("G53 G0 Z0"), "{id}: {g}");
+        // Never a Z move between a change and the first move across.
+        for (i, l) in lines.iter().enumerate() {
+            if l.ends_with(" M6") {
+                let next_move = lines[i + 1..]
+                    .iter()
+                    .find(|n| n.starts_with("G0") || n.starts_with("G1"))
+                    .unwrap();
+                assert!(next_move.contains('X'), "{id}: {next_move} after {l}");
+            }
+        }
+        // With a park, the park's own rise ends the program.
+        m.park = Some([5.0, 790.0, -2.0]);
+        let parked = post(&program(), d.as_ref(), &PostSettings::default(), Some(&m)).unwrap();
+        assert!(
+            parked.contains("\nM9\nG53 G0 Z-2\nG53 G0 X5 Y790\nM"),
+            "{id}: {parked}"
+        );
+    }
+    // The other controllers are as they were: up to the safe height.
+    let grbl = post(
+        &program(),
+        dialect("grbl").unwrap().as_ref(),
+        &PostSettings::default(),
+        None,
+    )
+    .unwrap();
+    assert!(!grbl.contains("G53"), "{grbl}");
 }

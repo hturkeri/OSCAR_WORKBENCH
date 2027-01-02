@@ -18,8 +18,6 @@
 use serde_json::json;
 
 use crate::features::construction::point::PointDefinition;
-use crate::features::path::CurvePath;
-use crate::features::spatial_path::SpatialPath;
 use crate::features::spatial_sketch::{
     SpatialAxis, SpatialConstraintKind, SpatialDimensionKind, SpatialSense, SpatialSource,
 };
@@ -410,69 +408,6 @@ fn a_pattern_converts_and_keeps_binding_its_copies() {
     assert_eq!(back.patterns, planar.patterns);
 }
 
-/// W16: a sketch used as a Pipe's path converts, and the Pipe keeps its
-/// pieces in their order through the rewritten path (the same curves,
-/// chained, running the same way).
-#[test]
-fn a_pipe_path_sketch_converts_and_the_pipe_keeps_its_path() {
-    let mut doc = Document::new(MockKernel::default());
-    let planar = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
-    let ((first, second), _) = doc
-        .edit_sketch(planar, "Add Line", |e| {
-            let first = e.add_line(
-                PointInput::At([0.0, 0.0]),
-                PointInput::At([40.0, 0.0]),
-                false,
-                false,
-            )?;
-            let end = match e.def.entity(first).map(|x| &x.kind) {
-                Some(EntityKind::Line { end, .. }) => *end,
-                _ => return Err("a line".to_owned()),
-            };
-            let second = e.add_line(
-                PointInput::Existing(end),
-                PointInput::At([40.0, 30.0]),
-                false,
-                false,
-            )?;
-            Ok((first, second))
-        })
-        .unwrap();
-    let tube = doc
-        .add_feature(
-            &def(json!({"type": "pipe", "size": 4, "operation": "new_body",
-                        "path": {"sketch": planar, "curves": [second.curve_name()],
-                                 "chain": true}})),
-            None,
-        )
-        .unwrap()
-        .uid;
-    let before = path_of(&doc, tube);
-    let converted = doc.convert_sketch_to_spatial(planar).unwrap();
-    assert_eq!(converted.rewritten, [(tube, "Pipe1".to_owned())]);
-    let FeatureDef::Pipe(pipe) = &doc.feature(tube).unwrap().def else {
-        panic!("a pipe");
-    };
-    assert_eq!(
-        pipe.path,
-        CurvePath::Spatial(SpatialPath {
-            sketch: planar,
-            curves: vec![second],
-            reversed: true,
-            chain: true,
-        })
-    );
-    assert_eq!(status(&doc, tube), FeatureStatus::Ok);
-    assert_eq!(path_of(&doc, tube), before);
-    assert!(before.contains(&first.curve_name()), "{before}");
-    // Undo puts the planar path back.
-    doc.undo();
-    let FeatureDef::Pipe(pipe) = &doc.feature(tube).unwrap().def else {
-        panic!("a pipe");
-    };
-    assert!(matches!(pipe.path, CurvePath::Sketch(_)), "{:?}", pipe.path);
-}
-
 /// W16: a later sketch's linked projection of a converted sketch's line
 /// keeps following its dimension; converted too, the later sketch keeps
 /// its projection linked (a construction line whose ends are attached to
@@ -731,4 +666,142 @@ fn a_3d_path_keeps_its_direction_back_in_2d() {
     assert_eq!(swept_path(&doc, tube), backward);
     assert_eq!(swept_path(&doc, sweep), forward);
     places(&doc);
+}
+
+/// mitcad#4724: a slot positioned from its centre line's middle and sized
+/// tip to tip (dimensions from midpoints, mitcad#4587) converts with the
+/// same geometry, freedom and dimension values, each midpoint a point held
+/// there; the driven distance measures the same; one Undo takes it back to
+/// the planar sketch with its midpoint dimensions.
+#[test]
+fn a_slot_with_midpoint_dimensions_converts_and_undo_takes_it_back() {
+    use crate::features::ValueInput;
+    use crate::sketch::DimensionKind;
+    use crate::sketch::tools::SlotMode;
+    let mut doc = Document::new(MockKernel::default());
+    let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+    let ((centre_line, arcs, reach), _) = doc
+        .edit_sketch(sketch, "Add Slot", |e| {
+            let origin = e.add_point([0.0, 0.0]);
+            e.def.entity_mut(origin).expect("the point").fixed = true;
+            let curves = e.slot(
+                SlotMode::CenterToCenter {
+                    a: PointInput::At([10.0, 5.0]),
+                    b: PointInput::At([30.0, 5.0]),
+                },
+                6.0,
+                false,
+            )?;
+            let centre_line = e
+                .def
+                .entities
+                .iter()
+                .rev()
+                .find(|x| x.construction && matches!(x.kind, EntityKind::Line { .. }))
+                .map(|x| x.id)
+                .expect("the slot's centre line");
+            // The outline: top, the arc at b, bottom, the arc at a.
+            let arcs = [curves[3], curves[1]];
+            let number = |v: f64| ValueInput::Number(v);
+            e.add_dimension(
+                DimensionKind::Diameter { curve: arcs[1] },
+                Some(&number(6.0)),
+                false,
+                None,
+            )?;
+            e.add_dimension(
+                DimensionKind::Distance {
+                    a: Ref::Mid(arcs[0]),
+                    b: Ref::Mid(arcs[1]),
+                },
+                Some(&number(40.0)),
+                false,
+                None,
+            )?;
+            e.add_dimension(
+                DimensionKind::HorizontalDistance {
+                    a: Ref::Point(origin),
+                    b: Ref::Mid(centre_line),
+                    signed: false,
+                    reversed: false,
+                },
+                Some(&number(25.0)),
+                false,
+                None,
+            )?;
+            e.add_dimension(
+                DimensionKind::VerticalDistance {
+                    a: Ref::Point(origin),
+                    b: Ref::Mid(centre_line),
+                    signed: false,
+                    reversed: false,
+                },
+                Some(&number(10.0)),
+                false,
+                None,
+            )?;
+            let reach = e.add_dimension(
+                DimensionKind::Distance {
+                    a: Ref::Point(origin),
+                    b: Ref::Mid(centre_line),
+                },
+                None,
+                true,
+                None,
+            )?;
+            Ok((centre_line, arcs, reach))
+        })
+        .unwrap();
+    let FeatureDef::Sketch(planar) = doc.feature(sketch).unwrap().def.clone() else {
+        panic!("a planar sketch");
+    };
+    let before = (*doc.sketch_output(sketch).unwrap().solved).clone();
+    let middle = |curve: EntityUid| {
+        let m = before.curves[&curve].middle().expect("a line or an arc");
+        [m[0], m[1], 0.0]
+    };
+    assert!(
+        (before.status.driven[&reach] - 25.0f64.hypot(10.0)).abs() < TOL,
+        "{:?}",
+        before.status
+    );
+
+    let converted = doc.convert_sketch_to_spatial(sketch).unwrap();
+    assert_eq!(type_of(&doc, sketch), "spatial_sketch");
+    assert_eq!(status(&doc, sketch), FeatureStatus::Ok);
+    assert_eq!(
+        converted.status.dof, before.status.dof,
+        "{:?}",
+        converted.status
+    );
+    assert!(converted.status.redundant.is_empty());
+    // The same places, and one point at each midpoint measured from.
+    for (id, at) in &before.points {
+        assert!(
+            near(point(&doc, sketch, *id), [at[0], at[1], 0.0]),
+            "p{}",
+            id.0
+        );
+    }
+    let mut curves: Vec<EntityUid> = converted.midpoints.iter().map(|m| m.1).collect();
+    let mut expected = vec![centre_line, arcs[0], arcs[1]];
+    curves.sort();
+    expected.sort();
+    assert_eq!(curves, expected);
+    for (made, curve, _) in &converted.midpoints {
+        assert!(near(point(&doc, sketch, *made), middle(*curve)));
+    }
+    // The driven dimension measures the same.
+    let measured = converted.status.measured[&reach];
+    assert!((measured - before.status.driven[&reach]).abs() < TOL);
+
+    // One Undo takes it back, with the midpoint dimensions.
+    assert_eq!(doc.undo().as_deref(), Some("Convert Sketch1 to 3D Sketch"));
+    assert_eq!(doc.feature(sketch).unwrap().def, FeatureDef::Sketch(planar));
+    assert_eq!(status(&doc, sketch), FeatureStatus::Ok);
+    let again = &doc.sketch_output(sketch).unwrap().solved;
+    for (id, at) in &before.points {
+        let p = again.points[id];
+        assert!(near([p[0], p[1], 0.0], [at[0], at[1], 0.0]), "p{}", id.0);
+    }
 }

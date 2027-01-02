@@ -5,7 +5,7 @@
 # check-all sources: app/OcctViewer.cpp app/framework/CommandSession.cpp app/framework/TestDriver.cpp tools/cli
 # check-all sources: tools/ui-scripts/view-click-adds.mitcad-ui tools/ui-scripts/view-click-adds.json
 # Click adds to the selection in the 3D view (mitcad#3242, GitHub
-# mitcad/Mitcad#822), Preferences › General, through the real UI: off by
+# mitcad/Mitcad#822), Preferences › Design, through the real UI: off by
 # default a click replaces and Ctrl or Shift adds; on, plain clicks on two
 # faces select both, a selected face clicked again is removed, empty space
 # and Esc clear; a window, a right click, Offset Plane's input and sketch
@@ -21,7 +21,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-view-click-adds.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-view-click-adds.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=30
 export MITCAD_TEST_INPUT=$here/ui-scripts/view-click-adds.mitcad-ui

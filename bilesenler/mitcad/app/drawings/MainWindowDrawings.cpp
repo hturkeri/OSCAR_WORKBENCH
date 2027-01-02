@@ -10,25 +10,29 @@
 
 #include <algorithm>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
-#include <QDoubleSpinBox>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QKeySequence>
 #include <QLabel>
+#include <QPushButton>
 #include <QMenu>
+#include <QPushButton>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QtLogging>
@@ -38,13 +42,19 @@
 #include "../OcctViewer.hpp"
 #include "../browser/BrowserBackground.hpp"
 #include "../browser/BrowserController.hpp"
+#include "../commands/CommandSupport.hpp"
 #include "../framework/CommandLayout.hpp"
 #include "../framework/CommandRegistry.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/FloatingLayout.hpp"
 #include "../framework/GlassCard.hpp"
 #include "../framework/Json.hpp"
+#include "../framework/LengthField.hpp"
 #include "../framework/Ribbon.hpp"
+#include "../framework/SheetStockFields.hpp"
+#include "../framework/Theme.hpp"
+#include "AssemblyInstructions.hpp"
+#include "DrawingSketchEditor.hpp"
 #include "DrawingTemplates.hpp"
 #include "DrawingTools.hpp"
 #include "DrawingWorkspace.hpp"
@@ -53,6 +63,7 @@
 #include "../view/VersionWatermark.hpp"
 #include "../view/SpaceMouseController.hpp"
 #include "../view/SpaceMouseSheet.hpp"
+#include "../mcp/LogNames.hpp"
 #ifdef MITCAD_MACOS_NATIVE_UI
 #include "../platform/NativeMacWindow.hpp"
 #endif
@@ -69,15 +80,35 @@ QJsonObject cameraOf(const OcctViewer& viewer) {
           {QStringLiteral("up"), QJsonArray{up.X() + 0.0, up.Y() + 0.0, up.Z() + 0.0}}};
 }
 
+// What Create Drawing's kind Assembly Instructions (mitcad#7285) needs of
+// the design.
+struct InstructionsOffer {
+  // Left out of the kinds (Create Drawing of Flat Pattern).
+  bool offered = true;
+  // The exploded view the dialog opens with, at this kind; empty: the dialog
+  // opens at Drawing.
+  QString explode;
+  drawings::InstructionsChoice start;
+  // The component's exploded views now, the one to choose first before the
+  // others.
+  std::function<QList<drawings::InstructionsView>()> views;
+  // Auto Explode for a view without steps (empty: a new one); false when it
+  // was refused (the window says why).
+  std::function<bool(const QString& explode)> autoExplode;
+};
+
 // Create Drawing's question: a drawing (the first sheet's template, size,
-// orientation and projection method, the model's names) or a cut sheet
-// (mitcad#853: the material's width and height, mm, as `kind`
-// "cut_sheet"), or none when cancelled. A template chosen brings its own
+// orientation and projection method, the model's names), a cut sheet
+// (mitcad#853: the material's width and height, in `unit`, as `kind`
+// "cut_sheet") or assembly instructions (mitcad#7285: `kind`
+// "instructions", the exploded view and the pages' choices), or none when
+// cancelled. A template chosen brings its own
 // sheet size; it opens with `start` (mitcad#1218: the last choice, else
 // ISO), and a drawing's answer names its template's choice as
 // `template_choice`, to be kept for the next time.
 std::optional<QJsonObject> askNewDrawing(QWidget* parent, const QList<drawings::TemplateChoice>& templates,
-                                         const drawings::StartingChoice& start) {
+                                         const drawings::StartingChoice& start, const QString& unit,
+                                         const InstructionsOffer& instructions) {
   QDialog dialog(parent);
   dialog.setWindowTitle(QObject::tr("Create Drawing"));
   auto* form = new QFormLayout(&dialog);
@@ -91,9 +122,34 @@ std::optional<QJsonObject> askNewDrawing(QWidget* parent, const QList<drawings::
   // A drawing, or a cut sheet of flat parts at 1:1 (mitcad#853).
   QComboBox* kind = combo({{QStringLiteral("drawing"), QObject::tr("Drawing")},
                            {QStringLiteral("cut_sheet"), QObject::tr("Cut Sheet")}});
+  // A picture manual of an exploded view (mitcad#7285).
+  if (instructions.offered) {
+    kind->addItem(QObject::tr("Assembly Instructions"), QStringLiteral("instructions"));
+  }
   kind->setObjectName(QStringLiteral("drawingKind"));
-  kind->setToolTip(QObject::tr("A drawing of views, or a cut sheet of flat components at 1:1 for cutting"));
+  kind->setToolTip(instructions.offered
+                       ? QObject::tr("Views, a cut sheet at 1:1 for cutting, or a page for each step of an exploded view")
+                       : QObject::tr("A drawing of views, or a cut sheet of flat components at 1:1 for cutting"));
   form->addRow(QObject::tr("&Kind"), kind);
+  // The instructions' exploded view; without one, or with one that has no
+  // steps, why there is nothing to make and Auto Explode.
+  auto* explodeBox = new QComboBox;
+  explodeBox->setObjectName(QStringLiteral("drawingExplode"));
+  explodeBox->setToolTip(QObject::tr("The instructions go through its steps from the last to the first"));
+  form->addRow(QObject::tr("&Exploded view"), explodeBox);
+  auto* noSteps = new QWidget;
+  auto* noStepsRow = new QHBoxLayout(noSteps);
+  noStepsRow->setContentsMargins(0, 0, 0, 0);
+  auto* noStepsText = new QLabel;
+  noStepsText->setObjectName(QStringLiteral("drawingNoSteps"));
+  noStepsText->setWordWrap(true);
+  auto* autoExplode = new QPushButton(QObject::tr("&Auto Explode"));
+  autoExplode->setObjectName(QStringLiteral("drawingAutoExplode"));
+  autoExplode->setAutoDefault(false);
+  autoExplode->setToolTip(QObject::tr("Moves each component out from the assembly's center: one step for each"));
+  noStepsRow->addWidget(noStepsText, 1);
+  noStepsRow->addWidget(autoExplode);
+  form->addRow(noSteps);
   auto* templateBox = new QComboBox;
   templateBox->setObjectName(QStringLiteral("drawingTemplate"));
   for (const drawings::TemplateChoice& choice : templates) {
@@ -162,35 +218,135 @@ std::optional<QJsonObject> askNewDrawing(QWidget* parent, const QList<drawings::
                             .arg(choiceName(templateBox->currentData().toString()), sizeRows.text(),
                                  orientation->currentData().toString(), projection->currentData().toString(),
                                  drawings::startSourceName(start.source), standard->currentData().toString());
-  // A cut sheet's material, 600 x 300 mm unless typed.
-  const auto length = [](double value, const char* name) {
-    auto* box = new QDoubleSpinBox;
-    box->setObjectName(QString::fromLatin1(name));
-    box->setRange(1.0, 100000.0);
-    box->setDecimals(1);
-    box->setSuffix(QStringLiteral(" mm"));
-    box->setValue(value);
-    return box;
+  // A cut sheet's material, 600 x 300 mm unless typed, in the design's unit
+  // or as expressions (mitcad#7222).
+  LengthField* width = sheetstock::widthField(QStringLiteral("drawingCutWidth"), unit);
+  LengthField* height = sheetstock::heightField(QStringLiteral("drawingCutHeight"), unit);
+  width->setMillimetres(600.0);
+  height->setMillimetres(300.0);
+  form->addRow(sheetstock::widthWords(), width);
+  form->addRow(sheetstock::heightWords(), height);
+  QLabel* wrong = sheetstock::problemLabel(QStringLiteral("drawingCutProblem"));
+  form->addRow(wrong);
+  // The instructions' pages (mitcad#7285).
+  auto* stepsPerPage = new QComboBox;
+  stepsPerPage->setObjectName(QStringLiteral("drawingStepsPerPage"));
+  for (const int steps : drawings::stepsPerPageChoices()) {
+    stepsPerPage->addItem(QString::number(steps), steps);
+  }
+  stepsPerPage->setCurrentIndex(std::max(0, stepsPerPage->findData(instructions.start.stepsPerPage)));
+  stepsPerPage->setToolTip(QObject::tr("How many steps share a page"));
+  form->addRow(QObject::tr("Steps per page"), stepsPerPage);
+  auto* partsPage = new QCheckBox(QObject::tr("Parts page"));
+  partsPage->setObjectName(QStringLiteral("drawingPartsPage"));
+  partsPage->setChecked(instructions.start.partsPage);
+  partsPage->setToolTip(QObject::tr("Each different component once, with its picture, name, number and count"));
+  form->addRow(partsPage);
+  auto* cover = new QCheckBox(QObject::tr("Cover"));
+  cover->setObjectName(QStringLiteral("drawingCover"));
+  cover->setChecked(instructions.start.cover);
+  cover->setToolTip(QObject::tr("A first page with the assembled design and its name"));
+  form->addRow(cover);
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  // The exploded views read again, `chosen` kept when it is still there.
+  QList<drawings::InstructionsView> views;
+  const auto readViews = [&views, &instructions, explodeBox](const QString& chosen) {
+    if (instructions.views) {
+      views = instructions.views();
+    }
+    const QSignalBlocker blocked(explodeBox);
+    explodeBox->clear();
+    for (const drawings::InstructionsView& view : views) {
+      explodeBox->addItem(view.name, view.name);
+    }
+    explodeBox->setCurrentIndex(std::max(0, explodeBox->findData(chosen)));
   };
-  QDoubleSpinBox* width = length(600.0, "drawingCutWidth");
-  QDoubleSpinBox* height = length(300.0, "drawingCutHeight");
-  form->addRow(QObject::tr("&Width"), width);
-  form->addRow(QObject::tr("&Height"), height);
-  const auto showKind = [form, kind, templateBox, orientation, projection, standard, width, height, &sizeRows] {
-    const bool cut = kind->currentData().toString() == QStringLiteral("cut_sheet");
-    for (QWidget* field : {static_cast<QWidget*>(templateBox), static_cast<QWidget*>(orientation),
-                           static_cast<QWidget*>(projection), static_cast<QWidget*>(standard)}) {
-      form->setRowVisible(field, !cut);
+  readViews(instructions.explode);
+  const auto showExplode = [&views, form, kind, explodeBox, noSteps, noStepsText, buttons] {
+    const bool chosen = kind->currentData().toString() == QStringLiteral("instructions");
+    const bool any = !views.isEmpty();
+    const bool steps = any && views.value(explodeBox->currentIndex()).steps > 0;
+    form->setRowVisible(explodeBox, chosen && any);
+    form->setRowVisible(noSteps, chosen && !steps);
+    setRoleStyleSheet(noStepsText, ColorRole::TextSecondary);
+    noStepsText->setText(any ? QObject::tr("This exploded view has no steps yet. Each step is a page of the "
+                                           "instructions.")
+                             : QObject::tr("There is no exploded view yet. Each of its steps is a page of the "
+                                           "instructions."));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(!chosen || steps);
+  };
+  QObject::connect(explodeBox, &QComboBox::currentIndexChanged, &dialog, showExplode);
+  QObject::connect(autoExplode, &QPushButton::clicked, &dialog,
+                   [&views, &instructions, explodeBox, noStepsText, readViews, showExplode] {
+                     const QString view = explodeBox->currentData().toString();
+                     const bool done = instructions.autoExplode && instructions.autoExplode(view);
+                     readViews(view);
+                     showExplode();
+                     if (!done) {
+                       noStepsText->setText(QObject::tr("Auto Explode made no steps. Add them with Explode… in the "
+                                                        "Assemble group."));
+                       setErrorStyleSheet(noStepsText);
+                     }
+                     qDebug().noquote() << QStringLiteral("Create Drawing: Auto Explode, %1 exploded view(s)")
+                                               .arg(views.size());
+                   });
+  // The instructions' pages have a size and an orientation of their own:
+  // the drawing's and theirs change places with the kind.
+  struct Sheet {
+    QString size;
+    QString orientation;
+  };
+  Sheet waiting{instructions.start.size, instructions.start.orientation};
+  bool pages = false; // the rows show the instructions' ones
+  const auto showKind = [form, kind, templateBox, orientation, projection, standard, width, height, stepsPerPage,
+                         partsPage, cover, showExplode, &sizeRows, &waiting, &pages] {
+    const QString chosen = kind->currentData().toString();
+    const bool cut = chosen == QStringLiteral("cut_sheet");
+    const bool manual = chosen == QStringLiteral("instructions");
+    if (!cut && manual != pages) {
+      pages = manual;
+      const Sheet shown{sizeRows.text(), orientation->currentData().toString()};
+      sizeRows.set(waiting.size);
+      orientation->setCurrentIndex(std::max(0, orientation->findData(waiting.orientation)));
+      waiting = shown;
+    }
+    for (QWidget* field : {static_cast<QWidget*>(templateBox), static_cast<QWidget*>(projection),
+                           static_cast<QWidget*>(standard)}) {
+      form->setRowVisible(field, !cut && !manual);
+    }
+    form->setRowVisible(orientation, !cut);
+    for (QWidget* field : {static_cast<QWidget*>(stepsPerPage), static_cast<QWidget*>(partsPage),
+                           static_cast<QWidget*>(cover)}) {
+      form->setRowVisible(field, manual);
     }
     // The sheet's size, and its own width and height while Custom is
     // chosen (mitcad#1625).
     sizeRows.setShown(!cut);
     form->setRowVisible(width, cut);
     form->setRowVisible(height, cut);
+    showExplode();
   };
+  if (!instructions.explode.isEmpty()) {
+    kind->setCurrentIndex(std::max(0, kind->findData(QStringLiteral("instructions"))));
+  }
   QObject::connect(kind, &QComboBox::currentIndexChanged, &dialog, showKind);
   showKind();
-  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  // A cut sheet's size that is none keeps OK off, and so do instructions
+  // without steps.
+  const auto checkSize = [kind, width, height, wrong, showExplode, ok = buttons->button(QDialogButtonBox::Ok)] {
+    showExplode();
+    QString problem;
+    if (kind->currentData().toString() == QStringLiteral("cut_sheet")) {
+      problem = width->problem();
+      problem = problem.isEmpty() ? height->problem() : problem;
+    }
+    if (!sheetstock::showProblem(wrong, problem)) {
+      ok->setEnabled(false);
+    }
+  };
+  QObject::connect(kind, &QComboBox::currentIndexChanged, &dialog, checkSize);
+  QObject::connect(width, &LengthField::lengthChanged, &dialog, checkSize);
+  QObject::connect(height, &LengthField::lengthChanged, &dialog, checkSize);
   QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   form->addRow(buttons);
@@ -201,11 +357,26 @@ std::optional<QJsonObject> askNewDrawing(QWidget* parent, const QList<drawings::
   }
   if (kind->currentData().toString() == QStringLiteral("cut_sheet")) {
     qDebug().noquote() << QStringLiteral("Create Drawing dialog: cut sheet %1 x %2")
-                              .arg(width->value(), 0, 'g', 7)
-                              .arg(height->value(), 0, 'g', 7);
+                              .arg(width->shownValue(), 0, 'g', 7)
+                              .arg(height->shownValue(), 0, 'g', 7);
     return QJsonObject{{QStringLiteral("kind"), QStringLiteral("cut_sheet")},
-                       {QStringLiteral("width"), width->value()},
-                       {QStringLiteral("height"), height->value()}};
+                       {QStringLiteral("width"), width->length()},
+                       {QStringLiteral("height"), height->length()}};
+  }
+  if (kind->currentData().toString() == QStringLiteral("instructions")) {
+    qDebug().noquote() << QStringLiteral("Create Drawing dialog: assembly instructions of %1, %2 %3, %4 step(s) per "
+                                         "page, parts page %5, cover %6")
+                              .arg(explodeBox->currentData().toString(), sizeRows.text(),
+                                   orientation->currentData().toString(), stepsPerPage->currentText(),
+                                   partsPage->isChecked() ? QStringLiteral("on") : QStringLiteral("off"),
+                                   cover->isChecked() ? QStringLiteral("on") : QStringLiteral("off"));
+    return QJsonObject{{QStringLiteral("kind"), QStringLiteral("instructions")},
+                       {QStringLiteral("explode"), explodeBox->currentData().toString()},
+                       {QStringLiteral("size"), sizeRows.text()},
+                       {QStringLiteral("orientation"), orientation->currentData().toString()},
+                       {QStringLiteral("steps_per_page"), stepsPerPage->currentData().toInt()},
+                       {QStringLiteral("parts_page"), partsPage->isChecked()},
+                       {QStringLiteral("cover"), cover->isChecked()}};
   }
   QJsonObject out{{QStringLiteral("size"), sizeRows.value()},
                   {QStringLiteral("orientation"), orientation->currentData().toString()},
@@ -234,42 +405,91 @@ drawings::DrawingWorkspace* MainWindow::drawingWorkspace() {
           // A shortcut of the model's commands (a feature, a command of a
           // ribbon tab other than the drawing's), which would leave the
           // drawing (trigger, mitcad#725).
-          for (const auto& def : m_registry->commands()) {
-            if (leavesDrawing(*def) && m_registry->effectiveShortcuts(def->id).contains(key)) {
-              return true;
-            }
+          // A key of the sketches alone works in none of the drawing's
+          // contexts: Sketch Dimension's D is the drawing's Dimension
+          // there (mitcad#5674).
+          // While a drawing sketch is open on the sheet, the keys of the
+          // sketch commands it takes start them (mitcad#6318).
+          if (sheetSketchKey(key)) {
+            return false;
           }
-          return false;
+          if (m_registry->commandWithShortcut(key, ModelShortcutContext,
+                                              [](const CommandDef& def) { return leavesDrawing(def); }) == nullptr) {
+            return false;
+          }
+          // The same key of a command that runs in the drawing is that
+          // command's here, D or the G of G, L (mitcad#6800).
+          return !m_registry->startsShortcut(key, DrawingShortcutContext);
         });
-    // The Drawings card marks the sheet shown (mitcad#1990), and the view
-    // or the annotation selected on it (mitcad#2620).
+    // The sheet's wheel follows Reverse the zoom direction as the 3D view
+    // does, read at each wheel event (mitcad#5407).
+    m_drawingWorkspace->setReverseZoomReader([this] { return m_viewer->navigation().reverseZoom; });
+    // The Symbol Library (mitcad#6225): SY's quick search and Export as
+    // Symbol's card, which another sheet or the Model tab closes.
+    m_drawingWorkspace->setSymbolHooks(
+        {[this](const QPoint& global) { searchSymbols(global); }, [this] { exportSymbol(); }});
+    // A drawing command's time to the sheet's paint (mitcad#4659).
+    connect(m_documentSession, &DocumentSession::jobStarted, m_drawingWorkspace,
+            [this](const QString& label, const QString& /*stage*/) { m_drawingWorkspace->modelJobStarted(label); });
+    // The Drawings card marks the sheet shown (mitcad#1990), and the views
+    // and annotations selected on it (mitcad#2620, mitcad#7451).
     connect(m_drawingWorkspace, &drawings::DrawingWorkspace::sheetShown, this, [this] { refreshDrawingsCard(); });
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::sheetShown, this, [this] { followSymbolCards(); });
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::modelSpaceChanged, this,
+            [this] { followSymbolCards(); });
+    // The Model tab's ribbon or the sheet's (mitcad#5348).
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::modelSpaceChanged, this,
+            [this] {
+              followDraftingSpace();
+              // The watermark at the lower right of the area shown
+              // (mitcad#5347).
+              if (m_versionWatermark != nullptr && drawingOpen()) {
+                m_versionWatermark->setArea(m_drawingWorkspace->drawingArea());
+              }
+            });
     // Edit in Source Drawing of a linked drawing view (mitcad#3661).
     connect(m_drawingWorkspace, &drawings::DrawingWorkspace::linkedSourceOpened, this,
             [this](const QString& source, const QString& drawing, int sheet, int view) {
               openLinkedDrawingView(source, drawing, sheet, view);
             });
-    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::selectionShown, this, [this](int view, int annotation) {
-      if (m_drawingsPanel != nullptr) {
-        m_drawingsPanel->showSelection(view, annotation);
-      }
-    });
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::selectionShown, this,
+            [this](const QList<int>& views, const QList<int>& annotations) {
+              if (m_drawingsPanel != nullptr) {
+                m_drawingsPanel->showSelection(views, annotations);
+              }
+            });
     connect(m_drawingWorkspace, &drawings::DrawingWorkspace::closed, this, [this] {
       m_drawingDesign.clear();
       m_viewer->setFocus(Qt::OtherFocusReason);
       updateDrawingChrome();
       updateActions();
     });
+    // The Model tab disables the sheet-only tools (mitcad#5346).
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::modelTabChanged, this, [this] { updateActions(); });
+    // A drawing sketch opened on the sheet goes into the Design sketch
+    // editor, and leaves it when it is finished or cancelled (mitcad#5845,
+    // MainWindowDrawingSketch.cpp).
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::drawingSketchOpened, this,
+            [this](const QString& drawing, int view, int sketch) { openSheetSketch(drawing, view, sketch); });
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::drawingSketchClosed, this, [this] { closeSheetSketch(); });
     // The tool on shows checked on the ribbon's DRAWING tab (mitcad#1008).
     connect(m_drawingWorkspace, &drawings::DrawingWorkspace::toolChanged, this, [this](const QString& active) {
       // A tutorial's guide step hears of it too (mitcad#3253).
       noteGuideToolLater();
+      // The Design sketch editor on the sheet leaves the clicks to the
+      // drawing's own sketch tool while one is on (mitcad#6816).
+      if (m_sheetSketch != nullptr) {
+        m_sheetSketch->giveWay(drawings::isSketchTool(active));
+      }
       for (const drawings::DrawingToolDef& tool : drawings::drawingTools()) {
         if (QAction* action = m_registry->action(tool.id)) {
           action->setCheckable(true);
           action->setChecked(tool.id == active);
         }
       }
+      // Repeat waits while a drawing tool is on and starts the last one
+      // once it is off (mitcad#4632).
+      updateRepeatEnabled();
 #ifdef MITCAD_MACOS_NATIVE_UI
       // The AppKit ribbon's buttons and menus too (mitcad#1073).
       if (m_nativeWindow) {
@@ -277,16 +497,38 @@ drawings::DrawingWorkspace* MainWindow::drawingWorkspace() {
       }
 #endif
     });
+    // The open drawing's Snap to Grid shows checked on the ribbon
+    // (mitcad#4137).
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::snapGridChanged, this, [this](bool on) {
+      if (QAction* action = m_registry->action(QStringLiteral("drawing.snap_grid"))) {
+        action->setCheckable(true);
+        action->setChecked(on);
+      }
+    });
+    // Fillable Inspection Fields too (mitcad#6963).
+    connect(m_drawingWorkspace, &drawings::DrawingWorkspace::fillableFieldsChanged, this,
+            [this](bool on) { showFillableFields(on); });
+    // Plot typed on the drafting command line (mitcad#4756).
+    connectDraftPlot();
+    // U, Undo and Redo typed on the drafting command line (mitcad#5228).
+    connectDraftUndo();
+    // Recover typed on the drafting command line (mitcad#5229).
+    connectDraftRecover();
+    // Open Reference and Edit Reference (mitcad#5215).
+    connectDraftReferences();
     if (m_cutLabelsAction != nullptr) {
       m_drawingWorkspace->setCutLabels(m_cutLabelsAction->isChecked());
     }
-    // Edit Parameters one click away while a drawing is open (mitcad#1582;
-    // the navigation bar, which has it in the 3D view, is hidden here).
+    // The drawing keeps Edit Parameters and Fit at hand while the 3D
+    // navigation bar is hidden (mitcad#1582, mitcad#4945).
     m_drawingWorkspace->addBarAction(m_registry->action(QStringLiteral("solid.parameters")));
+    m_drawingWorkspace->addBarAction(m_registry->action(QStringLiteral("view.fit")));
     // The tools are the ribbon's (mitcad#1008), the AppKit frontend's too
     // (mitcad#1073): its ribbon shows the retained ribbon's DRAWING tab
     // (MainWindow::refreshNativeActions).
-    if (m_ribbon != nullptr) {
+    // MITCAD_TEST_DRAWING_BAR=1 (UI tests, mitcad#4276): the drawing keeps
+    // its own bar's tools and buttons, as in a window without the ribbon.
+    if (m_ribbon != nullptr && !qEnvironmentVariableIsSet("MITCAD_TEST_DRAWING_BAR")) {
       m_drawingWorkspace->setRibbonTools([this](const QString& name) { return m_ribbon->placeOf(name); });
       connect(m_ribbon, &Ribbon::placesLogged, m_drawingWorkspace, &drawings::DrawingWorkspace::logPlaces);
     }
@@ -295,9 +537,14 @@ drawings::DrawingWorkspace* MainWindow::drawingWorkspace() {
 }
 
 bool MainWindow::isDrawingCommand(const CommandDef& def) {
+  // A drawing sketch's own tools are on the Sketch tab (mitcad#6869).
+  if (drawings::isSketchTool(def.id)) {
+    return true;
+  }
   // A command of a drawing's tabs in the default layout (mitcad#1951).
   const QString tab = defaultHome(def.id).tab;
-  return tab == QStringLiteral("DRAWING") || tab == QStringLiteral("CUT SHEET");
+  return tab == QStringLiteral("DRAWING") || tab == QStringLiteral("CUT SHEET") ||
+         tab == QStringLiteral("DRAFTING") || tab == QStringLiteral("SKETCH MODE");
 }
 
 bool MainWindow::leavesDrawing(const CommandDef& def) {
@@ -307,7 +554,9 @@ bool MainWindow::leavesDrawing(const CommandDef& def) {
   // Edit Parameters opens its table over the drawing (mitcad#1582): the
   // drawing follows the design's changes. Design Properties… is a dialog
   // of the File menu that also shows on the Manage tab (mitcad#1975).
-  if (def.id == QStringLiteral("solid.parameters") || def.id == QStringLiteral("file.design_properties")) {
+  // Fit acts on the drawing's sheet while it is open (mitcad#4945).
+  if (def.id == QStringLiteral("solid.parameters") || def.id == QStringLiteral("file.design_properties") ||
+      def.id == QStringLiteral("view.fit")) {
     return false;
   }
   return !defaultHome(def.id).isEmpty() && !isDrawingCommand(def);
@@ -315,6 +564,7 @@ bool MainWindow::leavesDrawing(const CommandDef& def) {
 
 void MainWindow::updateDrawingChrome() {
   const bool open = drawingOpen();
+  followSymbolCards(); // closed with the drawing they are for (mitcad#6225)
   // The model's idle hint ("Create a sketch to start modelling…") says
   // nothing about the drawing: it goes; a warning or an error stays, and
   // the drawing's own messages come in the same place (mitcad#1008).
@@ -323,7 +573,7 @@ void MainWindow::updateDrawingChrome() {
   }
   // The version watermark (mitcad#1209) at the sheet's lower right.
   if (m_versionWatermark != nullptr) {
-    m_versionWatermark->setArea(open ? m_drawingWorkspace->sheetView() : nullptr);
+    m_versionWatermark->setArea(open ? m_drawingWorkspace->drawingArea() : nullptr);
   }
   // A 3D mouse's cap held as the drawing opens or closes moves the view
   // now shown from here on, and the other one stops (mitcad#3132).
@@ -339,7 +589,14 @@ void MainWindow::updateDrawingChrome() {
     setRenderWorkspace(false);
   }
   // The AppKit frontend reads its tabs from this ribbon (mitcad#1073).
-  m_ribbon->setDrawingMode(open, open && m_drawingWorkspace->isCutSheet());
+  // The Model tab's DRAFTING tab while it shows the model space (mitcad#5348).
+  // Its Sketch Mode (mitcad#5926) ends with the drawing.
+  if (!open && m_drawingWorkspace != nullptr) {
+    m_drawingWorkspace->setDraftSketchMode(false);
+  }
+  m_ribbon->setDrawingMode(open, open && m_drawingWorkspace->isCutSheet(),
+                           open && m_drawingWorkspace->modelSpaceShown(),
+                           open && m_drawingWorkspace->draftSketchMode());
   // The Docked layout's model docks out of the sheet's way while it is
   // open, back as they were after (mitcad#2082); the Browser and the Chat
   // panel stay, with the Drawings dock under the Browser (mitcad#2620).
@@ -351,7 +608,8 @@ void MainWindow::updateDrawingChrome() {
   // card stays (mitcad#1008), the design's drawings and their sheets in
   // place of the whole model's Browser, from which another drawing or sheet
   // is opened (mitcad#1990); the Browser's card comes back with the 3D view.
-  // The Chat card stays as Chat has it (mitcad#3645, drawingCards).
+  // The Chat card stays as Chat has it (mitcad#3645), an open tutorial's
+  // card with its lesson (mitcad#7743, drawingCards).
   if (m_floating != nullptr) {
     if (m_drawingsCard != nullptr) {
       m_drawingsCard->setVisible(open);
@@ -378,6 +636,7 @@ void MainWindow::addDrawingRibbonExtras() {
   QAction* closeAction = m_registry->action(QStringLiteral("drawing.close"));
   QAction* dxfAction = m_registry->action(QStringLiteral("drawing.export_dxf"));
   QAction* svgAction = m_registry->action(QStringLiteral("drawing.export_svg"));
+  QAction* pdfAction = m_registry->action(QStringLiteral("drawing.export_pdf"));
   m_cutLabelsAction = new QAction(tr("Component Names on the LABEL Layer"), this);
   m_cutLabelsAction->setCheckable(true);
   connect(m_cutLabelsAction, &QAction::toggled, this, [this](bool on) {
@@ -390,17 +649,52 @@ void MainWindow::addDrawingRibbonExtras() {
   if (closeAction != nullptr) {
     m_ribbon->addGroupExtras(QStringLiteral("cut_sheet.close"), {closeAction}, {closeAction});
   }
-  if (dxfAction != nullptr && svgAction != nullptr) {
+  if (dxfAction != nullptr && svgAction != nullptr && pdfAction != nullptr) {
+    // PDF… is a saw plan's, DXF… a cut sheet's of outlines.
     m_ribbon->addGroupExtras(QStringLiteral("cut_sheet.export"),
-                             {dxfAction, svgAction, separator, m_cutLabelsAction});
+                             {pdfAction, dxfAction, svgAction, separator, m_cutLabelsAction});
   }
+  // The Model tab's DRAFTING tab (mitcad#5348).
+  addDraftingRibbonExtras();
 }
 
 QString MainWindow::drawingTitle() const {
-  return m_filePath.isEmpty() ? documentName() : QFileInfo(m_filePath).completeBaseName();
+  if (m_filePath.isEmpty()) {
+    return documentName();
+  }
+  // A file named by its extension only (.mitcad) shows that, as the model's
+  // computed File name does (mitcad#6155).
+  const QFileInfo file(m_filePath);
+  const QString name = file.completeBaseName();
+  return name.isEmpty() ? file.fileName() : name;
+}
+
+void MainWindow::tellModelFileName() {
+  // The root's computed File name (mitcad#6006) is the name the root's
+  // drawing shows as {name}, so that the two always agree: the file's name
+  // without its folder and extension, a design never saved its window's
+  // name. Runtime context in the model (no undo step, never saved): told
+  // again whenever it changes (open, save, Save As, a rename, a move) and
+  // to each new document; a busy model is told at a later refresh.
+  if (m_documentSession == nullptr || m_viewer == nullptr) {
+    return; // the window is still being made
+  }
+  const QString name = drawingTitle();
+  if (name == m_fileNameSent || modelBusy() || m_viewer->isPainting()) {
+    return;
+  }
+  try {
+    command({{QStringLiteral("cmd"), QStringLiteral("set_file_name")}, {QStringLiteral("name"), name}});
+    m_fileNameSent = name;
+  } catch (const std::exception& e) {
+    qWarning().noquote() << QStringLiteral("File name: the model was not told %1: %2")
+                                .arg(name, logname::text(QString::fromUtf8(e.what())));
+  }
 }
 
 bool MainWindow::drawingOpen() const { return m_drawingWorkspace != nullptr && m_drawingWorkspace->isOpen(); }
+
+bool MainWindow::drawingToolOn() const { return drawingOpen() && !m_drawingWorkspace->toolId().isEmpty(); }
 
 void MainWindow::moveBySpaceMouse(const SpaceMouseRates& rates) {
   // Only the view shown moves (mitcad#3132): the sheet while a drawing is
@@ -427,7 +721,8 @@ bool MainWindow::spaceMouseCommandInDrawing(const QString& id) {
   }
   switch (spaceMouseSheetCommand(id)) {
   case SpaceMouseSheetCommand::FitSheet:
-    m_drawingWorkspace->fitSheet();
+    fitView();
+    qDebug().noquote() << QStringLiteral("Drawing sheet fitted by the 3D mouse");
     return true;
   case SpaceMouseSheetCommand::Nothing:
     qDebug().noquote() << QStringLiteral("3D mouse: %1 does nothing in a drawing").arg(id);
@@ -444,7 +739,9 @@ void MainWindow::registerDrawingCommands() {
   // while a drawing is open. On the ribbon's DRAWING tab (mitcad#1008),
   // shown only while a drawing is open; a command of the drawing's tabs
   // does not lead back to the 3D view (trigger, isDrawingCommand).
-  // `when`: for a drawing ("drawing"), a cut sheet ("cut") or either ("").
+  // `when`: for a drawing ("drawing"), a cut sheet ("cut"), a saw plan
+  // ("saw", also a cut sheet to the rest), a drawing or a saw plan
+  // ("printed"), all but a saw plan ("outline") or any ("").
   const auto make = [this](const QString& id, const QString& name, const QString& icon, const QString& tooltip,
                            const QString& when, std::function<void()> run) {
     CommandDef def;
@@ -454,6 +751,7 @@ void MainWindow::registerDrawingCommands() {
     def.tooltip = tooltip;
     def.kind = CommandDef::Kind::Action;
     def.mode = CommandDef::Mode::Model;
+    def.inDrawing = CommandDef::InDrawing::Only; // its keys (mitcad#6800)
     // The tools' other words (Leader, Chain, BOM, …; mitcad#725).
     def.keywords = drawings::toolKeywords(id);
     def.run = std::move(run);
@@ -461,8 +759,24 @@ void MainWindow::registerDrawingCommands() {
       if (!drawingOpen()) {
         return false;
       }
-      return when.isEmpty() || m_drawingWorkspace->isCutSheet() == (when == QStringLiteral("cut"));
+      const bool saw = m_drawingWorkspace->isSawPlan();
+      const bool cut = m_drawingWorkspace->isCutSheet();
+      return when.isEmpty()                          ? true
+             : when == QStringLiteral("saw")     ? saw
+             : when == QStringLiteral("printed") ? saw || !cut
+             : when == QStringLiteral("outline") ? !saw
+             : when == QStringLiteral("cut")     ? cut && !saw
+                                                 : !cut;
     };
+    if (when == QStringLiteral("saw") || when == QStringLiteral("cut") || when == QStringLiteral("outline")) {
+      def.disabledReason = [this, when] {
+        if (!drawingOpen() || !m_drawingWorkspace->isCutSheet()) {
+          return QString();
+        }
+        return when == QStringLiteral("saw") ? tr("the cut sheet is not a saw plan: Make › Saw makes one")
+                                             : tr("it does not work on a saw plan");
+      };
+    }
     return def;
   };
   const auto add = [this, &make](const QString& id, const QString& name, const QString& icon, const QString& tooltip,
@@ -470,7 +784,7 @@ void MainWindow::registerDrawingCommands() {
     m_registry->add(make(id, name, icon, tooltip, when, std::move(run)));
   };
   add(QStringLiteral("drawing.close"), tr("Close Drawing"), QStringLiteral("view-arrow-left"),
-      tr("Shows the 3D view again"), QString(), [this] { leaveDrawing(); });
+      tr("Shows the 3D view again"), QString(), [this] { static_cast<void>(leaveDrawing()); });
   for (const drawings::DrawingToolDef& tool : drawings::drawingTools()) {
     const QString id = tool.id;
     // The drawing's Bill of Materials is told apart from the Build tab's in the
@@ -481,18 +795,48 @@ void MainWindow::registerDrawingCommands() {
         m_drawingWorkspace->startTool(id);
       }
     });
-    // Flat Pattern View (mitcad#2446): only with a sheet-metal body of the
+    def.spacedApart = tool.spacedApart; // Cancel Sketch (mitcad#6154)
+    // Dimension's D (mitcad#5674, GitHub mitcad/Mitcad#1771): in the
+    // Drawing context (mitcad#6800); a sketch's D is Sketch Dimension's (the
+    // Sketch context).
+    if (id == QStringLiteral("drawing.dimension")) {
+      def.shortcut = QKeySequence(Qt::Key_D);
+    }
+    // Flat Pattern View (mitcad#2446): only with a sheet-metal body in the
     // drawing's component; its tooltip says so while it is disabled.
     if (id == QStringLiteral("drawing.flat_pattern_view")) {
       const std::function<bool()> open = def.enabled;
-      def.enabled = [this, open] { return open() && !drawingFlatPatterns().isEmpty(); };
+      def.enabled = [this, open] { return open() && drawingHasFlatPattern(); };
       def.disabledReason = [this] {
         if (!drawingOpen() || m_drawingWorkspace->isCutSheet()) {
           return QString();
         }
         return m_drawingWorkspace->component() == QStringLiteral("C0")
                    ? tr("the design has no sheet-metal body")
-                   : tr("the drawing's component has no sheet-metal body of its own");
+                   : tr("the drawing's component has no sheet-metal body");
+      };
+    }
+    // Line Type, Hide, Hatch Fill, Delete Sketch Item, Finish Sketch and
+    // Cancel Sketch: only while a drawing sketch is open (mitcad#6816).
+    if (drawings::isSketchTool(id)) {
+      const std::function<bool()> open = def.enabled;
+      def.enabled = [this, open] { return open() && m_drawingWorkspace->openSketchView() > 0; };
+      def.disabledReason = [this] {
+        return drawingOpen() && !m_drawingWorkspace->isCutSheet() ? tr("open a drawing sketch first") : QString();
+      };
+    }
+    // The Model tab (mitcad#5346): a tool that draws runs its drafting
+    // command in the model space; one that works on a sheet only is
+    // disabled there, its tooltip saying so.
+    if (drawings::modelSpaceInputs(id).isEmpty()) {
+      const std::function<bool()> enabled = def.enabled;
+      def.enabled = [this, enabled] { return enabled() && !m_drawingWorkspace->modelTabShown(); };
+      const std::function<QString()> reason = def.disabledReason;
+      def.disabledReason = [this, reason] {
+        if (drawingOpen() && m_drawingWorkspace->modelTabShown()) {
+          return tr("it works on a sheet, not on the Model tab");
+        }
+        return reason ? reason() : QString();
       };
     }
     m_registry->add(def);
@@ -505,9 +849,9 @@ void MainWindow::registerDrawingCommands() {
     const char* kind;
   };
   static const ExportFormat formats[] = {
-      {"pdf", QT_TRANSLATE_NOOP("mitcad::MainWindow", "PDF…"), "drawing"},
+      {"pdf", QT_TRANSLATE_NOOP("mitcad::MainWindow", "PDF…"), "printed"},
       {"svg", QT_TRANSLATE_NOOP("mitcad::MainWindow", "SVG…"), ""},
-      {"dxf", QT_TRANSLATE_NOOP("mitcad::MainWindow", "DXF…"), ""},
+      {"dxf", QT_TRANSLATE_NOOP("mitcad::MainWindow", "DXF…"), "outline"},
       {"dwg", QT_TRANSLATE_NOOP("mitcad::MainWindow", "DWG…"), "drawing"}};
   for (const ExportFormat& exported : formats) {
     const QString suffix = QString::fromLatin1(exported.format);
@@ -519,6 +863,32 @@ void MainWindow::registerDrawingCommands() {
           }
         });
   }
+  // DXF with Model and Layouts (mitcad#4748): the drawing's 2D drafting, to
+  // edit on in another program; not a cut sheet's.
+  add(QStringLiteral("drawing.export_drafting_dxf"), tr("DXF with Model and Layouts…"), QStringLiteral("export"),
+      tr("Writes the model space, and each sheet as a layout with its viewports, to edit on"),
+      QStringLiteral("drawing"), [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->exportDrafting();
+        }
+      });
+  // The same as a DWG file (mitcad#8119).
+  add(QStringLiteral("drawing.export_drafting_dwg"), tr("DWG with Model and Layouts…"), QStringLiteral("export"),
+      tr("Writes the model space, and each sheet as a layout with its viewports, to edit on"),
+      QStringLiteral("drawing"), [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->exportDrafting(drawings::DrawingWorkspace::DraftingFile::Dwg);
+        }
+      });
+  // Write Block (mitcad#5223): a block, objects or the model space as a
+  // drawing file of its own, the command line's steps and the save dialog.
+  add(QStringLiteral("drawing.write_block"), tr("Write Block…"), QStringLiteral("export"),
+      tr("Writes a block, selected objects or the model space as a drawing file of its own"),
+      QStringLiteral("drawing"), [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->writeBlock();
+        }
+      });
   // Include View Warnings (mitcad#3649): the out-of-date views' markers in
   // the exported PDF, SVG and DXF files, for review copies; checked while
   // on, off by default.
@@ -534,9 +904,50 @@ void MainWindow::registerDrawingCommands() {
           action->setChecked(on);
         }
       });
+  // Fillable Inspection Fields (mitcad#6963): an inspection table's blank
+  // cells as fields of the exported PDF's form; checked while on, on when
+  // the application starts.
+  add(QStringLiteral("drawing.fillable_fields"), tr("Fillable Inspection Fields"), QStringLiteral("export"),
+      tr("Writes the inspection table's blank cells as fields to fill in the PDF file"), QStringLiteral("drawing"),
+      [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->setFillableFields(!m_drawingWorkspace->fillableFields());
+          showFillableFields(m_drawingWorkspace->fillableFields());
+        }
+      });
+  showFillableFields(true);
+  // Renumber Inspection Balloons (mitcad#6963), in the DRAWING tab's Tables
+  // group after its tools.
+  {
+    CommandDef def = make(
+        QStringLiteral("drawing.renumber_inspection"), tr("Renumber Inspection Balloons"),
+        QStringLiteral("drawing-inspection-renumber"), tr("Numbers the inspection balloons again without gaps"),
+        QStringLiteral("drawing"), [this] {
+          if (drawingOpen()) {
+            m_drawingWorkspace->renumberInspection();
+          }
+        });
+    const std::function<bool()> open = def.enabled;
+    def.enabled = [this, open] { return open() && m_drawingWorkspace->hasInspectionItems(); };
+    def.disabledReason = [this] {
+      return drawingOpen() && !m_drawingWorkspace->isCutSheet() ? tr("the drawing has no inspection balloons")
+                                                                : QString();
+    };
+    m_registry->add(def);
+  }
+  // Snap to Grid (mitcad#4137), the open drawing's setting, on the DRAWING
+  // tab's Sheet group: checked while on.
+  add(QStringLiteral("drawing.snap_grid"), tr("Snap to Grid"), QStringLiteral("snap-grid"),
+      tr("Views snap to the sheet's grid, annotations to their view's grid; Alt places freely"),
+      QStringLiteral("drawing"), [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->setSnapGrid(!m_drawingWorkspace->snapGrid());
+        }
+      });
   // A cut sheet's Add Parts… (mitcad#853), on its CUT SHEET tab.
   add(QStringLiteral("drawing.add_parts"), tr("Add Components…"), QStringLiteral("add"),
-      tr("Adds bodies as flat components, each seen along its largest planar face"), QStringLiteral("cut"), [this] {
+      drawings::DrawingWorkspace::addPartsTip(),
+      QStringLiteral("cut"), [this] {
         if (drawingOpen()) {
           m_drawingWorkspace->addParts();
         }
@@ -544,7 +955,7 @@ void MainWindow::registerDrawingCommands() {
   // The sheet's size, projection, units, template and title block, on the
   // DRAWING tab's Sheet group (mitcad#1990; the drawing's bar had it).
   add(QStringLiteral("drawing.edit_sheet"), tr("Sheet…"), QStringLiteral("settings"),
-      tr("The sheet's size, projection, units, template and title block"), QStringLiteral("drawing"), [this] {
+      tr("The sheet's size, scale, projection, units, template and title block"), QStringLiteral("drawing"), [this] {
         if (drawingOpen()) {
           m_drawingWorkspace->editSheetSettings();
         }
@@ -555,6 +966,16 @@ void MainWindow::registerDrawingCommands() {
       tr("Adds a row to the drawing's revision table"), QStringLiteral("drawing"), [this] {
         if (drawingOpen()) {
           m_drawingWorkspace->addRevision();
+        }
+      });
+  // The drawing's plot style tables edited (mitcad#5328), on the DRAWING
+  // tab's Sheet group; also the Plot Style Table choice's Edit… in a sheet's
+  // panel.
+  add(QStringLiteral("drawing.plot_style_tables"), tr("Plot Style Tables…"), QStringLiteral("plot-styles"),
+      tr("Edits the colors and line weights that the drawing's plot style tables plot with"),
+      QStringLiteral("drawing"), [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->editPlotStyleTables();
         }
       });
   // A view of a linked design's drawing placed on the sheet (mitcad#3661),
@@ -588,11 +1009,39 @@ void MainWindow::registerDrawingCommands() {
           m_drawingWorkspace->postCuttingProgram();
         }
       });
+  // A saw plan's (app/command-notes/saw-plan.md), on the same tab.
+  add(QStringLiteral("cut_sheet.saw_edit"), tr("Edit Saw Plan…"), QStringLiteral("saw-plan"),
+      tr("Changes the plan's parts, the sheets they are cut from and the saw"), QStringLiteral("saw"), [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->editSawPlan();
+        }
+      });
+  add(QStringLiteral("cut_sheet.saw_compute"), tr("Compute Again"), QStringLiteral("recompute-all"),
+      tr("Lays the saw plan out again from the design as it is now"), QStringLiteral("saw"), [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->computeSawPlan();
+        }
+      });
+  add(QStringLiteral("cut_sheet.saw_savings"), tr("Find Savings…"), QStringLiteral("parameters"),
+      tr("Tries a parameter's values and lists how many sheets each takes"), QStringLiteral("saw"), [this] {
+        if (drawingOpen()) {
+          m_drawingWorkspace->findSawSavings();
+        }
+      });
+  // The 2D drafting commands of the Model tab's DRAFTING tab (mitcad#5348).
+  registerDraftingCommands();
 }
 
 void MainWindow::openDrawing(const QString& uid) {
   if (m_mode != Mode::Idle) {
     showStatus(changeBlockedReason(), NoticeLevel::Error);
+    return;
+  }
+  // Another drawing open: the changes of its title block being edited are
+  // asked about first; kept, it stays open (mitcad#6418).
+  if (drawingOpen() && m_drawingWorkspace->drawing() != uid &&
+      !m_drawingWorkspace->mayDropTitleBlock(drawings::DrawingWorkspace::TitleBlockLoss::Drawing)) {
+    refreshDrawingsCard(); // the card's row chosen: the open sheet's again
     return;
   }
   m_drawingDesign = designId();
@@ -606,21 +1055,27 @@ void MainWindow::openDrawing(const QString& uid) {
 
 void MainWindow::createDrawing(const QString& component) { createDrawingOf(component, false); }
 
-QList<QPair<QString, QString>> MainWindow::drawingFlatPatterns() const {
+bool MainWindow::drawingHasFlatPattern() const {
   if (!drawingOpen()) {
-    return {};
+    return false;
   }
   try {
     // While the actions are updated these are read once (updateActions).
     const QJsonArray sheets = queryArray(QStringLiteral("sheet_bodies"));
     if (sheets.isEmpty()) {
-      return {};
+      return false;
     }
-    return drawings::flatPatternChoices(m_drawingWorkspace->component(), queryArray(QStringLiteral("bodies")),
-                                        sheets);
+    const QString component = m_drawingWorkspace->component();
+    const QJsonArray bodies = queryArray(QStringLiteral("bodies"));
+    // The occurrences (mitcad#7661) only without one of the component's own.
+    return !drawings::flatPatternChoices(component, {}, bodies, sheets).isEmpty() ||
+           !drawings::flatPatternChoices(component,
+                                         queryObject({{QStringLiteral("query"), QStringLiteral("components")}}),
+                                         bodies, sheets)
+                .isEmpty();
   } catch (const std::exception&) {
   }
-  return {};
+  return false;
 }
 
 void MainWindow::createFlatPatternDrawing(const QString& body) {
@@ -650,14 +1105,77 @@ drawings::SelectionSubject MainWindow::selectionDrawingSubject() const {
                                       queryObject({{QStringLiteral("query"), QStringLiteral("components")}}),
                                       queryArray(QStringLiteral("bodies")));
   } catch (const std::exception& e) {
-    qDebug().noquote() << QStringLiteral("Create Drawing: the selection not read: %1").arg(QString::fromUtf8(e.what()));
+    qDebug().noquote() << QStringLiteral("Create Drawing: the selection not read: %1")
+                              .arg(logname::text(QString::fromUtf8(e.what())));
   }
   return {};
 }
 
-void MainWindow::createDrawingOf(const QString& component, bool fromSelection, const QString& flatBody) {
+void MainWindow::createInstructions(const QString& component, const QJsonObject& chosen) {
+  const QString of = component.isEmpty() ? QStringLiteral("C0") : component;
+  drawings::InstructionsChoice choice;
+  choice.size = chosen.value(QStringLiteral("size")).toString();
+  choice.orientation = chosen.value(QStringLiteral("orientation")).toString();
+  choice.stepsPerPage = chosen.value(QStringLiteral("steps_per_page")).toInt(1);
+  choice.partsPage = chosen.value(QStringLiteral("parts_page")).toBool(true);
+  choice.cover = chosen.value(QStringLiteral("cover")).toBool(true);
+  // Named for the component, a name of its drawings not taken.
+  QStringList taken;
+  try {
+    for (const QJsonValue& value : queryArray(QStringLiteral("drawings"))) {
+      const QJsonObject drawing = value.toObject();
+      const QString owner = drawing.value(QStringLiteral("component")).toString();
+      if ((owner.isEmpty() ? QStringLiteral("C0") : owner) == of) {
+        taken << drawing.value(QStringLiteral("name")).toString();
+      }
+    }
+  } catch (const std::exception&) {
+  }
+  QJsonObject result;
+  if (!runModelCommand(drawings::instructionsCommand(choice, chosen.value(QStringLiteral("explode")).toString(),
+                                                     drawings::instructionsNameFor(cmd::componentName(of, *this), taken)),
+                       &result)) {
+    return;
+  }
+  const QString uid = result.value(QStringLiteral("drawing")).toString();
+  qDebug().noquote() << QStringLiteral("Drawing created: %1 %2 in %3")
+                            .arg(uid, result.value(QStringLiteral("name")).toString(),
+                                 result.value(QStringLiteral("component")).toString());
+  qDebug().noquote() << QStringLiteral("Assembly instructions made: %1 page(s), %2 step(s)")
+                            .arg(result.value(QStringLiteral("sheets")).toArray().size())
+                            .arg(result.value(QStringLiteral("steps")).toArray().size());
+  // The next Create Drawing opens the kind with these.
+  QSettings settings;
+  choice.save(settings);
+  openDrawing(uid);
+}
+
+void MainWindow::createInstructionsOf(const QString& explode) {
+  try {
+    for (const QJsonValue& value : queryArray(QStringLiteral("explode_views"))) {
+      const QJsonObject view = value.toObject();
+      if (view.value(QStringLiteral("name")).toString() == explode) {
+        createDrawingOf(view.value(QStringLiteral("component")).toString(), false, QString(), explode);
+        return;
+      }
+    }
+  } catch (const std::exception& e) {
+    qDebug().noquote() << QStringLiteral("Explode views not listed: %1")
+                              .arg(logname::text(QString::fromUtf8(e.what())));
+  }
+}
+
+void MainWindow::createDrawingOf(const QString& component, bool fromSelection, const QString& flatBody,
+                                 const QString& explode) {
   if (!canChangeModel()) {
     showStatus(changeBlockedReason(), NoticeLevel::Error);
+    return;
+  }
+  // The new drawing opens in place of the one open: the changes of its
+  // title block being edited are asked about before anything is made
+  // (mitcad#6418).
+  if (drawingOpen() &&
+      !m_drawingWorkspace->mayDropTitleBlock(drawings::DrawingWorkspace::TitleBlockLoss::Drawing)) {
     return;
   }
   // File › Create Drawing with bodies or occurrences selected
@@ -681,9 +1199,38 @@ void MainWindow::createDrawingOf(const QString& component, bool fromSelection, c
   // user's settings.
   QSettings settings;
   const QList<drawings::TemplateChoice> templates = drawings::availableTemplates(*this);
+  // Assembly instructions of the component's exploded views (mitcad#7285):
+  // the one asked for, else the one shown in 3D, first.
+  InstructionsOffer instructions;
+  instructions.offered = flatBody.isEmpty();
+  instructions.explode = explode;
+  instructions.start = drawings::InstructionsChoice::load(settings);
+  instructions.views = [this, &component, &explode] {
+    try {
+      return drawings::instructionsViews(queryArray(QStringLiteral("explode_views")), component,
+                                         explode.isEmpty() ? m_explodeShown : explode);
+    } catch (const std::exception&) {
+      return QList<drawings::InstructionsView>();
+    }
+  };
+  instructions.autoExplode = [this, &component](const QString& view) {
+    QJsonObject steps{{QStringLiteral("cmd"), QStringLiteral("auto_explode")}};
+    if (!view.isEmpty()) {
+      steps.insert(QStringLiteral("name"), view);
+    } else if (!component.isEmpty() && component != QStringLiteral("C0")) {
+      steps.insert(QStringLiteral("component"), component);
+    }
+    QJsonObject made;
+    return runModelCommand(steps, &made) && made.value(QStringLiteral("steps")).toInt() > 0;
+  };
   const std::optional<QJsonObject> sheet =
-      askNewDrawing(this, templates, drawings::startingChoice(templates, drawings::NewDrawingChoice::load(settings)));
+      askNewDrawing(this, templates, drawings::startingChoice(templates, drawings::NewDrawingChoice::load(settings)),
+                    lengthUnit(), instructions);
   if (!sheet) {
+    return;
+  }
+  if (sheet->value(QStringLiteral("kind")).toString() == QStringLiteral("instructions")) {
+    createInstructions(component, *sheet);
     return;
   }
   QJsonObject command = *sheet;
@@ -771,6 +1318,10 @@ bool MainWindow::queryInJob(const QString& label, const QJsonObject& query, QObj
       });
 }
 
+bool MainWindow::stopQueryInJob(const QString& label, const QObject* context) {
+  return DocumentSession::cancelAsync(label, context);
+}
+
 QJsonArray MainWindow::selectedModelBodies() const {
   QJsonArray out;
   for (const SelectionItem& item : m_selection) {
@@ -806,9 +1357,11 @@ QStringList MainWindow::drawingCards() const {
   // The Chat card stays shown or hidden as Chat has it (mitcad#3645, GitHub
   // mitcad/Mitcad#1239): Chat's button shows and hides it over the drawing
   // as over the model, the drawing's column standing left of it (the
-  // view's overlay insets, DrawingWorkspace::place).
+  // view's overlay insets, DrawingWorkspace::place). A tutorial's card stays
+  // too while its tutorial is open (mitcad#7743): a lesson on drawings goes
+  // on in its place, under the Drawings card at the left (tutorialCardWidth).
   return {m_drawingsCard != nullptr ? QStringLiteral("drawingsDock") : QStringLiteral("browserDock"),
-          QStringLiteral("chatCard")};
+          QStringLiteral("chatCard"), QStringLiteral("tutorialDock")};
 }
 
 void MainWindow::addDrawingsCard() {
@@ -818,10 +1371,13 @@ void MainWindow::addDrawingsCard() {
     return;
   }
   drawings::DrawingsPanel::Hooks hooks;
-  hooks.open = [this](const QString& drawing) { openDrawing(drawing); };
+  hooks.open = [this](const QString& drawing) {
+    openDrawing(drawing);
+    return drawingOpen() && m_drawingWorkspace->drawing() == drawing;
+  };
   hooks.showSheet = [this](int sheet) {
-    if (drawingOpen()) {
-      m_drawingWorkspace->chooseSheet(sheet);
+    if (drawingOpen() && !m_drawingWorkspace->chooseSheet(sheet)) {
+      refreshDrawingsCard(); // the sheet shown stays, and its row (mitcad#6418)
     }
   };
   // The command file.create_drawing's run: a drawing of the design.
@@ -838,9 +1394,22 @@ void MainWindow::addDrawingsCard() {
       m_drawingWorkspace->selectItem(sheet, view, annotation);
     }
   };
+  // Several rows selected, and Delete (mitcad#7451).
+  hooks.selectSeveral = [this](int sheet, const QList<int>& views, const QList<int>& annotations) {
+    if (drawingOpen()) {
+      m_drawingWorkspace->selectItems(sheet, views, annotations);
+    }
+  };
+  hooks.deleteItems = [this](const QString& drawing, const QString& name, const QList<int>& views,
+                             const QList<int>& annotations, const QList<std::pair<int, int>>& sketches) {
+    if (m_drawingWorkspace != nullptr) {
+      m_drawingWorkspace->deleteItems(drawing, name, views, annotations, sketches);
+    }
+  };
   hooks.editTitleBlock = [this](int sheet) {
     if (drawingOpen()) {
-      m_drawingWorkspace->editTitleBlock(sheet);
+      m_drawingWorkspace->afterOpenSketch(QStringLiteral("Edit Title Block"),
+                                          [this, sheet] { m_drawingWorkspace->editTitleBlock(sheet); });
     }
   };
   hooks.hide = [this](const QString& drawing, int view, int annotation, bool hidden) {
@@ -848,11 +1417,38 @@ void MainWindow::addDrawingsCard() {
       m_drawingWorkspace->setItemHidden(drawing, view, annotation, hidden);
     }
   };
+  // Convert to Base View and Convert to Projected View… (mitcad#6966).
+  hooks.convert = [this](const QString& drawing, int sheet, int view, const QString& to) {
+    if (m_drawingWorkspace != nullptr) {
+      m_drawingWorkspace->convertView(drawing, sheet, view, to);
+    }
+  };
   // A sheet's row (mitcad#3129): the sheet tab's menu and Add Sheet, for
   // that sheet, its drawing opened only by Edit Title Block.
   hooks.sheetMenu = [this](const QString& drawing, int sheet, const QPoint& at) {
     if (m_drawingWorkspace != nullptr) {
       m_drawingWorkspace->sheetRowMenu(drawing, sheet, at, [this, drawing] { openDrawing(drawing); });
+    }
+  };
+  // A view's parametric sketch (mitcad#5811): opened for editing on the
+  // sheet, or drawn on the sheet or not.
+  hooks.editSketch = [this](const QString& drawing, int sheet, int view, int sketch) {
+    if (drawingOpen()) {
+      m_drawingWorkspace->editDrawingSketch(drawing, sheet, view, sketch);
+    }
+  };
+  hooks.hideSketch = [this](const QString& drawing, int view, int sketch, bool hidden) {
+    if (m_drawingWorkspace != nullptr) {
+      m_drawingWorkspace->setSketchHidden(drawing, view, sketch, hidden);
+    }
+  };
+  hooks.sketchOpen = [this](const QString& drawing, int view, int sketch) {
+    return m_drawingWorkspace != nullptr && m_drawingWorkspace->isSketchOpen(drawing, view, sketch);
+  };
+  // Views dragged onto another sheet's row, or Move to Sheet (mitcad#6961).
+  hooks.moveViews = [this](const QString& drawing, const QList<int>& views, int sheet) {
+    if (m_drawingWorkspace != nullptr) {
+      m_drawingWorkspace->moveViewsToSheet(drawing, views, sheet);
     }
   };
   m_drawingsPanel = new drawings::DrawingsPanel(std::move(hooks));
@@ -905,10 +1501,33 @@ bool MainWindow::escapeDrawing() {
   return true;
 }
 
-void MainWindow::leaveDrawing() {
-  if (drawingOpen()) {
-    m_drawingWorkspace->closeDrawing();
+bool MainWindow::leaveDrawing() { return !drawingOpen() || m_drawingWorkspace->leaveDrawing(); }
+
+bool MainWindow::mayDropTitleBlock() {
+  return !drawingOpen() ||
+         m_drawingWorkspace->mayDropTitleBlock(drawings::DrawingWorkspace::TitleBlockLoss::Design);
+}
+
+bool MainWindow::titleBlockChanged() const { return drawingOpen() && m_drawingWorkspace->titleBlockChanged(); }
+
+bool MainWindow::keepBeforeDelete(const QJsonArray& commands) {
+  if (!drawingOpen() || !m_drawingWorkspace->editingTitleBlock()) {
+    return true;
   }
+  // The drawing itself; a component's drawing goes with its component, and
+  // with one that holds it.
+  const bool componentDrawing = m_drawingWorkspace->component() != QStringLiteral("C0");
+  for (const QJsonValue& value : commands) {
+    const QJsonObject command = value.toObject();
+    const QString kind = command.value(QStringLiteral("cmd")).toString();
+    if ((kind == QStringLiteral("delete_drawing") &&
+         command.value(QStringLiteral("drawing")).toString() == m_drawingWorkspace->drawing()) ||
+        (componentDrawing &&
+         (kind == QStringLiteral("delete_occurrence") || kind == QStringLiteral("build_remove")))) {
+      return m_drawingWorkspace->keepTitleBlock();
+    }
+  }
+  return true;
 }
 
 void MainWindow::setRenderWorkspace(bool on) {
@@ -953,8 +1572,10 @@ void MainWindow::requestWorkspace(const QString& workspace) {
   if (workspace == QLatin1String("RENDER")) {
     // From a drawing: it closes first, then the Render tab (mitcad#1990).
     if (drawingOpen()) {
+      if (!leaveDrawing()) {
+        return; // its title block is edited on (mitcad#6417)
+      }
       qDebug().noquote() << QStringLiteral("Workspace RENDER: the drawing closed");
-      leaveDrawing();
     }
     setRenderWorkspace(true);
     return;
@@ -964,9 +1585,8 @@ void MainWindow::requestWorkspace(const QString& workspace) {
   if (workspace != QLatin1String("DRAWING")) {
     // Design or Make while a drawing is open: the drawing closes, and the
     // ribbon shows that workspace's tabs (mitcad#1990).
-    if (drawingOpen()) {
+    if (drawingOpen() && leaveDrawing()) {
       qDebug().noquote() << QStringLiteral("Workspace %1: the drawing closed").arg(workspace);
-      leaveDrawing();
     }
     return;
   }
@@ -1057,12 +1677,23 @@ std::optional<QJsonObject> askLinkedView(QWidget* parent, const QJsonArray& sour
   auto* scale = new QComboBox;
   scale->setObjectName(QStringLiteral("insertViewScale"));
   for (const QJsonValue& value : std::as_const(offered)) {
-    design->addItem(value.toObject().value(QStringLiteral("design")).toString());
+    const QJsonObject source = value.toObject();
+    // A design that uses this one (mitcad#5815: the assembly a Drawing
+    // Only design is for), told apart from the linked ones by its path.
+    if (source.value(QStringLiteral("containing")).toBool()) {
+      design->addItem(QObject::tr("%1 (uses this design)").arg(source.value(QStringLiteral("source")).toString()));
+    } else {
+      design->addItem(source.value(QStringLiteral("design")).toString());
+    }
   }
-  const auto kindName = [](const QString& kind) {
-    return kind == QStringLiteral("base")        ? QObject::tr("Base View")
+  // A model space view (mitcad#5591): Model Space View, as its panel and
+  // the Drawings card name it, with its own number (mitcad#6105).
+  const auto kindName = [](const QString& kind, bool modelSpace) {
+    return modelSpace                            ? QObject::tr("Model Space View")
+           : kind == QStringLiteral("base")      ? QObject::tr("Base View")
            : kind == QStringLiteral("projected") ? QObject::tr("Projected View")
            : kind == QStringLiteral("section")   ? QObject::tr("Section View")
+           : kind == QStringLiteral("auxiliary") ? QObject::tr("Auxiliary View")
                                                  : QObject::tr("Detail View");
   };
   // The chosen design's drawings with a view, and the chosen one's views.
@@ -1080,7 +1711,10 @@ std::optional<QJsonObject> askLinkedView(QWidget* parent, const QJsonArray& sour
       for (const QJsonValue& entry : chosen.value(QStringLiteral("views")).toArray()) {
         const QJsonObject v = entry.toObject();
         const int id = v.value(QStringLiteral("view")).toInt();
-        QString text = QObject::tr("%1 %2").arg(kindName(v.value(QStringLiteral("type")).toString())).arg(id);
+        QString text = QObject::tr("%1 %2")
+                           .arg(kindName(v.value(QStringLiteral("type")).toString(),
+                                         v.value(QStringLiteral("model_space")).toBool()))
+                           .arg(v.value(QStringLiteral("model_space_number")).toInt(id));
         if (const QString label = v.value(QStringLiteral("label")).toString(); !label.isEmpty()) {
           text = QObject::tr("%1 (%2)").arg(text, label);
         }
@@ -1134,14 +1768,27 @@ std::optional<QJsonObject> askLinkedView(QWidget* parent, const QJsonArray& sour
   if (const QString chosen = scale->currentData().toString(); chosen != QStringLiteral("auto")) {
     out.insert(QStringLiteral("scale"), chosen);
   }
+  // A design that uses this one (mitcad#5815): its view is read from its
+  // file, with no link to it.
+  if (offered.at(design->currentIndex()).toObject().value(QStringLiteral("containing")).toBool()) {
+    out.insert(QStringLiteral("containing"), true);
+  }
+  qDebug().noquote() << QStringLiteral("Insert Drawing View dialog chose: %1").arg(view->currentText());
   qDebug().noquote() << QStringLiteral("Insert Drawing View dialog: %1, %2, view %3, scale %4")
-                            .arg(design->currentText(), drawing->currentText())
+                            .arg(logname::design(design->currentText()), drawing->currentText())
                             .arg(view->currentData().toInt())
                             .arg(scale->currentData().toString());
   return out;
 }
 
 } // namespace
+
+void MainWindow::showFillableFields(bool on) {
+  if (QAction* action = m_registry->action(QStringLiteral("drawing.fillable_fields"))) {
+    action->setCheckable(true);
+    action->setChecked(on);
+  }
+}
 
 void MainWindow::insertDrawingView() {
   if (!drawingOpen() || m_drawingWorkspace->isCutSheet()) {
@@ -1151,6 +1798,9 @@ void MainWindow::insertDrawingView() {
   const QString base = m_filePath.isEmpty() ? QString() : QFileInfo(m_filePath).absolutePath();
   if (!base.isEmpty()) {
     query.insert(QStringLiteral("base"), base);
+    // The designs of the project that use this one follow the linked ones
+    // (mitcad#5815: a Drawing Only design's assembly).
+    query.insert(QStringLiteral("file"), QFileInfo(m_filePath).absoluteFilePath());
   }
   QJsonArray sources;
   try {
@@ -1162,7 +1812,8 @@ void MainWindow::insertDrawingView() {
   const std::optional<QJsonObject> chosen = askLinkedView(this, sources);
   if (!chosen) {
     if (sources.isEmpty()) {
-      showStatus(tr("Insert Drawing View: the design links no design. Insert a linked component first."),
+      showStatus(tr("Insert Drawing View: the design links no design and no saved design uses it. Insert a "
+                    "linked component first."),
                  NoticeLevel::Warning);
     }
     return;
@@ -1171,7 +1822,10 @@ void MainWindow::insertDrawingView() {
   if (!base.isEmpty()) {
     choice.insert(QStringLiteral("base"), base);
   }
-  m_drawingWorkspace->placeLinkedView(choice);
+  // An open drawing sketch is finished first (mitcad#6819): the view is a
+  // step of its own, not one of the sketch's.
+  m_drawingWorkspace->afterOpenSketch(QStringLiteral("Insert Drawing View"),
+                                      [this, choice] { m_drawingWorkspace->placeLinkedView(choice); });
 }
 
 void MainWindow::openLinkedDrawingView(const QString& path, const QString& drawing, int sheet, int view) {
@@ -1184,8 +1838,8 @@ void MainWindow::openLinkedDrawingView(const QString& path, const QString& drawi
   // show the view (refreshLinkedDrawing).
   source->whenIdle(source, [source, drawing, sheet, view] {
     source->openDrawing(drawing);
-    if (!source->drawingOpen()) {
-      return;
+    if (!source->drawingOpen() || source->drawingWorkspace()->drawing() != drawing) {
+      return; // not there, or another one's title block is edited on
     }
     source->drawingWorkspace()->selectItem(sheet, view, 0);
     qInfo().noquote() << QStringLiteral("Open Linked Design: drawing %1, sheet %2, view %3 selected")
@@ -1204,6 +1858,56 @@ void MainWindow::refreshLinkedDrawing() {
       m_drawingWorkspace->refresh();
     }
   });
+}
+
+bool MainWindow::runEachModelCommand(const QJsonArray& commands, const QString& label, QList<int>* refused) {
+  // A value set on several selected drawing items (mitcad#5471): each item's
+  // command on its own, one that the model refuses left out (a refused
+  // command changes nothing), the others one undo step.
+  if (refused != nullptr) {
+    refused->clear();
+  }
+  if (m_documentSession->busy() && !m_documentSession->yieldBackgroundJob()) {
+    return commands.isEmpty() || runCommand(commands.first().toObject()); // refused: the model is a job's
+  }
+  finishSheetSketchFor(commands);
+  const UndoSteps steps = undoSteps();
+  // The last refusal, as runCommand left it, kept over the merge.
+  QString error;
+  QString modelError;
+  QString errorSubject;
+  bool anyRefused = false;
+  for (int i = 0; i < static_cast<int>(commands.size()); ++i) {
+    const UndoSteps own = undoSteps();
+    if (runCommand(commands.at(i).toObject())) {
+      continue;
+    }
+    if (m_lastCancelled) {
+      // A cancel takes back the whole step: the model is as it was.
+      takeBack(steps);
+      refreshScene();
+      showHint(tr("Computation canceled."));
+      return false;
+    }
+    // Nothing of it kept, should a refusal have left a step.
+    takeBack(own);
+    error = m_lastError;
+    modelError = m_lastModelError;
+    errorSubject = m_lastErrorSubject;
+    anyRefused = true;
+    if (refused != nullptr) {
+      refused->append(i);
+    }
+  }
+  steps.merge(label);
+  if (anyRefused) {
+    m_lastError = error;
+    m_lastModelError = modelError;
+    m_lastErrorSubject = errorSubject;
+    m_lastCancelled = false;
+  }
+  refreshScene();
+  return true;
 }
 
 } // namespace mitcad

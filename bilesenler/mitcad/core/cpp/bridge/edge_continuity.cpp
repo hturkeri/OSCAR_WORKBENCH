@@ -36,8 +36,6 @@ std::uint8_t class_code(geometry::ContinuityClass reached) {
     return 2;
   case geometry::ContinuityClass::G2:
     return 3;
-  case geometry::ContinuityClass::G3:
-    return 5;
   case geometry::ContinuityClass::Unmeasured:
     break;
   }
@@ -77,7 +75,6 @@ rust::Vec<EdgeContinuityInfo> edge_continuity(const geometry::Shape& shape, rust
   tolerances.gap = params.gap;
   tolerances.angle = params.angle;
   tolerances.curvature = params.curvature;
-  tolerances.rate = params.rate;
   rust::Vec<EdgeContinuityInfo> out;
   for (const geometry::EdgeContinuity& measured :
        geometry::edge_continuity(shape, wanted, static_cast<int>(params.samples), tolerances)) {
@@ -90,10 +87,6 @@ rust::Vec<EdgeContinuityInfo> edge_continuity(const geometry::Shape& shape, rust
     info.angle = measured.angle;
     info.curvature = measured.curvature;
     info.curvature_share = measured.curvature_share;
-    info.rate_measured = measured.rate_measured;
-    info.rate = measured.rate;
-    info.rate_share = measured.rate_share;
-    info.rate_at = xyz(measured.rate_at);
     info.gap_at = xyz(measured.gap_at);
     info.angle_at = xyz(measured.angle_at);
     info.curvature_at = xyz(measured.curvature_at);

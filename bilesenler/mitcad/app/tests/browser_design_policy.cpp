@@ -181,6 +181,10 @@ void wordsTests() {
   CHECK(browserPolicyText(QStringLiteral("assembly")) == QStringLiteral("Assembly"));
   CHECK(browserPolicyText(QStringLiteral("custom")) == QStringLiteral("Custom"));
   CHECK(browserPolicyText(QString()).isEmpty());
+  // Drawing Only (mitcad#5815): a preset of its own.
+  CHECK(browserPolicyKind(QStringLiteral("drawing"), true) == QStringLiteral("drawing"));
+  CHECK(browserPolicyText(QStringLiteral("drawing")) == QStringLiteral("Drawing Only"));
+  CHECK(browserPolicyTip(QStringLiteral("drawing"), {}).contains(QStringLiteral("no model geometry")));
   CHECK(browserPolicyTip(QStringLiteral("part"), {}) ==
         QStringLiteral("Design policy: Component. Sketches and features, no components."));
   CHECK(browserPolicyTip(QStringLiteral("custom"), {QStringLiteral("references_from_others")}) ==
@@ -357,18 +361,9 @@ void panelTests(ChromeStyle style, bool rows, const char* name) {
   setChromeStyle(was);
 }
 
-void browserDesignPolicyTests() {
-  preferenceTests();
-  snapshotTests();
-  wordsTests();
-  panelTests(ChromeStyle::Docked, false, "Docked");
-  panelTests(ChromeStyle::Floating, false, "Floating Card");
-  panelTests(ChromeStyle::Floating, true, "Floating Rows");
-}
-
 } // namespace
 
-int browserDesignPolicyFailures() {
+int browserDesignPolicyTests() {
   failures = 0;
   // The settings in a folder of their own, as the other preference tests.
   const QSettings::Format format = QSettings::defaultFormat();
@@ -381,7 +376,12 @@ int browserDesignPolicyFailures() {
   CHECK(directory.isValid());
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
 
-  browserDesignPolicyTests();
+  preferenceTests();
+  snapshotTests();
+  wordsTests();
+  panelTests(ChromeStyle::Docked, false, "Docked");
+  panelTests(ChromeStyle::Floating, false, "Floating Card");
+  panelTests(ChromeStyle::Floating, true, "Floating Rows");
 
   QSettings::setDefaultFormat(format);
   QCoreApplication::setOrganizationName(organization);
@@ -389,4 +389,4 @@ int browserDesignPolicyFailures() {
   return failures;
 }
 
-MITCAD_UNIT_TEST(browserDesignPolicyFailures);
+MITCAD_UNIT_TEST(browserDesignPolicyTests);

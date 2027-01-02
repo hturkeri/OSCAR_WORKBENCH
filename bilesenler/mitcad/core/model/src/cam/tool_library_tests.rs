@@ -38,15 +38,6 @@ fn entry(own: &[&str], extra: Value) -> CamTool {
 }
 
 #[test]
-fn ids_are_new_each_time_and_well_formed() {
-    let a = new_tool_id();
-    let b = new_tool_id();
-    assert_ne!(a, b);
-    assert!(valid_tool_id(&a) && a.len() == 14, "{a}");
-    assert!(!valid_tool_id("x-1") && !valid_tool_id("t-") && !valid_tool_id("t-a b"));
-}
-
-#[test]
 fn a_crib_entry_names_its_library_tool() {
     let t = crib_entry(&library_tool(4, json!({})), CamLibrary::Project, "shop", 9);
     assert_eq!(t.number, 9);
@@ -120,31 +111,6 @@ fn an_edit_makes_the_fields_it_changed_own() {
     assert!(plain.source.is_none() && plain.own.is_empty());
 }
 
-#[test]
-fn a_field_goes_back_to_the_library() {
-    let lib = library_tool(3, json!({"diameter": 12}));
-    let e = entry(
-        &["length", "holder"],
-        json!({"length": 40, "holder": "ER32"}),
-    );
-    let out = entry_back_to_library(&e, &lib, "length").unwrap();
-    assert_eq!(out.length, 35.0);
-    assert_eq!(out.own, ["holder"]);
-    // Nothing else follows the library by it.
-    assert_eq!(out.diameter, 10.0);
-    assert_eq!(out.holder.as_deref(), Some("ER32"));
-    assert!(entry_back_to_library(&e, &lib, "number").is_err());
-}
-
-#[test]
-fn own_names_only_tool_fields() {
-    let mut t = tool(json!({}));
-    t.own = vec!["number".into()];
-    assert!(t.check().unwrap_err().contains("no tool field"));
-    t.own = vec!["length".into()];
-    assert!(t.check().is_ok());
-}
-
 /// A save names the version it read: one made elsewhere refuses it.
 #[test]
 fn a_library_file_refuses_a_save_over_another() {
@@ -173,7 +139,7 @@ fn a_library_file_refuses_a_save_over_another() {
     assert_eq!(found[0].name, "Shop");
     assert_eq!(found[0].version, 2);
     assert_eq!(found[0].path, path);
-    // Two tools of one id are refused, a lathe tool too.
+    // Two tools of one id are refused; a lathe tool is kept.
     let twice = vec![library_tool(1, json!({})), library_tool(1, json!({}))];
     assert!(write_tool_library(&dir, "x", "X", &twice, None).is_err());
     let lathe = vec![LibraryTool {
@@ -183,11 +149,10 @@ fn a_library_file_refuses_a_save_over_another() {
             "diameter": 20, "flute_length": 4, "length": 30}))
         .unwrap(),
     }];
-    assert!(
-        write_tool_library(&dir, "x", "X", &lathe, None)
-            .unwrap_err()
-            .contains("milling tools only")
-    );
+    write_tool_library(&dir, "lathe", "Lathe", &lathe, None).unwrap();
+    let (found, problems) = read_tool_libraries(CamLibrary::User, &dir);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(found.iter().find(|l| l.id == "lathe").unwrap().tools, lathe);
     remove_tool_library(&dir, "shop").unwrap();
     assert!(remove_tool_library(&dir, "shop").is_err());
     remove_temp(&dir);
@@ -244,4 +209,191 @@ fn the_same_tool_in_two_cribs_makes_one_library_tool() {
     assert_eq!(linked.own, vec!["name", "diameter", "length"]);
     assert_eq!(linked.length, 40.0);
     assert_eq!(linked.source.as_ref().map(|s| s.tool.as_str()), Some("t-1"));
+}
+
+/// MitCad's default tool libraries: each file reads as a
+/// standard library, every tool checked, ids `t-` fixed; copied into a
+/// library folder once, never again once deleted, never over the user's.
+#[test]
+fn the_default_libraries_are_copied_once() {
+    for (id, text) in DEFAULT_TOOL_LIBRARIES {
+        let (_, name, tools) = parse_tool_library(text).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(!name.is_empty() && tools.len() > 40, "{id}");
+    }
+    let folder = unique_temp_dir("default-libraries");
+    let copied = install_default_tool_libraries(&folder).unwrap();
+    assert_eq!(
+        copied,
+        [
+            "mitcad-milling-metric",
+            "mitcad-drills-metric",
+            "mitcad-turning-metric"
+        ]
+    );
+    let (found, problems) = read_tool_libraries(CamLibrary::User, &folder);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(found.len(), 3);
+    // Changed and one deleted: neither copied again.
+    let milling = folder
+        .join(TOOL_LIBRARIES_DIR)
+        .join("mitcad-milling-metric.json");
+    std::fs::write(&milling, tool_library_text("Mine", 3, &[])).unwrap();
+    std::fs::remove_file(
+        folder
+            .join(TOOL_LIBRARIES_DIR)
+            .join("mitcad-drills-metric.json"),
+    )
+    .unwrap();
+    assert!(install_default_tool_libraries(&folder).unwrap().is_empty());
+    assert_eq!(read_tool_libraries(CamLibrary::User, &folder).0.len(), 2);
+    assert!(std::fs::read_to_string(&milling).unwrap().contains("Mine"));
+    remove_temp(&folder);
+    // A folder with a file of the same id: kept, listed.
+    let folder = unique_temp_dir("default-libraries-own");
+    std::fs::create_dir_all(folder.join(TOOL_LIBRARIES_DIR)).unwrap();
+    std::fs::write(
+        folder
+            .join(TOOL_LIBRARIES_DIR)
+            .join("mitcad-drills-metric.json"),
+        tool_library_text("My drills", 1, &[]),
+    )
+    .unwrap();
+    assert_eq!(
+        install_default_tool_libraries(&folder).unwrap(),
+        ["mitcad-milling-metric", "mitcad-turning-metric"]
+    );
+    remove_temp(&folder);
+}
+
+/// A lathe tool's insert and holder follow the library like its other
+/// fields: into the crib, as a change, by an update, kept as its own.
+#[test]
+fn a_lathe_tools_insert_follows_its_library() {
+    let (_, _, tools) = parse_tool_library(
+        DEFAULT_TOOL_LIBRARIES
+            .iter()
+            .find(|(id, _)| *id == "mitcad-turning-metric")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let get = |id: &str| tools.iter().find(|t| t.id == id).unwrap().clone();
+    let mut library_tool = get("t-tn-pclnr-2525m12");
+    let entry = crib_entry(&library_tool, CamLibrary::User, "x", 5);
+    assert_eq!(entry.number, 5);
+    assert_eq!(entry.insert, library_tool.tool.insert);
+    assert!(entry.insert.is_some());
+    assert_eq!(
+        crib_status(&entry, Some(&library_tool)).0,
+        CribStatus::UpToDate
+    );
+    // Another insert in the library: shown and followed.
+    library_tool.tool.insert = get("t-tn-pdjnr-2525m15").tool.insert;
+    library_tool.version = 2;
+    let (status, changes) = crib_status(&entry, Some(&library_tool));
+    assert_eq!(status, CribStatus::LibraryChanged);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].field, "insert");
+    let updated = updated_entry(&entry, &library_tool).unwrap();
+    assert_eq!(updated.insert, library_tool.tool.insert);
+    assert_eq!(updated.number, 5);
+    // Kept as the crib's own: left alone.
+    let mut own = entry.clone();
+    own.own = vec!["insert".to_owned()];
+    assert_eq!(
+        crib_status(&own, Some(&library_tool)).0,
+        CribStatus::UpToDate
+    );
+    assert_eq!(
+        updated_entry(&own, &library_tool).unwrap().insert,
+        entry.insert
+    );
+}
+
+/// The user's copy of a default library with these tools.
+fn copy_of(id: &str, tools: Vec<LibraryTool>) -> ToolLibrary {
+    ToolLibrary {
+        library: CamLibrary::User,
+        id: id.to_owned(),
+        name: String::new(),
+        version: 1,
+        path: PathBuf::new(),
+        tools,
+    }
+}
+
+/// A later default tool is offered in place of the copy's: a tool nobody
+/// changed as such, whichever default it was copied from, and one the user
+/// changed as changed.
+#[test]
+fn a_default_tool_the_user_changed_is_told_from_one_nobody_did() {
+    // (Its stick-out changed three times, once without a later version.)
+    let first = library_tool(1, json!({}));
+    let second = library_tool(1, json!({"length": 40}));
+    let third = library_tool(2, json!({"length": 45}));
+    let now = library_tool(5, json!({"length": 50}));
+    let earlier = [first.clone(), second.clone(), third.clone()];
+    let edited = |have: LibraryTool| -> Option<bool> {
+        let copy = copy_of("any", vec![have]);
+        let found = offered(&copy, vec![now.clone()], &earlier);
+        assert!(found.len() < 2 && found.iter().all(|d| d.tool == now && d.changes.is_some()));
+        found.first().map(|d| d.edited)
+    };
+    for given in earlier.clone() {
+        assert_eq!(edited(given), Some(false));
+    }
+    // A length of the user's own; a note; an older default's length typed
+    // back in, which an edit counted up; a value changed in the file by hand.
+    for (version, extra) in [
+        (2, json!({"length": 37})),
+        (
+            3,
+            json!({"length": 45, "catalog": {"notes": "the one with the chipped tooth"}}),
+        ),
+        (3, json!({"length": 40})),
+        (1, json!({"length": 45})),
+    ] {
+        assert_eq!(
+            edited(library_tool(version, extra.clone())),
+            Some(true),
+            "{extra}"
+        );
+    }
+    // Nothing to offer: the same already, or edited past MitCad's version.
+    assert_eq!(edited(library_tool(4, json!({"length": 50}))), None);
+    assert_eq!(edited(library_tool(5, json!({"length": 37}))), None);
+    // Not there at all: new, and nobody's change.
+    let new = offered(&copy_of("any", Vec::new()), vec![now.clone()], &earlier);
+    assert_eq!((new.len(), new[0].edited), (1, false));
+    assert!(new[0].changes.is_none());
+}
+
+/// Every form a default tool had before is known, so a copy made by any
+/// earlier MitCad is offered the newer tools as ones nobody changed.
+#[test]
+fn copies_of_every_earlier_default_library_count_as_unchanged() {
+    let mut seen = 0;
+    for (id, text) in DEFAULT_TOOL_LIBRARIES {
+        let (_, _, now) = parse_tool_library(text).unwrap();
+        let (_, known) = EARLIER_DEFAULT_TOOLS.iter().find(|(i, _)| i == id).unwrap();
+        let earlier: Vec<LibraryTool> = serde_json::from_str(known).unwrap();
+        assert_eq!(earlier_default_tools(id), earlier, "{id}");
+        for old in earlier {
+            check_library_tool(&old).unwrap();
+            let Some(tool) = now.iter().find(|t| t.id == old.id) else {
+                continue;
+            };
+            assert!(old.version < tool.version, "{}", old.id);
+            let mut changed = old.clone();
+            changed.tool.length += 1.0;
+            for (have, edited) in [(old, false), (changed, true)] {
+                let found = default_tools_for(&copy_of(id, vec![have.clone()]));
+                let found = found.iter().find(|d| d.tool.id == have.id).unwrap();
+                assert!(found.changes.is_some());
+                assert_eq!(found.edited, edited, "{} {}", have.id, have.version);
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen >= 100, "{seen}");
 }

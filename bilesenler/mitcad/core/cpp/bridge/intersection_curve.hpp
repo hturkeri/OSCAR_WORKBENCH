@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// C++ half of core/ffi/src/kernel/intersection_curve.rs (mitcad#1405; the
+// C++ half of core/ffi-kernel/src/kernel/intersection_curve.rs (mitcad#1405; the
 // curve tools' helices and sections of shapes, mitcad#1777; isoparametric
-// curves, mitcad#2522; curves on faces and offset curves, mitcad#3532).
+// curves, mitcad#2522; curves on faces and offset curves, mitcad#3532; curves
+// taken to their nearest points on faces, mitcad#6977).
 
 #include <array>
 #include <cstddef>
@@ -52,5 +53,23 @@ CrossingCurve curve_on_face(const geometry::Shape& shape, rust::Str face, rust::
 // in order (mitcad#3532, geometry::offset_curve_on_face).
 rust::Vec<CrossingCurve> offset_curve_on_face(const geometry::Shape& shape, rust::Str face,
                                               rust::Slice<const SweepCurve> source, double distance);
+
+// The curve on a face through points with its ends held (mitcad#4145,
+// geometry::curve_on_face with its ends): `ends` the start's and the end's
+// seven values each (the hold, the direction, the curvature vector).
+CrossingCurve curve_on_face_with_ends(const geometry::Shape& shape, rust::Str face, rust::Slice<const double> points,
+                                      rust::Slice<const double> ends);
+
+// The curve on several faces meeting at edges through points with its ends
+// held (mitcad#4640, geometry::curve_on_faces): `points` and `ends` as
+// curve_on_face_with_ends's.
+CrossingCurve curve_on_faces(const geometry::Shape& shape, rust::Slice<const rust::String> faces,
+                             rust::Slice<const double> points, rust::Slice<const double> ends);
+
+// The chain `source` taken to its nearest points on the faces of `onto`
+// (mitcad#6977, geometry::nearest_curves): shape i with the next counts[i]
+// of `faces` (none: the whole shape); the pieces in order.
+rust::Vec<CrossingCurve> nearest_curves(rust::Slice<const SweepCurve> source, const ShapeList& onto,
+                                        rust::Slice<const rust::String> faces, rust::Slice<const std::size_t> counts);
 
 } // namespace mitcad::bridge

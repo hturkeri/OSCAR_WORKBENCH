@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Helix Curve (mitcad#1777): a helical 3D curve about an axis, a path for
 //! the features after it as an Intersection Curve's curve is
-//! ([`FeatureOutput::curve`], `{"feature": "F5"}`; its pieces named
+//! ([`Extras::curve`], `{"feature": "F5"}`; its pieces named
 //! `F5:curve1`, ...). The axis is an origin or construction axis, a straight
 //! or circular edge, a sketch line or a cylindrical or conical face; on such
 //! a face the curve starts where the face starts along the axis (the way
@@ -18,8 +18,10 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize};
 
 use super::geom_ref::{GeomRef, Resolver, Want};
+use super::setback::{self, Setback, Winding};
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References, is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::datum::{SurfaceGeometry, Vec3};
 use crate::kernel::{Curve3, HelixCurveSpec, Kernel};
@@ -68,6 +70,18 @@ pub struct HelixCurveDef<P = ParamId> {
         skip_serializing_if = "Option::is_none"
     )]
     pub growth: Option<P>,
+    /// Start Setback and End Setback (mitcad#8169, [`Setback`]): how far the curve
+    /// is cut back from each of its original ends; none: not at all.
+    #[serde(
+        default = "super::pattern::none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_setback: Option<Setback<P>>,
+    #[serde(
+        default = "super::pattern::none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub end_setback: Option<Setback<P>>,
     #[serde(skip)]
     pub values: PhantomData<P>,
 }
@@ -94,27 +108,64 @@ impl<P> HelixCurveDef<P> {
                 .map(|a| f("start_angle", a))
                 .transpose()?,
             growth: self.growth.as_ref().map(|g| f("growth", g)).transpose()?,
+            start_setback: self
+                .start_setback
+                .as_ref()
+                .map(|s| s.map_params(f, "start_setback"))
+                .transpose()?,
+            end_setback: self
+                .end_setback
+                .as_ref()
+                .map(|s| s.map_params(f, "end_setback"))
+                .transpose()?,
             values: PhantomData,
         })
     }
 }
 
-fn positive(value: f64, what: &str) -> Result<f64, String> {
-    if value > 0.0 && value.is_finite() {
-        Ok(value)
-    } else {
-        Err(format!(
-            "the helix curve's {what} must be greater than zero, got {value}"
-        ))
-    }
+/// The values that must be above zero.
+#[derive(Debug, Clone, Copy)]
+enum Positive {
+    Pitch,
+    Revolutions,
+    Radius,
 }
 
-fn finite(value: f64, what: &str) -> Result<f64, String> {
+/// A value that must be above zero; one whole message for each, as a word
+/// put into a message stays English in the translated one (mitcad#7834).
+fn positive(value: f64, which: Positive) -> Result<f64, String> {
+    if value > 0.0 && value.is_finite() {
+        return Ok(value);
+    }
+    Err(match which {
+        Positive::Pitch => {
+            format!("the helix curve's pitch must be greater than zero, got {value}")
+        }
+        Positive::Revolutions => {
+            format!("the helix curve's revolutions must be greater than zero, got {value}")
+        }
+        Positive::Radius => {
+            format!("the helix curve's radius must be greater than zero, got {value}")
+        }
+    })
+}
+
+fn finite_start_angle(value: f64) -> Result<f64, String> {
     if value.is_finite() {
         Ok(value)
     } else {
         Err(format!(
-            "the helix curve's {what} must be a finite number, got {value}"
+            "the helix curve's start angle must be a finite number, got {value}"
+        ))
+    }
+}
+
+fn finite_growth(value: f64) -> Result<f64, String> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(format!(
+            "the helix curve's growth must be a finite number, got {value}"
         ))
     }
 }
@@ -131,18 +182,27 @@ impl FeatureInfo for HelixCurveDef {
     }
 
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
-        positive(value(self.pitch), "pitch")?;
-        positive(value(self.revolutions), "revolutions")?;
+        positive(value(self.pitch), Positive::Pitch)?;
+        positive(value(self.revolutions), Positive::Revolutions)?;
         if let Some(r) = self.radius {
-            positive(value(r), "radius")?;
+            positive(value(r), Positive::Radius)?;
         }
         if let Some(a) = self.start_angle {
-            finite(value(a), "start angle")?;
+            finite_start_angle(value(a))?;
         }
         if let Some(g) = self.growth {
-            finite(value(g), "growth")?;
+            finite_growth(value(g))?;
         }
-        Ok(())
+        setback::check_values(self.setbacks(), value)
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: its curve is made again.
+        false
     }
 }
 
@@ -156,6 +216,10 @@ struct Placement {
 }
 
 impl HelixCurveDef {
+    fn setbacks(&self) -> [Option<&Setback>; 2] {
+        [self.start_setback.as_ref(), self.end_setback.as_ref()]
+    }
+
     /// The axis, the start along it and the round face, if one was picked.
     fn placement<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) -> Result<Placement, String> {
         let sign = if self.flip { -1.0 } else { 1.0 };
@@ -182,7 +246,7 @@ impl HelixCurveDef {
             // Where the face starts along the way the helix rises: its
             // boundary's lowest point that way.
             let shape = Resolver::shape(&mut *ctx, *body)?;
-            let found = super::renamed::face_for(&mut *ctx, &shape, face)?;
+            let found = super::renamed::face_for(&mut *ctx, (*body, &shape), face)?;
             let boundary = ctx
                 .kernel
                 .curves_of(&shape, &TopoName::Face(found))
@@ -235,18 +299,18 @@ fn turned(v: Vec3, k: Vec3, angle: f64) -> Vec3 {
 
 impl<K: Kernel> Evaluate<K> for HelixCurveDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
-        let pitch = positive(ctx.param(self.pitch)?, "pitch")?;
-        let revolutions = positive(ctx.param(self.revolutions)?, "revolutions")?;
+        let pitch = positive(ctx.param(self.pitch)?, Positive::Pitch)?;
+        let revolutions = positive(ctx.param(self.revolutions)?, Positive::Revolutions)?;
         let start_angle = match self.start_angle {
-            Some(a) => finite(ctx.param(a)?, "start angle")?,
+            Some(a) => finite_start_angle(ctx.param(a)?)?,
             None => 0.0,
         };
         let given_growth = match self.growth {
-            Some(g) => Some(finite(ctx.param(g)?, "growth")?),
+            Some(g) => Some(finite_growth(ctx.param(g)?)?),
             None => None,
         };
         let given_radius = match self.radius {
-            Some(r) => Some(positive(ctx.param(r)?, "radius")?),
+            Some(r) => Some(positive(ctx.param(r)?, Positive::Radius)?),
             None => None,
         };
         let Placement {
@@ -306,33 +370,80 @@ impl<K: Kernel> Evaluate<K> for HelixCurveDef {
             direction,
             start_angle,
         );
+        // What its setbacks leave of it (mitcad#8169), as the angles turned
+        // from its original start.
+        let mut read = Vec::new();
+        for setback in self.setbacks().into_iter().flatten() {
+            setback.map_params(
+                &mut |_, id| {
+                    read.push((*id, ctx.param(*id)?));
+                    Ok::<_, String>(())
+                },
+                "",
+            )?;
+        }
+        let value = |id: ParamId| {
+            read.iter()
+                .find(|(p, _)| *p == id)
+                .map_or(f64::NAN, |(_, v)| *v)
+        };
+        let winding = Winding {
+            radius,
+            pitch,
+            up: 1.0,
+            out: growth / pitch,
+            turned: std::f64::consts::TAU * revolutions,
+            ends: [0.0; 4],
+        };
+        let kept = match setback::given(self.setbacks(), &value) {
+            Some(setbacks) => Some(winding.kept(&setbacks)?),
+            None => None,
+        };
         let pieces: Vec<Curve3> = if growth == 0.0 {
             let (axis, rise) = if self.left_handed {
                 (scale(direction, -1.0), -pitch)
             } else {
                 (direction, pitch)
             };
+            let [from, to] = kept.unwrap_or([0.0, winding.turned]);
             vec![Curve3::Helix {
                 center: start,
                 axis,
                 x_axis,
                 radius,
                 pitch: rise,
-                start: 0.0,
-                end: std::f64::consts::TAU * revolutions,
+                start: from,
+                end: to,
             }]
         } else {
+            let whole = HelixCurveSpec {
+                origin: start,
+                direction,
+                x_axis,
+                radius,
+                pitch,
+                revolutions,
+                left_handed: self.left_handed,
+                growth,
+            };
+            // A part of a growing helix is one that starts further round, up
+            // and out.
+            let spec = match kept {
+                Some([from, to]) => {
+                    let gone = winding.gone_on(from);
+                    let round = if self.left_handed { -from } else { from };
+                    HelixCurveSpec {
+                        origin: add(start, scale(direction, gone)),
+                        x_axis: turned(x_axis, direction, round),
+                        radius: radius + winding.out * gone,
+                        revolutions: (to - from) / std::f64::consts::TAU,
+                        ..whole
+                    }
+                }
+                None => whole,
+            };
             ctx.kernel
-                .helix_curve(&HelixCurveSpec {
-                    origin: start,
-                    direction,
-                    x_axis,
-                    radius,
-                    pitch,
-                    revolutions,
-                    left_handed: self.left_handed,
-                    growth,
-                })
+                .helix_curve(&spec)
                 .map_err(|e| format!("helix curve: {e}"))?
         };
         if pieces.is_empty() {
@@ -348,7 +459,7 @@ impl<K: Kernel> Evaluate<K> for HelixCurveDef {
             })
             .collect();
         Ok(FeatureOutput {
-            curve: Some(curve),
+            extras: Extras::of_curve(curve),
             ..FeatureOutput::default()
         })
     }

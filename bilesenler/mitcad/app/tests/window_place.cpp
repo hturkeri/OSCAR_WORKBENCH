@@ -115,20 +115,6 @@ void cascadeTests() {
   CHECK(cascadedFrame(QRect(2300, 400, 800, 600), QSize(800, 600), 30, second) == QRect(2330, 16, 800, 600));
 }
 
-void marginTests() {
-  QMargins margins;
-  CHECK(mitcad::frameMarginsFromText(QStringLiteral("8,31,8,8"), margins));
-  CHECK(margins == QMargins(8, 31, 8, 8));
-  CHECK(mitcad::frameMarginsText(margins) == QStringLiteral("8,31,8,8"));
-  CHECK(mitcad::frameMarginsFromText(QStringLiteral("0,0,0,0"), margins));
-  CHECK(margins.isNull());
-  CHECK(!mitcad::frameMarginsFromText(QString(), margins));
-  CHECK(!mitcad::frameMarginsFromText(QStringLiteral("8,31,8"), margins));
-  CHECK(!mitcad::frameMarginsFromText(QStringLiteral("8,-1,8,8"), margins));
-  CHECK(!mitcad::frameMarginsFromText(QStringLiteral("8,a,8,8"), margins));
-  CHECK(!mitcad::frameMarginsFromText(QStringLiteral("8,9999,8,8"), margins));
-}
-
 void settingTests() {
   QTemporaryDir directory;
   CHECK(directory.isValid());
@@ -201,9 +187,10 @@ void settingTests() {
 }
 
 // The states a restored window gets before and after its first show
-// (mitcad#1710, mitcad#3392, mitcad#3503): maximized, full screen and full
-// screen over a maximized window all before the show where the platform
-// gives them so (Windows), else all after.
+// (mitcad#1710, mitcad#3392, mitcad#3503): maximized and full screen
+// before the show where the platform gives them so (Windows), else after;
+// full screen over a maximized window there maximized before and full
+// screen after (mitcad#4097's border).
 void restoredStateTests() {
   using mitcad::restoredStates;
   mitcad::WindowPlace place;
@@ -224,9 +211,13 @@ void restoredStateTests() {
     place.maximized = false;
     place.fullScreen = true;
     expect(restoredStates(place, before), Qt::WindowFullScreen);
-    // Full screen over a maximized window: both states together.
+    // Full screen over a maximized window: both states together after the
+    // show; where states are given before it, maximized before and both
+    // after (Qt's border in full screen, mitcad#4097).
     place.maximized = true;
-    expect(restoredStates(place, before), Qt::WindowMaximized | Qt::WindowFullScreen);
+    const mitcad::RestoredStates both = restoredStates(place, before);
+    CHECK(both.beforeShow == (before ? Qt::WindowStates(Qt::WindowMaximized) : Qt::WindowStates()));
+    CHECK(both.afterShow == (Qt::WindowMaximized | Qt::WindowFullScreen));
   }
 #ifdef Q_OS_WIN
   CHECK(mitcad::statesBeforeShow());
@@ -240,7 +231,6 @@ void restoredStateTests() {
 int windowPlaceTests() {
   fitTests();
   cascadeTests();
-  marginTests();
   settingTests();
   restoredStateTests();
   return failures;

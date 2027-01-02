@@ -30,6 +30,7 @@ use serde::Serialize;
 
 use crate::building::{self, Building, Raw};
 use crate::categories;
+use crate::parallel;
 use crate::partition::{Partition, Slot};
 use crate::schema::Schema;
 use crate::walk::{self, Object, Record, Value};
@@ -300,7 +301,17 @@ pub struct Model {
     /// in the family's xy plane), by family element (mitcad#333).
     #[serde(skip)]
     pub profiles: BTreeMap<i64, Vec<crate::building::Curve>>,
+    /// The elements' places in `elements` by id, made at the first
+    /// [`Model::element`] (mitcad#4561).
+    #[serde(skip)]
+    pub element_index: ElementIndex,
 }
+
+/// The places of a model's elements by id ([`Model::element`],
+/// mitcad#4561), made from the elements at its first use (a default one
+/// is not made yet).
+#[derive(Debug, Clone, Default)]
+pub struct ElementIndex(std::sync::OnceLock<HashMap<i64, usize>>);
 
 /// Where an element's latest records are: (partition index, slot index).
 type Latest = HashMap<i64, (usize, usize)>;
@@ -360,51 +371,49 @@ impl Model {
         let mut headers: HashMap<i64, Header> = HashMap::new();
         let mut facts: HashMap<i64, Facts> = HashMap::new();
         let mut errors: HashMap<i64, String> = HashMap::new();
-        for (&id, &(p, i)) in &latest {
+        // (Each by itself: on several threads, mitcad#6084.)
+        let records: Vec<(i64, usize, usize)> =
+            latest.iter().map(|(id, (p, i))| (*id, *p, *i)).collect();
+        let walked = parallel::each(&records, |&(id, p, i)| {
             let partition = &partitions[p];
-            match walk::walk(schema, partition.bytes(&partition.headers[i])) {
-                Ok(record) => {
-                    headers.insert(id, Header::read(schema, &record));
+            let header = walk::walk(schema, partition.bytes(&partition.headers[i]))
+                .map(|record| Header::read(schema, &record))
+                .map_err(|e| format!("header: {e}"));
+            let object = object_slot(partition, i, id)
+                .map(|slot| ObjectFacts::read(schema, partition.bytes(slot)));
+            (header, object)
+        });
+        for (&(id, _, _), (header, object)) in records.iter().zip(walked) {
+            match header {
+                Ok(header) => {
+                    headers.insert(id, header);
                 }
-                Err(e) => {
+                Err(why) => {
                     model.header_errors += 1;
-                    errors.insert(id, format!("header: {e}"));
+                    errors.insert(id, why);
                 }
             }
-            let Some(slot) = object_slot(partition, i, id) else {
-                errors
-                    .entry(id)
-                    .or_insert_with(|| "no object record".into());
-                model.object_errors += 1;
-                continue;
-            };
-            match walk::walk_partial(schema, partition.bytes(slot)) {
-                (Some(record), end, None) if end == slot.size => {
+            match object {
+                Some(ObjectFacts::Whole(read)) => {
                     model.objects_walked += 1;
-                    facts.insert(id, Facts::read(schema, &record));
+                    facts.insert(id, *read);
                 }
-                (Some(record), end, error) => {
-                    // Its own fields read; an object after them did not
-                    // (extensible storage data), or the walk ended early.
+                Some(ObjectFacts::Part(read, why)) => {
                     model.objects_partial += 1;
-                    let why = error.map_or_else(
-                        || {
-                            format!(
-                                "the walk ends {} bytes before the record's end",
-                                slot.size - end
-                            )
-                        },
-                        |e| e.to_string(),
-                    );
                     errors
                         .entry(id)
                         .or_insert_with(|| format!("object, read in part: {why}"));
-                    facts.insert(id, Facts::read(schema, &record));
+                    facts.insert(id, *read);
                 }
-                (None, _, error) => {
+                Some(ObjectFacts::None(why)) => {
                     model.object_errors += 1;
-                    let why = error.map_or_else(String::new, |e| e.to_string());
                     errors.entry(id).or_insert_with(|| format!("object: {why}"));
+                }
+                None => {
+                    model.object_errors += 1;
+                    errors
+                        .entry(id)
+                        .or_insert_with(|| "no object record".into());
                 }
             }
         }
@@ -685,19 +694,24 @@ impl Model {
             let Some(own) = docs.documents.first() else {
                 continue;
             };
-            for slot in &own.geometry {
-                if slot.size <= 2 || !wanted.contains(&slot.id) {
-                    continue;
-                }
-                match walk::walk(schema, docs.bytes(slot)) {
-                    Ok(record) => {
-                        if let Some(g) = crate::brep::read(schema, &record)
-                            && (!g.is_empty() || !g.curves.is_empty() || !g.notes.is_empty())
-                        {
-                            self.geometry.insert(slot.id, g);
-                        }
+            let slots: Vec<&Slot> = own
+                .geometry
+                .iter()
+                .filter(|slot| slot.size > 2 && wanted.contains(&slot.id))
+                .collect();
+            // (Each by itself: on several threads, mitcad#6084.)
+            let read = parallel::each(&slots, |slot| {
+                walk::walk(schema, docs.bytes(slot))
+                    .map(|record| crate::brep::read(schema, &record))
+                    .map_err(|_| ())
+            });
+            for (slot, read) in slots.iter().zip(read) {
+                match read {
+                    Ok(Some(g)) if !g.is_empty() || !g.curves.is_empty() || !g.notes.is_empty() => {
+                        self.geometry.insert(slot.id, g);
                     }
-                    Err(_) => self.geometry_errors += 1,
+                    Ok(_) => {}
+                    Err(()) => self.geometry_errors += 1,
                 }
             }
         }
@@ -763,8 +777,25 @@ impl Model {
         }
     }
 
+    /// The element of an id (the first, should the table list one twice).
     pub fn element(&self, id: i64) -> Option<&Element> {
-        self.elements.iter().find(|e| e.id == id)
+        // By the elements' places, indexed at the first lookup (mitcad#4561:
+        // the import looks elements up by id for each element it builds,
+        // and going through a large project's 26,000 elements each time
+        // added up); one the index does not have where it is (elements
+        // added or moved since) is searched for.
+        let index = self.element_index.0.get_or_init(|| {
+            let mut index = HashMap::with_capacity(self.elements.len());
+            for (i, e) in self.elements.iter().enumerate() {
+                index.entry(e.id).or_insert(i);
+            }
+            index
+        });
+        index
+            .get(&id)
+            .and_then(|i| self.elements.get(*i))
+            .filter(|e| e.id == id)
+            .or_else(|| self.elements.iter().find(|e| e.id == id))
     }
 
     /// Where a multistory stair repeats an element of one of its stairs
@@ -876,6 +907,40 @@ struct Facts {
     building: Option<Raw>,
     /// What it belongs to as an element of a stair (mitcad#391).
     owner: Option<i64>,
+}
+
+/// What an element's object record gave.
+enum ObjectFacts {
+    Whole(Box<Facts>),
+    /// Its own fields read; an object after them did not (extensible
+    /// storage data), or the walk ended early: why.
+    Part(Box<Facts>, String),
+    None(String),
+}
+
+impl ObjectFacts {
+    fn read(schema: &Schema, data: &[u8]) -> ObjectFacts {
+        match walk::walk_partial(schema, data) {
+            (Some(record), end, None) if end == data.len() => {
+                ObjectFacts::Whole(Box::new(Facts::read(schema, &record)))
+            }
+            (Some(record), end, error) => {
+                let why = error.map_or_else(
+                    || {
+                        format!(
+                            "the walk ends {} bytes before the record's end",
+                            data.len() - end
+                        )
+                    },
+                    |e| e.to_string(),
+                );
+                ObjectFacts::Part(Box::new(Facts::read(schema, &record)), why)
+            }
+            (None, _, error) => {
+                ObjectFacts::None(error.map_or_else(String::new, |e| e.to_string()))
+            }
+        }
+    }
 }
 
 /// Element ids a value holds, appended in order.
@@ -1165,6 +1230,35 @@ pub fn category_counts(elements: &[Element]) -> BTreeMap<String, usize> {
 mod tests {
     use super::*;
     use crate::testfile;
+
+    // mitcad#4561: elements by id through the index, also those added or
+    // moved after it was made; of an id listed twice, the first.
+    #[test]
+    fn elements_are_found_by_id_after_changes_too() {
+        let element = |id: i64, name: &str| Element {
+            id,
+            name: Some(name.to_owned()),
+            ..Element::default()
+        };
+        let mut model = Model {
+            elements: vec![element(5, "a"), element(7, "b"), element(5, "c")],
+            ..Model::default()
+        };
+        let name = |model: &Model, id: i64| model.element(id).and_then(|e| e.name.clone());
+        assert_eq!(name(&model, 5).as_deref(), Some("a"));
+        assert_eq!(name(&model, 7).as_deref(), Some("b"));
+        assert_eq!(name(&model, 9), None);
+        // Added after the index was made.
+        model.elements.push(element(9, "d"));
+        assert_eq!(name(&model, 9).as_deref(), Some("d"));
+        // Moved: the first of id 5 is now the third.
+        model.elements.swap(0, 1);
+        assert_eq!(name(&model, 7).as_deref(), Some("b"));
+        assert_eq!(name(&model, 5).as_deref(), Some("a"));
+        // A copy finds them as the model does.
+        let copy = model.clone();
+        assert_eq!(name(&copy, 9).as_deref(), Some("d"));
+    }
 
     #[test]
     fn the_written_project_reads() {

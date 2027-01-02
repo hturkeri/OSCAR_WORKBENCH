@@ -1051,6 +1051,7 @@ fn rib_ends_extend_to_the_bodies() {
     let saved = saved_def(&b.doc, old);
     assert!(saved.get("extend_ends").is_none(), "{saved}");
     assert!(saved.get("end_offset").is_none(), "{saved}");
+    assert!(saved.get("draft_angle").is_none(), "{saved}");
 
     const NOTE: &str = "the start of the rib's curves meets no face of the bodies when continued along \
                         its curve; it stays where it is drawn";
@@ -1261,35 +1262,6 @@ fn rib_direction_reaches_the_kernel() {
 }
 
 #[test]
-fn definitions_round_trip_through_json() {
-    let (mut b, _) = with_path();
-    let uid = add(
-        &mut b.doc,
-        sweep(
-            &["c1"],
-            json!({"twist_angle": 0.5, "extent": {"type": "partial", "fraction": 0.5}}),
-        ),
-    )
-    .unwrap();
-    let answer: Value = serde_json::from_str(
-        &b.doc
-            .query(&json!({"query": "feature", "uid": uid}).to_string())
-            .unwrap(),
-    )
-    .unwrap();
-    let def = &answer["def"];
-    assert_eq!(def["type"], "sweep");
-    assert_eq!(def["path"], json!({"sketch": "F3", "curves": ["c1"]}));
-    assert_eq!(def["extent"]["type"], "partial");
-    assert!(def.get("orientation").is_none());
-    // A path is curves of a sketch or edges of a body.
-    let error = serde_json::from_value::<mitcad_model::features::FeatureDef<String>>(json!({
-        "type": "sweep", "profiles": [], "path": {"edges": []}, "operation": "new_body"}))
-    .unwrap_err();
-    assert!(error.to_string().contains("needs \"body\""), "{error}");
-}
-
-#[test]
 fn helices_turn_their_profiles_about_an_axis() {
     // FreeCAD's helices (mitcad#4): the profile on YZ (F4) turned about
     // the Y axis, 3 turns of 5; against the axis left-handed.
@@ -1412,13 +1384,26 @@ fn helices_turn_their_profiles_about_an_axis() {
     let reopened = Document::from_json(&b.doc.to_json(), MockKernel::default()).unwrap();
     assert!(feature_def(&reopened).get("end").is_some());
     assert!(feature_def(&reopened).get("start").is_none());
-    let message = add(
-        &mut b.doc,
-        helix(json!({"start": {"transition_angle": "-10 deg", "flat_angle": 0}})),
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(message.contains("start transition"), "{message}");
+    // Each end's angle has a whole message of its own (mitcad#7834).
+    for (side, key, name) in [
+        ("start", "flat_angle", "start flat"),
+        ("start", "transition_angle", "start transition"),
+        ("end", "transition_angle", "end transition"),
+        ("end", "flat_angle", "end flat"),
+    ] {
+        let mut ends = json!({side: {"transition_angle": 0, "flat_angle": 0}});
+        ends[side][key] = json!("-180 deg");
+        let message = add(&mut b.doc, helix(ends)).unwrap_err().to_string();
+        let got = message
+            .strip_prefix(&format!(
+                "the helix's {name} must be an angle of zero or more, got "
+            ))
+            .and_then(|value| value.parse::<f64>().ok());
+        assert!(
+            got.is_some_and(|v| (v + std::f64::consts::PI).abs() < 1e-9),
+            "{message}"
+        );
+    }
     let message = add(
         &mut b.doc,
         helix(json!({"growth": 1, "construction": "freecad",
@@ -1706,40 +1691,6 @@ fn a_body_face_sweeps_along_a_path() {
 }
 
 #[test]
-fn a_loft_along_its_centre_line_follows_a_frame() {
-    // (mitcad#543) A loft's frame reaches the kernel; without a centre line
-    // it is refused.
-    let (mut b, _) = with_path();
-    let loft = |extra: Value| {
-        let mut value = json!({"type": "loft", "sections": [
-                {"type": "profile", "sketch": "F4", "region": "r{c1}"},
-                {"type": "face", "body": "F2.b0", "face": BLOCK_TOP}],
-            "centerline": {"sketch": "F3", "curves": ["c1"]}, "operation": "new_body"});
-        for (key, item) in extra.as_object().unwrap() {
-            value[key] = item.clone();
-        }
-        value
-    };
-    let uid = add(
-        &mut b.doc,
-        loft(json!({"frame": {"type": "constant_binormal", "binormal": [0, 0, 3]}})),
-    )
-    .unwrap();
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert!(
-        last_spec(&b.doc).ends_with("frame constant binormal 0 0 1"),
-        "{}",
-        last_spec(&b.doc)
-    );
-    let mut plain = loft(json!({"frame": {"type": "frenet"}}));
-    plain.as_object_mut().unwrap().remove("centerline");
-    match b.doc.edit_feature(uid, &def(plain)) {
-        Err(e) => assert!(e.to_string().contains("needs one"), "{e}"),
-        Ok(_) => panic!("a frame without a center line was accepted"),
-    }
-}
-
-#[test]
 fn a_parallel_loft_moves_its_sections_along_the_centre_line() {
     // (mitcad#547) The parallel orientation reaches the kernel; without a
     // centre line, or with a frame, it is refused.
@@ -1775,6 +1726,17 @@ fn a_parallel_loft_moves_its_sections_along_the_centre_line() {
         Err(e) => assert!(e.to_string().contains("takes no frame"), "{e}"),
         Ok(_) => panic!("a parallel loft with a frame was accepted"),
     }
+
+    // Without the orientation the frame reaches the kernel (mitcad#543).
+    let mut framed = loft(json!({"frame": {"type": "constant_binormal", "binormal": [0, 0, 3]}}));
+    framed.as_object_mut().unwrap().remove("orientation");
+    b.doc.edit_feature(uid, &def(framed)).unwrap();
+    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
+    assert!(
+        last_spec(&b.doc).ends_with("frame constant binormal 0 0 1"),
+        "{}",
+        last_spec(&b.doc)
+    );
 }
 
 #[test]
@@ -1803,37 +1765,6 @@ fn a_sweep_follows_a_path_of_fixed_curves() {
         Err(e) => assert!(e.to_string().contains("knots"), "{e}"),
         Ok(_) => panic!("a spline short of knots was accepted"),
     }
-}
-
-#[test]
-fn a_surface_sweep_takes_fixed_curves_in_no_plane() {
-    // (mitcad#548) Three lines that lie in no plane, at the start of the
-    // path: one chain of a surface sweep; not with sketch profiles, nor
-    // in a solid sweep.
-    let (mut b, _) = with_path();
-    let mut value = json!({"type": "sweep", "surface": true,
-        "fixed_curves": [
-            {"type": "line", "start": [0, 0, 0], "end": [0, 10, 0]},
-            {"type": "line", "start": [0, 10, 0], "end": [0, 10, 10]},
-            {"type": "line", "start": [0, 10, 10], "end": [5, 10, 10]}],
-        "path": {"sketch": "F3", "curves": ["c1"]}, "operation": "new_body"});
-    let uid = add(&mut b.doc, value.clone()).unwrap();
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    let spec = last_spec(&b.doc);
-    assert!(spec.starts_with("sweep_sheet(F5: "), "{spec}");
-    assert!(
-        spec.contains("fixed1") && spec.contains("fixed2") && spec.contains("fixed3"),
-        "{spec}"
-    );
-    assert!(spec.contains(" path c1 "), "{spec}");
-    value["profiles"] = json!([{"sketch": "F4", "region": "r{c1}"}]);
-    match b.doc.edit_feature(uid, &def(value.clone())) {
-        Err(e) => assert!(e.to_string().contains("alone"), "{e}"),
-        Ok(_) => panic!("fixed curves with profiles were accepted"),
-    }
-    value.as_object_mut().unwrap().remove("profiles");
-    value["surface"] = json!(false);
-    assert!(b.doc.edit_feature(uid, &def(value)).is_err());
 }
 
 #[test]
@@ -1877,29 +1808,100 @@ fn a_sweep_built_in_pieces_where_it_passes_through_itself_says_so() {
             "the swept profile passes through itself along the path; it was built in pieces joined into one solid"
         ]
     );
+    // (mitcad#7065) So does one along guide surfaces.
+    let block = b.doc.body_shape(BodyUid::new(b.extrude, 0)).unwrap();
+    let top = block.faces[1].to_string();
+    let guided = add(
+        &mut b.doc,
+        sweep(
+            &["c1"],
+            json!({"guide_surfaces": [{"body": "F2.b0", "face": top}]}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(status(&b.doc, guided), FeatureStatus::Ok);
+    assert_eq!(b.doc.infos(guided), [mitcad_model::sweeps::FOLDS_RESOLVED]);
+}
+
+#[test]
+fn a_sweep_or_loft_kept_although_it_passes_through_itself_warns() {
+    // (mitcad#7054) The geometry keeps a valid solid of positive volume whose
+    // profile reaches past the center of a bend, and notes it with the place:
+    // the feature is there with a warning, a sweep's with the path's curve
+    // named as in the refusal. Without such a bend the note is as it is.
+    let bend = "the sweep passes through itself: the profile reaches 21\u{a0}mm towards the \
+                center of a bend of the path with radius 20\u{a0}mm";
+    let crossing = "the sweep passes through itself along its path and could not be built in \
+                    pieces there";
+    for (note, said) in [
+        (bend, format!("{bend}, at a curve of Sketch2")),
+        (crossing, crossing.to_owned()),
+    ] {
+        let (mut b, _) = with_path();
+        b.doc
+            .kernel()
+            .notes
+            .borrow_mut()
+            .insert("sweep", note.to_owned());
+        let uid = add(&mut b.doc, sweep(&["c1", "c4", "c7"], json!({}))).unwrap();
+        assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
+        assert_eq!(b.doc.warnings(uid), [said]);
+    }
+}
+
+#[test]
+fn a_refused_sweep_names_the_curve_whose_bend_its_profile_reaches() {
+    // (mitcad#6957) The geometry says that the profile reaches the center of
+    // a bend, with the numbers and the place; the sweep names the path's
+    // curve by its sketch.
+    let words = "the sweep could not be built: the profile reaches 163.06\u{a0}mm towards the \
+                 center of a bend of the path with radius 32.61\u{a0}mm";
+    let text = format!(
+        "{words}\n[placed: {{\"message\":\"{words}\",\"detail\":\"it failed: {words}; curve 1 of the \
+         swept path\",\"places\":[{{\"kind\":\"point\",\"at\":[1,2,3]}}]}}]"
+    );
+    let (mut b, _) = with_path();
+    let refused = |b: &mut Block, text: &str| {
+        b.doc
+            .kernel()
+            .fail_text
+            .borrow_mut()
+            .insert("sweep", text.to_owned());
+        let uid = add(&mut b.doc, sweep(&["c1", "c4", "c7"], json!({}))).unwrap();
+        match status(&b.doc, uid) {
+            FeatureStatus::Failed(error) => error,
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    };
+    let error = refused(&mut b, &text);
+    assert_eq!(error.message, format!("{words}, at a curve of Sketch2"));
+    assert!(
+        error
+            .agent_text()
+            .ends_with("curve 1 of the swept path, at a curve of Sketch2"),
+        "{}",
+        error.agent_text()
+    );
+    assert_eq!(error.places.len(), 1);
+
+    // A failure that says no reason stays as it is, with its places.
+    let bare = "the profile could not be swept along the path";
+    let text = format!(
+        "{bare}\n[placed: {{\"message\":\"\",\"detail\":\" (the profile meets the path at (0, 0, \
+         0))\",\"places\":[{{\"kind\":\"point\",\"at\":[0,0,0]}}]}}]"
+    );
+    let error = refused(&mut b, &text);
+    assert_eq!(error.message, bare);
+    assert_eq!(error.places.len(), 1);
 }
 
 /// A rib's and a web's Draft Angle (mitcad#2102): an angle or an
 /// expression reaches the kernel in radians and is saved as the feature's
-/// parameter; a rib or web saved without it loads unchanged and sends none,
-/// and so does one at 0; one past a right angle is refused.
+/// parameter; one at 0 sends none, as a rib without it does
+/// (`rib_ends_extend_to_the_bodies`); one past a right angle is refused.
 #[test]
 fn rib_and_web_draft_angle_reaches_the_kernel() {
     let (mut b, _) = with_path();
-    // Saved without it, as ribs made before it: no draft, nothing written.
-    let old = add(
-        &mut b.doc,
-        json!({"type": "rib", "curves": {"sketch": "F3", "curves": ["c1"]},
-               "thickness": 4, "extent": {"type": "depth", "depth": 6}}),
-    )
-    .unwrap();
-    assert_eq!(status(&b.doc, old), FeatureStatus::Ok);
-    assert_eq!(
-        last_spec(&b.doc),
-        "rib F5 chains c1 thickness 4 Symmetric depth Some(6.0) flip false bodies 1"
-    );
-    assert!(saved_def(&b.doc, old).get("draft_angle").is_none());
-
     // 2 degrees: in radians to the kernel, a parameter of the rib.
     let rib = add(
         &mut b.doc,

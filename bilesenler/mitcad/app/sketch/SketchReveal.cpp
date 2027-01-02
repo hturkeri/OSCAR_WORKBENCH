@@ -22,6 +22,7 @@
 #include <gp_Pnt.hxx>
 
 #include "../framework/CommandRegistry.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../view/ViewReveal.hpp"
 #include "SketchChains.hpp"
 #include "SketchOverlay.hpp"
@@ -55,7 +56,7 @@ int SketchController::selectEntities(const QStringList& ids, bool reveal, bool f
   }
   m_host.setSelection(items);
   if (reveal) {
-    const QString moved = revealInView(m_viewer, places, fit);
+    const QString moved = m_viewer.revealSketchPoints(places, fit);
     if (moved != QStringLiteral("none")) {
       // "Sketch view to the selection: pan", for UI tests.
       qDebug().noquote() << QStringLiteral("Sketch view to the selection: %1").arg(moved);
@@ -297,8 +298,18 @@ QString SketchController::editCommandOf(const SelectionItem& item) const {
   if (kind == SelectKind::SketchCurve && m_model.equationOf(item.name) != nullptr) {
     return QStringLiteral("sketch.edit_equation_curve");
   }
+  // An airfoil opens with its values from any of its curves and points
+  // (mitcad#6184).
+  if (m_model.airfoilOf(item.name) != nullptr) {
+    return QStringLiteral("sketch.edit_airfoil");
+  }
   if (m_model.offsetOf(item.name) != nullptr) {
     return QStringLiteral("sketch.edit_offset");
+  }
+  // A spline that follows its original pieces opens with its settings
+  // (mitcad#4153).
+  if (kind == SelectKind::SketchCurve && m_model.curveFitOf(item.name) != nullptr) {
+    return QStringLiteral("sketch.edit_convert_to_curve");
   }
   if (m_model.patternOf(item.name) != nullptr) {
     return QStringLiteral("sketch.edit_pattern");
@@ -354,6 +365,10 @@ void SketchController::setHoverAnnotation(const QString& id) {
   if (id != m_hoverAnnotation) {
     m_hoverAnnotation = id;
     m_overlay->update();
+    // The geometry of its symbol previewed in the hover's colour
+    // (mitcad#5820), logged with the highlights also where the view never
+    // paints.
+    m_overlay->logHighlights();
   }
 }
 
@@ -386,6 +401,7 @@ bool SketchController::selectChainAt(const QPointF& screen, Qt::KeyboardModifier
   // loop as profiles are found, past points where more curves meet).
   QStringList loop;
   try {
+    refuseWhileHeld(m_host);
     const QJsonObject answer = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("sketch_loop")},
                                                    {QStringLiteral("sketch"), m_uid},
                                                    {QStringLiteral("curve"), id}});
@@ -396,7 +412,8 @@ bool SketchController::selectChainAt(const QPointF& screen, Qt::KeyboardModifier
     }
   } catch (const std::exception& failure) {
     // The open chain then.
-    qDebug().noquote() << QStringLiteral("sketch_loop of %1: %2").arg(id, QString::fromUtf8(failure.what()));
+    qDebug().noquote() << QStringLiteral("sketch_loop of %1: %2")
+                              .arg(id, logname::text(QString::fromUtf8(failure.what())));
   }
   const QStringList chain = doubleClickChain(m_model, id, loop);
   const bool adding = modifiers.testFlag(Qt::ControlModifier) || modifiers.testFlag(Qt::ShiftModifier);

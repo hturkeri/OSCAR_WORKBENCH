@@ -7,15 +7,14 @@
 # check-all sources: tools/ui-scripts/place-cells.mitcad-ui tools/ui-scripts/place-cells.json
 # check-all sources: tools/ui-scripts/place-cells-bin.json
 # Several cells at once in Place Component (mitcad#3997) through the real
-# UI, the shared input script tools/ui-scripts/place-cells.mitcad-ui (also
-# run by tools/ui-macos-place-cells-test.sh), with a library of one
-# synthetic 1 x 1 bin made here (mitcad-cli) and fetched from a local git
-# repository: on a grounded baseplate of 4 x 3 cells, the preview follows
-# the pointer over the grid, also over a hole, clicks toggle cells, the
-# pointer's cell shows where the next one goes, a drag over the grid holds
-# the block of cells along it and chooses its free cells, Place places them
-# all in one undo step, and Fill Free Cells chooses the other free cells,
-# the taken ones skipped.
+# UI, the shared input script tools/ui-scripts/place-cells.mitcad-ui, with a
+# library of one synthetic 1 x 1 bin made here (mitcad-cli) and fetched from a
+# local git repository: on a grounded baseplate of 4 x 3 cells, the preview
+# follows the pointer over the grid, also over a hole, clicks toggle cells, the
+# pointer's cell shows where the next one goes, a drag over the grid holds the
+# block of cells along it and chooses its free cells, Place places them all in
+# one undo step, and Fill Free Cells chooses the other free cells, the taken
+# ones skipped.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-place-cells-test.sh
@@ -25,7 +24,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-place-cells.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-place-cells.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-cells
@@ -47,7 +46,7 @@ g "$lib" tag v1.0.0
   > "$work/cli.log" 2>&1 || { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design'; }
 echo "ok   the library's bin lists its foot frame; the design with the baseplate"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/place-cells.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$work/place-cells.mitcad"

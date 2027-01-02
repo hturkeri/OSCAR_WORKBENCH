@@ -27,12 +27,16 @@
 #include <QtLogging>
 
 #include "../OcctViewer.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/NoticePlaces.hpp"
 #include "../framework/Theme.hpp"
 #include "../framework/UiSizes.hpp"
+#include "../view/PlaneAndConstructionColors.hpp"
 #include "../view/SelectionLook.hpp"
+#include "../framework/Cursors.hpp"
 #include "PointMarkers.hpp"
 #include "SketchController.hpp"
+#include "SnapMarkers.hpp"
 
 namespace mitcad::sketch {
 namespace {
@@ -58,10 +62,14 @@ QColor axisColor(int axis, bool dark) {
 
 } // namespace
 
-// What the controller draws over the view; it takes no mouse input.
+// What the controller draws over the view; it takes no mouse input. With
+// `pane`, over that pane of Multiple Viewports (mitcad#7663): the same
+// geometry by the pane's camera, without the texts that go with the pointer,
+// which is in the view.
 class Sketch3dOverlay : public QWidget {
 public:
-  Sketch3dOverlay(Sketch3dController& controller, QWidget* view) : QWidget(view), m_c(controller) {
+  Sketch3dOverlay(Sketch3dController& controller, QWidget* view, const Sketch3dPane* pane = nullptr)
+      : QWidget(view), m_c(controller), m_pane(pane) {
     setObjectName(QStringLiteral("sketch3dOverlay"));
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setAttribute(Qt::WA_NoSystemBackground);
@@ -92,19 +100,22 @@ public:
     QPointF to;
   };
 
-  QPointF onScreen(const Xyz& local) const { return m_c.viewer().toWidgetF(m_c.designPoint(local)); }
+  QPointF place(const gp_Pnt& design) const {
+    return m_pane != nullptr ? m_pane->paneToWidget(design) : m_c.viewer().toWidgetF(design);
+  }
+  QPointF onScreen(const Xyz& local) const { return place(m_c.designPoint(local)); }
 
   // The frame's origin and its X, Y and Z axes, as long on the screen
   // whatever the zoom.
   std::vector<Axis> axes() const {
     std::vector<Axis> out;
-    const QPointF origin = m_c.viewer().toWidgetF(m_c.designOrigin());
+    const QPointF origin = place(m_c.designOrigin());
     const struct {
       const char* name;
       Xyz along;
     } frame[] = {{"X", {1.0, 0.0, 0.0}}, {"Y", {0.0, 1.0, 0.0}}, {"Z", {0.0, 0.0, 1.0}}};
     for (const auto& axis : frame) {
-      const QPointF tip = m_c.viewer().toWidgetF(m_c.designAlong(axis.along, 10.0));
+      const QPointF tip = place(m_c.designAlong(axis.along, 10.0));
       const QPointF along = tip - origin;
       const double pixels = length(along);
       Axis drawn;
@@ -133,7 +144,8 @@ public:
   // floats over, or the whole view when that is too small for it.
   QRectF badgeArea(const QSizeF& size) const {
     const QRectF whole = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
-    const QRectF free = m_c.viewer().uncoveredArea().adjusted(2.0, 2.0, -2.0, -2.0).intersected(whole);
+    const QRectF uncovered = m_pane != nullptr ? m_pane->paneUncovered() : m_c.viewer().uncoveredArea();
+    const QRectF free = uncovered.adjusted(2.0, 2.0, -2.0, -2.0).intersected(whole);
     return free.width() >= size.width() && free.height() >= size.height() ? free : whole;
   }
 
@@ -474,6 +486,18 @@ protected:
     for (const QPolygonF& polygon : controlPolygons()) {
       painter.drawPolyline(polygon);
     }
+    // The segments picked and the one under the pointer (mitcad#4706):
+    // solid, in the selection's and the hover's color.
+    const Sketch3dModel& model = m_c.model();
+    const QStringList picked = m_c.pickedSegments();
+    QStringList shown = picked;
+    shown << m_c.hoverSegment();
+    for (const QString& id : shown) {
+      if (const auto s = model.segment(id)) {
+        painter.setPen(QPen(picked.contains(id) ? selectionColor() : hoverColor(), 2.0));
+        painter.drawLine(onScreen(s->from), onScreen(s->to));
+      }
+    }
     // The curvature comb (mitcad#3636), also during a drag.
     paintComb(painter, halo, dark);
     // End tangent handles: a line with a round grip.
@@ -530,6 +554,12 @@ protected:
     // A drawing tool's preview (mitcad#1525).
     if (m_c.toolActive()) {
       paintTool(painter, ink, halo);
+      // Sketch precision cross off (mitcad#4442): the tool's badges beside
+      // the view's arrow, as the cross carried them.
+      const OcctViewer& viewer = m_c.viewer();
+      if (m_pane == nullptr && viewer.sketchBadgesAtArrow() && m_c.pointerInView()) {
+        paintPointerBadges(painter, m_c.pointer(), viewer.sketchToolIcon(), viewer.sketchConstructionBadge());
+      }
       return;
     }
     // A drag's preview and a source pick (mitcad#1526).
@@ -538,19 +568,29 @@ protected:
       return;
     }
     if (m_c.sourcePick() != Sketch3dController::SourcePick::None) {
-      paintSource(painter, ink, halo);
+      paintSnapped(painter, ink, halo, m_c.sourceSnap());
       return;
+    }
+    // The points a panel holds and the one a click gives it (mitcad#6144:
+    // Move/Copy's Point to Point).
+    if (m_c.paused()) {
+      paintPanelPicks(painter, viewColor(ColorRole::Handle, dark));
+      if (const std::optional<SnapTarget> snap = m_c.panelSnap()) {
+        paintSnapped(painter, ink, halo, snap);
+        return;
+      }
     }
     // A point under the pointer whose marker the view does not draw (Show
     // points off, mitcad#3625): its ball, as the 2D sketch's overlay draws
     // it, so that the hover shows where it is.
-    if (m_c.viewer().sketchPointsHidden() && m_c.pointerInView()) {
+    // In the other panes it says which point it is (mitcad#7663).
+    if ((m_pane != nullptr || m_c.viewer().sketchPointsHidden()) && m_c.pointerInView()) {
       if (const Sketch3dPoint* point = m_c.model().point(m_c.hoverPoint())) {
         paintPointBall(painter, onScreen(point->at), hoverColor());
       }
     }
     // What is under the pointer, beside it.
-    if (!m_c.hoverText().isEmpty() && m_c.pointerInView()) {
+    if (m_pane == nullptr && !m_c.hoverText().isEmpty() && m_c.pointerInView()) {
       const QRectF box = badgeBox(m_c.pointer(), m_c.hoverText(), QPointF(16.0, 18.0));
       painter.setPen(QPen(ink, 1.0));
       painter.setBrush(QColor(halo.red(), halo.green(), halo.blue(), 230));
@@ -565,7 +605,7 @@ private:
   // at each inflection, in what an inspection points at.
   void paintComb(QPainter& painter, const QColor& halo, bool dark) {
     const CurvatureCombDrawing& comb = m_c.curvatureComb();
-    if (!m_c.showCurvatureComb() || comb.empty()) {
+    if (!m_c.curvatureCombShown() || comb.empty()) {
       return;
     }
     const QColor color = viewColor(ColorRole::PreviewTarget, dark);
@@ -580,6 +620,17 @@ private:
     for (const auto& [from, to] : comb.envelopeLines()) {
       painter.drawLine(at(from), at(to));
     }
+    // The teeth and portions under the kept analysis' Radius Limit
+    // (mitcad#5804) in the under-limit color.
+    const QColor under = viewColor(ColorRole::PrintThin, dark);
+    painter.setPen(QPen(under, 1.0));
+    for (const auto& [from, to] : comb.underTeethLines()) {
+      painter.drawLine(at(from), at(to));
+    }
+    painter.setPen(QPen(under, 2.4));
+    for (const auto& [from, to] : comb.portionLines()) {
+      painter.drawLine(at(from), at(to));
+    }
     painter.setPen(QPen(color, 2.0));
     painter.setBrush(halo);
     for (const CombPoint& p : comb.inflections) {
@@ -591,8 +642,8 @@ private:
   // A text box beside a place, as the tools' badge.
   void paintBadge(QPainter& painter, const QColor& ink, const QColor& halo, const QPointF& at, const QString& text,
                   const QColor& border) {
-    if (text.isEmpty()) {
-      return;
+    if (text.isEmpty() || m_pane != nullptr) {
+      return; // said once, where the pointer is
     }
     const QRectF box = badgeBox(at, text);
     painter.setPen(QPen(border.isValid() ? border : ink, 1.0));
@@ -638,18 +689,33 @@ private:
     paintBadge(painter, ink, halo, target, m_c.dragText(), preview.refused ? mark : QColor());
   }
 
-  // The source a click would take, with its badge.
-  void paintSource(QPainter& painter, const QColor& ink, const QColor& halo) {
-    const std::optional<SnapTarget> snap = m_c.sourceSnap();
+  // The points picked for a panel, a dashed line from the first to the
+  // second, as the 2D sketch draws Move/Copy's.
+  void paintPanelPicks(QPainter& painter, const QColor& color) {
+    const std::vector<Xyz> picks = m_c.panelPicks();
+    painter.save();
+    if (picks.size() >= 2) {
+      painter.setPen(QPen(color, 1.5, Qt::DashLine));
+      painter.drawLine(onScreen(picks[0]), onScreen(picks[1]));
+    }
+    painter.setPen(QPen(color, 1.5));
+    painter.setBrush(color);
+    for (const Xyz& at : picks) {
+      painter.drawEllipse(onScreen(at), 3.5, 3.5);
+    }
+    painter.restore();
+  }
+
+  // The source or point a click would take, with its badge.
+  void paintSnapped(QPainter& painter, const QColor& ink, const QColor& halo, const std::optional<SnapTarget>& snap) {
     if (!snap) {
       return;
     }
     // A snap, as the 2D sketch marks one.
+    // The 2D sketch's thin point square (mitcad#4442).
     const QColor snapColour = viewColor(ColorRole::Handle, halo.lightnessF() < 0.5);
     const QPointF at = onScreen(snap->at);
-    painter.setPen(QPen(snapColour, 2.0));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRect(QRectF(at - QPointF(5.0, 5.0), QSizeF(10.0, 10.0)));
+    paintSnapMarker(painter, SnapMarker::Point, at, snapColour);
     paintBadge(painter, ink, halo, at, snapBadge(*snap), QColor());
   }
 
@@ -657,11 +723,12 @@ private:
   // click makes, the pending points, the next point with its snap badge
   // and a drop line to the plane for depth.
   void paintTool(QPainter& painter, const QColor& ink, const QColor& halo) {
-    const Sketch3dPreview preview = m_c.preview();
+    const Sketch3dPreview preview = m_c.preview(m_pane);
     const bool dark = halo.lightnessF() < 0.5;
     const QColor axisColours[] = {axisColor(0, dark), axisColor(1, dark), axisColor(2, dark)};
     const QColor drawColour = viewColor(ColorRole::SketchPreview, dark);
-    const QColor constructionColour = viewColor(ColorRole::SketchConstruction, dark);
+    // Construction curve color (Preferences › Sketch, mitcad#4680).
+    const QColor constructionColour = constructionCurveColor();
     const auto polygon = [this](const std::vector<Xyz>& points) {
       QPolygonF out;
       for (const Xyz& p : points) {
@@ -706,6 +773,11 @@ private:
         painter.setPen(QPen(drawColour, 2.0));
         path.closed ? painter.drawPolygon(line) : painter.drawPolyline(line);
         break;
+      case Sketch3dPreview::Style::Remove:
+        // As the 2D sketch's Trim shows it (mitcad#6979).
+        painter.setPen(QPen(viewColor(ColorRole::SketchTrim, dark), 3.5, Qt::DashLine));
+        painter.drawPolyline(line);
+        break;
       }
     }
     painter.setPen(QPen(drawColour, 1.5));
@@ -720,18 +792,19 @@ private:
     const QPointF at = onScreen(*preview.hover);
     const QColor mark =
         preview.conflict ? viewColor(ColorRole::ErrorBorder, dark) : viewColor(ColorRole::Handle, dark);
-    painter.setPen(QPen(mark, 2.0));
     if (preview.snapped) {
-      painter.drawRect(QRectF(at - QPointF(5.0, 5.0), QSizeF(10.0, 10.0)));
+      // The 2D sketch's thin point square (mitcad#4442).
+      paintSnapMarker(painter, SnapMarker::Point, at, mark);
     } else {
+      painter.setPen(QPen(mark, 2.0));
       painter.drawEllipse(at, 4.0, 4.0);
     }
     QString text = preview.badge;
     if (!preview.unstable.isEmpty()) {
       text = text.isEmpty() ? preview.unstable : text + QLatin1Char('\n') + preview.unstable;
     }
-    if (text.isEmpty()) {
-      return;
+    if (text.isEmpty() || m_pane != nullptr) {
+      return; // said once, where the pointer is
     }
     const QRectF box = badgeBox(at, text);
     painter.setPen(QPen(preview.conflict ? mark : ink, 1.0));
@@ -741,6 +814,7 @@ private:
   }
 
   Sketch3dController& m_c;
+  const Sketch3dPane* m_pane; // null: over the view
 };
 
 Sketch3dController::Sketch3dController(SketchHost& host, OcctViewer& viewer, QObject* parent)
@@ -748,12 +822,11 @@ Sketch3dController::Sketch3dController(SketchHost& host, OcctViewer& viewer, QOb
   m_overlay = new Sketch3dOverlay(*this, &viewer);
   m_overlay->hide();
   viewer.installEventFilter(this);
-  // A UI preference, as the 2D sketch's (mitcad#3636).
-  m_showComb = QSettings().value(QStringLiteral("sketch3d/curvatureComb"), false).toBool();
   // The overlay follows the camera; the places are logged once it rests.
   connect(&viewer, &OcctViewer::viewChanged, m_overlay, [this] {
     if (isActive()) {
-      m_overlay->update();
+      m_overlay->update(); // the other panes' cameras stay (mitcad#7663)
+      logPanes();
     }
   });
   // Over a panel floating over the view, or out of it, a tool's pointer
@@ -795,6 +868,7 @@ void Sketch3dController::enter(const QString& uid) {
   m_anchor = Xyz{};
   m_anchorPoint.clear();
   m_placed.reset();
+  m_snapChoices.clear(); // each edit starts with every object snap (mitcad#8194)
   reload();
   if (m_model.hasFrame) {
     const auto text = [](const gp_Pnt& p) {
@@ -822,6 +896,7 @@ void Sketch3dController::enter(const QString& uid) {
 
 void Sketch3dController::leave() {
   stopTool();
+  m_snapChoices.clear(); // mitcad#8194
   m_viewer.setSketchEditing(false); // the usual pointer again (mitcad#3609)
   m_pickingNormal = false; // never carried into the next sketch (mitcad#1835)
   cancelDrag();
@@ -924,6 +999,7 @@ void Sketch3dController::reload() {
     if (!m_filletLine.isEmpty() && m_model.curve(m_filletLine) == nullptr) {
       m_filletLine.clear();
     }
+    cutReloaded(); // mitcad#6979
     updateHover();
   }
   // The curvature comb of the curves read again (mitcad#3636).
@@ -948,7 +1024,7 @@ void Sketch3dController::setHover(const SelectionItem& item) {
     if (!point.isEmpty() && m_viewer.sketchPointsHidden()) {
       qDebug().noquote() << QStringLiteral("3D sketch hover ball: %1").arg(point); // for UI tests
     }
-    m_overlay->update();
+    updateOverlay();
   }
   if (text == m_hoverText) {
     return;
@@ -959,7 +1035,7 @@ void Sketch3dController::setHover(const SelectionItem& item) {
     m_loggedHover = logged;
     qDebug().noquote() << QStringLiteral("3D sketch hover: %1").arg(logged);
   }
-  m_overlay->update();
+  updateOverlay();
   emit changed();
 }
 
@@ -977,6 +1053,11 @@ QStringList Sketch3dController::selectionTexts() const {
       texts << text;
     }
   }
+  // The control polygon segments picked (mitcad#4706).
+  for (const QString& id : pickedSegments()) {
+    texts << tr("Control polygon segment of %1")
+                 .arg(describeEntity(m_model, m_model.segment(id)->curve, m_hooks.names));
+  }
   return texts;
 }
 
@@ -993,6 +1074,10 @@ QStringList Sketch3dController::selectionDetails() const {
     if (!text.isEmpty()) {
       texts << text;
     }
+  }
+  // The control polygon segments picked (mitcad#4706), by their ids.
+  for (const QString& id : pickedSegments()) {
+    texts << QStringLiteral("%1: control polygon segment").arg(id);
   }
   return texts;
 }
@@ -1048,7 +1133,7 @@ void Sketch3dController::refreshView() {
   if (!isActive()) {
     return;
   }
-  m_overlay->update();
+  updateOverlay();
   logPlaces();
 }
 
@@ -1080,6 +1165,14 @@ gp_Pnt Sketch3dController::designAlong(const Xyz& local, double size) const {
 }
 
 bool Sketch3dController::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::Resize && watched != &m_viewer) {
+    // A pane of Multiple Viewports (mitcad#7663).
+    for (const PaneOverlay& other : m_paneOverlays) {
+      if (other.overlay && other.pane->paneWidget() == watched) {
+        other.overlay->resize(static_cast<QResizeEvent*>(event)->size());
+      }
+    }
+  }
   if (watched == &m_viewer) {
     switch (event->type()) {
     case QEvent::Resize:
@@ -1092,8 +1185,10 @@ bool Sketch3dController::eventFilter(QObject* watched, QEvent* event) {
       // (mitcad#1525: a tool snaps nothing there).
       m_pointerInView = !m_viewer.isCovered(m_pointer);
       m_hasPointer = true;
-      if (isActive() && !m_hoverText.isEmpty()) {
-        m_overlay->update();
+      // The hover's text, or a tool's badges beside the arrow (mitcad#4442),
+      // follow the pointer.
+      if (isActive() && (!m_hoverText.isEmpty() || (toolActive() && m_viewer.sketchBadgesAtArrow()))) {
+        updateOverlay();
       }
       break;
     case QEvent::Leave:
@@ -1102,7 +1197,7 @@ bool Sketch3dController::eventFilter(QObject* watched, QEvent* event) {
         if (toolActive()) {
           updateHover(); // no snap where the pointer left
         }
-        m_overlay->update();
+        updateOverlay();
       }
       break;
     default:
@@ -1111,6 +1206,19 @@ bool Sketch3dController::eventFilter(QObject* watched, QEvent* event) {
     // While a tool draws, the left button is its own (mitcad#1525); with
     // none, a press on a point, a curve or a tangent handle drags it, and
     // a source pick takes the click (mitcad#1526).
+    // A panel over the sketch (mitcad#4707) takes the view's picks, its
+    // point inputs those the sketch's snaps find (mitcad#6144).
+    if (m_paused) {
+      return (isActive() && panelSnapPick(event)) || QObject::eventFilter(watched, event);
+    }
+    // A press while a job holds the model waits for it, with its moves and
+    // its release (mitcad#6114).
+    const bool cube = event->type() == QEvent::MouseButtonPress &&
+                      m_viewer.isOnOrientationCube(static_cast<QMouseEvent*>(event)->position());
+    if (isActive() && toolActive() && !cube && !m_viewer.cubeInteraction() &&
+        m_waitingPresses.keep(m_host, this, m_viewer, *event, [this](QEvent* kept) { eventFilter(&m_viewer, kept); })) {
+      return true;
+    }
     if (isActive() && toolActive() && toolMouse(event)) {
       return true;
     }
@@ -1121,7 +1229,110 @@ bool Sketch3dController::eventFilter(QObject* watched, QEvent* event) {
   return QObject::eventFilter(watched, event);
 }
 
-void Sketch3dController::updateOverlay() { m_overlay->update(); }
+void Sketch3dController::updateOverlay() {
+  m_overlay->update();
+  for (const PaneOverlay& other : m_paneOverlays) {
+    if (other.overlay) {
+      other.overlay->update();
+    }
+  }
+  logPanes();
+}
+
+void Sketch3dController::setPanes(const std::vector<Sketch3dPane*>& panes) {
+  for (const PaneOverlay& other : m_paneOverlays) {
+    if (other.overlay) {
+      other.overlay->hide();
+      other.overlay->deleteLater();
+    }
+  }
+  m_paneOverlays.clear();
+  m_loggedPanes.clear();
+  m_panesPending = false;
+  for (Sketch3dPane* pane : panes) {
+    auto* overlay = new Sketch3dOverlay(*this, pane->paneWidget(), pane);
+    overlay->setGeometry(pane->paneWidget()->rect());
+    pane->paneWidget()->installEventFilter(this); // its size
+    m_paneOverlays.push_back({pane, overlay});
+  }
+  paneChanged();
+}
+
+void Sketch3dController::paneChanged() {
+  for (const PaneOverlay& other : m_paneOverlays) {
+    if (other.overlay) {
+      other.overlay->setVisible(!other.pane->paneActive());
+    }
+  }
+  if (!isActive()) {
+    return;
+  }
+  // The pointer's next move says where it is in this pane. Until then a tool
+  // keeps its last place, its plane and what is pending: the pointer counts
+  // as over that place (mitcad#7663).
+  m_pointerInView = false;
+  if (toolActive() && m_placed) {
+    m_pointer = onScreen(*m_placed);
+  }
+  updateOverlay();
+}
+
+void Sketch3dController::logPanes() {
+  if (m_paneOverlays.empty() || !uiPlacesLogged() || !m_model.hasFrame) {
+    return;
+  }
+  // Each pane's points, and the place a tool or a drag has now, with the two
+  // design coordinates the pane's place gives back in the view it opened as;
+  // "in space" for the isometric one.
+  QStringList lines;
+  const auto number = [](double v) { return QString::number(std::abs(v) < 5e-3 ? 0.0 : v, 'f', 2); };
+  std::optional<Xyz> now;
+  QString what;
+  if (toolActive()) {
+    now = m_hoverAt;
+    what = QStringLiteral("next point");
+  } else if (dragging()) {
+    now = dragPreview().reached;
+    what = QStringLiteral("dragged place");
+  }
+  for (const PaneOverlay& other : m_paneOverlays) {
+    const QString key = other.pane->paneKey();
+    const QWidget* widget = other.pane->paneWidget();
+    const QPoint window = widget->mapTo(widget->window(), QPoint(0, 0));
+    const auto line = [&](const QString& name, const Xyz& local) {
+      const QPointF at = other.pane->paneToWidget(designPoint(local));
+      const gp_Pnt shown = other.pane->paneToDesign(at);
+      const QString shows = key == QStringLiteral("top")     ? number(shown.X()) + QStringLiteral(", ") + number(shown.Y())
+                            : key == QStringLiteral("front") ? number(shown.X()) + QStringLiteral(", ") + number(shown.Z())
+                            : key == QStringLiteral("right") ? number(shown.Y()) + QStringLiteral(", ") + number(shown.Z())
+                                                             : QStringLiteral("in space");
+      lines << QStringLiteral("3D sketch viewport %1 %2 at %3: %4").arg(key, name, windowPlace(at, window), shows);
+    };
+    for (const Sketch3dPoint& point : m_model.points) {
+      line(point.id, point.at);
+    }
+    if (now) {
+      line(what, *now);
+    }
+  }
+  if (now.has_value() != m_panesPending) {
+    m_panesPending = now.has_value();
+    if (!m_panesPending) {
+      qDebug().noquote() << QStringLiteral("3D sketch viewports: nothing pending");
+    }
+  }
+  const QString logged = lines.join(QLatin1Char('\n'));
+  if (logged == m_loggedPanes) {
+    return;
+  }
+  const QStringList before = m_loggedPanes.split(QLatin1Char('\n'));
+  m_loggedPanes = logged;
+  for (const QString& line : std::as_const(lines)) {
+    if (!before.contains(line)) {
+      qDebug().noquote() << line;
+    }
+  }
+}
 
 QString Sketch3dController::badgePlace(const Xyz& local, const QString& text) const {
   const QPoint window = m_viewer.mapTo(m_viewer.window(), QPoint(0, 0));
@@ -1133,6 +1344,9 @@ QString Sketch3dController::badgePlace(const Xyz& local, const QString& text) co
 }
 
 void Sketch3dController::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   // The frame's axes and the badges and handles the overlay draws, in the
   // window, for UI tests (also where the view never paints).
   const QPoint window = m_viewer.mapTo(m_viewer.window(), QPoint(0, 0));
@@ -1157,6 +1371,18 @@ void Sketch3dController::logPlaces() {
   for (const Sketch3dOverlay::Handle& handle : m_overlay->handles()) {
     lines << QStringLiteral("3D sketch tangent handle %1/%2 at %3")
                  .arg(handle.spline, handle.point, windowPlace(handle.to, window));
+  }
+  // The middle of each control polygon segment of a control-point spline
+  // (mitcad#4836), where a click picks it (segmentPick): "3D sketch
+  // segment F2/c5:p2-p3 at x,y".
+  if (m_model.hasFrame) {
+    for (const Sketch3dCurve& curve : m_model.curves) {
+      for (const Sketch3dModel::Segment& s : m_model.segmentsOf(curve)) {
+        const Xyz middle{(s.from[0] + s.to[0]) / 2.0, (s.from[1] + s.to[1]) / 2.0, (s.from[2] + s.to[2]) / 2.0};
+        lines << QStringLiteral("3D sketch segment %1/%2 at %3")
+                     .arg(m_uid, s.id(), windowPlace(m_overlay->onScreen(middle), window));
+      }
+    }
   }
   // The saved dimensions' labels and an axis button's guide (mitcad#2662):
   // where they are, for checks that a label stays beside what it

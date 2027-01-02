@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Preferences › Display › Theme (mitcad#1330, GitHub mitcad/Mitcad#151) on
+# Preferences › Appearance › Theme (mitcad#1330, GitHub mitcad/Mitcad#151) on
 # a light platform scheme, MitCad started with appearance/theme=dark; the
 # widgets as the window draws them ("TestDriver: widget theme ..."):
 #   1. Dark at launch, from the first frame on (the palette the window's
@@ -24,21 +24,18 @@ sleep 500
 
 # 1. Dark at launch.
 expect-widget-theme startPage dark
-# Off the Start page: the design's tab in the Floating title row (the
-# toolbar panel is hidden over the page, mitcad#1990), the Solid tab
-# in the Docked layout.
+# Fit brings the untitled design into view from the Start page.
 mark
-leave-start-page
+command view.fit
 expect-log '^Start page hidden$'
 wait-idle
-sleep 500
 expect-widget-theme browserDock dark
 expect-widget-theme modelBrowserTree dark
 expect-widget-theme timelineStrip dark
 
 # 2. Light in Preferences.
 mark
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^Preferences$'
 qt-choice preferencesTheme 'Light'
 key Return
@@ -47,7 +44,6 @@ focus-main
 expect-log '^Preferences: theme light$' 10
 expect-log '^Theme: light [(]preference' 10
 wait-idle
-sleep 500
 expect-widget-theme browserDock light
 expect-widget-theme modelBrowserTree light
 expect-widget-theme timelineStrip light
@@ -55,7 +51,7 @@ expect-setting appearance/theme light
 
 # 3. Dark again.
 mark
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^Preferences$'
 qt-choice preferencesTheme 'Dark'
 key Return
@@ -63,14 +59,13 @@ expect-dialog-gone '^Preferences$'
 focus-main
 expect-log '^Theme: dark [(]preference' 10
 wait-idle
-sleep 500
 expect-widget-theme browserDock dark
 expect-widget-theme modelBrowserTree dark
 expect-widget-theme timelineStrip dark
 
 # 4. System: the platform's scheme, light, and its switches.
 mark
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^Preferences$'
 qt-choice preferencesTheme 'System'
 key Return
@@ -79,7 +74,6 @@ focus-main
 expect-log '^Preferences: theme system$' 10
 expect-log '^Theme: system [(]light[)]$' 10
 wait-idle
-sleep 500
 expect-widget-theme browserDock light
 expect-widget-theme modelBrowserTree light
 expect-widget-theme timelineStrip light
@@ -91,7 +85,6 @@ expect-widget-theme modelBrowserTree ${MITCAD_TEST_THEME_DESKTOP_DARK}
 expect-widget-theme timelineStrip ${MITCAD_TEST_THEME_DESKTOP_DARK}
 color-scheme light
 wait-idle
-sleep 500
 expect-widget-theme modelBrowserTree light
 expect-widget-theme timelineStrip light
 expect-never 'TestDriver: FAIL'

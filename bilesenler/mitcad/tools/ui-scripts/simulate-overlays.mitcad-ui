@@ -1,0 +1,450 @@
+# SPDX-License-Identifier: MIT
+# Glyphs drawn while a support's or a load's panel is open, and what is drawn
+# over the results (mitcad#6728, app/COMMANDS.md "Simulate: glyphs as they
+# are made, and what is drawn over the results"), the input script of
+# tools/ui-simulate-overlays-test.sh,
+# on tools/ui-scripts/simulate-overlays.json (a block and a cube beside it) in
+# a 1280 x 800 window:
+#
+#   1. New Study without a study: no body in Bodies; the block's row clicked
+#      in the Browser goes into it;
+#   2. Fixed on the bottom: Name says Fixed1, the symbols come with the pick
+#      and go with Escape; again with OK;
+#   3. Force on the top likewise, its arrows as long as its value among the
+#      study's forces;
+#   4. solved; Results: Animate starts and stops without a moment of the
+#      Min and Max marks or a new legend;
+#   5. Palette, Mesh Edges, Grid with its size, Supports and Loads; the
+#      report's view has the palette, drawn with the loads over it, and is
+#      saved with a color bar that stands in files of its own, kept when the
+#      question to replace them is answered No and written with Yes, and
+#      printed (mitcad#7830);
+#      the choices kept for the study when Results opens again; its card where
+#      it was after a message, a wrong number of bands said and put right, the
+#      standing color bar dragged and in the view after a resize (mitcad#8158);
+#   6. Show Mesh kept with OK, taken off by Hide Results;
+#   7. with two load cases, a path along an edge of the block: its chart in
+#      Results follows another Result and another load case, comes back when
+#      Results opens again and is in the report (mitcad#8145);
+#   8. Preferences: Simulation Glyphs Shaded and Lines;
+#   9. New Study again: the current study's body in Bodies, the cube added
+#      from the Browser.
+expect-ever 'View area' 30
+window-resize 1280 800
+wait-idle
+command view.bottom
+command view.fit
+wait-idle
+
+# 1. The first study, its body from the Browser while the panel is open.
+mark
+workspace SIMULATE
+click-logged '^Ribbon tab SIMULATE_STATIC at '
+wait-log '^Ribbon tab shown: SIMULATE_STATIC$'
+wait-idle
+mark
+command simulate.new_study
+wait-log '^Command New Study started'
+wait-log '^Simulation new study panel: 0 bodies$'
+wait-idle
+click-logged '^Browser Root/Bodies/Body1 at '
+wait-idle
+button '^OK$'
+wait-log '^Simulation study added: Static1$'
+wait-idle
+expect-model-text '{"query":"simulation_studies"}' '0.bodies.0.body' '^F1[.]b0$'
+
+# 2. Fixed on the bottom: drawn as it is picked, gone with Escape.
+mark
+command simulate.fixed
+wait-log '^Command Fixed started'
+wait-log '^Panel Fixed placeholder name: Fixed1$'
+click-pick-offset 'face F1[.]b0/F1:bottom' 0 0 '^face F1:bottom'
+wait-log '^Simulation glyph preview: Fixed1 fixed, ([5-9]|1[0-2]) symbols, 0 arrows of 0[.]0 mm$'
+mark
+key Escape
+wait-log '^Simulation glyph preview: none$'
+wait-idle
+expect-no-log '^Simulation support added|^Simulation glyphs: Static1 1 support'
+key Escape
+wait-idle
+mark
+command simulate.fixed
+wait-log '^Command Fixed started'
+click-pick-offset 'face F1[.]b0/F1:bottom' 0 0 '^face F1:bottom'
+wait-log '^Simulation glyph preview: Fixed1 fixed, ([5-9]|1[0-2]) symbols, '
+capture symbols '^Simulation glyph preview: Fixed1 fixed, ([0-9]+) symbols, '
+mark
+button '^OK$'
+wait-log '^Simulation support added in Static1: Fixed1 fixed$'
+# The same ones as before OK.
+wait-log '^Simulation glyphs: Static1 1 support[(]s[)], 0 load[(]s[)], 0 contact side[(]s[)]; ${symbols} symbols, 0 arrows, '
+wait-idle
+key Escape
+command view.home
+command view.fit
+wait-idle
+
+# 3. Force on the top, then a second one: its arrows follow its value.
+mark
+command simulate.force
+wait-log '^Command Force started'
+wait-log '^Panel Force placeholder name: Force1$'
+click-pick-offset 'face F1[.]b0/F1:top' 0 0 '^face F1:top'
+wait-log '^Simulation glyph preview: Force1 force, 0 symbols, ([4-9]|1[0-2]) arrows of [1-9][0-9.]* mm$'
+capture arrows '^Simulation glyph preview: Force1 force, 0 symbols, ([0-9]+) arrows of '
+screenshot '${MITCAD_TEST_WORK}/simulate-overlays-force.png'
+mark
+button '^OK$'
+wait-log '^Simulation load added in Static1: Force1 force$'
+wait-log '^Simulation glyphs: Static1 1 support[(]s[)], 1 load[(]s[)], 0 contact side[(]s[)]; ${symbols} symbols, ${arrows} arrows, '
+wait-idle
+key Escape
+wait-idle
+mark
+command simulate.force
+wait-log '^Command Force started'
+wait-log '^Panel Force placeholder name: Force2$'
+click-pick-offset 'face F1[.]b0/F1:top' 0 0 '^face F1:top'
+wait-log '^Simulation glyph preview: Force2 force, 0 symbols, '
+mark
+type-in '^Panel Force input fz at ' '-50'
+wait-log '^Simulation glyph preview: Force2 force, 0 symbols, '
+wait-idle
+# Past the pictures of the half-typed values.
+sleep 500
+capture half '^Simulation glyph preview: Force2 force, 0 symbols, [0-9]+ arrows of ([0-9.]+) mm$'
+mark
+type-in '^Panel Force input fz at ' '-400'
+wait-idle
+sleep 500
+capture whole '^Simulation glyph preview: Force2 force, 0 symbols, [0-9]+ arrows of ([0-9.]+) mm$'
+expect-less ${half} ${whole}
+mark
+key Escape
+wait-log '^Simulation glyph preview: none$'
+wait-idle
+expect-no-log '^Simulation load added'
+
+# 4. Solved; Animate starts and stops.
+mark
+command simulate.mesh_settings
+wait-log '^Command Mesh Settings started'
+type-in '^Panel Mesh Settings input max_size at ' '12 mm'
+button '^OK$'
+wait-log '^Simulation mesh settings of Static1: '
+mark
+command simulate.solve
+wait-log '^Simulation solve Static1 started$' 60
+wait-log '^Simulation solved Static1: ' 180
+wait-idle
+mark
+command simulate.results
+wait-log '^Simulation results panel: Static1, solved$'
+wait-log '^Simulation markers: Static1 min [-0-9.e+]+ MPa, max [-0-9.e+]+ MPa'
+wait-idle
+mark
+click-logged '^Panel Results input animate at '
+wait-log '^Simulation animation: Static1 .*, [0-9]+ vertices$'
+wait-log '^Simulation markers: none$'
+sleep 1200
+expect-no-log '^Simulation markers: Static1 |^Simulation legend: '
+mark
+click-logged '^Panel Results input animate at '
+wait-log '^Simulation animation: stopped$'
+wait-log '^Simulation markers: Static1 min [-0-9.e+]+ MPa, max [-0-9.e+]+ MPa'
+wait-idle
+expect-no-log '^Simulation markers: none$|^Simulation legend: '
+
+# 5. The scale and what is drawn over the results.
+mark
+qt-choice input_colors 'Traffic Palette'
+wait-log '^Simulation legend: .*palette: Traffic Palette'
+wait-log '^Simulation view options: Static1 colors green_to_red$'
+mark
+click-logged '^Panel Results input glyphs at '
+wait-log '^Simulation view options: Static1 1 supports, 1 loads, colors green_to_red$'
+mark
+click-logged '^Panel Results input mesh_edges at '
+wait-log '^Simulation view options: Static1 mesh edges [1-9][0-9]+, 1 supports, 1 loads, colors green_to_red$'
+mark
+click-logged '^Panel Results input grid at '
+wait-log '^Simulation view options: Static1 mesh edges [1-9][0-9]+, grid [1-9][0-9]+, 1 supports, 1 loads, colors green_to_red$'
+expect-input-text grid_size '^10 mm$'
+capture tens '^Simulation view options: Static1 mesh edges [0-9]+, grid ([0-9]+), '
+mark
+type-in '^Panel Results input grid_size at ' '5 mm'
+wait-idle
+sleep 500
+capture fives '^Simulation view options: Static1 mesh edges [0-9]+, grid ([0-9]+), '
+expect-less ${tens} ${fives}
+screenshot '${MITCAD_TEST_WORK}/simulate-overlays-results.png'
+mark
+button '^OK$'
+wait-log '^Simulation results kept: Simulation results overlay: Static1 '
+wait-idle
+mark
+command simulate.add_report_view
+wait-log '^Command Add View to Report started'
+qt-choice input_orientation 'Vertical'
+click-logged '^Panel Add View to Report input separate_bar at '
+button '^OK$'
+wait-log '^Simulation report picture of Static1 as drawings: [0-9]+ x [0-9]+, [1-9][0-9]+ color patch[(]es[)], with an image over them$'
+wait-log '^Simulation report picture of Static1: mesh edges, color bar lower_left 100% vertical, separate color bar, min and max; '
+wait-log '^Simulation report view added: Static1, 1 view[(]s[)]: Simulation legend: .*palette: Traffic Palette'
+wait-idle
+mark
+command simulate.report
+focus-dialog '^Save Report$'
+qt-choice fileTypeCombo 'PDF document, and each view as PDF and SVG (*.pdf)'
+focus-widget fileNameEdit
+key Ctrl+A
+type '${MITCAD_TEST_WORK}/loads.pdf'
+key Return
+focus-main
+wait-log '^Simulation report pages: [2-9]$' 30
+wait-log '^Simulation report saved: Static1, pdf, 1 picture[(]s[)]$' 30
+wait-log '^Simulation report views saved: 1 as PDF and SVG$' 30
+wait-log '^Simulation report color bars saved: 1 as PDF and SVG$' 30
+expect-file '${MITCAD_TEST_WORK}/loads-view-1.pdf'
+expect-file '${MITCAD_TEST_WORK}/loads-view-1-color-bar.pdf'
+wait-idle
+# The question counts the color bar's files too; No keeps all four.
+mark
+command simulate.report
+focus-dialog '^Save Report$'
+qt-choice fileTypeCombo 'Web page, and each view as PDF and SVG (*.html)'
+focus-widget fileNameEdit
+key Ctrl+A
+type '${MITCAD_TEST_WORK}/loads.html'
+key Return
+wait-log '^Simulation report saved: Static1, html, 1 picture[(]s[)]$' 30
+focus-dialog '^Save Report$'
+button '^No$'
+focus-main
+wait-log '^Simulation report views not saved: 4 file[(]s[)] kept$'
+expect-no-log '^Simulation report views saved: '
+wait-idle
+# Yes writes them all again; a file dialog closed with Escape writes nothing.
+mark
+command simulate.report
+focus-dialog '^Save Report$'
+qt-choice fileTypeCombo 'Web page, and each view as PDF and SVG (*.html)'
+focus-widget fileNameEdit
+key Ctrl+A
+type '${MITCAD_TEST_WORK}/loads.htm'
+key Return
+wait-log '^Simulation report saved: Static1, html, 1 picture[(]s[)]$' 30
+focus-dialog '^Save Report$'
+button '^Yes$'
+focus-main
+wait-log '^Simulation report views saved: 1 as PDF and SVG$' 30
+wait-log '^Simulation report color bars saved: 1 as PDF and SVG$' 30
+wait-idle
+mark
+command simulate.report
+focus-dialog '^Save Report$'
+key Escape
+focus-main
+wait-idle
+expect-no-log '^Simulation report (saved|views saved|pages): '
+mark
+command simulate.print_report
+wait-log '^Simulation report printed: Static1, [2-9] page[(]s[)] to ' 60
+wait-idle
+command simulate.clear_report_views
+wait-log '^Simulation report views cleared: Static1, 1 view[(]s[)]$'
+command simulate.hide_results
+wait-log '^Simulation view options: none$'
+wait-idle
+mark
+command simulate.results
+wait-log '^Simulation results panel: Static1, solved$'
+wait-log '^Simulation view options: Static1 mesh edges [1-9][0-9]+, grid ${fives}, 1 supports, 1 loads, colors green_to_red$'
+expect-input-text grid_size '^5 mm$'
+# Opened again, its Bands are read and OK is there (mitcad#8158).
+expect-widget-property commandOk enabled true
+# A message that comes and goes leaves the panel's card where it is.
+capture card '^Floating cards: .*; (commandDock -?[0-9]+,-?[0-9]+ [0-9]+x[0-9]+)'
+mark
+test-status-message hint 'A hint beside the results'
+wait-log '^Message band full: hint A hint beside the results$'
+wait-log '^Message band freed: hint A hint beside the results [(]faded[)]$' 15
+wait-idle
+expect-no-log '^Floating cards: (?!.*${card:re})'
+# A number of bands no legend has, an expression with a mistake, and both put
+# right again.
+mark
+type-in '^Panel Results input bands at ' '-1'
+wait-log '^Panel Results .*error: .*number of bands from 0 to 64'
+expect-widget-property commandOk enabled false
+mark
+type-in '^Panel Results input bands at ' '8'
+wait-log '^Simulation view options: Static1 .*8 bands'
+wait-idle
+expect-widget-property commandOk enabled true
+type-in '^Panel Results input bands at ' '8 +'
+wait-idle
+expect-widget-property commandOk enabled false
+mark
+type-in '^Panel Results input bands at ' '0'
+wait-log '^Simulation view options: Static1 (?!.*bands)'
+wait-idle
+expect-widget-property commandOk enabled true
+mark
+qt-choice input_colors 'Thermal'
+wait-log '^Simulation legend: .*palette: Thermal'
+# The bar stands in the view.
+mark
+qt-choice input_orientation 'Vertical'
+wait-log '^Simulation view options: Static1 .*colors thermal, vertical color bar$'
+wait-idle
+screenshot '${MITCAD_TEST_WORK}/simulate-overlays-vertical-bar.png'
+# Dragged, it stays there, and in the view when that becomes smaller.
+mark
+drag-from '^Simulation color bar at ' 250 -60
+wait-log '^Simulation legend dragged to [0-9]+,[0-9]+$'
+capture dragged '^Simulation legend dragged to ([0-9]+,[0-9]+)$'
+expect-log '^Simulation legend at ${dragged:re} '
+wait-idle
+mark
+drag-from '^Simulation color bar at ' 3000 0
+wait-log '^Simulation legend dragged to [0-9]{1,4},[0-9]+$'
+wait-idle
+mark
+window-resize 1100 760
+wait-log '^Simulation legend at [0-9]{1,4},[0-9]+ '
+wait-idle
+capture right '^Simulation color bar at ([0-9]+),'
+expect-less ${right} 1100
+window-resize 1280 800
+wait-idle
+# They move with the shape, and no mark is shown while they do.
+mark
+click-logged '^Panel Results input animate at '
+wait-log '^Simulation animation: Static1 .*, [0-9]+ vertices$'
+sleep 400
+expect-no-log '^Simulation markers: Static1 |^Simulation view options: '
+# Nothing was kept, so Escape leaves no results in the view: the command shows
+# them again.
+key Escape
+wait-log '^Simulation animation: stopped$'
+wait-log '^Simulation results overlay: none$'
+wait-idle
+expect-command-enabled simulate.hide_results true
+expect-command-tooltip simulate.hide_results '^Show Results'
+
+# 6. The mesh kept in the view, taken off by Hide Results.
+mark
+command simulate.show_mesh
+wait-log '^Command Show Mesh started'
+wait-log 'Hide Mesh takes it off[.]'
+# Drawn, so that OK has a mesh to keep.
+wait-log '^Simulation markers: Static1 10 worst elements, lowest quality [0-9.e-]+$'
+wait-idle
+button '^OK$'
+wait-log '^Simulation mesh kept: Simulation results overlay: Static1 +element_quality, '
+wait-idle
+mark
+command simulate.hide_results
+wait-log '^Simulation results overlay: none$'
+wait-idle
+
+# 7. A result along an edge of the block, whose second load case pulls twice as
+# hard as the first one presses (mitcad#8145).
+mark
+model-command '{"cmd":"edit_simulation_study","name":"Static1","load_cases":[{"name":"Down","loads":[["Force1",1]]},{"name":"Up","loads":[["Force1",-2]]}]}'
+wait-idle
+mark
+command simulate.solve
+wait-log '^Simulation solved Static1: ' 180
+wait-idle
+mark
+command simulate.results
+wait-log '^Simulation results panel: Static1, solved$'
+wait-idle
+mark
+click-logged '^Panel Results input path at '
+wait-idle
+click-pick 'edge F1[.]b0/E[{](?=[^ ]*F1:side0[|}])(?=[^ ]*F1:top[|}])[^ |]*[|][^ |]*[}] at '
+wait-log '^Panel Results chart path_curve: Distance along the path [(]mm[)] / Von Mises stress [(]MPa[)]: 601 points, x 0 to 100, y [0-9.e-]+ to [0-9.e-]+$'
+wait-log '^Simulation scene: Static1 0 arrows, 0 lines, 1 marks [[]Start[]], path of 601 points$'
+wait-idle
+screenshot '${MITCAD_TEST_WORK}/simulate-overlays-path.png'
+# Another result, with its sign: the top goes down, and up in the other case.
+mark
+qt-choice input_quantity 'Displacement Z'
+wait-log '^Panel Results chart path_curve: Distance along the path [(]mm[)] / Displacement Z [(]mm[)]: 601 points, x 0 to 100, y -[0-9.e-]+ to '
+wait-idle
+mark
+qt-choice input_load_case 'Up'
+wait-log '^Panel Results chart path_curve: Distance along the path [(]mm[)] / Displacement Z [(]mm[)]: 601 points, x 0 to 100, y .* to [0-9][0-9.e-]*$'
+wait-idle
+button '^OK$'
+wait-log '^Simulation results kept: Simulation results overlay: Static1 Up displacement_z, '
+wait-idle
+# In the report, and there again when Results opens again.
+mark
+command simulate.report
+focus-dialog '^Save Report$'
+qt-choice fileTypeCombo 'PDF document, and each view as PDF and SVG (*.pdf)'
+focus-widget fileNameEdit
+key Ctrl+A
+type '${MITCAD_TEST_WORK}/path.pdf'
+key Return
+focus-main
+wait-log '^Simulation report chart of Static1: Distance along the path [(]mm[)] / Displacement Z [(]mm[)]: 601 points, ' 30
+wait-log '^Simulation report saved: Static1, pdf, 2 picture[(]s[)]$' 30
+wait-idle
+mark
+command simulate.hide_results
+wait-log '^Simulation scene: none$'
+wait-idle
+mark
+command simulate.results
+wait-log '^Simulation scene: Static1 0 arrows, 0 lines, 1 marks [[]Start[]], path of 601 points$'
+wait-log '^Panel Results chart path_curve: .* / Displacement Z [(]mm[)]: 601 points, '
+wait-idle
+key Escape
+wait-log '^Simulation scene: none$'
+wait-idle
+
+# 8. Shaded glyphs, and lines again.
+mark
+command tools.preferences.graphics
+focus-dialog '^(Preferences|Settings)$'
+expect-widget-property simulationGlyphs currentText 'Lines'
+qt-choice simulationGlyphs 'Shaded'
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Preferences|Settings)$'
+focus-main
+wait-log '^Preferences: simulation glyphs shaded$'
+wait-log '^Simulation glyphs drawn: shaded$'
+wait-idle
+expect-setting simulate/glyphStyle shaded
+screenshot '${MITCAD_TEST_WORK}/simulate-overlays-shaded.png'
+mark
+command tools.preferences.graphics
+focus-dialog '^(Preferences|Settings)$'
+expect-widget-property simulationGlyphs currentText 'Shaded'
+qt-choice simulationGlyphs 'Lines'
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Preferences|Settings)$'
+focus-main
+wait-log '^Simulation glyphs drawn: lines$'
+wait-idle
+
+# 9. The next study starts with this one's body; a Browser row adds another.
+mark
+command simulate.new_study
+wait-log '^Command New Study started'
+wait-log '^Simulation new study panel: 1 bodies$'
+wait-idle
+click-logged '^Browser Root/Bodies/Body2 at '
+wait-idle
+button '^OK$'
+wait-log '^Simulation study added: Static2$'
+wait-idle
+expect-model-text '{"query":"simulation_studies"}' '1.bodies.0.body' '^F1[.]b0$'
+expect-model-text '{"query":"simulation_studies"}' '1.bodies.1.body' '^F2[.]b0$'
+expect-never 'TestDriver: FAIL|Simulation (study|support|load|mesh settings) refused|Simulation glyphs not read|Simulation animation not started|Simulation solve [^ ]+ (refused|stopped)'

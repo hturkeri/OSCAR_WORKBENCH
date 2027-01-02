@@ -15,10 +15,10 @@ use super::extrude::{
 };
 use super::geom_ref::AxisRef;
 use super::path::SketchCurves;
-use super::surface_sweeps;
+use super::surface_sweeps::{self, SweptInput};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    ToolUse, is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, ToolUse, is_false,
 };
 use crate::ids::BodyUid;
 use crate::kernel::{Kernel, KernelError};
@@ -98,6 +98,13 @@ pub struct HelixDef<P = ParamId> {
     /// helicoid).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curves: Option<SketchCurves>,
+    /// Keep Appearances of a join (mitcad#5765, as an extrusion's,
+    /// mitcad#5763): where the join merges several existing bodies into
+    /// one, the faces of the bodies merged into it keep their looks. Left
+    /// out or false: the joined body shows its own look alone; the other
+    /// operations bring no other body's faces.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_appearances: bool,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -132,14 +139,35 @@ impl<P> HelixEnd<P> {
     }
 }
 
-fn end_angle(value: f64, what: &str) -> Result<f64, String> {
+/// The angles of the flat ends of a helix or a coil.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum EndAngle {
+    StartFlat,
+    StartTransition,
+    EndTransition,
+    EndFlat,
+}
+
+/// An end's angle, zero or more; one whole message for each, as a word put
+/// into a message stays English in the translated one (mitcad#7834).
+fn end_angle(value: f64, which: EndAngle) -> Result<f64, String> {
     if value >= 0.0 && value.is_finite() {
-        Ok(value)
-    } else {
-        Err(format!(
-            "the helix's {what} must be an angle of zero or more, got {value}"
-        ))
+        return Ok(value);
     }
+    Err(match which {
+        EndAngle::StartFlat => {
+            format!("the helix's start flat must be an angle of zero or more, got {value}")
+        }
+        EndAngle::StartTransition => {
+            format!("the helix's start transition must be an angle of zero or more, got {value}")
+        }
+        EndAngle::EndTransition => {
+            format!("the helix's end transition must be an angle of zero or more, got {value}")
+        }
+        EndAngle::EndFlat => {
+            format!("the helix's end flat must be an angle of zero or more, got {value}")
+        }
+    })
 }
 
 /// How a helix with a growth moves its profiles (mitcad#83).
@@ -206,6 +234,7 @@ impl<P> HelixDef<P> {
             piece_shift: self.piece_shift,
             surface: self.surface,
             curves: self.curves.clone(),
+            keep_appearances: self.keep_appearances,
         })
     }
 
@@ -224,12 +253,24 @@ impl<P> HelixDef<P> {
     }
 }
 
-fn positive(value: f64, what: &str) -> Result<f64, String> {
+// Each message a whole sentence: a word put into one stayed English in the
+// translated message (mitcad#7825).
+fn positive_pitch(value: f64) -> Result<f64, String> {
     if value > 0.0 && value.is_finite() {
         Ok(value)
     } else {
         Err(format!(
-            "the helix's {what} must be greater than zero, got {value}"
+            "the helix's pitch must be greater than zero, got {value}"
+        ))
+    }
+}
+
+fn positive_revolutions(value: f64) -> Result<f64, String> {
+    if value > 0.0 && value.is_finite() {
+        Ok(value)
+    } else {
+        Err(format!(
+            "the helix's revolutions must be greater than zero, got {value}"
         ))
     }
 }
@@ -265,7 +306,7 @@ impl FeatureInfo for HelixDef {
             self.surface,
             self.operation,
             &self.profiles,
-            self.curves.as_ref(),
+            self.curves.as_ref().map(SweptInput::Sketch),
             "helix",
             false,
         )?;
@@ -279,16 +320,18 @@ impl FeatureInfo for HelixDef {
     }
 
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
-        positive(value(self.pitch), "pitch")?;
-        positive(value(self.revolutions), "revolutions")?;
+        positive_pitch(value(self.pitch))?;
+        positive_revolutions(value(self.revolutions))?;
         if let Some(g) = self.growth {
             finite_growth(value(g))?;
         }
-        for (side, end) in [("start", &self.start), ("end", &self.end)] {
-            if let Some(e) = end {
-                end_angle(value(e.transition_angle), &format!("{side} transition"))?;
-                end_angle(value(e.flat_angle), &format!("{side} flat"))?;
-            }
+        if let Some(e) = &self.start {
+            end_angle(value(e.transition_angle), EndAngle::StartTransition)?;
+            end_angle(value(e.flat_angle), EndAngle::StartFlat)?;
+        }
+        if let Some(e) = &self.end {
+            end_angle(value(e.transition_angle), EndAngle::EndTransition)?;
+            end_angle(value(e.flat_angle), EndAngle::EndFlat)?;
         }
         if self.freecad_construction() && (self.start.is_some() || self.end.is_some()) {
             return Err("a helix with flat ends is built by MitCad's construction".to_owned());
@@ -321,6 +364,18 @@ impl FeatureInfo for HelixDef {
             participants: self.participants.clone(),
         })
     }
+
+    fn keeps_merged_appearances(&self) -> bool {
+        self.keep_appearances && self.operation == Operation::Join
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::by_operation(self.operation, &self.participants)
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for HelixDef {
@@ -337,8 +392,8 @@ impl<K: Kernel> Evaluate<K> for HelixDef {
         }
         let sign = if self.flip { -1.0 } else { 1.0 };
         let direction = line.direction.map(|v| sign * v / length);
-        let pitch = positive(ctx.param(self.pitch)?, "pitch")?;
-        let revolutions = positive(ctx.param(self.revolutions)?, "revolutions")?;
+        let pitch = positive_pitch(ctx.param(self.pitch)?)?;
+        let revolutions = positive_revolutions(ctx.param(self.revolutions)?)?;
         let growth = match self.growth {
             Some(g) => finite_growth(ctx.param(g)?)?,
             None => 0.0,
@@ -418,12 +473,12 @@ impl HelixDef {
     fn end_angles<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) -> Result<[f64; 4], String> {
         let mut ends = [0.0; 4];
         if let Some(e) = &self.start {
-            ends[0] = end_angle(ctx.param(e.flat_angle)?, "start flat")?;
-            ends[1] = end_angle(ctx.param(e.transition_angle)?, "start transition")?;
+            ends[0] = end_angle(ctx.param(e.flat_angle)?, EndAngle::StartFlat)?;
+            ends[1] = end_angle(ctx.param(e.transition_angle)?, EndAngle::StartTransition)?;
         }
         if let Some(e) = &self.end {
-            ends[2] = end_angle(ctx.param(e.transition_angle)?, "end transition")?;
-            ends[3] = end_angle(ctx.param(e.flat_angle)?, "end flat")?;
+            ends[2] = end_angle(ctx.param(e.transition_angle)?, EndAngle::EndTransition)?;
+            ends[3] = end_angle(ctx.param(e.flat_angle)?, EndAngle::EndFlat)?;
         }
         Ok(ends)
     }
@@ -462,8 +517,8 @@ impl HelixDef {
             regions: &regions,
             origin: line.origin,
             direction: line.direction.map(|v| sign * v / length),
-            pitch: positive(ctx.param(self.pitch)?, "pitch")?,
-            revolutions: positive(ctx.param(self.revolutions)?, "revolutions")?,
+            pitch: positive_pitch(ctx.param(self.pitch)?)?,
+            revolutions: positive_revolutions(ctx.param(self.revolutions)?)?,
             left_handed: self.left_handed,
             growth,
             flip: self.flip,
@@ -516,7 +571,7 @@ fn worth_retrying<K: Kernel>(
     tool: &K::Shape,
 ) -> bool {
     if KernelError::is_out_of_memory(failure)
-        || failure.contains("cancelled")
+        || failure.contains("canceled")
         || failure.contains("canceled")
     {
         return false;

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
-// The fx of the Material and Appearance tools (mitcad#1059): the options a
-// value can vary with (the configuration's first, then the user parameters
-// with a list of values), the rows of an option from a binding read back,
-// the expression the rows give, the table kept in a command's state, and
-// the summary of what the picked targets have.
+// The fx of the Material and Appearance tools (mitcad#1059): the rows of an
+// option from a binding read back, the expression the rows give, and the
+// table kept in a command's state.
 #include "UnitTests.hpp"
 #include "commands/MaterialBinding.hpp"
 
@@ -33,7 +31,6 @@ void check(bool condition, const char* expression, int line) {
 using mitcad::BindingOption;
 using mitcad::BindingTable;
 using mitcad::OptionMapping;
-using mitcad::TargetState;
 
 QJsonObject listedValue(const char* expression, const char* text) {
   return QJsonObject{{QStringLiteral("expression"), QString::fromUtf8(expression)},
@@ -73,22 +70,6 @@ QVector<BindingOption> options() {
                                 {QStringLiteral("kind"), QStringLiteral("user")},
                                 {QStringLiteral("limits"), QJsonObject{{QStringLiteral("values"), colors}}}});
   return mitcad::bindingOptions(configure, parameters);
-}
-
-void optionTests() {
-  const QVector<BindingOption> listed = options();
-  CHECK(listed.size() == 2);
-  CHECK(listed.value(0).name == QStringLiteral("Color"));
-  CHECK(listed.value(0).closed);
-  CHECK(listed.value(0).values == (QStringList{QStringLiteral("'Red'"), QStringLiteral("'Black'")}));
-  CHECK(listed.value(0).shown == (QStringList{QStringLiteral("Red"), QStringLiteral("Black")}));
-  CHECK(listed.value(1).name == QStringLiteral("Size"));
-  CHECK(listed.value(1).closed);
-  CHECK(listed.value(1).shown == (QStringList{QStringLiteral("10 mm"), QStringLiteral("20 mm")}));
-  CHECK(mitcad::findBindingOption(listed, QStringLiteral("Count")) == nullptr);
-  CHECK(mitcad::sameBindingValue(QStringLiteral("20mm"), QStringLiteral("20 mm")));
-  CHECK(mitcad::sameBindingValue(QStringLiteral("'Red'"), QStringLiteral("\"Red\"")));
-  CHECK(!mitcad::sameBindingValue(QStringLiteral("'Red'"), QStringLiteral("'Black'")));
 }
 
 void tableTests() {
@@ -141,25 +122,30 @@ void tableTests() {
   CHECK(mitcad::bindingExpression(back) == mitcad::bindingExpression(old));
 }
 
-void summaryTests() {
-  QVector<TargetState> targets;
-  CHECK(mitcad::targetsSummary(targets).isEmpty());
-  targets.append(TargetState{false, QStringLiteral("PLA Basic")});
-  CHECK(mitcad::targetsSummary(targets) == QStringLiteral("1 body: PLA Basic"));
-  targets.append(TargetState{false, QStringLiteral("PETG")});
-  targets.append(TargetState{false, QStringLiteral("PLA Basic")});
-  targets.append(TargetState{false, QStringLiteral("PLA Basic")});
-  CHECK(mitcad::targetsSummary(targets) == QStringLiteral("3 bodies: PLA Basic, 1 body: PETG"));
-  targets.append(TargetState{true, QStringLiteral("Steel")});
-  CHECK(mitcad::targetsSummary(targets) == QStringLiteral("3 bodies: PLA Basic, 1 body: PETG, 1 component: Steel"));
+// The line under the picked targets (mitcad#7662): one target by its name,
+// bodies of different components counted by material and named in the
+// tooltip.
+void targetsTests() {
+  using mitcad::TargetState;
+  const QString steel = QStringLiteral("Steel");
+  const TargetState screw{true, QStringLiteral("Default"), QStringLiteral("ISO 4017 M5x20"), QString()};
+  const TargetState body{false, steel, QStringLiteral("Body1"), QStringLiteral("Bracket")};
+  const TargetState other{false, QStringLiteral("PETG"), QStringLiteral("Body1"), QStringLiteral("Lid")};
+  CHECK(mitcad::targetsSummary({screw}) == QStringLiteral("Component ISO 4017 M5x20: Default"));
+  CHECK(mitcad::targetsSummary({body}) == QStringLiteral("Body1 in Bracket: Steel"));
+  CHECK(mitcad::targetsListed({body}).isEmpty());
+  CHECK(mitcad::targetsSummary({body, other, screw}) ==
+        QStringLiteral("1 body: Steel, 1 body: PETG, 1 component: Default"));
+  CHECK(mitcad::targetsListed({body, other, screw}) ==
+        (QStringList{QStringLiteral("Body1 in Bracket: Steel"), QStringLiteral("Body1 in Lid: PETG"),
+                     QStringLiteral("Component ISO 4017 M5x20: Default")}));
 }
 
 } // namespace
 
 int materialToolTests() {
-  optionTests();
   tableTests();
-  summaryTests();
+  targetsTests();
   return failures;
 }
 MITCAD_UNIT_TEST(materialToolTests);

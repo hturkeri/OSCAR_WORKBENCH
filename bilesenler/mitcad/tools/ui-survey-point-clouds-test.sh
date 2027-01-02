@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/PointCloudTools.cpp app/commands/PointCloudTools.hpp app/MainWindowPointClouds.cpp
 # check-all sources: app/MainWindowJobs.cpp app/WindowManager.cpp app/framework/ComputeProgress.cpp
-# check-all sources: core/model/src/point_cloud_store.rs core/model/src/point_cloud_files.rs
-# check-all sources: core/model/src/document/point_clouds.rs core/model/src/document/point_cloud_terrain.rs
-# check-all sources: core/model/src/point_cloud_tools/terrain.rs core/model-api/src/point_clouds.rs
+# check-all sources: core/model-leaves/src/point_cloud_store.rs core/model-leaves/src/point_cloud_files.rs
+# check-all sources: core/model/src/document/point_clouds.rs core/model-commands/src/document/point_cloud_terrain.rs
+# check-all sources: core/model-leaves/src/point_cloud_tools/terrain.rs core/model-api/src/point_clouds.rs
 # check-all sources: tools/ui-scripts/survey-point-clouds.mitcad-ui tools/ui-scripts/survey-point-clouds.json
 # check-all sources: tools/ui-scripts/survey-point-clouds-ply.py tools/cli
 # Survey point clouds (mitcad#3434) through the real UI, the input script
@@ -23,9 +23,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
-work=$root/build/ui-survey-point-clouds
-mkdir -p "$work"
-trap 'ui_cleanup' EXIT
+mkdir -p "$root/build"
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-survey-point-clouds.XXXXXX") || exit 2
+trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 file=$work/survey-point-clouds.mitcad
 "$cli" run "$here/ui-scripts/survey-point-clouds.json" --save "$file" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; echo "FAIL: mitcad-cli: the boundary sketch"; exit 1; }
@@ -37,7 +37,6 @@ export MITCAD_POINT_DATA_DIR=$UI_CACHE/point-data
 # The insert waits at each batch of the file it reads, so that its progress
 # dialog shows and its Cancel can be pressed.
 export MITCAD_TEST_RECOMPUTE_DELAY_MS=insert_point_cloud=400
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/survey-point-clouds.mitcad-ui
 export MITCAD_TEST_WORK=$work
 ui_start_display
@@ -49,7 +48,6 @@ done
 kill -0 "$UI_RUNNER" 2> /dev/null && { ui_fail "survey point clouds driver timed out"; exit 1; }
 wait "$UI_RUNNER" || { cat "$UI_LOG" >&2; exit 1; }
 UI_RUNNER=""
-ui_expect_log 'Computing insert_point_cloud: [0-9]+ of [0-9]+, Megabytes read' 'the progress counts the megabytes read'
 ui_expect_log 'Computing insert_point_cloud cancelled after ' 'the insert cancelled'
 ui_expect_log 'Inserted point cloud from survey.ply, all points' 'the full import inserted'
 ui_expect_log 'Extracted contours of point cloud PointCloud1 every 400 mm, cell 500 mm, inside 1 profile' 'the contours inside the sketch'

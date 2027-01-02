@@ -9,8 +9,12 @@
 //! account [`World::sign_in_as`] names (no sign-in page); blobs are
 //! uploaded through the API only;
 //! quotas are per space. `/fake/…` (no sign-in) drives it from a test
-//! script: another account saves, takes or releases a lock, the service
-//! goes offline or its storage fills up. The installed app as an identity
+//! script: another account saves, takes, asks for or releases a lock, gets a
+//! role on a file (`lock-request`, `grant`, mitcad#6900), the service
+//! goes offline or its storage fills up, or it leaves the edit locks'
+//! releases without an answer (`hold-releases`, mitcad#6469) or the
+//! designs' uploads (`hold-uploads`, mitcad#6484) or any request named by a
+//! part of its method and path (`hold-answers`, mitcad#6498). The installed app as an identity
 //! (mitcad-cloud#36): installation accounts made by a key behind a bot
 //! check of a trivial difficulty, key sign-ins, notices and the one-time
 //! web link (`world/identity.rs`). The community's gallery, public, the
@@ -23,24 +27,34 @@
 //! (`world/activity.rs`, mitcad#2347). Tutorial courses with their
 //! packages, hidden ones refused (`world/tutorials.rs`, mitcad#2401). The
 //! links' hand-overs to the web page, without a sign-in
-//! (`world/handoffs.rs`, mitcad#2460).
+//! (`world/handoffs.rs`, mitcad#2460). A publication's MitCad files
+//! opened without an account or a fork (`world/community_open.rs`,
+//! mitcad#2983). Settings profiles with their computers, organization
+//! profiles and locked keys (`world/sync.rs`, mitcad#1959).
+//! A trial version's channel with its builds
+//! (`world/trials.rs`, mitcad#5973).
 
 mod http;
 mod world;
 
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use world::{
     Action, Rule, Trigger, World, seeded, seeded_activity, seeded_community, seeded_feedback,
-    seeded_groups, seeded_groups_pro, seeded_journeys, seeded_libraries, seeded_links,
-    seeded_troubles,
+    seeded_groups, seeded_groups_pro, seeded_instructions, seeded_journeys, seeded_libraries,
+    seeded_library_versions, seeded_links, seeded_subscriber_libraries, seeded_sync,
+    seeded_sync_second, seeded_trials, seeded_troubles,
 };
 
 use self::http::{Response, read_request};
+
+/// The longest a held release or answer waits ([`World::hold_releases`],
+/// [`World::hold_uploads`], [`World::hold_answers`]).
+const HOLD_LIMIT: Duration = Duration::from_secs(60);
 
 /// The fake service, serving until it is dropped.
 pub struct FakeService {
@@ -60,7 +74,6 @@ impl FakeService {
     pub fn start_on(mut world: World, port: u16) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let address = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
-        listener.set_nonblocking(true)?;
         // The address the app's key signs (mitcad-cloud#36).
         world.public_url = address.clone();
         let world = Arc::new(Mutex::new(world));
@@ -96,21 +109,29 @@ impl FakeService {
 impl Drop for FakeService {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // `serve` waits for a connection: one more lets it see the stop.
+        let address = self.address.trim_start_matches("http://");
+        if let Ok(address) = address.parse::<SocketAddr>() {
+            let _ = TcpStream::connect_timeout(&address, Duration::from_secs(1));
+        }
     }
 }
 
+/// Answers each connection on a thread of its own, until `stop` is set and
+/// one more connection comes (`FakeService`'s drop makes it).
 fn serve(listener: &TcpListener, world: &Arc<Mutex<World>>, stop: &Arc<AtomicBool>) {
-    while !stop.load(Ordering::SeqCst) {
-        match listener.accept() {
+    loop {
+        let accepted = listener.accept();
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        match accepted {
             Ok((stream, _)) => {
                 let world = Arc::clone(world);
                 let stop = Arc::clone(stop);
                 let _ = std::thread::Builder::new()
                     .name("fake MitCad Cloud request".to_owned())
                     .spawn(move || handle(stream, &world, &stop));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20));
             }
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -142,7 +163,31 @@ fn handle(mut stream: TcpStream, world: &Arc<Mutex<World>>, stop: &Arc<AtomicBoo
         world::events_connection(stream, &request, world, stop);
         return;
     }
+    // A release that is slow to be answered (mitcad#6469): it waits outside
+    // the world, which goes on answering the others.
+    if request.method == "DELETE" && request.path.ends_with("/lock") {
+        let since = Instant::now();
+        while lock(world).hold_releases
+            && !stop.load(Ordering::SeqCst)
+            && since.elapsed() < HOLD_LIMIT
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     let response = lock(world).route(&request);
+    // An upload whose answer is slow to come (mitcad#6484), or another
+    // request (mitcad#6498): it is carried out, its sender does not know
+    // yet.
+    let since = Instant::now();
+    while lock(world).holds_answer(&request.method, &request.path)
+        && !stop.load(Ordering::SeqCst)
+        && since.elapsed() < HOLD_LIMIT
+        // A refusal is answered at once: on "saving needs the edit lock"
+        // the client takes the lock and sends the version again.
+        && response.status < 400
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     write_response(&mut stream, &response);
 }
 
@@ -175,6 +220,7 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        410 => "Gone",
         413 => "Content Too Large",
         423 => "Locked",
         503 => "Service Unavailable",

@@ -181,10 +181,27 @@ fn guide_shape(
         _ => {
             return Err(crate::said(
                 "a guide curve is a line, a circle or an arc",
-                format!("the guide is a {}", kind.type_name()),
+                not_a_guide(kind),
             ));
         }
     })
+}
+
+/// What a guide of `kind` is that no guide is, a whole message for each
+/// kind (mitcad#4840).
+fn not_a_guide(kind: &EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Point { .. } => "the guide is a point",
+        // Not asked: a guide takes them.
+        EntityKind::Line { .. } | EntityKind::Circle { .. } | EntityKind::Arc { .. } => {
+            "the guide is a line, a circle or an arc"
+        }
+        EntityKind::Ellipse { .. } => "the guide is an ellipse",
+        EntityKind::EllipticalArc { .. } => "the guide is an elliptical arc",
+        EntityKind::Spline { .. } => "the guide is a spline",
+        EntityKind::FittedSpline { .. } => "the guide is a fitted spline",
+        EntityKind::Conic { .. } => "the guide is a conic",
+    }
 }
 
 /// The points of `entities`: the points among them and the points of
@@ -197,6 +214,8 @@ fn points_of(entities: &[Ref], index: &EntityIndex<'_>) -> Vec<EntityUid> {
             Ref::Curve(u) | Ref::Mid(u) => {
                 index.get(*u).map(|e| e.kind.points()).unwrap_or_default()
             }
+            // An entity names no handle's tip (mitcad#6707).
+            Ref::Tip(_) => Vec::new(),
         };
         for p in own {
             if !points.contains(&p) {
@@ -1174,6 +1193,7 @@ impl SketchPattern<ParamId> {
                             by: increment * factor * copies,
                         }));
                     }
+                    Ref::Tip(_) => {}
                     Ref::Curve(_) | Ref::Mid(_) => {
                         if let Some(e) = index.get(a)
                             && matches!(
@@ -1289,6 +1309,7 @@ impl SketchPattern<ParamId> {
                         Some(_) => {}
                     }
                 }
+                Ref::Tip(_) => {}
                 Ref::Curve(_) | Ref::Mid(_) => {
                     if let Some(e) = index.get(a)
                         && matches!(
@@ -1504,13 +1525,16 @@ impl SketchEdit<'_> {
                 .entity(r.uid())
                 .ok_or_else(|| format!("{r} does not exist"))?;
             if e.is_point() != r.is_point() {
-                return Err(format!("{r} is a {}", e.kind.type_name()));
+                return Err(r.wrong_kind());
             }
             if copies.contains(&r.uid()) {
                 return Err(format!(
                     "{r} is a copy of a pattern; pattern its original or edit that pattern"
                 ));
             }
+            // A pattern ties each control point to its copies; an airfoil's
+            // come and go with its shape (mitcad#6184).
+            self.airfoil_editable(r.uid())?;
         }
         Ok(())
     }
@@ -1782,7 +1806,7 @@ impl SketchEdit<'_> {
             .ok_or_else(|| refuse(format!("{dimension} is no dimension of the sketch")))?;
         let curve = match d.kind {
             DimensionKind::Radius { curve } | DimensionKind::Diameter { curve } => curve,
-            _ => return Err(refuse(format!("{dimension} is a {}", d.kind.type_name()))),
+            _ => return Err(refuse(format!("{dimension} is not a radius or a diameter"))),
         };
         if d.value.is_none() {
             return Err(refuse(format!("{dimension} is driven")));
@@ -2434,6 +2458,12 @@ impl SketchEdit<'_> {
             {
                 // A kept copy takes its original's own tangents, turned.
                 tangents.clone_from(want);
+            } else if let EntityKind::Conic { rho: want, .. } = &expected
+                && let Some(EntityKind::Conic { rho, .. }) =
+                    self.def.entity_mut(made.uid()).map(|e| &mut e.kind)
+            {
+                // And its Rho (mitcad#6468).
+                *rho = *want;
             }
         }
         // Curves take their ids first, as the drawing tools number them.
@@ -2509,6 +2539,8 @@ impl SketchEdit<'_> {
     /// sketch geometry where they are. A copy whose original goes too goes
     /// with its original, as before.
     pub(crate) fn skip_deleted_copies(&mut self, deleting: &BTreeSet<EntityUid>) {
+        // The rest of an instance beside an open block stays the sketch's.
+        self.note_beside();
         for pattern in &mut self.def.patterns {
             let hit: Vec<[u32; 2]> = pattern
                 .copies
@@ -2589,16 +2621,55 @@ impl SketchEdit<'_> {
     /// freed.
     pub(crate) fn free_patterns_of(&mut self, curves: &[EntityUid]) -> Vec<ConstraintUid> {
         let ids = self.patterns_making(curves);
+        self.free_patterns(&ids);
+        ids
+    }
+
+    /// Frees the patterns `ids`, with a note for each.
+    fn free_patterns(&mut self, ids: &[ConstraintUid]) {
         if ids.is_empty() {
-            return ids;
+            return;
         }
         self.drop_constraints(&ids.iter().copied().collect());
-        for id in &ids {
+        for id in ids {
             self.report.notes.push(crate::said(
                 "the pattern's copies are now plain sketch geometry",
                 format!("pattern {id}'s copies are now plain sketch geometry"),
             ));
         }
-        ids
+    }
+
+    /// Frees the copies that any of `taken` belong to, which a block takes
+    /// (mitcad#6919): a pattern all of whose copies those are goes; another
+    /// one leaves out their instances, as those of deleted copies
+    /// ([`SketchEdit::skip_deleted_copies`]). The copies stay where they are.
+    pub(crate) fn free_copies_in(&mut self, taken: &BTreeSet<EntityUid>) {
+        self.note_beside();
+        let mut whole = Vec::new();
+        for pattern in &mut self.def.patterns {
+            let hit: Vec<[u32; 2]> = pattern
+                .copies
+                .iter()
+                .filter(|c| {
+                    // A point the pattern turns about can be its own copy.
+                    c.entities
+                        .iter()
+                        .any(|(original, made)| original != made && taken.contains(&made.uid()))
+                })
+                .map(|c| c.index)
+                .collect();
+            if hit.is_empty() {
+                continue;
+            }
+            if hit.len() == pattern.copies.len() {
+                whole.push(pattern.id);
+                continue;
+            }
+            pattern.copies.retain(|c| !hit.contains(&c.index));
+            pattern.skipped.extend(hit);
+            pattern.skipped.sort_unstable();
+            pattern.skipped.dedup();
+        }
+        self.free_patterns(&whole);
     }
 }

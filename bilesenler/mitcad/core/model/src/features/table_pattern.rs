@@ -35,12 +35,12 @@ use serde::{Deserialize, Serialize};
 use super::geom_ref::{GeomRef, Want};
 use super::mapping::map_params;
 use super::pattern::{
-    Combine, ComputeOption, Element, PatternObjects, changes_sheet, check_suppressed, makes_sheets,
-    repeat, repeated, report_element_points,
+    Combine, ComputeOption, Element, PatternObjects, changes_sheet, check_join, check_suppressed,
+    makes_sheets, makes_surfaces, repeat, repeated, report_element_points,
 };
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureDef, FeatureEntry, FeatureInfo, FeatureOutput,
-    References, SketchOutput,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureDef, FeatureEntry,
+    FeatureInfo, FeatureOutput, References, SketchOutput, is_false,
 };
 use mitcad_vec3::{add, cross, scale, sub};
 
@@ -52,6 +52,18 @@ use crate::parameters::{ParamId, Parameters, describe};
 use crate::recompute::{Read, Versioned};
 use crate::tables::{Table, TableCell};
 use crate::transform::Transform;
+
+/// What the name of a row's mount frame begins with, before the row's
+/// number (`row2`).
+const ROW_FRAME: &str = "row";
+
+/// Whether `name` can name the mount frame of a row: `row<k>`, k from 1,
+/// as the pattern names them (`row2`, not `row02`).
+pub(super) fn is_row_frame(name: &str) -> bool {
+    name.strip_prefix(ROW_FRAME).is_some_and(|k| {
+        !k.starts_with('0') && k.bytes().all(|b| b.is_ascii_digit()) && k.parse::<u32>().is_ok()
+    })
+}
 
 /// Where a table pattern's rows put their copies: the columns of their
 /// places and turns, and the frame they are measured in.
@@ -106,6 +118,14 @@ pub struct TablePatternDef<P = ParamId> {
     /// Rows left out, by their numbers (from 1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suppressed_elements: Vec<u32>,
+    /// Joins each copy of a body to its original where they touch, as a
+    /// rectangular pattern's `combine` (mitcad#5483); bodies only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub combine: bool,
+    /// With `combine`: a copy joins every body of the pattern it touches,
+    /// as a rectangular pattern's `combine_any` (mitcad#5483).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub combine_any: bool,
 }
 
 /// The variables' parameters, each under the slot `variables.<column>`.
@@ -131,6 +151,8 @@ impl<P> TablePatternDef<P> {
             placement: clone,
             variables: with(map_variables),
             suppressed_elements: clone,
+            combine: copy,
+            combine_any: copy,
         }
     }
 
@@ -243,11 +265,21 @@ impl FeatureInfo for TablePatternDef {
         if let Some(anchor) = &p.anchor {
             anchor.check(ctx, Want::Point)?;
         }
+        // Join (mitcad#5483), as a rectangular pattern's.
+        check_join(ctx, &self.objects, self.combine, self.combine_any)?;
         check_suppressed(&self.suppressed_elements)
     }
 
     fn creates_bodies(&self) -> bool {
         self.objects.creates_bodies()
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::repeating(&self.objects, self.combine)
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 
@@ -337,12 +369,13 @@ fn measure_column(
 }
 
 impl Columns {
-    fn of<K: Kernel>(
+    /// The columns pattern `uid` of the definition `def` reads.
+    fn of(
         def: &TablePatternDef,
+        uid: FeatureUid,
         table: &Table,
-        ctx: &EvalContext<'_, K>,
+        params: &Parameters,
     ) -> Result<Self, String> {
-        let params = ctx.env.params;
         let length = Unit::of_length(params.context().default_length_unit);
         let p = &def.placement;
         let x = measure_column(table, p.x.as_ref(), Dims::LENGTH, length)?;
@@ -358,7 +391,7 @@ impl Columns {
                 .get(*id)
                 .ok_or_else(|| format!("the parameter of column {name} does not exist"))?;
             let pname = param.name();
-            if params.owner(*id) == Some(ctx.uid) {
+            if params.owner(*id) == Some(uid) {
                 return Err(format!(
                     "column {name} must set a parameter of the design, not a value"
                 ));
@@ -437,8 +470,11 @@ fn truth(cell: &TableCell) -> Option<f64> {
 /// The values one row gives its copy: the design's parameters with the
 /// row's cells set, and the sketches solved again with them.
 pub(crate) struct RowValues {
-    /// The row as messages name it: `3 (M5)`.
+    /// The row as messages name it: `3 (M5)`; a pattern's copy's number.
     label: String,
+    /// The values of a pattern's copy that steps parameters (mitcad#5440,
+    /// `pattern_steps`), which messages call a copy, not a row.
+    copy: bool,
     params: Parameters,
     /// The design's sketches with those solved again; None when none was.
     sketches: Option<BTreeMap<FeatureUid, Versioned<Arc<SketchOutput>>>>,
@@ -451,12 +487,37 @@ pub(crate) struct RowValues {
 impl RowValues {
     /// Why the row makes no copy, in words.
     pub(crate) fn failed(&self, why: &str) -> String {
-        no_copy(&self.label, why)
+        if self.copy {
+            format!("copy {} is left out: {why}", self.label)
+        } else {
+            no_copy(&self.label, why)
+        }
     }
 
     /// Why the row's copy is without one of the features, in words.
     pub(crate) fn without(&self, why: &str) -> String {
-        format!("row {}: {why}, so its copy is without it", self.label)
+        if self.copy {
+            format!("copy {}: {why}, so it is without it", self.label)
+        } else {
+            format!("row {}: {why}, so its copy is without it", self.label)
+        }
+    }
+
+    /// The design's parameters with the row's values set (mitcad#5454: a
+    /// stepped pattern's copy's values are set on them).
+    pub(crate) fn params(&self) -> &Parameters {
+        &self.params
+    }
+
+    /// The parameters whose values the row changed.
+    pub(crate) fn changed(&self) -> &BTreeSet<ParamId> {
+        &self.changed
+    }
+
+    /// The row or copy as a message starts with it: `row 3 (M5)`, `copy 4`.
+    fn named(&self) -> String {
+        let noun = if self.copy { "copy" } else { "row" };
+        format!("{noun} {}", self.label)
     }
 }
 
@@ -473,11 +534,29 @@ pub(crate) struct Rows {
     left_out: BTreeMap<FeatureUid, BTreeSet<u32>>,
     /// The features no row builds.
     nowhere: BTreeSet<FeatureUid>,
+    /// The values of a stepped pattern's suppressed copies (mitcad#5891):
+    /// not built into the result, only measured for the dots that restore
+    /// them (`pattern::suppressed_copy_boxes`), as the copies' places follow
+    /// their values.
+    suppressed: BTreeMap<u32, RowValues>,
 }
 
 impl Rows {
     pub(crate) fn get(&self, element: u32) -> Option<&RowValues> {
         self.values.get(&element)
+    }
+
+    /// The values of the suppressed copies of a stepped pattern
+    /// (mitcad#5891), by element number.
+    pub(crate) fn suppressed(&self) -> &BTreeMap<u32, RowValues> {
+        &self.suppressed
+    }
+
+    /// These rows with the values of a stepped pattern's suppressed copies
+    /// (mitcad#5891).
+    pub(crate) fn with_suppressed(mut self, suppressed: BTreeMap<u32, RowValues>) -> Self {
+        self.suppressed = suppressed;
+        self
     }
 
     /// Whether no row's copy has the feature `uid`.
@@ -528,7 +607,8 @@ fn object_features<K: Kernel>(
 
 /// Whether a suppression condition holds with a row's values. The
 /// parameters it names are read with the design's values, as the row's
-/// other reads are.
+/// other reads are; the tables it reads, once for all rows
+/// ([`read_condition_tables`]).
 fn holds_in_row<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     text: &str,
@@ -539,6 +619,7 @@ fn holds_in_row<K: Kernel>(
         for name in expr.references() {
             if let Some(id) = params.find(name) {
                 ctx.reads.push(Read::Param(id, params.read_bits(id)));
+                read_copy_formula(ctx, id);
             }
         }
     }
@@ -552,6 +633,24 @@ fn holds_in_row<K: Kernel>(
         Value::Text(_) => Err(format!(
             "“{text}” gives a text; a condition gives a number (true when not 0)"
         )),
+    }
+}
+
+/// Reads the tables a suppression condition looks values up in itself
+/// (mitcad#6715): with the rows' values their cells can say something else
+/// than with the design's, so a change of one evaluates the pattern again.
+fn read_condition_tables<K: Kernel>(ctx: &mut EvalContext<'_, K>, text: &str) {
+    let Ok(expr) = Expr::parse(text) else {
+        return;
+    };
+    let names: BTreeSet<&str> = expr
+        .table_references()
+        .into_iter()
+        .map(|(table, _)| table)
+        .collect();
+    for name in names {
+        // A table the design lacks: the row's warning says so.
+        let _ = ctx.table(name);
     }
 }
 
@@ -580,10 +679,16 @@ fn leave_outs<K: Kernel>(
             .map(|o| o.version);
         ctx.reads.push(Read::Output(entry.uid, version));
         let condition = ctx.suppression_condition(entry.uid);
+        if let Some(text) = condition
+            && !rows.is_empty()
+        {
+            read_condition_tables(ctx, text);
+        }
         let from_original = super::dressup_copies::is_dressup(&entry.def)
             || repeated(&entry.def).is_some()
             || changes_sheet(&entry.def)
-            || makes_sheets(&entry.def);
+            || makes_sheets(&entry.def)
+            || makes_surfaces(&entry.def);
         let mut out = BTreeSet::new();
         for element in elements {
             let row = rows.get(&element.index);
@@ -625,15 +730,29 @@ fn leave_outs<K: Kernel>(
 
 /// Takes a child evaluation's reads as the pattern's own: a parameter's
 /// and a sketch's with the design's values, which the cache compares
-/// (the rows' values follow from them and the table).
+/// (the rows' values follow from them, the parameters' formulas and the
+/// table).
 fn adopt<K: Kernel>(ctx: &mut EvalContext<'_, K>, reads: Vec<Read>) {
     let env = ctx.env;
     for read in reads {
-        ctx.reads.push(match read {
-            Read::Param(id, _) => Read::Param(id, env.params.read_bits(id)),
+        let own = match read {
+            Read::Param(id, _) => {
+                read_copy_formula(ctx, id);
+                Read::Param(id, env.params.read_bits(id))
+            }
+            Read::Formula(id, set, _) => {
+                let formula = env.params.formula_from(id, &set);
+                Read::Formula(id, set, formula)
+            }
             Read::Sketch(uid, _) => Read::Sketch(uid, env.sketches.get(&uid).map(|s| s.version)),
+            // Regions of the row's sketch (mitcad#6080): the design's whole.
+            Read::Profiles(read) => {
+                let version = env.sketches.get(&read.sketch).map(|s| s.version);
+                Read::Sketch(read.sketch, version)
+            }
             read => read,
-        });
+        };
+        ctx.reads.push(own);
     }
 }
 
@@ -670,26 +789,46 @@ pub(crate) fn row_tool<K: Kernel>(
     adopt(ctx, reads);
     ctx.unpack_time += unpack;
     for warning in warnings {
-        ctx.warn(format!("row {}: {warning}", row.label));
+        ctx.warn(format!("{}: {warning}", row.named()));
     }
     if tool.is_none() {
-        let references = entry.def.references();
-        let uses = references.params.iter().any(|p| row.changed.contains(p))
-            || references.features.iter().any(|f| row.redone.contains(f));
-        if uses {
-            ctx.warn(format!(
-                "{} cannot be built again with a row's values: its copies keep its own sizes",
-                entry.name
-            ));
-        }
+        warn_kept_sizes(ctx, row, entry);
     }
     tool
+}
+
+/// Says that the feature's copy keeps the feature's own sizes where the
+/// row changes values the feature takes: its copy is not built again with
+/// them (a feature without [`super::Evaluate::placed_tool`], or a Patch's
+/// or Boundary Surface's bodies copied as they are, mitcad#4557).
+pub(crate) fn warn_kept_sizes<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    row: &RowValues,
+    entry: &FeatureEntry,
+) {
+    let references = entry.def.references();
+    for id in &references.params {
+        read_copy_formula(ctx, *id);
+    }
+    let uses = references.params.iter().any(|p| row.changed.contains(p))
+        || references.features.iter().any(|f| row.redone.contains(f));
+    if uses {
+        let values = if row.copy {
+            "stepped values"
+        } else {
+            "a row's values"
+        };
+        ctx.warn(format!(
+            "{} cannot be built again with {values}: its copies keep its own sizes",
+            entry.name
+        ));
+    }
 }
 
 /// The sketches whose profiles the features take (those of the features
 /// of patterns among them too), in timeline order: a row's values solve
 /// them again.
-fn sketches_of<K: Kernel>(
+pub(crate) fn sketches_of<K: Kernel>(
     ctx: &EvalContext<'_, K>,
     objects: &PatternObjects,
 ) -> Vec<Arc<FeatureEntry>> {
@@ -724,6 +863,108 @@ fn sketches_of<K: Kernel>(
     out
 }
 
+/// What the values of a pattern's copies are worked out from besides those
+/// the copies set, a row's cells (mitcad#6721) or stepped parameters
+/// (mitcad#6729).
+#[derive(Debug, Default)]
+pub(crate) struct RowInputs {
+    /// The tables that a parameter a copy works out again looks values up
+    /// in.
+    pub(crate) tables: BTreeSet<String>,
+    /// The parameters a copy works out again: those set and every one that
+    /// depends on one, directly or through others.
+    follow: BTreeSet<ParamId>,
+    /// The other parameters these name, whose values the copies leave as
+    /// the design has them.
+    params: BTreeSet<ParamId>,
+}
+
+impl RowInputs {
+    /// The inputs of the copies' values with the parameters `set` set.
+    /// With other values these can give something else than with the
+    /// design's, so what they are worked out from counts, not their values
+    /// in the design. (A set parameter counts whole, its limits being
+    /// worked out for the copy too.)
+    fn of(set: &BTreeSet<ParamId>, params: &Parameters) -> Self {
+        let mut inputs = Self::default();
+        if set.is_empty() {
+            return inputs;
+        }
+        inputs.follow.clone_from(set);
+        // Each parameter comes after those it names.
+        for id in params.table().evaluation_order() {
+            let Some(param) = params.get(id) else {
+                continue;
+            };
+            let named = param.dependencies();
+            if !inputs.follow.contains(&id) && !named.iter().any(|d| inputs.follow.contains(d)) {
+                continue;
+            }
+            inputs.follow.insert(id);
+            let tables = param.table_references().into_iter();
+            inputs.tables.extend(tables.map(|(t, _)| t.to_owned()));
+            inputs.params.extend(named.iter().copied());
+        }
+        let follow = &inputs.follow;
+        inputs.params.retain(|id| !follow.contains(id));
+        inputs
+    }
+}
+
+/// Reads what the values of copies that set the parameters `set` are worked
+/// out from as the pattern's own (mitcad#6721, mitcad#6729), also for a
+/// copy whose values fail: the tables they are looked up in, the formulas
+/// of the parameters worked out again and the values of the others those
+/// name. A change of one evaluates the pattern again where the design's
+/// values stay. Before the values are set; the parameters set earlier in
+/// the evaluation are read once.
+pub(super) fn read_copy_inputs<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    set: impl IntoIterator<Item = ParamId>,
+) {
+    let before = ctx.copy_params.len();
+    ctx.copy_params.extend(set);
+    if ctx.copy_params.len() == before {
+        return;
+    }
+    // What was read not to follow the ones before can follow the new ones.
+    ctx.copy_formulas.clear();
+    let params = ctx.env.params;
+    let inputs = RowInputs::of(&ctx.copy_params, params);
+    for name in &inputs.tables {
+        // A table the design lacks: the copy's warning says so.
+        let _ = ctx.table(name);
+    }
+    for id in inputs.follow {
+        read_copy_formula(ctx, id);
+    }
+    for id in inputs.params {
+        ctx.reads.push(Read::Param(id, params.read_bits(id)));
+        read_copy_formula(ctx, id);
+    }
+}
+
+/// Reads how a parameter that a copy takes follows the ones the copies set
+/// (mitcad#6729): an edit that makes it follow them, stop following them or
+/// follow them otherwise evaluates the pattern again, also where its value
+/// in the design stays.
+fn read_copy_formula<K: Kernel>(ctx: &mut EvalContext<'_, K>, id: ParamId) {
+    if ctx.copy_params.is_empty() || !ctx.copy_formulas.insert(id) {
+        return;
+    }
+    let set: Vec<ParamId> = ctx.copy_params.iter().copied().collect();
+    let formula = ctx.env.params.formula_from(id, &set);
+    ctx.reads.push(Read::Formula(id, set, formula));
+}
+
+impl TablePatternDef {
+    /// The inputs of the rows' values (mitcad#6721): those of the columns'
+    /// parameters and of every parameter that depends on one.
+    pub(crate) fn row_inputs(&self, params: &Parameters) -> RowInputs {
+        RowInputs::of(&self.variables.values().copied().collect(), params)
+    }
+}
+
 /// The values of row `r` (from 0): the design's parameters with the row's
 /// cells set, and the sketches that use a changed parameter solved again.
 fn row_values<K: Kernel>(
@@ -733,9 +974,18 @@ fn row_values<K: Kernel>(
     columns: &Columns,
     sketches: &[Arc<FeatureEntry>],
 ) -> Result<RowValues, String> {
-    let label = table.row_label(r);
-    let cells = &table.rows[r];
-    let mut params = ctx.env.params.clone();
+    let (params, changed) = row_set(ctx.env.params, &table.rows[r], columns)?;
+    solved_values(ctx, table.row_label(r), false, params, changed, sketches)
+}
+
+/// The design's parameters `design` with a row's `cells` set, and the
+/// parameters whose values that changed.
+fn row_set(
+    design: &Parameters,
+    cells: &[TableCell],
+    columns: &Columns,
+) -> Result<(Parameters, BTreeSet<ParamId>), String> {
+    let mut params = design.clone();
     let mut changed = BTreeSet::new();
     for variable in &columns.variables {
         let name = params.name(variable.param);
@@ -758,10 +1008,97 @@ fn row_values<K: Kernel>(
         };
         changed.extend(set.map_err(|e| format!("{name}: {e}"))?);
     }
+    Ok((params, changed))
+}
+
+/// The parameters a table pattern `uid` (`def`) built the copy of its
+/// element `element` with, and those the row changed, read after it was
+/// computed: from its table and the design's parameters `design`
+/// (mitcad#6730, `document/copied_holes.rs`). None for a pattern whose rows
+/// set no parameters, and where the row gives none.
+pub(crate) fn row_parameters(
+    def: &TablePatternDef,
+    uid: FeatureUid,
+    table: &Table,
+    design: &Parameters,
+    element: usize,
+) -> Option<(Parameters, BTreeSet<ParamId>)> {
+    if def.variables.is_empty() {
+        return None;
+    }
+    let cells = table.rows.get(element.checked_sub(1)?)?;
+    let columns = Columns::of(def, uid, table, design).ok()?;
+    row_set(design, cells, &columns).ok()
+}
+
+/// Whether a table pattern `uid` (`def`) left a feature with the
+/// suppression condition `condition` out of the copy of its element
+/// `element`, read after it was computed as [`row_parameters`]
+/// (mitcad#6736). A condition that gives no value there follows the
+/// design, as [`leave_outs`] takes it: not left out, for a feature the
+/// design builds.
+pub(crate) fn row_leaves_out(
+    def: &TablePatternDef,
+    uid: FeatureUid,
+    table: &Table,
+    design: &Parameters,
+    element: usize,
+    condition: &str,
+) -> bool {
+    row_parameters(def, uid, table, design, element).is_some_and(|(params, _)| {
+        matches!(
+            params.table().evaluate_value(condition),
+            Ok(Value::Number(q)) if q.value != 0.0
+        )
+    })
+}
+
+/// The values of a pattern's copy that steps parameters (mitcad#5440):
+/// `params` the design's with the stepped values set (`changed` the
+/// parameters that changed with them), the sketches that use a changed
+/// parameter solved again. Messages name it `copy <label>`.
+pub(crate) fn copy_values<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    label: &str,
+    params: Parameters,
+    changed: BTreeSet<ParamId>,
+    sketches: &[Arc<FeatureEntry>],
+) -> Result<RowValues, String> {
+    solved_values(ctx, label.to_owned(), true, params, changed, sketches)
+}
+
+/// A table pattern's values of a pattern's copies by element number
+/// (mitcad#5440): no feature left out of any copy.
+pub(crate) fn stepped_rows(values: BTreeMap<u32, RowValues>) -> Rows {
+    Rows {
+        values,
+        left_out: BTreeMap::new(),
+        nowhere: BTreeSet::new(),
+        suppressed: BTreeMap::new(),
+    }
+}
+
+/// A row's or a copy's values: the sketches that use a changed parameter
+/// solved again with `params`.
+fn solved_values<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    label: String,
+    copy: bool,
+    params: Parameters,
+    changed: BTreeSet<ParamId>,
+    sketches: &[Arc<FeatureEntry>],
+) -> Result<RowValues, String> {
+    let named = if copy { "copy" } else { "row" };
     let mut map: Option<BTreeMap<FeatureUid, Versioned<Arc<SketchOutput>>>> = None;
     let mut redone = BTreeSet::new();
     for entry in sketches {
-        if !entry.def.params().iter().any(|p| changed.contains(p)) {
+        let used = entry.def.params();
+        // Also of a sketch the values leave as it is: its own can come to
+        // follow them (mitcad#6729).
+        for id in &used {
+            read_copy_formula(ctx, *id);
+        }
+        if !used.iter().any(|p| changed.contains(p)) {
             continue;
         }
         let solved = map.get_or_insert_with(|| ctx.env.sketches.clone());
@@ -783,7 +1120,7 @@ fn row_values<K: Kernel>(
         adopt(ctx, reads);
         ctx.unpack_time += unpack;
         for warning in warnings {
-            ctx.warn(format!("row {label}: {}: {warning}", entry.name));
+            ctx.warn(format!("{named} {label}: {}: {warning}", entry.name));
         }
         let output = result
             .map_err(|e| format!("{}: {e}", entry.name))?
@@ -801,6 +1138,7 @@ fn row_values<K: Kernel>(
     }
     Ok(RowValues {
         label,
+        copy,
         params,
         sketches: map,
         changed,
@@ -860,7 +1198,8 @@ fn row_place(
 impl<K: Kernel> Evaluate<K> for TablePatternDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
         let table = ctx.table(&self.table)?;
-        let columns = Columns::of(self, table, ctx)?;
+        let columns = Columns::of(self, ctx.uid, table, ctx.env.params)?;
+        read_copy_inputs(ctx, self.variables.values().copied());
         let frame = self.frame(ctx)?;
         let anchor = match &self.placement.anchor {
             Some(anchor) => ctx.point(anchor)?,
@@ -911,7 +1250,7 @@ impl<K: Kernel> Evaluate<K> for TablePatternDef {
                 transform,
                 cell: None,
             });
-            mounts.insert(format!("row{index}"), mount);
+            mounts.insert(format!("{ROW_FRAME}{index}"), mount);
         }
         ctx.elements = all;
         if elements.is_empty() {
@@ -923,7 +1262,7 @@ impl<K: Kernel> Evaluate<K> for TablePatternDef {
             }
             report_element_points(ctx, &self.objects);
             return Ok(FeatureOutput {
-                mounts,
+                extras: Extras::of_mounts(mounts),
                 ..FeatureOutput::default()
             });
         }
@@ -936,6 +1275,7 @@ impl<K: Kernel> Evaluate<K> for TablePatternDef {
                 values: rows,
                 left_out,
                 nowhere,
+                suppressed: BTreeMap::new(),
             }))
         };
         let output = repeat(
@@ -944,14 +1284,14 @@ impl<K: Kernel> Evaluate<K> for TablePatternDef {
             ComputeOption::Adjust,
             false,
             &elements,
-            Combine::No,
+            Combine::of(self.combine, self.combine_any),
             None,
             &[],
         );
         ctx.table_rows = outer;
         let mut output = output?;
         report_element_points(ctx, &self.objects);
-        output.mounts = mounts;
+        output.extras.mounts = Extras::of_mounts(mounts).mounts;
         Ok(output)
     }
 }

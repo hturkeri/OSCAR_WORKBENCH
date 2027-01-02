@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/cam/MainWindowCamRouter.cpp app/cam/MainWindowCam.cpp
-# check-all sources: core/cam/src/ops/router.rs core/cam/src/router.rs core/model/src/document/cam/router.rs
-# check-all sources: core/model/src/features/router_edge.rs core/model/src/cam tools/cli
+# check-all sources: core/cam/src/ops/router.rs core/cam/src/router.rs core/model-cam/src/document/cam/router.rs
+# check-all sources: core/model/src/features/router_edge.rs core/model/src/cam core/model-cam/src/cam tools/cli
 # check-all sources: tools/ui-scripts/cam-router-edge.mitcad-ui tools/ui-scripts/cam-router-edge.json
 # Router Edge Milling (mitcad#2604, step 7; app/COMMANDS.md "Router Edge
 # Milling"), the input script tools/ui-scripts/cam-router-edge.mitcad-ui on
@@ -19,10 +19,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-router-edge.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-router-edge.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-router-edge.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-router-edge.json" --save "$WORK/cam-router-edge.mitcad" > "$WORK/cli.log" 2>&1 ||

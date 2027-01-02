@@ -122,6 +122,9 @@ struct NativeMacTreeItem {
   bool checked = false;
   QString kind; // body, component, occurrence, feature, folder, ...
   bool editable = false;
+  // A named view's row (mitcad#5677): a plain click shows the view
+  // (treeClick) and starts no rename; F2 and the menu's Rename still do.
+  bool clickShows = false;
   // The name Rename (F2, the menus) starts with when it is not `title`
   // (mitcad#2692): an occurrence row's component name as stored, `Bracket`
   // on `Bracket:2`; empty: the title.
@@ -186,7 +189,7 @@ struct NativeMacCubeArrow {
 };
 
 // The quick-access group (mitcad#1113, the Qt QuickAccessGroup of
-// mitcad#1090): its commands in the menus' order, each button's tooltip
+// mitcad#1090): its commands in the saved order, each button's tooltip
 // (the command's name, its key and, while disabled, why), the commands its
 // menu offers as checks (File, Edit, View and Tools, their submenus as
 // submenus; a leaf's action is the command's id) and the checked ones.
@@ -223,11 +226,17 @@ struct NativeMacWindowCallbacks {
   std::function<void(const QString&)> action;
   std::function<void(const QStringList&)> selection;
   std::function<void(const QString&)> activate;
+  // A plain click on a row whose clickShows is set (mitcad#5677).
+  std::function<void(const QString&)> treeClick;
   std::function<void(const QString&, const QString&)> rename;
   std::function<void(const QString&)> historyActivated;
   std::function<void(const QStringList&)> treeDelete;
   std::function<void(const QStringList&)> historyDelete;
   std::function<void(const QString&)> historyRename;
+  // The timeline's slow second click (mitcad#4576), asked through the
+  // controller, which says why when the model cannot change (mitcad#5426);
+  // historyRename when unset.
+  std::function<void(const QString&)> historySlowRename;
   std::function<bool()> requestClose;
   std::function<void()> closed;
   std::function<void()> requestQuit;
@@ -314,6 +323,9 @@ struct NativeMacWindowCallbacks {
   // unchecked, and Reset to Default; after the menu has closed.
   std::function<void(const QString&, bool)> quickAccessChosen;
   std::function<void()> quickAccessReset;
+  // Its Move Button Left (-1) and Move Button Right (+1, mitcad#6694): the
+  // command, the commands shown in order, the step; after the menu closed.
+  std::function<void(const QString&, const QStringList&, int)> quickAccessMoved;
   // Its Hide Quick-Access Toolbar (mitcad#1189), after the menu has closed.
   std::function<void()> quickAccessHidden;
   // The message band (mitcad#1098): its × closed the message shown in full;
@@ -324,6 +336,9 @@ struct NativeMacWindowCallbacks {
   // left it (empty; mitcad#1379): the view paints the places of the
   // feature's notices meanwhile, as over the Qt band.
   std::function<void(const QString&)> messageNoticeHovered;
+  // The pointer came over the text of the band's message shown in full, or
+  // left it (mitcad#6253): the message does not fade meanwhile.
+  std::function<void(bool)> messageTextHovered;
 };
 
 #ifdef MITCAD_MAC_UI
@@ -383,6 +398,11 @@ public:
   // NativeMacCallbacks::rename. False when the row is not shown or cannot
   // be renamed. Logged "Native Browser editor: <key>".
   bool editModelRow(const QString& key);
+  // Selects a Browser row alone, its folded parents opened, and gives the
+  // outline the keyboard, so that F2 names that row (mitcad#7598). The
+  // selection is not reported back. False when the Browser is hidden or
+  // shows no such row.
+  bool focusModelRow(const QString& key);
   // The message band above the timeline (mitcad#1098, NativeMessageBand.hpp):
   // what the window's shared MessageLog shows, called again whenever it
   // changes; its times are the log's (MessageCenter). The window keeps the

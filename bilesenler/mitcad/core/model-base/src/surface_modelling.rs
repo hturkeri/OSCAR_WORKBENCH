@@ -87,16 +87,6 @@ pub struct RuledSpec<'a, S> {
     /// The other way.
     pub flip: bool,
     pub corners: RuledCorners,
-    /// The width (mm) and the angle (radians) along each chain, in place
-    /// of `distance` and `angle`: positions are shares of the chain's
-    /// length, the chain running with the face beside it on its left seen
-    /// against the face's normal, or the other way (`reverse_laws`).
-    pub distance_law: Option<&'a crate::surface_laws::Law<f64>>,
-    pub angle_law: Option<&'a crate::surface_laws::Law<f64>>,
-    pub reverse_laws: bool,
-    /// A second strip opposite the first, its faces
-    /// `<feature>:opposite(<edge>)`.
-    pub both_sides: bool,
 }
 
 /// How Extend continues a surface past its edges.
@@ -132,12 +122,21 @@ impl ExtendMode {
 /// What a trim cuts a surface body with: a face operation's tool (a
 /// plane, a face extended along its surface, a body, sketch regions swept
 /// along a direction) or chains of sketch curves (open or closed) swept
-/// both ways along `direction`.
+/// both ways along `direction`, or chains of curves lying on the surface
+/// (a curve feature's curve, mitcad#5358).
 pub enum TrimTool<'a, S> {
     Tool(crate::kernel::ToolInput<'a, S>),
     Curves {
         chains: &'a [Vec<crate::sweeps::PathCurve>],
         direction: Vec3,
+    },
+    /// Chains of curves lying on the surface (within 0.01 mm, else the
+    /// trim is refused in words), which cut it where they lie, with no
+    /// sweep; with the spec's `extend` an open chain is lengthened at each
+    /// free end along the surface to the boundary of the face it ends on
+    /// (in the face's parameters, along the chain's tangent there).
+    OnSurface {
+        chains: &'a [Vec<crate::sweeps::PathCurve>],
     },
 }
 
@@ -149,6 +148,9 @@ pub struct TrimSpec<'a, S> {
     pub extend: bool,
     /// Points that pick the pieces kept: the piece nearest each.
     pub keep: &'a [Vec3],
+    /// Every piece kept, each a sheet of its own, whatever `keep` says
+    /// (mitcad#8120).
+    pub keep_all: bool,
 }
 
 // Blend Surface, Boundary Surface, Match Surface and Fair Surface.
@@ -170,8 +172,7 @@ pub struct BodyEdges<'a, S> {
 pub struct BlendEnd<'a, S> {
     pub edges: BodyEdges<'a, S>,
     /// How much of the face beside the chain the blend repeats: through
-    /// the edges (G0), tangent (G1), also curved as the face (G2) or its
-    /// curvature also changing across the edge as the face's (G3).
+    /// the edges (G0), tangent (G1) or also curved as the face (G2).
     pub continuity: crate::surfaces::PatchContinuity,
     /// How full the blend leaves this end: 0 the plain bridge, more fuller,
     /// less (down to -0.9) flatter.
@@ -191,17 +192,42 @@ pub struct BlendSpec<'a, S> {
     pub reverse_pairing: bool,
 }
 
+/// The face an outer curve of a network meets with its continuity
+/// (mitcad#4571): a face of a solid or a surface body that runs along the
+/// curve.
+#[derive(Debug, Clone, Copy)]
+pub struct CurveFace<'a, S> {
+    pub body: &'a S,
+    pub face: &'a FaceName,
+}
+
+/// The plane (unit `normal`) that a boundary surface leaves at right angles
+/// along curves lying in it (mitcad#6981), so that the surface and its
+/// mirror image in the plane join smoothly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NormalPlane {
+    pub origin: Vec3,
+    pub normal: Vec3,
+}
+
 /// A boundary of a boundary surface ([`BoundarySpec`]).
 #[derive(Debug, Clone, Copy)]
 pub enum BoundaryCurve<'a, S> {
     /// A chain of sketch curves, in order end to end, on the sketch's
-    /// plane (`origin`, `normal`): G1 and G2 make the surface tangent to
-    /// that plane along the curves.
+    /// plane (`origin`, `normal`): in a loop, G1 and G2 make the surface
+    /// tangent to that plane along the curves. In a network (mitcad#4571)
+    /// G1 and G2 are to `face` instead, which an outer curve of a network
+    /// with a continuity has (a sketch curve or the curve of a feature).
+    /// With `normal_to` (mitcad#6981, a loop's sketch curves or a network's
+    /// outer curve) G1 and G2 are to that plane at right angles instead: the
+    /// curves lie in it (within 0.01 mm).
     Curves {
         chain: &'a [crate::sweeps::PathCurve],
         origin: Vec3,
         normal: Vec3,
         continuity: crate::surfaces::PatchContinuity,
+        face: Option<CurveFace<'a, S>>,
+        normal_to: Option<NormalPlane>,
     },
     /// A chain of a body's edges, met with `continuity` by the face beside
     /// them.
@@ -226,10 +252,11 @@ pub enum BoundaryCurves<'a, S> {
     },
     /// Curves one way (`u`, two or more, lofted through in order) and
     /// curves crossing them (`v`, none or two or more): a Coons patch of
-    /// two each way, a Gordon surface through more. The first and the last
-    /// curve of `u` and of `v` (with both) may have a continuity: the
-    /// surface meets the face beside those edges with it (a sketch's plane
-    /// tangent only) and still runs through every curve.
+    /// two each way, a Gordon surface through more. The outer curves (the
+    /// first and the last of each) may meet a face with G1 or G2
+    /// (mitcad#4571): a chain of edges the face beside it, sketch curves or
+    /// a feature's curve their [`CurveFace`], or leave a [`NormalPlane`] at
+    /// right angles; the inner ones are G0.
     Network {
         u: &'a [BoundaryCurve<'a, S>],
         v: &'a [BoundaryCurve<'a, S>],
@@ -241,29 +268,6 @@ pub enum BoundaryCurves<'a, S> {
 pub struct BoundarySpec<'a, S> {
     pub feature: FeatureUid,
     pub curves: BoundaryCurves<'a, S>,
-}
-
-/// Which part of the face [`crate::kernel::Kernel::match_surface`] moves;
-/// the default: the side of the face nearest the target's chain, whole.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct MatchEdges<'a> {
-    /// Edges of the face that join into one chain, open or closed: named
-    /// ones and free edges of openings.
-    pub edges: &'a [EdgeName],
-    pub openings: &'a [OpeningEdges<'a>],
-    /// The part of an open chain that is matched, from and to a share of
-    /// its length (0 to 1), counted along the face's boundary with the face
-    /// on the left seen against its normal; beyond it the face returns to
-    /// where it was.
-    pub range: Option<[f64; 2]>,
-    /// The part of the target's chain that part meets, counted the same way
-    /// along; none: `range`'s shares.
-    pub target_range: Option<[f64; 2]>,
-    /// Where a whole untrimmed side does not meet the target as asked, or
-    /// the body's faces come apart by it: keep what is made, with a note
-    /// that says so, instead of refusing it. For designs built before the
-    /// result was measured.
-    pub keep_unmet: bool,
 }
 
 /// How Fair Surface moves a B-spline face's control points

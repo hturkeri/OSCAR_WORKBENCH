@@ -26,7 +26,7 @@ tables otherwise only feed lookups in parameter expressions.
 
 | Field | Meaning |
 | --- | --- |
-| `objects` | Features (each copy built again with its row's values) or bodies (copied as they are, no `variables`), as a [pattern](../core/model-api/src/commands.md#patterns)'s. Patterns of features among them place their copies as for the other patterns. |
+| `objects` | Features (each copy built again with its row's values) or bodies (copied as they are, no `variables`), as a [pattern](../core/model-api/src/reference/solid-features.md#patterns)'s. Patterns of features among them place their copies as for the other patterns. |
 | `table` | The name of a table of the design. |
 | `placement.x`, `placement.y` | Columns of the places along the frame's x and y axes: lengths, or plain numbers in the design's length unit. Omitted: 0. |
 | `placement.angle` | Column of a turn of the copy about the frame's normal at its place: angles, or plain numbers in degrees. Omitted: none. |
@@ -35,6 +35,7 @@ tables otherwise only feed lookups in parameter expressions.
 | `placement.anchor` | The point of the originals that is put on each row's place, as Pattern at Points' anchor. Omitted: the frame's origin, so the original stands at the row (0, 0). |
 | `variables` | Column → parameter. Each copy is built with these parameters set to its row's cells (a cell in the column's unit; a plain number in the parameter's unit; a text cell sets a text parameter; a boolean parameter takes 0 and 1, or the texts true and false), every other parameter as in the design. |
 | `suppressed_elements` | Rows left out, by number (from 1). |
+| `combine`, `combine_any` | Of bodies (mitcad#5483): each row's copy joined to its original where they touch, as a rectangular pattern's; the panel's Operation Join. A row added to the table is joined too. |
 
 Element k is row k (from 1); element 0 is the original, which stays where
 it is. The copies' faces are named `<pattern>:inst<k>(<face>)`, so a later
@@ -66,6 +67,35 @@ design's values (its parameters, its sketches) and the table's fingerprint
 (`Read::Table`), so the pattern is evaluated again when the table, a
 variable's parameter, a sketch or the features change.
 
+A row's values can also come from other tables: with a column that sets
+`Size`, the parameter `Head = XLOOKUP(Size; Screws.Size; Screws.dk)` is
+worked out again for each row. The tables that the variables' parameters
+and the parameters depending on them look values up in are read too, and so
+are the other parameters those name (mitcad#6721). A changed cell of
+`Screws` (an edit, an import of its CSV) then evaluates the pattern again in
+the undo step of the table's edit, also when only a row uses the cell and
+the design's own `Head` stays: the copies' sizes, the features their
+conditions leave out, and the rows whose key the table lacked follow it. An
+edit of a table that no row's values come from does not.
+
+How a parameter is worked out counts as well as its value (mitcad#6729).
+With Size 10 mm in the design, `Width = Size * 2` changed to
+`Width = Size + 10 mm` keeps the design's 20 mm, but a row with Size 15 mm
+goes from 30 to 25 mm. For every parameter that the copies take, and those
+its value comes from, the pattern reads the formula by which it follows the
+variables' parameters (`Read::Formula`: its expression, limits and unit
+without the parameters' names, and the parameters they name), or that it
+follows none of them. An edit of an expression or a limit that changes one
+of these evaluates the pattern again in the edit's undo step, also when no
+value of the design changes (`history_reuse::copies_follow_edit`): a
+parameter's new formula, and a parameter that starts or stops following a
+variable. A rename does not, nor does an edit of an expression that no
+copy's values come from, unless it changes a body before the pattern: the
+pattern takes in all of its component's, which its copies could reach.
+Patterns with
+[parameter steps](../core/model-api/src/reference/solid-features.md#pattern-increments-boundary-and-overrides)
+read the same of the parameters they step, tables included.
+
 Features that can build their tool again: extrusions (from sketches or
 from a body's face), holes (their positions where the row's values put
 them, their diameters, depths and counterbores the row's: a panel's
@@ -77,6 +107,16 @@ move their finished tools as before. Others (sweeps, lofts, a revolution
 up to an object or of a face, holes and revolutions with a cut scope) are
 moved as they are; when a row changes a value they use, a warning says
 that their copies keep the original's sizes.
+
+A hole callout on a row's copy of a hole writes the row's sizes: the values
+are read again from the table and the design's parameters
+(`table_pattern::row_parameters`, `Document::copied_hole`), so nothing more
+is kept with the pattern's result. The `threads` query reads a tapped
+hole's thread on the copy from the same values, and lists a cosmetic Thread
+feature on each copy of it, or of its body, but for the rows whose values
+leave the thread out (`document/copied_holes.rs`, `carry_thread`). A Thread
+feature patterned alone is listed on the faces at the rows' places, which
+the pattern keeps with its result (`placed_threads`).
 
 ## Rows that leave features out
 
@@ -132,6 +172,11 @@ Rules:
 - The conditions are read as the pattern's own reads (`Read::Condition`,
   with the parameters they name), so editing a condition evaluates the
   pattern again.
+- A condition can read a table itself, also another one than the pattern's:
+  `Pocket_W < INDEX(Limits.Value; 1)`. That table is read too
+  (`Read::Table`), so a changed cell of it evaluates the pattern again in
+  the undo step of the table's edit, also when the condition gives the
+  design the same value as before (mitcad#6715).
 
 ## Rows that make no copy
 
@@ -159,7 +204,10 @@ A frame `row<k>` at each copy's place (its origin the row's place, its x
 axis the frame's turned by the row's angle, its z the frame's normal) is a
 mount frame of the pattern: a joint origin placed by
 `{"mount": "F9:mount(row2)"}` follows row 2, so a component (a label
-holder, a divider) placed by it follows the row.
+holder, a divider) placed by it follows the row. Rows count from 1; a
+name that is no row's (`row0`, `end`) is refused. A row that is not in the
+table, is left out or has no place (an empty row, cells that do not fit)
+has no frame, which the joint origin on it then says.
 
 ## The table and its users
 
@@ -181,9 +229,10 @@ holder, a divider) placed by it follows the row.
   values.
 - A table picked by rows of a configuration.
 
-Tests: `core/model-tests/features-solid/src/table_pattern_tests.rs` (a
+Tests: `core/model-tests/features-patterns/src/table_pattern_tests.rs` (a
 tray's pockets, blocks of the rows' sizes, a plate's holes of the rows'
-diameters, a revolution of the row's radius) and
+diameters, a revolution of the row's radius, a joint origin on a row's
+frame) and
 `table_pattern_rows_tests.rs` (a compartment tray's scoops by a 0/1 and a
 true/false column, the original by the design's value, a fillet on a
 left-out copy, the file).

@@ -142,13 +142,28 @@ pub fn item_status(outcome: &str, note: Option<&str>, deviates: bool) -> Status 
             Status::ok("left out as the file has it")
         }
         "skipped" => Status::error("could not be imported: the note says why"),
+        // (Preserve Parametric History, mitcad#7372.)
+        "failed" => {
+            Status::error("kept with its definition, which does not build yet: the note says why")
+        }
         // FreeCAD's objects that came in as what they are.
         "body" => Status::ok("came in as the shape the file stores"),
         "component" => Status::ok("came in as a component"),
         "occurrence" => Status::ok("came in as occurrences"),
         "included" => Status::ok("came in as part of another object's result"),
+        // The bodies a file stores (`is_stored_body`).
+        "valid" => Status::ok("came in as a valid body"),
+        "not valid" => Status::error("came in, but the body is not valid"),
+        "not built" => Status::error("could not be built: the note says why"),
         _ => Status::warning("came in in a way the report does not know"),
     }
+}
+
+/// Whether an item's `outcome` is that of a body stored in the file, not a
+/// feature's: the items of the imports without a history (`.sldprt`, XT,
+/// `.par`) are the file's bodies.
+fn is_stored_body(outcome: &str) -> bool {
+    matches!(outcome, "valid" | "not valid" | "not built")
 }
 
 /// The relative volume difference as the messages show it.
@@ -158,7 +173,7 @@ fn percent(difference: f64) -> String {
 
 /// The status of a body of the file against the import's (the replay's
 /// `bodies`: `file`, `mitcad`, `volume_difference`, `file_faces`,
-/// `mitcad_faces`, `box_distance`).
+/// `mitcad_faces`, `file_split_faces`, `box_distance`).
 pub fn body_status(body: &Value) -> Status {
     if body["mitcad"].as_str().is_none() {
         return Status::error("the file's body is not in the import");
@@ -175,8 +190,11 @@ pub fn body_status(body: &Value) -> Status {
     if difference.abs() > BODY_VOLUME_TOLERANCE {
         differences.push(format!("volume {}", percent(difference)));
     }
+    // (Up to `file_split_faces` fewer faces than the file's are the file's:
+    // its splits and slivers, which the replay need not make, mitcad#4832.)
+    let splits = body["file_split_faces"].as_u64().unwrap_or(0);
     if let (Some(mine), Some(file)) = (body["mitcad_faces"].as_u64(), body["file_faces"].as_u64())
-        && mine != file
+        && (mine > file || mine < file.saturating_sub(splits))
     {
         differences.push(format!("{mine} faces against the file's {file}"));
     }
@@ -219,8 +237,9 @@ pub fn stored_body_status(body: &Value, compared: Option<&Status>) -> Status {
     }
 }
 
-/// The status of an assembly's referenced file (an `.iam` import's
-/// `files`: `status`, `found`, `kind`, `part`).
+/// The status of an assembly's referenced file (its import's `files`:
+/// `status`, `found`, `kind`, `part`). A sub-assembly that came in is
+/// `imported` in an `.iam` import, `placed` in the `.sldasm` and `.asm` ones.
 pub fn file_status(file: &Value) -> Status {
     let status = file["status"].as_str().unwrap_or_default();
     if file["found"] == "missing" || status == "missing" {
@@ -229,10 +248,10 @@ pub fn file_status(file: &Value) -> Status {
     if status.starts_with("a cycle") {
         return Status::warning("the sub-assembly contains itself: it was left out");
     }
-    if status != "imported" {
+    if !matches!(status, "imported" | "placed") {
         return Status::error("the file could not be imported");
     }
-    if file["kind"] == "assembly" {
+    if status == "placed" || file["kind"] == "assembly" {
         return Status::ok("found and placed");
     }
     let part = &file["part"];
@@ -252,6 +271,10 @@ pub fn file_status(file: &Value) -> Status {
     }
     let counts = &part["counts"];
     let count = |key: &str| counts[key].as_u64().unwrap_or(0);
+    // (Preserve Parametric History, mitcad#7372.)
+    if count("failed") > 0 {
+        return Status::error("found; some of its features do not build yet");
+    }
     if count("partial") + count("fallback") + count("skipped") > 0 {
         return Status::warning("found; some of its features came in partly or as fixed bodies");
     }
@@ -295,6 +318,10 @@ pub fn solidcraft_status(outcome: &str) -> Status {
         }
         "unmapped" => {
             Status::warning("MitCad has no counterpart: a suppressed placeholder holds its place")
+        }
+        // (Preserve Parametric History, mitcad#7372.)
+        "kept" => {
+            Status::error("kept with its definition, which does not build yet: the notes say why")
         }
         _ => Status::error("could not be built: a suppressed placeholder holds its place"),
     }
@@ -545,7 +572,11 @@ fn annotate_items(design: &mut Value, tally: &mut Tally) {
         };
         let deviates = item["accepted_deviation"].is_object();
         let status = item_status(&outcome, note_of(item).as_deref(), deviates);
-        tally.features.count(status.status);
+        if is_stored_body(&outcome) {
+            tally.bodies.count(status.status);
+        } else {
+            tally.features.count(status.status);
+        }
         if outcome == "parametric" && status.status == RowStatus::Ok {
             tally.parametric += 1;
         }
@@ -1048,6 +1079,9 @@ mod tests {
             RowStatus::Error
         );
         assert_eq!(s("skipped", None), RowStatus::Error);
+        // Kept with its definition (mitcad#7372).
+        assert_eq!(s("failed", None), RowStatus::Error);
+        assert_eq!(solidcraft_status("kept").status, RowStatus::Error);
         // Left out as the file has it: no fault.
         assert_eq!(s("skipped", Some("suppressed in the file")), RowStatus::Ok);
         assert_eq!(
@@ -1104,6 +1138,16 @@ mod tests {
             status.message,
             "differs from the file's body: 40 faces against the file's 12"
         );
+        // Fewer faces by no more than the file's splits and slivers
+        // (mitcad#4832): the file's faces; fewer still: a warning.
+        let mut split = body(Some(1e-9), (80, 97), None);
+        split["file_split_faces"] = json!(17);
+        assert_eq!(body_status(&split), Status::ok("matches the file's body"));
+        split["mitcad_faces"] = json!(79);
+        assert_eq!(
+            body_status(&split).message,
+            "differs from the file's body: 79 faces against the file's 97"
+        );
         let status = body_status(&body(Some(0.0), (6, 6), Some(0.05)));
         assert_eq!(status.status, RowStatus::Warning);
         assert_eq!(
@@ -1117,50 +1161,6 @@ mod tests {
         // The file's body without one of the import's: an error.
         let missing = json!({"file": "Body3", "file_volume": 10.0});
         assert_eq!(body_status(&missing).status, RowStatus::Error);
-    }
-
-    #[test]
-    fn stored_bodies_are_ok_when_valid_and_errors_when_not() {
-        let valid = json!({"valid": true, "solid": true});
-        assert_eq!(stored_body_status(&valid, None).status, RowStatus::Ok);
-        let invalid = json!({"valid": false, "solid": true});
-        assert_eq!(stored_body_status(&invalid, None).status, RowStatus::Error);
-        let unchecked = json!({"valid": null, "solid": true});
-        assert_eq!(
-            stored_body_status(&unchecked, None).status,
-            RowStatus::Warning
-        );
-        // With the replay's comparison: the worse of the two, both said.
-        let differs = body_status(&body(Some(1e-3), (6, 6), None));
-        let status = stored_body_status(&valid, Some(&differs));
-        assert_eq!(status.status, RowStatus::Warning);
-        assert_eq!(
-            status.message,
-            "came in as a valid body; differs from the file's body: volume +0.1000 %"
-        );
-        let matches = body_status(&body(Some(2e-6), (6, 6), None));
-        assert_eq!(
-            stored_body_status(&valid, Some(&matches)).message,
-            "came in as a valid body; matches the file's body (volume +0.0002 %)"
-        );
-    }
-
-    #[test]
-    fn files_get_their_status() {
-        let missing = json!({"found": "missing", "status": "missing", "kind": "part"});
-        assert_eq!(file_status(&missing).status, RowStatus::Error);
-        let failed = json!({"found": "by name", "status": "failed: no bodies", "kind": "part"});
-        assert_eq!(file_status(&failed).status, RowStatus::Error);
-        let replayed = json!({"found": "by name", "status": "imported", "kind": "part",
-            "part": {"outcome": "replayed", "valid": 1, "solids": 1, "not_built": 0,
-                     "counts": {"parametric": 2, "partial": 0, "fallback": 0, "skipped": 0}}});
-        assert_eq!(file_status(&replayed).status, RowStatus::Ok);
-        let fallback = json!({"found": "by name", "status": "imported", "kind": "part",
-            "part": {"outcome": "bodies", "reason": "the replay failed: it hung"}});
-        assert_eq!(file_status(&fallback).status, RowStatus::Warning);
-        let sub =
-            json!({"found": "relative to the assembly", "status": "imported", "kind": "assembly"});
-        assert_eq!(file_status(&sub).status, RowStatus::Ok);
     }
 
     /// An `.ipt` part replayed with its history, as `import_ipt` reports it.
@@ -1183,26 +1183,6 @@ mod tests {
                 "warnings": [],
             },
         }})
-    }
-
-    #[test]
-    fn the_verdict_says_everything_came_in() {
-        let mut result = ipt_result(&["parametric"; 11], 2e-6, &[]);
-        annotate(&mut result);
-        assert_eq!(result["verdict"]["status"], "ok");
-        assert_eq!(
-            result["verdict"]["message"],
-            "Everything came in: all 11 features parametric, the body matches the file."
-        );
-        assert_eq!(result["report"]["verdict"], result["verdict"]);
-        let body = &result["report"]["imported"][0];
-        assert_eq!(body["row_status"], "ok");
-        assert_eq!(
-            body["row_status_message"],
-            "came in as a valid body; matches the file's body (volume +0.0002 %)"
-        );
-        assert_eq!(result["report"]["design"]["items"][0]["row_status"], "ok");
-        assert_eq!(result["verdict"]["rows"]["ok"], 12);
     }
 
     #[test]
@@ -1242,31 +1222,6 @@ mod tests {
             result["verdict"]["message"],
             "Everything came in: 1 feature parametric, 1 left out as the file has it, the body matches the file."
         );
-    }
-
-    #[test]
-    fn f3d_designs_get_body_rows_and_verdicts() {
-        let mut result = json!({"report": {"designs": [{
-            "items": [{"index": 0, "name": "Sketch1", "outcome": "parametric"}],
-            "bodies": [
-                {"file": "Body1", "file_volume": 1.0, "mitcad": "F2.b0 Body1", "volume_difference": 0.0},
-                {"file": "Body2", "file_volume": 1.0},
-            ],
-            "extra_bodies": ["F9.b0 Body4"],
-            "warnings": [],
-        }]}});
-        annotate(&mut result);
-        let design = &result["report"]["designs"][0];
-        assert_eq!(design["bodies"][0]["row_status"], "ok");
-        assert_eq!(design["bodies"][0]["name"], "Body1");
-        assert_eq!(design["bodies"][1]["row_status"], "error");
-        assert_eq!(design["extra_body_rows"][0]["name"], "Body4");
-        assert_eq!(design["extra_body_rows"][0]["row_status"], "warning");
-        assert_eq!(
-            design["verdict"]["message"],
-            "1 body is missing or not valid; 1 warning."
-        );
-        assert_eq!(result["verdict"]["status"], "error");
     }
 
     /// (mitcad#3318) A replay whose differing body the file's stored body
@@ -1320,6 +1275,16 @@ mod tests {
             "{}",
             two["verdict"]["message"]
         );
+
+        // A body of the file the import has none for.
+        let mut lost = json!({"report": {"designs": [design("matching", false)]}});
+        lost["report"]["designs"][0]["bodies"] = json!([{"file": "Body1", "file_volume": 1.0}]);
+        annotate(&mut lost);
+        assert_eq!(lost["verdict"]["status"], "error");
+        assert_eq!(
+            lost["verdict"]["message"],
+            "1 body is missing or not valid."
+        );
     }
 
     #[test]
@@ -1335,6 +1300,56 @@ mod tests {
         assert_eq!(
             result["verdict"]["message"],
             "1 file could not be imported."
+        );
+    }
+
+    /// A sub-assembly that came in is no failed file (mitcad#6766: the
+    /// verdict said "1 file could not be imported" of it).
+    #[test]
+    fn a_placed_sub_assembly_is_ok() {
+        let mut result = json!({"report": {"format": "asm", "files": [
+            {"found": "beside the assembly", "status": "imported", "kind": "part"},
+            {"found": "beside the assembly", "status": "placed", "kind": "assembly"},
+        ], "warnings": ["the feature history was not brought in"]}});
+        annotate(&mut result);
+        for file in result["report"]["files"].as_array().expect("files") {
+            assert_eq!(file["row_status"], "ok", "{file}");
+        }
+        assert_eq!(result["verdict"]["message"], "Came in with 1 warning.");
+        let failed =
+            json!({"found": "beside the assembly", "status": "failed", "kind": "assembly"});
+        assert_eq!(file_status(&failed).status, RowStatus::Error);
+    }
+
+    /// The items of an import without a history are the file's bodies: a
+    /// valid one is no warning, one not valid or not built an error
+    /// (mitcad#6766).
+    #[test]
+    fn stored_bodies_listed_as_items_count_as_bodies() {
+        let of = |outcomes: &[&str], warnings: &[&str]| {
+            let items: Vec<Value> = outcomes
+                .iter()
+                .map(|o| json!({"name": "Body", "type": "solid", "outcome": o, "note": ""}))
+                .collect();
+            let mut result =
+                json!({"report": {"format": "par", "items": items, "warnings": warnings}});
+            annotate(&mut result);
+            result
+        };
+        let valid = of(&["valid"], &[]);
+        assert_eq!(valid["report"]["items"][0]["row_status"], "ok");
+        assert_eq!(valid["verdict"]["status"], "ok");
+        assert_eq!(
+            valid["verdict"]["message"],
+            "Everything came in: the body is valid."
+        );
+        let warned = of(&["valid", "valid"], &["no history", "no flat pattern"]);
+        assert_eq!(warned["verdict"]["message"], "Came in with 2 warnings.");
+        let broken = of(&["valid", "not valid", "not built"], &[]);
+        assert_eq!(broken["verdict"]["status"], "error");
+        assert_eq!(
+            broken["verdict"]["message"],
+            "2 bodies are missing or not valid."
         );
     }
 

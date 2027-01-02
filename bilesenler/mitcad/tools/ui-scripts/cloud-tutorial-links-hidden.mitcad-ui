@@ -8,9 +8,7 @@
 #   2. Help › Tutorials (the Start page's tutorials) still lists the
 #      installed copy; Sources › Update removes it, the note under the cards
 #      says so in words, and its lessons are no longer listed.
-# Run by tools/ui-cloud-tutorial-links-test.sh (Linux),
-# tools/ui-windows-cloud-tutorial-links-test.ps1 (Windows) and
-# tools/ui-macos-cloud-tutorial-links-test.sh (macOS).
+# Run by tools/ui-cloud-tutorial-links-test.sh (Linux).
 wait-idle
 set-setting tutorials/sources '[]'
 
@@ -39,5 +37,4 @@ popup 'Update'
 wait-log '^Tutorials: MitCad Cloud course [0-9a-f-]{36}: removed ' 60
 expect-widget-property tutorialsNote text 'No longer in MitCad Cloud, so removed: Sketch basics'
 expect-no-log '^Tutorials: listed (first-sketch|extrude-block) '
-screenshot ${MITCAD_CLOUD_SHOTS}/t5-removed.png
 expect-never 'TestDriver: FAIL'

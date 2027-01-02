@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <set>
 #include <string>
@@ -36,8 +37,10 @@
 #include <GProp_GProps.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <Geom_Surface.hxx>
+#include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
+#include <Poly_Triangulation.hxx>
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
 #include <TopLoc_Location.hxx>
@@ -48,10 +51,12 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 
+#include "former_names.hpp"
 #include "util.hpp"
 
 namespace mitcad::geometry::detail {
@@ -255,8 +260,10 @@ TopoDS_Shape InputCopy::copied(const TopoDS_Shape& shape) {
   return found->second.Located(shape.Location()).Oriented(shape.Orientation());
 }
 
-ShapePtr working_copy(const Shape& shape) {
-  const InputCopy copy(shape.occt());
+namespace {
+
+// The Shape of `copied`, the copy of `shape` in `copy`.
+ShapePtr shape_of_copy(const Shape& shape, const InputCopy& copy, const TopoDS_Shape& copied) {
   std::vector<Shape::NamedFace> faces;
   for (int i = 0; i < shape.face_count(); ++i) {
     if (!shape.face_names(i).empty()) {
@@ -266,7 +273,7 @@ ShapePtr working_copy(const Shape& shape) {
   // The copy has the original's faces, edges and vertices in the same order
   // and the same face names: its edge and vertex names are the original's,
   // not worked out again (mitcad#2719: the display's copy of every preview).
-  auto result = std::make_shared<Shape>(copy.shape(), faces, shape.derived_names());
+  auto result = std::make_shared<Shape>(copied, faces, shape.derived_names());
   if (shape.has_open_edge_names()) {
     std::vector<Shape::NamedOpenEdge> edges;
     for (int i = 0; i < shape.edge_count(); ++i) {
@@ -275,6 +282,37 @@ ShapePtr working_copy(const Shape& shape) {
     result->set_open_edge_names(edges);
   }
   result->copy_notes(shape);
+  return result;
+}
+
+} // namespace
+
+ShapePtr working_copy(const Shape& shape, bool own_curves) {
+  const InputCopy copy(shape.occt());
+  if (own_curves) {
+    own_pcurves(copy.shape());
+  }
+  return shape_of_copy(shape, copy, copy.shape());
+}
+
+ShapePtr changed_copy(const Shape& shape, const std::function<void(const TopoDS_Shape&)>& change) {
+  const InputCopy copy(shape.occt());
+  change(copy.shape());
+  return shape_of_copy(shape, copy, copy.shape());
+}
+
+std::vector<ShapePtr> working_copies(const std::vector<ShapePtr>& shapes) {
+  std::vector<TopoDS_Shape> inputs;
+  inputs.reserve(shapes.size());
+  for (const ShapePtr& shape : shapes) {
+    inputs.push_back(shape->occt());
+  }
+  const InputCopy copy(inputs);
+  std::vector<ShapePtr> result;
+  result.reserve(shapes.size());
+  for (std::size_t i = 0; i < shapes.size(); ++i) {
+    result.push_back(shape_of_copy(*shapes[i], copy, copy.shape(i)));
+  }
   return result;
 }
 
@@ -332,6 +370,7 @@ void FaceNamer::carry(BRepBuilderAPI_MakeShape& operation, const Shape& input, i
     carry_face(operation, input.face(i), input.face_names(i), source);
   }
   carry_open_edges(operation, input);
+  remember_former(input);
 }
 
 void FaceNamer::carry_open_edges(BRepBuilderAPI_MakeShape& operation, const Shape& input,
@@ -358,6 +397,7 @@ void FaceNamer::carry(BRepBuilderAPI_MakeShape& operation, const Shape& input,
     carry_face(operation, copy.of(input.face(i)), input.face_names(i), source);
   }
   carry_open_edges(operation, input, &copy);
+  remember_former(input);
 }
 
 void FaceNamer::carry(BRepBuilderAPI_MakeShape& operation, const Shape& input,
@@ -371,6 +411,7 @@ void FaceNamer::carry(BRepBuilderAPI_MakeShape& operation, const Shape& input,
   // Stand-ins describe faces only. Preserve unchanged edges or explicit
   // edge images reported for the original input; never infer a replacement.
   carry_open_edges(operation, input);
+  remember_former(input);
 }
 
 void FaceNamer::add(const TopoDS_Shape& face, const NameList& names, int source) {
@@ -401,6 +442,7 @@ void FaceNamer::adopt(const FaceNamer& other, const std::function<TopoDS_Shape(c
     m_names[to].insert(m_names[to].end(), other.m_names[from].begin(), other.m_names[from].end());
     m_sources[to].insert(other.m_sources[from].begin(), other.m_sources[from].end());
   }
+  m_formerInputs.insert(m_formerInputs.end(), other.m_formerInputs.begin(), other.m_formerInputs.end());
   for (const Shape::NamedOpenEdge& edge : other.m_openEdges) {
     // This callback promises one face image, not complete edge history.
     // Keep only unchanged edges that survive in the output; guessing a
@@ -411,6 +453,7 @@ void FaceNamer::adopt(const FaceNamer& other, const std::function<TopoDS_Shape(c
 
 void FaceNamer::carry_face(BRepBuilderAPI_MakeShape& operation, const TopoDS_Shape& face,
                            const NameList& carried, int source) {
+  m_whole.note(carried);
   const auto& modified = operation.Modified(face);
   if (modified.IsEmpty()) {
     if (!operation.IsDeleted(face)) {
@@ -428,12 +471,25 @@ void FaceNamer::carry_face(BRepBuilderAPI_MakeShape& operation, const TopoDS_Sha
 
 void FaceNamer::carry(const BRepTools_History& history, const Shape& input,
                       const std::vector<int>& except) {
+  remember_former(input);
   for (int i = 0; i < input.face_count(); ++i) {
     const TopoDS_Face& face = input.face(i);
-    if (history.IsRemoved(face) || std::find(except.begin(), except.end(), i) != except.end()) {
+    if (std::find(except.begin(), except.end(), i) != except.end()) {
       continue;
     }
+    m_whole.note(input.face_names(i));
     const NCollection_List<TopoDS_Shape>& modified = history.Modified(face);
+    // A merged history can mark a face removed and still give it an image
+    // in the result, as carry_face notes of a boolean's: the names go to
+    // that image (mitcad#4342: the defeaturing that takes a chamfer's
+    // corner pieces away rebuilt a face far from them, its history marked
+    // it removed and modified at once, and the face lost its names, so a
+    // later chamfer found none of the edges along it). A face removed
+    // without an image keeps none, and only images that are faces of the
+    // result get names.
+    if (history.IsRemoved(face) && modified.IsEmpty()) {
+      continue;
+    }
     std::vector<TopoDS_Shape> images;
     if (modified.IsEmpty()) {
       images.push_back(face);
@@ -533,6 +589,11 @@ void FaceNamer::carry_by_surface(const Shape& input, const char* operation) {
 }
 
 void FaceNamer::carry_by_containment(const Shape& input, double tolerance) {
+  // (Each face's box, and its side of the measure, set up once for the
+  // points of all: a face with a hundred edges is taken apart for each
+  // point otherwise, mitcad#6804.)
+  std::vector<std::optional<Bnd_Box>> boxes(static_cast<std::size_t>(std::max(0, input.face_count())));
+  std::map<int, std::unique_ptr<BRepExtrema_DistShapeShape>> measures;
   for (int f = 1; f <= m_faces.Extent(); ++f) {
     NameList& names = m_names[static_cast<std::size_t>(f - 1)];
     if (!names.empty()) {
@@ -553,15 +614,27 @@ void FaceNamer::carry_by_containment(const Shape& input, double tolerance) {
         }
         const double within =
             std::max({tolerance, BRep_Tool::Tolerance(face), BRep_Tool::Tolerance(input.face(i))});
-        Bnd_Box box;
-        BRepBndLib::Add(input.face(i), box);
+        std::optional<Bnd_Box>& own = boxes[static_cast<std::size_t>(i)];
+        if (!own) {
+          Bnd_Box bounds;
+          BRepBndLib::Add(input.face(i), bounds);
+          own = bounds;
+        }
+        Bnd_Box box = *own;
         box.Enlarge(within);
         if (std::any_of(points.begin(), points.end(), [&box](const gp_Pnt& p) { return box.IsOut(p); })) {
           continue;
         }
+        std::unique_ptr<BRepExtrema_DistShapeShape>& measure = measures[i];
+        if (!measure) {
+          measure = std::make_unique<BRepExtrema_DistShapeShape>();
+          measure->LoadS2(input.face(i));
+        }
+        BRepExtrema_DistShapeShape& distance = *measure;
         double farthest = 0.0;
         for (const gp_Pnt& p : points) {
-          BRepExtrema_DistShapeShape distance(BRepBuilderAPI_MakeVertex(p).Vertex(), input.face(i));
+          distance.LoadS1(BRepBuilderAPI_MakeVertex(p).Vertex());
+          distance.Perform();
           farthest = std::max(farthest, distance.IsDone() ? distance.Value() : 2.0 * within);
           if (farthest > within) {
             break;
@@ -591,7 +664,19 @@ bool FaceNamer::named(const TopoDS_Shape& face) const {
   return index > 0 && !m_names[static_cast<std::size_t>(index - 1)].empty();
 }
 
-void FaceNamer::finish() {
+void FaceNamer::finish(PieceWork* work) {
+  // (mitcad#7056) The names a coil's faces had before they were built in
+  // pieces, for the faces made on them too (coil_names.hpp).
+  for (const NameList& names : m_names) {
+    m_whole.note(names);
+  }
+  std::vector<NameList> before;
+  if (!m_whole.empty()) {
+    for (NameList& names : m_names) {
+      m_whole.add_to(names);
+    }
+    before = m_names;
+  }
   std::map<std::string, std::vector<int>> holders;
   for (std::size_t i = 0; i < m_names.size(); ++i) {
     NameList& names = m_names[i];
@@ -601,18 +686,76 @@ void FaceNamer::finish() {
       holders[name].push_back(static_cast<int>(i));
     }
   }
+  // Each face that shares a name measured once, all of them together
+  // (mitcad#7386): a face holds many names after a pattern's copies were
+  // joined, and was measured again for each.
+  const auto whole = [&before](const std::string& name) { return !before.empty() && names_whole_side(name); };
+  std::vector<std::size_t> place(m_names.size(), 0);
+  std::vector<char> shares(m_names.size(), 0);
+  std::vector<TopoDS_Shape> sharing;
+  for (const auto& [name, faces] : holders) {
+    if (faces.size() < 2 || whole(name)) {
+      continue;
+    }
+    for (const int face : faces) {
+      const auto f = static_cast<std::size_t>(face);
+      if (shares[f] == 0) {
+        shares[f] = 1;
+        place[f] = sharing.size();
+        sharing.push_back(m_faces(face + 1));
+      }
+    }
+  }
+  const std::vector<PieceMeasure> measures = piece_measures(sharing, work);
+  WholeFaces whole_faces(m_faces, before);
   for (const auto& [name, faces] : holders) {
     if (faces.size() < 2) {
       continue;
     }
-    // In piece_order, so that rounding noise does not swap pieces lying
-    // symmetrically (mitcad#895).
-    std::vector<TopoDS_Shape> holding;
-    holding.reserve(faces.size());
-    for (int face : faces) {
-      holding.push_back(m_faces(face + 1));
+    // (All in piece_order, so that rounding noise does not swap pieces lying
+    // symmetrically, mitcad#895.)
+    // A coil's whole name is numbered as the whole faces were: the pieces of
+    // each are one, and the only one has no number.
+    if (whole(name)) {
+      std::vector<TopoDS_Shape> holding;
+      holding.reserve(faces.size());
+      for (int face : faces) {
+        holding.push_back(m_faces(face + 1));
+      }
+      const std::vector<std::vector<std::size_t>> groups = whole_faces.groups(name, faces);
+      if (groups.size() < 2) {
+        continue;
+      }
+      std::vector<TopoDS_Shape> wholes;
+      wholes.reserve(groups.size());
+      for (const std::vector<std::size_t>& group : groups) {
+        if (group.size() == 1) {
+          wholes.push_back(holding[group.front()]);
+          continue;
+        }
+        BRep_Builder builder;
+        TopoDS_Shell shell;
+        builder.MakeShell(shell);
+        for (const std::size_t piece : group) {
+          builder.Add(shell, holding[piece]);
+        }
+        wholes.push_back(shell);
+      }
+      const std::vector<std::size_t> order = piece_order(piece_measures(wholes, work));
+      for (std::size_t k = 0; k < order.size(); ++k) {
+        for (const std::size_t piece : groups[order[k]]) {
+          NameList& names = m_names[static_cast<std::size_t>(faces[piece])];
+          std::replace(names.begin(), names.end(), name, name + '#' + std::to_string(k));
+        }
+      }
+      continue;
     }
-    const std::vector<std::size_t> order = piece_order(holding);
+    std::vector<PieceMeasure> held;
+    held.reserve(faces.size());
+    for (const int face : faces) {
+      held.push_back(measures[place[static_cast<std::size_t>(face)]]);
+    }
+    const std::vector<std::size_t> order = piece_order(held);
     for (std::size_t k = 0; k < order.size(); ++k) {
       NameList& names = m_names[static_cast<std::size_t>(faces[order[k]])];
       std::replace(names.begin(), names.end(), name, name + '#' + std::to_string(k));
@@ -640,6 +783,7 @@ ShapePtr FaceNamer::shape() const {
   if (m_valid) {
     shape->set_checked_valid(true);
   }
+  give_former_names(*shape);
   return shape;
 }
 
@@ -650,6 +794,7 @@ ShapePtr FaceNamer::shape(Shape::DerivedNames derived) const {
   if (m_valid) {
     shape->set_checked_valid(true);
   }
+  give_former_names(*shape);
   return shape;
 }
 
@@ -696,84 +841,6 @@ ShapePtr FaceNamer::shape_with_face_names() const {
   return shape;
 }
 
-std::vector<FaceNamer::Piece> FaceNamer::sheets() const {
-  ShapeMap in_solids;
-  for (TopExp_Explorer it(m_result, TopAbs_SOLID); it.More(); it.Next()) {
-    TopExp::MapShapes(it.Current(), TopAbs_FACE, in_solids);
-  }
-  // Each face joins the groups it shares an edge with.
-  struct Group {
-    std::vector<TopoDS_Shape> faces;
-    ShapeMap edges;
-  };
-  std::vector<std::unique_ptr<Group>> groups;
-  ShapeMap seen;
-  for (TopExp_Explorer f(m_result, TopAbs_FACE); f.More(); f.Next()) {
-    if (in_solids.Contains(f.Current()) || seen.Contains(f.Current())) {
-      continue;
-    }
-    seen.Add(f.Current());
-    auto joined = std::make_unique<Group>();
-    joined->faces.push_back(f.Current());
-    TopExp::MapShapes(f.Current(), TopAbs_EDGE, joined->edges);
-    std::vector<std::unique_ptr<Group>> others;
-    for (std::unique_ptr<Group>& group : groups) {
-      bool meets = false;
-      for (TopExp_Explorer e(f.Current(), TopAbs_EDGE); e.More() && !meets; e.Next()) {
-        meets = group->edges.Contains(e.Current());
-      }
-      if (!meets) {
-        others.push_back(std::move(group));
-        continue;
-      }
-      joined->faces.insert(joined->faces.begin(), group->faces.begin(), group->faces.end());
-      for (int k = 1; k <= group->edges.Extent(); ++k) {
-        joined->edges.Add(group->edges.FindKey(k));
-      }
-    }
-    others.push_back(std::move(joined));
-    groups = std::move(others);
-  }
-  std::vector<std::pair<ShapeKey, Piece>> keyed;
-  for (const std::unique_ptr<Group>& group : groups) {
-    Piece piece;
-    std::vector<Shape::NamedFace> own;
-    TopoDS_Shape whole = group->faces.front();
-    if (group->faces.size() > 1) {
-      BRep_Builder builder;
-      TopoDS_Shell shell;
-      builder.MakeShell(shell);
-      for (const TopoDS_Shape& face : group->faces) {
-        builder.Add(shell, face);
-      }
-      whole = shell;
-    }
-    for (const TopoDS_Shape& face : group->faces) {
-      const int index = m_faces.FindIndex(face);
-      if (index <= 0) {
-        continue;
-      }
-      const auto& sources = m_sources[static_cast<std::size_t>(index - 1)];
-      piece.sources.insert(sources.begin(), sources.end());
-      const NameList& names = m_names[static_cast<std::size_t>(index - 1)];
-      if (!names.empty()) {
-        own.push_back({face, names});
-      }
-    }
-    auto shape = std::make_shared<Shape>(whole, own);
-    shape->set_open_edge_names(m_openEdges);
-    shape->set_unified(m_unified);
-    piece.shape = std::move(shape);
-    keyed.emplace_back(groups.size() > 1 ? shape_key(whole) : ShapeKey{}, std::move(piece));
-  }
-  std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  std::vector<Piece> result;
-  for (auto& entry : keyed) {
-    result.push_back(std::move(entry.second));
-  }
-  return result;
-}
-
 std::vector<FaceNamer::Piece> FaceNamer::pieces() const {
   std::vector<std::pair<ShapeKey, Piece>> keyed;
   int solids = 0;
@@ -810,6 +877,13 @@ std::vector<FaceNamer::Piece> FaceNamer::pieces() const {
     // expensive part on large bodies.
     keyed.emplace_back(solids > 1 ? shape_key(it.Current()) : ShapeKey{}, std::move(piece));
   }
+  // Once all pieces are made: a new Shape stores its edges' curves on its
+  // planes, also in an edge that two pieces touch along, and
+  // give_former_names reads the piece, which from then on must not change
+  // (input_check.hpp).
+  for (const auto& entry : keyed) {
+    give_former_names(*entry.second.shape);
+  }
   std::stable_sort(keyed.begin(), keyed.end(),
                    [](const auto& a, const auto& b) { return a.first < b.first; });
   std::vector<Piece> result;
@@ -819,10 +893,79 @@ std::vector<FaceNamer::Piece> FaceNamer::pieces() const {
   return result;
 }
 
+bool FaceNamer::merged_across_inputs(const FaceNamer& made) const {
+  for (int i = 0; i < m_faces.Extent(); ++i) {
+    if (m_sources[static_cast<std::size_t>(i)].size() > 1 && !made.contains(m_faces(i + 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void FaceNamer::keep_former_names(const FaceNamer& made, const InputCopy& copy, bool tell) {
+  FaceNamer named(copy.shape());
+  named.adopt(made, [&copy](const TopoDS_Shape& face) { return copy.of(face); });
+  named.m_formerInputs.clear();
+  named.finish();
+  // (Each solid a shape of its own, as pieces() makes them: the numbers of the
+  // edges and vertices count those of one body.)
+  m_beforeMerge.clear();
+  m_tellFormer = tell;
+  for (TopExp_Explorer solid(copy.shape(), TopAbs_SOLID); solid.More(); solid.Next()) {
+    std::vector<Shape::NamedFace> own;
+    for (TopExp_Explorer f(solid.Current(), TopAbs_FACE); f.More(); f.Next()) {
+      const int index = named.m_faces.FindIndex(f.Current());
+      if (index > 0 && !named.m_names[static_cast<std::size_t>(index - 1)].empty()) {
+        own.push_back({f.Current(), named.m_names[static_cast<std::size_t>(index - 1)]});
+      }
+    }
+    m_beforeMerge.push_back(std::make_shared<Shape>(solid.Current(), own));
+  }
+}
+
+void FaceNamer::remember_former(const Shape& input) {
+  if (!input.former_names().empty()) {
+    m_formerInputs.push_back(std::make_shared<const Shape>(input));
+  }
+}
+
+void FaceNamer::give_former_names(Shape& shape) const {
+  for (const std::shared_ptr<const Shape>& input : m_formerInputs) {
+    for (const std::shared_ptr<const Shape::FormerNames>& former : input->former_names()) {
+      shape.add_former_names(names_carried(*former, *input, shape, true));
+    }
+  }
+  if (!m_beforeMerge.empty()) {
+    shape.add_former_names(names_before_merge(m_beforeMerge, shape, m_tellFormer));
+  }
+}
+
 } // namespace mitcad::geometry::detail
 
 namespace mitcad::geometry {
 
 ShapePtr independent_copy(const Shape& shape) { return detail::working_copy(shape); }
+
+std::vector<ShapePtr> independent_copies(const std::vector<ShapePtr>& shapes) {
+  const std::vector<ShapePtr> copies = detail::working_copies(shapes);
+  BRep_Builder builder;
+  for (std::size_t s = 0; s < shapes.size(); ++s) {
+    const Shape& shape = *shapes[s];
+    for (int i = 0; i < shape.face_count() && i < copies[s]->face_count(); ++i) {
+      TopLoc_Location location;
+      if (!BRep_Tool::Surface(shape.face(i), location).IsNull()) {
+        continue;
+      }
+      const occ::handle<Poly_Triangulation>& triangles = BRep_Tool::Triangulation(shape.face(i), location);
+      if (!triangles.IsNull()) {
+        builder.UpdateFace(copies[s]->face(i), triangles->Copy());
+      }
+    }
+    if (const auto bounds = shape.bounds()) {
+      copies[s]->set_bounds(*bounds);
+    }
+  }
+  return copies;
+}
 
 } // namespace mitcad::geometry

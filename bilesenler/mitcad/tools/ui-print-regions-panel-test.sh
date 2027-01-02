@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/PrintRegionsCommands.cpp core/model/src/features/print_regions.rs
-# check-all sources: core/model/src/mesh_tools/print_regions.rs core/model/src/document/print_region_looks.rs
+# check-all sources: core/model-leaves/src/mesh_tools/print_regions.rs core/model/src/document/print_region_looks.rs
 # check-all sources: app/framework/TestDriver.cpp tools/cli
 # check-all sources: tools/ui-scripts/print-regions-panel.mitcad-ui tools/ui-scripts/print-regions-panel.json
 # The Print Regions panel (mitcad#4002, follow-up of mitcad#3837) through
 # the real UI, the shared steps tools/ui-scripts/print-regions-panel.mitcad-ui
-# (also run by tools/ui-windows-print-regions-panel-test.ps1) on the design
-# mitcad-cli makes (tools/ui-scripts/print-regions-panel.json, run in the
-# work folder, where it writes its STL file), in the Floating and then the
-# Docked layout: Cancel writes nothing; a height band split into three
-# closed pieces; three regions painted by an angle growth, a kept height
-# band, lassos and brush clicks added and taken out, the third merged into
-# the second, and OK's feature read back with the regions' colors and picks.
+# on the design mitcad-cli makes (tools/ui-scripts/print-regions-panel.json,
+# run in the work folder, where it writes its STL file), in the Floating and
+# then the Docked layout: Cancel writes nothing; a height band split into three
+# closed pieces; three regions painted by an angle growth, a kept height band,
+# lassos and brush clicks added and taken out, the third merged into the
+# second, and OK's feature read back with the regions' colors and picks.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-print-regions-panel-test.sh
@@ -22,9 +21,8 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-print-regions-panel.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-print-regions-panel.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/print-regions-panel.mitcad-ui
 ui_start_display
 
@@ -35,7 +33,6 @@ run_layout() {
   echo "--- $layout"
   local files=$work/$layout
   mkdir -p "$files"
-  export MITCAD_TEST_WORK=$files
   (cd "$files" && "$cli" run "$here/ui-scripts/print-regions-panel.json" --save "$files/print-regions.mitcad") || exit 1
   ui_start_app --ui=qt --no-mcp --chrome="$layout" --open "$files/print-regions.mitcad"
   for _ in $(seq 1 3000); do
@@ -53,5 +50,7 @@ run_layout() {
 }
 
 run_layout floating
-run_layout docked
+if ui_layout_part docked; then
+  run_layout docked
+fi
 ui_finish 'UI Print Regions panel'

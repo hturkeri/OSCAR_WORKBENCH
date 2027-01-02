@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/FaceCommands.cpp app/commands/FilletCommands.cpp app/framework/Command.hpp
 # check-all sources: app/framework/CommandSessionHover.cpp core/model/src/features/offset_face.rs
-# check-all sources: core/ffi/src/kernel/faceops.rs core/cpp/bridge/faceops.cpp geometry/src/faceops.cpp
+# check-all sources: core/ffi-kernel/src/kernel/faceops.rs core/cpp/bridge/faceops.cpp geometry/src/faceops.cpp
 # check-all sources: geometry/src/face_select.cpp geometry/src/tangent_chain.cpp tools/cli
 # Offset Face and Press Pull with Tangent Chain (mitcad#2438) through the
 # real UI, on a 60 x 40 x 30 mm box whose front right vertical corner is
@@ -26,7 +26,7 @@ BUILD_DIR=$(cd "$(dirname "$UI_APP")/.." 2> /dev/null && pwd)
 source "$(dirname "$0")/ui-test-lib.sh"
 
 CLI=${UI_CLI:-$BUILD_DIR/tools/cli/mitcad-cli}
-WORK=$(mktemp -d "$BUILD_DIR/ui-offset-face-tangent-chain.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$BUILD_DIR}/ui-offset-face-tangent-chain.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 FRONT='face F1.b0/F1:side0'
 RIGHT='face F1.b0/F1:side1'
@@ -93,6 +93,8 @@ hover "$FRONT" 3 "front"
 ui_mark
 ui_step "pick the front" xdotool click 1
 ui_expect_new "Offset Face Faces: 1 face [" "the pick is the one face"
+ui_expect_new "Preview Offset Face: not built: Type a distance or drag the arrow." "zero waits for a distance"
+ui_step "distance 2" ui_type_in "Panel Offset Face input distance" "2"
 ui_expect_new "Preview Offset Face: ok" "previewed"
 ui_focus_main
 ui_mark
@@ -114,6 +116,8 @@ hover "$FRONT" 1 "front"
 ui_mark
 ui_step "pick the front" xdotool click 1
 ui_expect_new "Offset Face Faces: 1 face [" "the pick is the one face"
+ui_expect_new "Preview Offset Face: not built: Type a distance or drag the arrow." "zero waits for a distance"
+ui_step "distance 2" ui_type_in "Panel Offset Face input distance" "2"
 ui_expect_new "Preview Offset Face: ok" "previewed"
 ui_focus_main
 ui_mark
@@ -134,7 +138,7 @@ hover "$FRONT" 3 "front"
 ui_mark
 ui_step "pick the front" xdotool click 1
 ui_expect_new "Press Pull Faces, Edges or Profiles: 1 face [" "the pick is the one face"
-ui_expect_new "Preview Press Pull: ok" "previewed"
+ui_expect_new "Preview Press Pull: not built: Type a distance or drag the arrow." "zero waits for a distance"
 # Straight carries the picked faces alone: no chain on the hover.
 ui_step "Continue: Straight" ui_choose "Panel Press Pull input continue" 1
 ui_expect_new "Press Pull: Continue = Straight" "Continue is Straight"
@@ -143,6 +147,8 @@ ui_step "Continue: Offset" ui_choose "Panel Press Pull input continue" -1
 ui_expect_new "Press Pull: Continue = Offset" "Continue is Offset again"
 hover "$RIGHT" 3 "right side, Offset"
 ui_step "pointer off the box" off
+ui_step "distance 5" ui_type_in "Panel Press Pull input distance" "5"
+ui_expect_new "Preview Press Pull: ok" "previewed"
 ui_focus_main
 ui_mark
 ui_step "OK (Enter)" ui_key Return

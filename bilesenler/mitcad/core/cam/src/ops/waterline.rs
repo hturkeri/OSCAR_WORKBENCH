@@ -24,16 +24,20 @@
 //! - Each loop or stretch is entered from the retract height at the
 //!   plunge feed, the nearest next; the tool goes up to the retract height
 //!   between them.
+//! - **Ramp** (mitcad#6016, `waterline/ramp.rs`): in place of the levels
+//!   one after another the tool goes down round each wall all the way.
+
+mod ramp;
 
 use serde::{Deserialize, Serialize};
 
 use super::path::Area;
 use super::surface::{Surface, SurfaceCutter};
 use super::zlevel::{
-    Grid, TOLERANCE, check_slope, check_surface_op, free_chains, grid_step, simplified,
+    Chain, Grid, TOLERANCE, check_slope, check_surface_op, free_chains, grid_step, simplified,
     simplified_loop, travel,
 };
-use super::{Depths, Direction, Heights};
+use super::{ContourRamp, Depths, Direction, Heights};
 use crate::CamError;
 use crate::geom::Region;
 use crate::tool::{Cutting, Tool};
@@ -62,18 +66,72 @@ pub struct WaterlineOp {
     /// (mm); 0.01 when none.
     #[serde(default)]
     pub tolerance: Option<f64>,
+    /// Down round each wall in one long ramp (mitcad#6016) in place of the
+    /// levels one after another; none: level by level (Constant Z).
+    #[serde(default)]
+    pub ramp: Option<ContourRamp>,
+}
+
+/// The walls as the cutter meets them: where it may be at a height, and
+/// where the operation cuts.
+struct Walls<'a> {
+    surface: &'a Surface,
+    /// The tool's cutter, and it grown by the stock to leave (`lift`).
+    cutter: SurfaceCutter,
+    grown: SurfaceCutter,
+    lift: f64,
+    area: Option<Area>,
+    min_slope: Option<f64>,
+    tolerance: f64,
+    /// How close to the wall the points on it are found (mm).
+    precision: f64,
+    grid: Grid,
+    /// The tip's height where the cutter rests at each node of the grid.
+    rests: Vec<f64>,
+}
+
+impl Walls<'_> {
+    /// Whether the cutter at `p` rests above `z`.
+    fn blocked(&self, p: [f64; 2], z: f64) -> bool {
+        self.surface
+            .drop_cutter(&self.grown, p)
+            .is_some_and(|c| c.z + self.lift > z)
+    }
+
+    /// The grid's nodes blocked at `z`.
+    fn blocked_nodes(&self, z: f64) -> Vec<bool> {
+        self.rests.iter().map(|&rest| rest > z).collect()
+    }
+
+    /// The loops round the walls at `z`, `blocked` its blocked nodes.
+    fn chains(&self, z: f64, blocked: &[bool]) -> Vec<Chain> {
+        let test = |p: [f64; 2]| self.blocked(p, z);
+        free_chains(&self.grid, blocked, &test, self.precision)
+    }
+
+    /// Whether the operation cuts at `p`, a free place beside the blocked
+    /// one `inner`: inside the boundary, and the surface where the cutter
+    /// rests at `inner` steep enough.
+    fn keeps(&self, p: [f64; 2], inner: [f64; 2]) -> bool {
+        self.area.as_ref().is_none_or(|a| a.contains(p))
+            && self.min_slope.is_none_or(|m| {
+                self.surface
+                    .drop_cutter(&self.grown, inner)
+                    .is_some_and(|c| c.slope() >= m - 1e-9)
+            })
+    }
 }
 
 /// A loop or a stretch of one to cut at a level.
 #[derive(Clone, Debug, PartialEq)]
-struct Piece {
-    points: Vec<[f64; 2]>,
-    closed: bool,
+pub(super) struct Piece {
+    pub(super) points: Vec<[f64; 2]>,
+    pub(super) closed: bool,
 }
 
 /// The pieces of a contour that are cut: the points `keep` says, each
 /// stretch of two points or more.
-fn pieces_of(points: &[[f64; 2]], keep: &[bool], closed: bool) -> Vec<Piece> {
+pub(super) fn pieces_of(points: &[[f64; 2]], keep: &[bool], closed: bool) -> Vec<Piece> {
     let n = points.len();
     if keep.iter().all(|&k| k) {
         return vec![Piece {
@@ -109,64 +167,24 @@ fn pieces_of(points: &[[f64; 2]], keep: &[bool], closed: bool) -> Vec<Piece> {
         .collect()
 }
 
-/// The toolpath of a waterline finishing.
-pub fn waterline(op: &WaterlineOp, surface: &Surface, tool: &Tool) -> Result<Toolpath, CamError> {
-    let cutter = SurfaceCutter::of_tool(tool)?;
-    op.cutting.validate().map_err(CamError::new)?;
-    op.heights.validate(op.depths.top)?;
-    let levels = op.depths.levels()?;
-    let tolerance = op.tolerance.unwrap_or(TOLERANCE);
-    check_surface_op(surface, tolerance, op.stock_to_leave, op.heights.retract)?;
-    check_slope(op.min_slope)?;
-    let lift = op.stock_to_leave;
-    let grown = cutter.grown(lift);
-    let area = match &op.boundary {
-        Some(region) => {
-            region.validate().map_err(CamError::new)?;
-            Some(Area::of_region(region))
-        }
-        None => None,
-    };
-    let (smin, smax) = surface.bounds();
-    let reach = grown.radius;
-    let grid = Grid::covering(
-        [smin[0] - reach, smin[1] - reach],
-        [smax[0] + reach, smax[1] + reach],
-        grid_step(grown.radius, tolerance),
-    )?;
-    let rests: Vec<f64> = grid
-        .nodes()
-        .into_iter()
-        .map(|p| {
-            surface
-                .drop_cutter(&grown, p)
-                .map_or(f64::NEG_INFINITY, |c| c.z + lift)
-        })
-        .collect();
-    let precision = (tolerance / 100.0).min(1e-7);
-    let mut b = PathBuilder::new();
-    for &z in &levels {
-        let blocked: Vec<bool> = rests.iter().map(|&rest| rest > z).collect();
-        let test = |p: [f64; 2]| {
-            surface
-                .drop_cutter(&grown, p)
-                .is_some_and(|c| c.z + lift > z)
-        };
+/// Constant Z: the loops of each level one after another, top to bottom.
+fn level_by_level(
+    b: &mut PathBuilder,
+    op: &WaterlineOp,
+    levels: &[f64],
+    walls: &Walls,
+) -> Result<(), CamError> {
+    let tolerance = walls.tolerance;
+    for &z in levels {
+        crate::stop::check()?;
         let mut pieces = Vec::new();
-        for chain in free_chains(&grid, &blocked, &test, precision) {
+        for chain in walls.chains(z, &walls.blocked_nodes(z)) {
             // The surface where the cutter rests just inside each point.
             let keep: Vec<bool> = chain
                 .points
                 .iter()
                 .zip(&chain.inner)
-                .map(|(&p, &inner)| {
-                    area.as_ref().is_none_or(|a| a.contains(p))
-                        && op.min_slope.is_none_or(|m| {
-                            surface
-                                .drop_cutter(&grown, inner)
-                                .is_some_and(|c| c.slope() >= m - 1e-9)
-                        })
-                })
+                .map(|(&p, &inner)| walls.keeps(p, inner))
                 .collect();
             for piece in pieces_of(&chain.points, &keep, chain.closed) {
                 let kept = if piece.closed {
@@ -204,9 +222,10 @@ pub fn waterline(op: &WaterlineOp, surface: &Surface, tool: &Tool) -> Result<Too
             piece.points.rotate_left(best.1);
             let start = piece.points[0];
             if b.at().is_none() {
-                travel(&mut b, start, op.heights.clearance);
+                travel(b, start, op.heights.clearance);
             }
-            travel(&mut b, start, op.heights.retract);
+            travel(b, start, op.heights.retract);
+            b.rapid([start[0], start[1], op.heights.approach()]);
             b.line([start[0], start[1], z], op.cutting.plunge_feed);
             for p in &piece.points[1..] {
                 b.line([p[0], p[1], z], op.cutting.feed);
@@ -216,14 +235,81 @@ pub fn waterline(op: &WaterlineOp, surface: &Surface, tool: &Tool) -> Result<Too
             }
         }
     }
+    Ok(())
+}
+
+/// The toolpath of a waterline finishing.
+pub fn waterline(op: &WaterlineOp, surface: &Surface, tool: &Tool) -> Result<Toolpath, CamError> {
+    let cutter = SurfaceCutter::of_tool(tool)?.under_shank_of(tool);
+    op.cutting.validate().map_err(CamError::new)?;
+    op.heights.validate(op.depths.top)?;
+    let levels = op.depths.levels()?;
+    let tolerance = op.tolerance.unwrap_or(TOLERANCE);
+    check_surface_op(surface, tolerance, op.stock_to_leave, op.heights.retract)?;
+    check_slope(op.min_slope)?;
+    if let Some(r) = &op.ramp {
+        r.validate()?;
+        if r.max_stepdown.is_some_and(|d| d > tool.flute_length + 1e-9) {
+            return Err(CamError::new(
+                "The maximum ramp stepdown is deeper than the tool's flutes are long.",
+            ));
+        }
+    }
+    let lift = op.stock_to_leave;
+    let grown = cutter.grown(lift);
+    let area = match &op.boundary {
+        Some(region) => {
+            region.validate().map_err(CamError::new)?;
+            Some(Area::of_region(region))
+        }
+        None => None,
+    };
+    let (smin, smax) = surface.bounds();
+    let reach = grown.widest();
+    let grid = Grid::covering(
+        [smin[0] - reach, smin[1] - reach],
+        [smax[0] + reach, smax[1] + reach],
+        grid_step(grown.end_radius(), tolerance),
+    )?;
+    let mut rests: Vec<f64> = Vec::with_capacity(grid.nx * grid.ny);
+    for (k, p) in grid.nodes().into_iter().enumerate() {
+        if k.is_multiple_of(grid.nx) {
+            crate::stop::check()?;
+        }
+        rests.push(
+            surface
+                .drop_cutter(&grown, p)
+                .map_or(f64::NEG_INFINITY, |c| c.z + lift),
+        );
+    }
+    let walls = Walls {
+        surface,
+        cutter,
+        grown,
+        lift,
+        area,
+        min_slope: op.min_slope,
+        tolerance,
+        precision: (tolerance / 100.0).min(1e-7),
+        grid,
+        rests,
+    };
+    let mut b = PathBuilder::new();
+    match &op.ramp {
+        Some(r) => ramp::ramp_down(&mut b, op, r, &levels, &walls)?,
+        None => level_by_level(&mut b, op, &levels, &walls)?,
+    }
     let Some(end) = b.at() else {
-        return Err(CamError::new(
+        return Err(CamError::nothing(
             "The waterline finishing has nothing to cut between its top and bottom.",
         ));
     };
     b.rapid([end[0], end[1], op.heights.clearance]);
     Ok(b.finish())
 }
+
+#[cfg(test)]
+mod ramp_tests;
 
 #[cfg(test)]
 mod tests {
@@ -254,7 +340,7 @@ mod tests {
         mesh
     }
 
-    fn op(top: f64, bottom: f64, step_down: f64) -> WaterlineOp {
+    pub(super) fn op(top: f64, bottom: f64, step_down: f64) -> WaterlineOp {
         WaterlineOp {
             boundary: None,
             depths: Depths {
@@ -265,12 +351,14 @@ mod tests {
             heights: Heights {
                 clearance: 15.0,
                 retract: 5.0,
+                feed: None,
             },
             min_slope: None,
             stock_to_leave: 0.0,
             direction: Direction::Climb,
             cutting: cutting(),
             tolerance: None,
+            ramp: None,
         }
     }
 
@@ -385,18 +473,5 @@ mod tests {
         // Every slope: the shallow levels too.
         let path = waterline(&op(0.0, -18.0, 2.0), &surface, &ball(1, 2.0 * r)).unwrap();
         assert!(cuts(&path).iter().any(|p| (p[2] + 2.0).abs() < 1e-9));
-    }
-
-    #[test]
-    fn a_contour_is_cut_where_it_is_kept() {
-        let pts = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let all = pieces_of(&pts, &[true; 4], true);
-        assert_eq!(all.len(), 1);
-        assert!(all[0].closed);
-        let some = pieces_of(&pts, &[true, false, true, true], true);
-        assert_eq!(some.len(), 1);
-        assert_eq!(some[0].points, vec![[1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]);
-        assert!(!some[0].closed);
-        assert!(pieces_of(&pts, &[false, true, false, true], false).is_empty());
     }
 }

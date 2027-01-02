@@ -8,8 +8,9 @@
 #     ribbon, its Browser and its navigation bar, the Docked view's top
 #     below the ribbon (expect-design-chrome);
 #   - a right-click on a tab: the tabs' menu (mitcad#1975); one on the
-#     free end of the ribbon's tab row: the window's menu of its
-#     panels has no Toolbar, whose entry had hidden the whole Docked ribbon
+#     free end of the ribbon's tab row: the tabs' menu, in the Docked
+#     layout followed by the window's menu of its panels (mitcad#5007),
+#     which has no Toolbar, whose entry had hidden the whole Docked ribbon
 #     of that design (its menu is logged in the Docked layout only: the
 #     Floating window has no docks to offer);
 #   - with the two designs, the Start page from the top bar's Home and back
@@ -17,8 +18,7 @@
 #     hidden over the page in either layout, the Docked top bar's title row
 #     staying, and the panel back after it (the wrappers check the Docked
 #     lines).
-# Run by tools/ui-docked-ribbon-test.sh (Linux) and
-# tools/ui-windows-docked-ribbon-test.ps1 (Windows).
+# Run by tools/ui-docked-ribbon-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 window-resize 1280 800
@@ -32,10 +32,11 @@ wait-log '^Ribbon tabs menu BUILD: '
 wait-idle
 expect-no-log '^Window context menu: '
 
-# The window's own menu from the free end of the ribbon's tab row: its
-# panels, no Toolbar.
+# The free end of the ribbon's tab row: the tabs' menu, in the Docked
+# layout with the window's panels after it, no Toolbar (mitcad#5007).
 mark
 context-menu-logged '^Ribbon free at ' cancel
+wait-log '^Ribbon panel menu [A-Z_ ]+: '
 wait-idle
 expect-no-log '^Window context menu: (.* \| )?Toolbar( \| |$)'
 expect-design-chrome
@@ -43,7 +44,7 @@ expect-design-chrome
 # Build > Profile: a member placed at the origin (Enter).
 mark
 click-logged '^Ribbon tab BUILD at '
-wait-log '^Ribbon BUILD/PROFILE at ' 10
+wait-log '^Ribbon BUILD/PLACE at ' 10
 command build.profile
 wait-log '^Command Profile started' 30
 wait-log '^Inspect Profile: place grounded' 30
@@ -80,11 +81,31 @@ expect-model-bodies 0 0
 expect-design-chrome
 
 # The Start page with two designs: the designs' tabs lead back.
+mark
+click-logged '^Ribbon tab START at '
+wait-log '^Start page shown$'
+wait-idle
+mark
+document-tab-click 1
+wait-log '^Start page left by the design.s tab$'
+wait-log '^Start page hidden$'
+wait-idle
+expect-model-bodies 0 0
+expect-design-chrome
+
+# The second design left on the Start page while the first is shown: one
+# click on its tab shows the design (mitcad#3041).
 sleep 300
 mark
 click-logged '^Ribbon tab START at '
 wait-log '^Start page shown$'
 wait-idle
+mark
+document-tab-click 0
+wait-idle
+expect-model-bodies 1 400000
+expect-no-log '^Start page (left by the design.s tab|hidden|shown)$'
+sleep 300
 mark
 document-tab-click 1
 wait-log '^Start page left by the design.s tab$'

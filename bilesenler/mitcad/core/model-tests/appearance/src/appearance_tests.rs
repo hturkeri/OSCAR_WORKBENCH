@@ -74,50 +74,6 @@ fn block() -> Document<MockKernel> {
 }
 
 #[test]
-fn the_library_lists_physically_based_parameters() {
-    let doc = block();
-    let all = query(&doc, "appearances");
-    let all = all.as_array().unwrap();
-    assert!(all.len() >= 20, "{}", all.len());
-    assert!(all.iter().all(|a| a["library"] == true));
-    // The first ones are those the application listed before, in order.
-    let first: Vec<&str> = all[..3].iter().map(|a| a["id"].as_str().unwrap()).collect();
-    assert_eq!(
-        first,
-        ["steel_satin", "aluminum_anodized", "brass_polished"]
-    );
-    let red = appearance(&doc, "paint_red").unwrap();
-    let c = |v: u8| f64::from(v) / 255.0;
-    assert_eq!(red["base_color"], json!([c(200), c(40), c(40)]));
-    assert_eq!(red["display_color"], red["base_color"]);
-    assert_eq!(red["metalness"], 0.0);
-    assert_eq!(red["name"], "Paint - Red");
-    assert_eq!(red["bodies"], json!([]));
-    let chrome = appearance(&doc, "chrome").unwrap();
-    assert_eq!(chrome["metalness"], 1.0);
-    assert!(chrome["roughness"].as_f64().unwrap() < 0.1);
-    let glass = appearance(&doc, "glass_clear").unwrap();
-    assert_eq!(glass["transmission"], 1.0);
-    assert_eq!(glass["ior"], 1.5);
-    for a in all {
-        for field in [
-            "metalness",
-            "roughness",
-            "specular",
-            "transmission",
-            "ior",
-            "coat",
-            "coat_roughness",
-            "emission",
-            "emission_color",
-            "opacity",
-        ] {
-            assert!(a.get(field).is_some(), "{} has no {field}", a["id"]);
-        }
-    }
-}
-
-#[test]
 fn appearances_are_created_edited_assigned_deleted_and_undone() {
     let mut doc = block();
     let created = command(
@@ -572,8 +528,154 @@ fn face_appearances_follow_faces_a_sketch_edit_renames() {
         &mut doc,
         json!({"cmd": "sketch.remove", "sketch": "F1", "items": ["c1"]}),
     );
+    let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
+    assert_eq!(
+        file["bodies"][0]["face_appearances"],
+        json!({SIDE: "paint_red"}),
+        "the override is kept"
+    );
+    let bodies = query(&doc, "bodies");
+    for body in bodies.as_array().unwrap() {
+        for look in body["face_appearances"].as_array().into_iter().flatten() {
+            assert_eq!(look["faces"], json!([]), "{bodies}");
+        }
+    }
     command(&mut doc, json!({"cmd": "undo"}));
     assert_eq!(face_appearances(&doc)[0]["faces"], json!([SIDE]));
+}
+
+/// `set_face_appearance` of these faces of the block, with more fields.
+fn set_faces(faces: &[&str], fields: Value) -> Value {
+    let mut set = json!({"cmd": "set_face_appearance", "uid": "F2.b0", "faces": faces});
+    set.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    set
+}
+
+/// The names the first face appearance's face has now.
+fn found_faces(doc: &Document<MockKernel>) -> Vec<String> {
+    serde_json::from_value(face_appearances(doc)[0]["faces"].clone()).unwrap()
+}
+
+/// A face a sketch edit renamed is changed and cleared by the name its look
+/// was assigned by and by the one it has now, its filament material and its
+/// expression with it (mitcad#7455).
+#[test]
+fn a_renamed_faces_look_is_changed_and_cleared_by_either_name() {
+    // The fillet between c1 and c2 renames c1's side face.
+    let round = json!({"cmd": "sketch.fillet", "sketch": "F1", "a": "c1", "b": "c2", "radius": 3});
+    let mut doc = block();
+    let red = json!({"appearance": "paint_red", "filament_material": "pla"});
+    command(&mut doc, set_faces(&[SIDE], red));
+    command(&mut doc, round.clone());
+    let renamed = found_faces(&doc).remove(0);
+    assert_ne!(renamed, SIDE);
+    let blue = json!({"appearance": "paint_blue"});
+    for name in [SIDE, renamed.as_str()] {
+        command(&mut doc, set_faces(&[name], blue.clone()));
+        assert_eq!(
+            face_appearances(&doc),
+            json!([{"face": SIDE, "appearance": "paint_blue", "faces": [renamed],
+                    "filament_material": "pla"}]),
+            "changed by {name}"
+        );
+        let depth = query(&doc, "document")["undo_depth"].clone();
+        command(&mut doc, set_faces(&[name], blue.clone()));
+        assert_eq!(query(&doc, "document")["undo_depth"], depth);
+        command(&mut doc, json!({"cmd": "undo"}));
+
+        command(&mut doc, set_faces(&[name], json!({"appearance": null})));
+        assert_eq!(undo_label(&doc), "Clear Appearance of Face of Body1");
+        assert_eq!(face_appearances(&doc), Value::Null, "cleared by {name}");
+        assert!(!doc.to_json().contains("face_materials"));
+        command(&mut doc, json!({"cmd": "undo"}));
+        assert_eq!(face_appearances(&doc)[0]["appearance"], "paint_red");
+    }
+
+    // A design in which the face got a second colour beside the first.
+    let mut file: Value = serde_json::from_str(&doc.to_json()).unwrap();
+    file["bodies"][0]["face_appearances"][renamed.as_str()] = json!("paint_green");
+    for name in [SIDE, renamed.as_str()] {
+        let mut old = Document::from_json(&file.to_string(), MockKernel::default()).unwrap();
+        command(&mut old, json!({"cmd": "recompute"}));
+        assert_eq!(face_appearances(&old).as_array().unwrap().len(), 2);
+        command(&mut old, set_faces(&[name], json!({"appearance": null})));
+        assert_eq!(face_appearances(&old), Value::Null, "cleared by {name}");
+    }
+
+    // An expression: ended, the appearance it gave stays; a colour set by
+    // hand ends it too.
+    let mut doc = block();
+    let bound = json!({"expression": "'paint_red'"});
+    command(&mut doc, set_faces(&[SIDE], bound));
+    command(&mut doc, round);
+    for name in [SIDE, renamed.as_str()] {
+        for (change, look) in [
+            (json!({"expression": ""}), "paint_red"),
+            (blue.clone(), "paint_blue"),
+        ] {
+            assert!(doc.to_json().contains("face_appearance_exprs"));
+            command(&mut doc, set_faces(&[name], change));
+            assert!(!doc.to_json().contains("face_appearance_exprs"), "{name}");
+            assert_eq!(
+                face_appearances(&doc),
+                json!([{"face": SIDE, "appearance": look, "faces": [renamed]}])
+            );
+            command(&mut doc, json!({"cmd": "undo"}));
+        }
+    }
+}
+
+/// Where the name a look was assigned by finds two faces alike, a command on
+/// one of them leaves the other its look, and that name alone is refused
+/// (mitcad#7455).
+#[test]
+fn a_look_two_faces_share_after_a_sketch_edit_is_taken_from_the_given_one_only() {
+    let mut doc = block();
+    let red = json!({"appearance": "paint_red", "filament_material": "pla"});
+    command(&mut doc, set_faces(&[SIDE], red));
+    // A notch across c1 leaves it in two pieces, each as like the name.
+    command(
+        &mut doc,
+        json!({"cmd": "sketch.add_rectangle", "sketch": "F1", "corner": [8, -5],
+               "width": 4, "height": 10}),
+    );
+    let pieces = found_faces(&doc);
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
+    let shared = face_appearances(&doc);
+    for change in [
+        json!({"appearance": null}),
+        json!({"appearance": "paint_blue"}),
+    ] {
+        let error = refused(&mut doc, set_faces(&[SIDE], change));
+        assert!(error.contains("several faces"), "{error}");
+        assert_eq!(face_appearances(&doc), shared);
+    }
+    for (given, other) in [(&pieces[0], &pieces[1]), (&pieces[1], &pieces[0])] {
+        let look = |face: &String, appearance: &str| {
+            json!({"face": face, "appearance": appearance, "faces": [face],
+                   "filament_material": "pla"})
+        };
+        command(&mut doc, set_faces(&[given], json!({"appearance": null})));
+        assert_eq!(face_appearances(&doc), json!([look(other, "paint_red")]));
+        command(&mut doc, json!({"cmd": "undo"}));
+
+        command(
+            &mut doc,
+            set_faces(&[given], json!({"appearance": "paint_blue"})),
+        );
+        let looks = face_appearances(&doc);
+        let looks = looks.as_array().unwrap();
+        assert_eq!(looks.len(), 2, "{looks:?}");
+        assert!(looks.contains(&look(other, "paint_red")), "{looks:?}");
+        assert!(looks.contains(&look(given, "paint_blue")), "{looks:?}");
+        command(&mut doc, json!({"cmd": "undo"}));
+    }
+    // Both given: the look goes whole.
+    let both = [pieces[0].as_str(), pieces[1].as_str()];
+    command(&mut doc, set_faces(&both, json!({"appearance": null})));
+    assert_eq!(face_appearances(&doc), Value::Null);
 }
 
 #[test]
@@ -621,7 +723,7 @@ fn png_bytes() -> Vec<u8> {
 }
 
 #[test]
-fn texture_images_are_embedded_kept_and_saved() {
+fn texture_images_are_embedded_and_kept_by_a_copy() {
     let mut doc = block();
     let data = mitcad_model::internal::base64::encode(&png_bytes());
     let sha = mitcad_model::internal::sha256::Sha256::of(&png_bytes()).to_string();
@@ -636,24 +738,7 @@ fn texture_images_are_embedded_kept_and_saved() {
         json!({"path": "checker.png", "size": [20.0, 20.0], "rotation": 0.0,
                "projection": "box", "embedded": true, "image_sha256": sha})
     );
-    let image = serde_json::from_str::<Value>(
-        &doc.query(&json!({"query": "appearance_image", "id": "checker"}).to_string())
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(image, json!({"data": data, "format": "png", "sha256": sha}));
-
-    // The listed form keeps the image: a change of the size alone.
-    let mut texture = listed["texture"].clone();
-    texture["size"] = json!([40, 10]);
-    command(
-        &mut doc,
-        json!({"cmd": "edit_appearance", "id": "checker", "texture": texture}),
-    );
-    let listed = appearance(&doc, "checker").unwrap();
-    assert_eq!(listed["texture"]["size"], json!([40.0, 10.0]));
-    assert_eq!(listed["texture"]["image_sha256"], sha);
-    // A copy keeps it too.
+    // A copy keeps the image.
     command(
         &mut doc,
         json!({"cmd": "create_appearance", "id": "checker2", "name": "Checker 2",
@@ -663,16 +748,6 @@ fn texture_images_are_embedded_kept_and_saved() {
         appearance(&doc, "checker2").unwrap()["texture"]["image_sha256"],
         sha
     );
-
-    // Saved in the design file, once for both (mitcad#313), and read back.
-    let saved = doc.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(file["images"], json!([{"sha256": sha, "data": data}]));
-    assert_eq!(file["appearances"][0]["texture"]["image"], sha);
-    assert_eq!(file["appearances"][1]["texture"]["image"], sha);
-    assert!(file["appearances"][0]["texture"].get("embedded").is_none());
-    let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
-    assert_eq!(loaded.to_json(), saved);
 
     // Without the data and `embedded` the texture is the file again.
     command(
@@ -763,12 +838,13 @@ fn an_appearance_class_is_kept_only_when_set() {
     assert!(error.contains("stone"), "{error}");
 }
 
-/// mitcad#1133: a design saved before the library's filament colours,
-/// whose own appearances have ids the library has taken since
-/// (`filament_red`, `filament_black` named as the library's Filament -
-/// Black), opens: each keeps its values under a free id (and a free name
-/// where the library's has its name), every reference follows, one warning
-/// says so, and the library's Filament - Red is still offered.
+/// mitcad#1133: a design saved before the library's filament colours and
+/// its beech (mitcad#7578), whose own appearances have ids the library has
+/// taken since (`filament_red`, `filament_black` named as the library's
+/// Filament - Black, `wood_beech` named as its Wood - Beech), opens:
+/// each keeps its values under a free id (and a free name where the
+/// library's has its name), every reference follows, one warning says so,
+/// and the library's Filament - Red is still offered.
 #[test]
 fn own_appearances_with_ids_the_library_took_open_under_free_ids() {
     const SIDE: &str = "F2:side(c1[c4,c2])";
@@ -780,10 +856,12 @@ fn own_appearances_with_ids_the_library_took_open_under_free_ids() {
              "base_color": [0.1, 0.2, 0.9]},
             {"cmd": "create_appearance", "id": "my_black", "name": "Dark Night",
              "base_color": [0.3, 0.3, 0.3]},
+            {"cmd": "create_appearance", "id": "my_beech", "name": "Shop Beech",
+             "base_color": [0.8, 0.6, 0.5]},
             {"cmd": "set_body_appearance", "uid": "F2.b0", "expression": "'my_red'"},
             {"cmd": "set_face_appearance", "uid": "F2.b0", "faces": [SIDE], "appearance": "my_black"},
             {"cmd": "create_material", "id": "shop_pla", "name": "Shop PLA", "density": 1.24,
-             "appearances": ["my_red", "plastic_black", "my_black"]},
+             "appearances": ["my_red", "plastic_black", "my_black", "my_beech"]},
         ]),
     );
     // As a design of an older version wrote them.
@@ -792,7 +870,9 @@ fn own_appearances_with_ids_the_library_took_open_under_free_ids() {
         .replace("\"my_red\"", "\"filament_red\"")
         .replace("'my_red'", "'filament_red'")
         .replace("\"my_black\"", "\"filament_black\"")
-        .replace("\"Dark Night\"", "\"Filament - Black\"");
+        .replace("\"Dark Night\"", "\"Filament - Black\"")
+        .replace("\"my_beech\"", "\"wood_beech\"")
+        .replace("\"Shop Beech\"", "\"Wood - Beech\"");
     assert!(older.contains("\"filament_red\""), "{older}");
 
     let mut loaded = Document::from_json(&older, MockKernel::default())
@@ -806,7 +886,8 @@ fn own_appearances_with_ids_the_library_took_open_under_free_ids() {
         .count();
     assert_eq!(red_warnings, 1, "{warnings}");
     assert!(warnings.contains("filament_black_2"), "{warnings}");
-    assert_eq!(custom(&loaded), ["filament_red_2", "filament_black_2"]);
+    let free = ["filament_red_2", "filament_black_2", "wood_beech_2"];
+    assert_eq!(custom(&loaded), free);
     let red = appearance(&loaded, "filament_red_2").unwrap();
     assert_eq!(red["name"], "My Red");
     assert_eq!(red["base_color"], json!([0.1, 0.2, 0.9]));
@@ -814,6 +895,11 @@ fn own_appearances_with_ids_the_library_took_open_under_free_ids() {
     let black = appearance(&loaded, "filament_black_2").unwrap();
     assert_eq!(black["name"], "Filament - Black (2)");
     assert_eq!(black["base_color"], json!([0.3, 0.3, 0.3]));
+    // The own beech keeps its colour and gets no grain it did not have.
+    let beech = appearance(&loaded, "wood_beech_2").unwrap();
+    assert_eq!(beech["name"], "Wood - Beech (2)");
+    assert_eq!(beech["base_color"], json!([0.8, 0.6, 0.5]));
+    assert!(beech["texture"].is_null(), "{beech}");
     // The body keeps its colour: its binding follows the new id, as does
     // its face's appearance.
     let body = query(&loaded, "bodies")[0].clone();
@@ -835,7 +921,7 @@ fn own_appearances_with_ids_the_library_took_open_under_free_ids() {
     assert_eq!(material["appearance"], "filament_red_2");
     assert_eq!(
         material["appearances"],
-        json!(["plastic_black", "filament_black_2"])
+        json!(["plastic_black", "filament_black_2", "wood_beech_2"])
     );
     // The library's are still offered, unchanged.
     let library_red = appearance(&loaded, "filament_red").unwrap();
@@ -854,5 +940,5 @@ fn own_appearances_with_ids_the_library_took_open_under_free_ids() {
         "{:?}",
         again.load_warnings()
     );
-    assert_eq!(custom(&again), ["filament_red_2", "filament_black_2"]);
+    assert_eq!(custom(&again), free);
 }

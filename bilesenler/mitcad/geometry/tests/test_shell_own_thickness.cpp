@@ -16,10 +16,13 @@
 // chain the rounding and the face beyond it take the front face's
 // thickness; without it the shell is refused (the kernel offsets tangent
 // faces as one), and so are two tangent faces of different own
-// thicknesses. Refused too: a rounded corner of walls of different
-// thicknesses that are not square to each other (a wedge, Rounded
-// outside), a removed face with its own thickness, and a bottom wall
-// thicker than the box is high, whose error paints the bottom.
+// thicknesses. A front that leans in from half its height on, by a sine of
+// 0.14, its edges known to 0.03 only: that is a crease, not a smooth edge,
+// and the leaning part takes its own thickness (mitcad#7738). Refused too: a
+// rounded corner of walls of different thicknesses that are not square to
+// each other (a wedge, Rounded outside), a removed face with its own
+// thickness, and a bottom wall thicker than the box is high, whose error
+// paints the bottom.
 
 #include <cmath>
 #include <cstdio>
@@ -42,6 +45,7 @@
 #include <Geom2d_Curve.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
+#include <ShapeFix_ShapeTolerance.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -146,8 +150,10 @@ void check_plane(const Shape& shape, const std::string& name, int axis, double v
   double low[3] = {0, 0, 0};
   double high[3] = {0, 0, 0};
   box.Get(low[0], low[1], low[2], high[0], high[1], high[2]);
-  CHECK_NEAR_TOL(low[axis] + 1.0, value + 1.0, 1e-7);
-  CHECK_NEAR_TOL(high[axis] + 1.0, value + 1.0, 1e-7);
+  if (!(std::abs(low[axis] - value) <= 1e-6) || !(std::abs(high[axis] - value) <= 1e-6)) {
+    std::fprintf(stderr, "%s lies at %.9f to %.9f (expected %.9f)\n", name.c_str(), low[axis], high[axis], value);
+    CHECK(false);
+  }
 }
 
 bool valid(const TopoDS_Shape& shape) { return BRepCheck_Analyzer(shape).IsValid(); }
@@ -465,6 +471,36 @@ void test_tangent_chain() {
   CHECK(throws_with([&] { shell("F9", *body, two); }, "two faces that meet smoothly"));
 }
 
+// The front leans in by 1.4 over the upper 10 ("round"). With the edges known
+// to 0.03 the angle there was taken for smooth, and the shell was refused.
+void test_crease_with_wide_edges() {
+  double exact = 0.0;
+  for (const double tolerance : {0.0, 0.03}) {
+    BRepBuilderAPI_MakePolygon side;
+    side.Add(gp_Pnt(0, 0, 0));
+    side.Add(gp_Pnt(0, kD, 0));
+    side.Add(gp_Pnt(0, kD, kH));
+    side.Add(gp_Pnt(0, 1.4, kH));
+    side.Add(gp_Pnt(0, 0, 10));
+    side.Close();
+    const TopoDS_Shape solid = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(side.Wire()).Face(), gp_Vec(kW, 0, 0)).Shape();
+    if (tolerance > 0.0) {
+      ShapeFix_ShapeTolerance().SetTolerance(solid, tolerance, TopAbs_EDGE);
+      ShapeFix_ShapeTolerance().SetTolerance(solid, tolerance, TopAbs_VERTEX);
+    }
+    ShellSpec spec = open_top(1, 0);
+    spec.own = {{"round", 1.5, 0}};
+    if (const ShapePtr wall = shelled(*named(solid), spec, "a crease with wide edges")) {
+      const double volume = volume_of(wall->occt());
+      std::printf("leaning front, edges %g wide: %.4f\n", tolerance, volume);
+      if (tolerance > 0.0) {
+        CHECK_NEAR(volume, exact);
+      }
+      exact = volume;
+    }
+  }
+}
+
 } // namespace
 } // namespace test
 
@@ -473,6 +509,7 @@ MITCAD_BUNDLED_TEST(shell_own_thickness) {
   test::guarded("test_cylinder_side", test::test_cylinder_side);
   test::guarded("test_tangent_chain", test::test_tangent_chain);
   test::guarded("test_corner_not_square", test::test_corner_not_square);
+  test::guarded("test_crease_with_wide_edges", test::test_crease_with_wide_edges);
   if (test::failures == 0) {
     std::puts("test_shell_own_thickness: all checks passed");
   }

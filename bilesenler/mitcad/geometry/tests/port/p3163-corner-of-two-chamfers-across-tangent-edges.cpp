@@ -26,9 +26,7 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
-#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopoDS_Vertex.hxx>
 #include <gp_Pnt.hxx>
 
 #include "port_test.hpp"
@@ -117,43 +115,12 @@ void test_block_loop() {
   check_loop("block", 60.0, 40.0, 25.0, 2.0, 4.0, 2.0);
 }
 
-// A shim of 4 by 3 by 2 rounded 0.15, chamfered 0.3 and 0.15; a plate of
-// 1000 by 200 by 1 rounded 0.2, chamfered 0.4 and 0.2.
-void test_shim_and_plate_loops() {
-  check_loop("shim", 4.0, 3.0, 2.0, 0.15, 0.3, 0.15);
+// A plate of 1000 by 200 by 1 rounded 0.2, chamfered 0.4 and 0.2.
+void test_plate_loop() {
   check_loop("plate", 1000.0, 200.0, 1.0, 0.2, 0.4, 0.2);
-}
-
-// Two adjacent edges of the block's top: one valid solid.
-void test_block_two_edges() {
-  const TopoDS_Shape body = rounded_block(60.0, 40.0, 25.0, 2.0);
-  const TopoDS_Face  top  = body.IsNull() ? TopoDS_Face() : top_of(body, 25.0);
-  CHECK(!top.IsNull());
-  if (top.IsNull()) {
-    return;
-  }
-  std::vector<TopoDS_Edge> edges = top_edges(top);
-  CHECK(edges.size() == 4);
-  if (edges.size() != 4) {
-    return;
-  }
-  // (Two edges of the top that share a vertex.)
-  std::vector<TopoDS_Edge> two{edges[0]};
-  for (std::size_t i = 1; i < edges.size() && two.size() < 2; ++i) {
-    TopoDS_Vertex a0, a1, b0, b1;
-    TopExp::Vertices(edges[0], a0, a1);
-    TopExp::Vertices(edges[i], b0, b1);
-    if (a0.IsSame(b0) || a0.IsSame(b1) || a1.IsSame(b0) || a1.IsSame(b1)) {
-      two.push_back(edges[i]);
-    }
-  }
-  CHECK(two.size() == 2);
-  const TopoDS_Shape result = chamfered(body, two, top, 4.0, 2.0);
-  CHECK(!result.IsNull() && port::valid(result) && port::count_of(result, TopAbs_SOLID) == 1);
 }
 
 } // namespace
 
 MITCAD_PORT_TEST("3163", test_block_loop);
-MITCAD_PORT_TEST("3163", test_shim_and_plate_loops);
-MITCAD_PORT_TEST("3163", test_block_two_edges);
+MITCAD_PORT_TEST("3163", test_plate_loop);

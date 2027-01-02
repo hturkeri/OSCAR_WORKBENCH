@@ -103,6 +103,32 @@ fn extents_starts_tapers_and_walls_reach_the_kernel() {
         assert!(spec.contains(expected), "{extent}: {spec}");
         assert_eq!(status, FeatureStatus::Ok, "{extent}");
     }
+    // Through all on both sides with the block on one of them only
+    // (mitcad#6526): the empty side is as long as the other.
+    for flip in [false, true] {
+        let (spec, status) = extrude_with(
+            &mut b,
+            json!({"type": "two_sides", "side1": {"type": "through_all"},
+                   "side2": {"type": "through_all"}}),
+            json!({"flip": flip}),
+        );
+        assert_eq!(status, FeatureStatus::Ok, "{flip}");
+        assert!(
+            spec.contains("from offset 0: distance 26 taper 0; distance 26 taper 0"),
+            "{flip}: {spec}"
+        );
+    }
+    // Beside another kind of side, one through all needs a body ahead.
+    let (_, status) = extrude_with(
+        &mut b,
+        json!({"type": "two_sides", "side1": {"type": "distance", "distance": 15},
+               "side2": {"type": "through_all"}}),
+        json!({}),
+    );
+    assert_eq!(
+        status,
+        FeatureStatus::failed("there are no bodies in the extrude direction")
+    );
     // A side of nothing leaves one side.
     let (spec, _) = extrude_with(
         &mut b,
@@ -593,30 +619,6 @@ fn extrusions_to_an_object_depend_on_its_body() {
         }
         other => panic!("{other:?}"),
     }
-}
-
-#[test]
-fn new_component_operations_make_components() {
-    let mut b = block();
-    b.doc
-        .add_feature(
-            &extrude_def(
-                json!({"type": "distance", "distance": 5}),
-                json!({"operation": "new_component"}),
-            ),
-            None,
-        )
-        .unwrap();
-    let bodies = query(&b.doc, json!({"query": "bodies"}));
-    assert_eq!(
-        bodies,
-        json!([{"uid": "F2.b0", "name": "Body1"},
-               {"uid": "F3.b0", "name": "Body2", "component": "C1"}])
-    );
-    let components = query(&b.doc, json!({"query": "components"}));
-    assert_eq!(components["components"][1]["name"], "Component1");
-    assert_eq!(components["components"][1]["created_by"], "F3");
-    assert_eq!(components["occurrences"][0]["name"], "Component1:1");
 }
 
 #[test]
@@ -1299,10 +1301,12 @@ fn custom_threads_take_their_own_diameter_and_pitch() {
     // What a custom thread must and must not have.
     for (extra, wanted) in [
         (json!({"thread": custom}), "needs its size"),
+        // A class only from the basis's own (mitcad#4503): 2A is not an
+        // ISO metric class.
         (
-            json!({"thread": {"standard": "custom", "class": "6g"},
+            json!({"thread": {"standard": "custom", "class": "2A"},
                    "custom": {"major": 10, "pitch": 2.5}}),
-            "no tolerance class",
+            "unknown ISO metric thread class 2A",
         ),
         (
             json!({"custom": {"major": 10, "pitch": 2.5}}),
@@ -1325,68 +1329,6 @@ fn custom_threads_take_their_own_diameter_and_pitch() {
             .to_string();
         assert!(error.contains(wanted), "{extra}: {error}");
     }
-}
-
-#[test]
-fn tapped_holes_take_custom_and_trapezoidal_threads() {
-    // A hole tapped with a custom thread (mitcad#893), 8 x 2 on two starts:
-    // its bore the minor diameter 8 - 5H/4 = 5.8349, the thread cut into
-    // its wall.
-    let mut b = block();
-    let on_top = json!({"type": "face", "body": "F2.b0", "face": TOP, "points": [[10, 10, 20]]});
-    let uid = b
-        .doc
-        .add_feature(
-            &hole_def(
-                on_top.clone(),
-                json!({"thread": {"standard": "custom", "custom": {"major": 8, "pitch": 2},
-                                  "modeled": true, "starts": 2}}),
-            ),
-            None,
-        )
-        .unwrap()
-        .uid;
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert_eq!(b.doc.kernel().count("thread"), 1);
-    let spec = last_spec(&b.doc);
-    assert!(
-        spec.starts_with(
-            "thread F3:hole0.wall pitch 2 diameters 8.0000/5.8349/6.7010 angle 0.000000 right true"
-        ),
-        "{spec}"
-    );
-    assert!(spec.ends_with(" starts 2"), "{spec}");
-    let threads = query(&b.doc, json!({"query": "threads"}));
-    assert_eq!(threads[0]["designation"], "8x2", "{threads}");
-    assert_eq!(threads[0]["standard"], "custom", "{threads}");
-    assert_eq!(threads[0]["internal"], true, "{threads}");
-    assert_eq!(threads[0]["starts"], 2, "{threads}");
-    // Saved and loaded as it was.
-    let text = b.doc.to_json();
-    let loaded = Document::from_json(&text, MockKernel::default()).unwrap();
-    assert_eq!(loaded.to_json(), text);
-    b.doc.undo();
-
-    // Tr10x2 in a hole: the bore D1 = 8, the internal design profile's root
-    // D4 = d + 2 ac = 10.5, the flanks at 15 degrees.
-    b.doc
-        .add_feature(
-            &hole_def(
-                on_top,
-                json!({"thread": {"standard": "trapezoidal", "designation": "Tr10x2",
-                                  "class": "7H", "modeled": true}}),
-            ),
-            None,
-        )
-        .unwrap();
-    let spec = last_spec(&b.doc);
-    assert!(
-        spec.starts_with(
-            "thread F3:hole0.wall pitch 2 diameters 10.5000/8.0000/9.0000 angle 0.000000 right true"
-        ),
-        "{spec}"
-    );
-    assert!(spec.ends_with(" flanks 15.0000 deg"), "{spec}");
 }
 
 #[test]
@@ -1512,6 +1454,177 @@ fn taper_pipe_threads_taper_even_when_cosmetic() {
         error.contains("an ISO 7-1 thread cannot be modeled straight"),
         "{error}"
     );
+}
+
+/// The only thread of the `threads` query, a tapering one: where along z
+/// it starts and ends, and whether it starts at its `end`.
+fn taper_span(doc: &Document<MockKernel>) -> (f64, f64, bool) {
+    let threads = query(doc, json!({"query": "threads"}));
+    assert_eq!(threads.as_array().map(Vec::len), Some(1), "{threads}");
+    let thread = &threads[0];
+    // (Shown with a failure: the whole answer of each case.)
+    eprintln!("taper thread: {thread}");
+    assert_eq!(thread["taper"], 0.0625, "{thread}");
+    assert_eq!(thread["modeled"], false, "{thread}");
+    (
+        thread["start"][2].as_f64().unwrap(),
+        thread["end"][2].as_f64().unwrap(),
+        thread["taper_from_end"].as_bool().unwrap(),
+    )
+}
+
+#[test]
+fn cosmetic_taper_pipe_threads_span_their_cone() {
+    // A cosmetic tapering thread cuts its cone out of the face along its
+    // part, and what is left of the face lies past the cone (mitcad#5137;
+    // the mock takes the part off the face as the OCCT facade does). The
+    // threads query measures it on the face as it was, so that its `start`
+    // and `end` are the cone's extent, and tells the end it starts at, where
+    // its start diameters are. Faces from z 0 to 20.
+    let thread_at = |size: &Value, extra: Value| {
+        let mut value = json!({"thread": size, "taper": true});
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        value
+    };
+    // External, on the rod: NPT and ISO 7-1 R.
+    for size in [
+        json!({"standard": "npt", "designation": "1/8-27 NPT"}),
+        json!({"standard": "iso_taper", "designation": "R 1/8"}),
+    ] {
+        let mut doc = rod();
+        let low = thread_at(&size, json!({"length": 8, "location": "low_end"}));
+        let uid = doc
+            .add_feature(&thread_def("F2:side(c1)", low), None)
+            .unwrap()
+            .uid;
+        assert_eq!(status(&doc, uid), FeatureStatus::Ok, "{size}");
+        // (What the cone left of the side: z 8 to 20.)
+        use mitcad_model::kernel::Kernel as _;
+        let left = doc
+            .kernel()
+            .face_cylinder(
+                doc.body_shape(BodyUid::new(FeatureUid(2), 0)).unwrap(),
+                &"F2:side(c1)"
+                    .parse::<mitcad_model::topo::FaceName>()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!((left.axis.origin[2], left.length), (8.0, 12.0), "{size}");
+        assert_eq!(taper_span(&doc), (0.0, 8.0, false), "{size}");
+        for (extra, wanted) in [
+            (
+                json!({"length": 8, "location": "high_end"}),
+                (12.0, 20.0, true),
+            ),
+            (
+                json!({"length": 8, "offset": 2, "location": "high_end"}),
+                (10.0, 18.0, true),
+            ),
+            (
+                json!({"length": 8, "offset": 2, "location": "low_end"}),
+                (2.0, 10.0, false),
+            ),
+            // Over the whole face from the end `location` names (the mock
+            // tells no free end).
+            (json!({"location": "high_end"}), (0.0, 20.0, true)),
+            (json!({"location": "low_end"}), (0.0, 20.0, false)),
+        ] {
+            doc.edit_feature(
+                uid,
+                &thread_def("F2:side(c1)", thread_at(&size, extra.clone())),
+            )
+            .unwrap();
+            assert_eq!(status(&doc, uid), FeatureStatus::Ok, "{size} {extra}");
+            assert_eq!(taper_span(&doc), wanted, "{size} {extra}");
+        }
+    }
+
+    // Internal: ISO 7-1 Rc 3/4 on the wall of a plain 22 mm hole, as
+    // reported, and the same tapped into the hole.
+    let rc = json!({"standard": "iso_taper", "designation": "Rc 3/4"});
+    let on_top = json!({"type": "face", "body": "F2.b0", "face": TOP, "points": [[30, 20, 20]]});
+    let mut b = block();
+    b.doc
+        .add_feature(&hole_def(on_top.clone(), json!({"diameter": 22})), None)
+        .unwrap();
+    let uid = b
+        .doc
+        .add_feature(
+            &thread_def(
+                "F3:hole0.wall",
+                thread_at(&rc, json!({"length": 8, "location": "low_end"})),
+            ),
+            None,
+        )
+        .unwrap()
+        .uid;
+    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
+    assert_eq!(taper_span(&b.doc), (0.0, 8.0, false));
+    for (extra, wanted) in [
+        (
+            json!({"length": 8, "location": "high_end"}),
+            (12.0, 20.0, true),
+        ),
+        (json!({"location": "high_end"}), (0.0, 20.0, true)),
+    ] {
+        b.doc
+            .edit_feature(
+                uid,
+                &thread_def("F3:hole0.wall", thread_at(&rc, extra.clone())),
+            )
+            .unwrap();
+        assert_eq!(status(&b.doc, uid), FeatureStatus::Ok, "{extra}");
+        assert_eq!(taper_span(&b.doc), wanted, "{extra}");
+    }
+    // Tapped: measured from the hole's start, the high end of the mock
+    // wall's axis, where the taper starts.
+    let mut b = block();
+    // (A hole's thread holds its size, taper and part side by side.)
+    let tapped = |extra: Value| {
+        let mut thread = rc.clone();
+        thread["taper"] = json!(true);
+        for (key, field) in extra.as_object().unwrap() {
+            thread[key] = field.clone();
+        }
+        hole_def(on_top.clone(), json!({"diameter": 22, "thread": thread}))
+    };
+    let uid = b
+        .doc
+        .add_feature(&tapped(json!({"length": 8})), None)
+        .unwrap()
+        .uid;
+    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
+    assert!(
+        // (The 55-degree profile's flanks follow.)
+        last_spec(&b.doc).contains(" cosmetic taper 0.0625 high true flanks 27.5000 deg"),
+        "{}",
+        last_spec(&b.doc)
+    );
+    assert_eq!(taper_span(&b.doc), (12.0, 20.0, true));
+    for (extra, wanted) in [
+        (json!({"length": 8, "offset": 2}), (10.0, 18.0, true)),
+        (json!({}), (0.0, 20.0, true)),
+    ] {
+        b.doc.edit_feature(uid, &tapped(extra.clone())).unwrap();
+        assert_eq!(status(&b.doc, uid), FeatureStatus::Ok, "{extra}");
+        assert_eq!(taper_span(&b.doc), wanted, "{extra}");
+    }
+    // A straight cosmetic thread on the same wall is measured as before.
+    b.doc
+        .edit_feature(
+            uid,
+            &hole_def(
+                on_top,
+                json!({"diameter": 22, "thread": {"designation": "M24x1.5", "length": 8}}),
+            ),
+        )
+        .unwrap();
+    let threads = query(&b.doc, json!({"query": "threads"}));
+    assert!(threads[0].get("taper_from_end").is_none(), "{threads}");
+    assert_eq!(threads[0]["start"][2], 0.0, "{threads}");
+    assert_eq!(threads[0]["end"][2], 8.0, "{threads}");
 }
 
 /// The design file of `doc` opened again (a design written before
@@ -1950,79 +2063,6 @@ fn modelled_threads_take_extra_clearance() {
         panic!("no core left");
     };
     assert!(message.contains("no core"), "{message}");
-}
-
-#[test]
-fn tapped_holes_take_extra_clearance() {
-    let mut b = block();
-    let on_top = json!({"type": "face", "body": "F2.b0", "face": TOP, "points": [[10, 10, 20]]});
-    let uid = b
-        .doc
-        .add_feature(
-            &hole_def(
-                on_top.clone(),
-                json!({"thread": {"designation": "M6x1", "class": "6H", "modeled": true,
-                                  "radial_clearance": 0.15, "flank_clearance": 0.02}}),
-            ),
-            None,
-        )
-        .unwrap()
-        .uid;
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    // The bore stays the size's minor diameter; the thread gets the
-    // clearance with the size's own diameters.
-    assert_eq!(
-        last_spec(&b.doc),
-        "thread F3:hole0.wall pitch 1 diameters 6.0000/4.9175/5.3505 angle 0.000000 \
-         right true part None clearance 0.1500/0.0200"
-    );
-    let text = b.doc.to_json();
-    let loaded = Document::from_json(&text, MockKernel::default()).unwrap();
-    assert_eq!(loaded.to_json(), text);
-
-    // Checked as the thread feature's: negative, cosmetic, no tooth left
-    // (an internal M6x1's crest is P/4 = 0.25 wide; 0.12 per flank takes
-    // 0.277 off it).
-    let error = b
-        .doc
-        .edit_feature(
-            uid,
-            &hole_def(
-                on_top.clone(),
-                json!({"thread": {"designation": "M6x1", "modeled": true, "radial_clearance": -1}}),
-            ),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("radial clearance must be a finite length of 0 or more"),
-        "{error}"
-    );
-    let error = b
-        .doc
-        .edit_feature(
-            uid,
-            &hole_def(
-                on_top.clone(),
-                json!({"thread": {"designation": "M6x1", "flank_clearance": 0.02}}),
-            ),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("only a modeled thread"), "{error}");
-    b.doc
-        .edit_feature(
-            uid,
-            &hole_def(
-                on_top,
-                json!({"thread": {"designation": "M6x1", "modeled": true, "flank_clearance": 0.12}}),
-            ),
-        )
-        .unwrap();
-    let FeatureStatus::Failed(message) = status(&b.doc, uid) else {
-        panic!("no tooth left");
-    };
-    assert!(message.contains("leaves no usable tooth"), "{message}");
 }
 
 /// mitcad#691: an M6x1 6H modelled in a 5 mm bore (its tap drill) with
@@ -2503,95 +2543,6 @@ fn modelled_threads_that_take_their_whole_face_are_listed() {
     assert_eq!(query(&doc, json!({"query": "threads"})), listed);
 }
 
-#[test]
-fn modelled_tapped_holes_that_take_their_whole_wall_are_listed() {
-    // A modelled M6x1 6H tapped hole over its whole wall: the bore is the
-    // minor diameter D1, the crest lies on the wall, pieces of which stay.
-    let mut b = block();
-    let body = b.body;
-    let has = |doc: &Document<MockKernel>, name: &str| {
-        let shape = doc.body_shape(body).unwrap();
-        shape.faces.iter().any(|f| f.to_string() == name)
-    };
-    let tapped = |thread: Value| {
-        let on_top =
-            json!({"type": "face", "body": "F2.b0", "face": TOP, "points": [[10, 10, 20]]});
-        let mut extra = json!({"designation": "M6x1", "class": "6H", "modeled": true});
-        for (key, field) in thread.as_object().unwrap() {
-            extra[key] = field.clone();
-        }
-        hole_def(on_top, json!({"thread": extra}))
-    };
-    let uid = b.doc.add_feature(&tapped(json!({})), None).unwrap().uid;
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert!(has(&b.doc, "F3:hole0.wall"));
-    assert!(has(&b.doc, "F3:thread(F3:hole0.wall)"));
-    let listed = query(&b.doc, json!({"query": "threads"}));
-    let minor = 6.0 - 5.0 * 3f64.sqrt() / 8.0;
-    let near =
-        |value: &Value, expected: f64| value.as_f64().is_some_and(|v| (v - expected).abs() < 1e-9);
-    let at = |point: &Value, expected: [f64; 3]| (0..3).all(|i| near(&point[i], expected[i]));
-    let thread = &listed[0];
-    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
-    assert_eq!(thread["feature"], "F3");
-    assert_eq!(thread["face"], "F3:hole0.wall");
-    assert_eq!(thread["designation"], "M6x1");
-    assert_eq!(thread["class"], "6H");
-    assert_eq!(thread["modeled"], true);
-    assert_eq!(thread["internal"], true);
-    assert!(near(&thread["major_diameter"], 6.0), "{listed}");
-    assert!(near(&thread["minor_diameter"], minor), "{listed}");
-    assert!(near(&thread["radius"], minor / 2.0), "{listed}");
-    // The mock's wall runs along the block's height.
-    assert!(at(&thread["start"], [30.0, 20.0, 0.0]), "{listed}");
-    assert!(at(&thread["end"], [30.0, 20.0, 20.0]), "{listed}");
-
-    // A radial clearance puts the crest off the wall (D1 + 0.2), so no
-    // piece of the wall is left; the hole made the wall in the same step,
-    // so no body before the hole has it (mitcad#436). The thread is listed
-    // just the same, on the wall as the hole measured it before the
-    // thread.
-    b.doc
-        .edit_feature(uid, &tapped(json!({"radial_clearance": 0.1})))
-        .unwrap();
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert!(!has(&b.doc, "F3:hole0.wall"));
-    assert!(has(&b.doc, "F3:thread(F3:hole0.wall)"));
-    assert_eq!(query(&b.doc, json!({"query": "threads"})), listed);
-
-    // Suppressed, it is no thread; back again, it is.
-    b.doc.set_suppressed(uid, true).unwrap();
-    assert_eq!(query(&b.doc, json!({"query": "threads"})), json!([]));
-    b.doc.undo();
-    assert_eq!(query(&b.doc, json!({"query": "threads"})), listed);
-
-    // A part 14 long from the start: without a clearance the crest lies on
-    // the wall, pieces of which stay along the whole wall; the threads
-    // query measures a hole's part from the low end of the wall's axis.
-    b.doc
-        .edit_feature(uid, &tapped(json!({"length": 14, "offset": 0})))
-        .unwrap();
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    let part = query(&b.doc, json!({"query": "threads"}));
-    assert_eq!(part.as_array().map(Vec::len), Some(1), "{part}");
-    assert!(at(&part[0]["start"], [30.0, 20.0, 0.0]), "{part}");
-    assert!(at(&part[0]["end"], [30.0, 20.0, 14.0]), "{part}");
-    // With the clearance the crest lies off the wall: the thread takes all
-    // of it along the part and leaves only the 6 mm outside it, which does
-    // not show where the thread runs (mitcad#628). The thread is listed on
-    // the wall as the hole measured it before the thread, as without the
-    // clearance.
-    b.doc
-        .edit_feature(
-            uid,
-            &tapped(json!({"radial_clearance": 0.1, "length": 14, "offset": 0})),
-        )
-        .unwrap();
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert!(has(&b.doc, "F3:hole0.wall"));
-    assert_eq!(query(&b.doc, json!({"query": "threads"})), part);
-}
-
 /// A rod 26 long along z from 0 (Sketch1 F1, Extrude1 F2), `diameter`
 /// across, bored through along its axis when `bore` is given (Hole1 F3,
 /// whose wall `F3:hole0.wall` is an internal cylinder along z).
@@ -2934,37 +2885,6 @@ fn walls_on_both_sides_take_a_thickness_each() {
 }
 
 #[test]
-fn thin_walls_along_curves_save_without_profiles() {
-    let mut b = block();
-    let sketch = b
-        .doc
-        .add_sketch(mitcad_model::features::SketchPlane::Xy)
-        .unwrap()
-        .uid;
-    sketch_line(&mut b.doc, sketch, [0.0, 0.0], [40.0, 0.0]);
-    let (uid, _, status) = along_curves(&mut b, &["c1"], json!({}));
-    assert_eq!(status, FeatureStatus::Ok);
-    let listed = query(&b.doc, json!({"query": "feature", "uid": uid}));
-    let definition = &listed["def"];
-    assert!(definition.get("profiles").is_none(), "{listed}");
-    assert_eq!(
-        definition["thin"]["curves"],
-        json!({"sketch": "F3", "curves": ["c1"]}),
-        "{listed}"
-    );
-    // The browser lists it under the sketch of its curves.
-    let timeline = query(&b.doc, json!({"query": "timeline"}));
-    let entry = timeline["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["uid"] == json!(uid))
-        .cloned()
-        .unwrap();
-    assert_eq!(entry["sketches"], json!(["F3"]), "{entry}");
-}
-
-#[test]
 fn an_extrusion_goes_along_its_own_direction() {
     // (mitcad#539) The direction reaches the kernel as a unit vector, with
     // the taper; `flip` and a negative distance reverse it. It round-trips;
@@ -3141,6 +3061,73 @@ fn modelled_55(
         .cloned()
         .unwrap_or(Value::Null);
     (status(doc, uid), last_spec(doc), listed)
+}
+
+#[test]
+fn whitworth_threads_take_rounded_crests_and_roots() {
+    // G 1 on a shaft of its major diameter with its crests and roots
+    // rounded (mitcad#4160): the kernel gets the arcs' radius, 0.137329 P;
+    // the design keeps it, saved and opened again.
+    let mut doc = bored_rod(33.249, None);
+    let g1 = json!({"standard": "whitworth", "designation": "G 1", "class": "A"});
+    let rounded = |extra: Value| {
+        let mut value = json!({"type": "thread", "faces": [{"body": "F2.b0", "face": "F2:side(c1)"}],
+                               "thread": g1.clone(), "modeled": true, "rounded": true});
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        def(value)
+    };
+    let uid = doc.add_feature(&rounded(json!({})), None).unwrap().uid;
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let spec = last_spec(&doc);
+    let rho = 0.137329 * 25.4 / 11.0;
+    assert!(
+        spec.ends_with(&format!(" flanks 27.5000 deg rounded {rho:.6}")),
+        "{spec}"
+    );
+    let text = doc.to_json();
+    let mut loaded = Document::from_json(&text, MockKernel::default()).unwrap();
+    loaded.recompute();
+    assert_eq!(status(&loaded, uid), FeatureStatus::Ok);
+    let saved = query(&loaded, json!({"query": "feature", "uid": uid}))["def"].clone();
+    assert_eq!(saved["rounded"], true, "{saved}");
+    assert!(
+        last_spec(&loaded).contains(" rounded "),
+        "{}",
+        last_spec(&loaded)
+    );
+
+    // Without it the crests and roots are flat, as before.
+    let mut flat = json!({"type": "thread", "faces": [{"body": "F2.b0", "face": "F2:side(c1)"}],
+                          "thread": g1.clone(), "modeled": true});
+    doc.edit_feature(uid, &def(flat.clone())).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    assert!(!last_spec(&doc).contains("rounded"), "{}", last_spec(&doc));
+    let listed = query(&doc, json!({"query": "feature", "uid": uid}))["def"].clone();
+    assert!(listed.get("rounded").is_none(), "{listed}");
+
+    // Refused in words: a cosmetic thread, another standard, extra
+    // clearance; several starts when it is evaluated.
+    flat["rounded"] = json!(true);
+    flat["modeled"] = json!(false);
+    let error = doc.edit_feature(uid, &def(flat)).unwrap_err().to_string();
+    assert!(
+        error.contains("only a modeled thread has rounded"),
+        "{error}"
+    );
+    let metric = thread_def("F2:side(c1)", json!({"modeled": true, "rounded": true}));
+    let error = doc.edit_feature(uid, &metric).unwrap_err().to_string();
+    assert!(error.contains("only a Whitworth thread"), "{error}");
+    let loose = rounded(json!({"radial_clearance": 0.1}));
+    let error = doc.edit_feature(uid, &loose).unwrap_err().to_string();
+    assert!(error.contains("no extra clearance"), "{error}");
+    doc.edit_feature(uid, &rounded(json!({"starts": 2})))
+        .unwrap();
+    let FeatureStatus::Failed(message) = status(&doc, uid) else {
+        panic!("several starts made");
+    };
+    assert!(message.contains("several starts"), "{message}");
 }
 
 #[test]

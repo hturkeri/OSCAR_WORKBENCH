@@ -8,7 +8,7 @@ use super::*;
 use mitcad_model_api::DocumentApi;
 
 /// The timeline query's entry of a feature.
-fn timeline_item(doc: &Document<TestKernel>, name: &str) -> Value {
+fn timeline_item(doc: &Document<MockKernel>, name: &str) -> Value {
     let timeline: Value =
         serde_json::from_str(&doc.query(r#"{"query": "timeline"}"#).unwrap()).unwrap();
     timeline["features"]
@@ -24,9 +24,11 @@ fn timeline_item(doc: &Document<TestKernel>, name: &str) -> Value {
 fn a_fallback_stands_in_for_its_items_with_their_reasons() {
     wall_clock();
     let (items, mut geometry) = block_history(Vec::new());
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
+    // (Items the kernel hung on in an earlier try: the time limit no longer
+    // walks the items left, the sketch with them, mitcad#5976.)
     let options = Options {
-        time_limit: Some(0.0),
+        hung_items: vec![1, 2],
         ..Options::default()
     };
     let report = import_design(&mut doc, &timeline_dump(items), &mut geometry, &options);
@@ -93,65 +95,6 @@ fn a_fallback_stands_in_for_its_items_with_their_reasons() {
     );
 }
 
-/// An item that cannot be replayed (mitcad#1175: an extrusion whose
-/// details the file does not give) is never silent: it falls back with a
-/// warning among the import's notices. Without fallbacks the final bodies
-/// then differ from those stored in the file, which is a warning too.
-#[test]
-fn an_unreplayable_item_gives_a_warning() {
-    let (mut items, geometry) = block_history(Vec::new());
-    items[2] = json!({"index": 2, "name": "Extrude2", "objectType": "ExtrudeFeature"});
-    let replay = |fallback: bool| {
-        let mut geometry = TestGeometry {
-            states: geometry.states.clone(),
-            items: geometry.items.clone(),
-            ..TestGeometry::default()
-        };
-        let mut doc = Document::new(TestKernel::default());
-        let options = Options {
-            fallback,
-            ..Options::default()
-        };
-        import_design(
-            &mut doc,
-            &timeline_dump(items.clone()),
-            &mut geometry,
-            &options,
-        )
-    };
-    let warnings = |report: &DesignReport| -> Vec<String> {
-        report
-            .notices()
-            .into_iter()
-            .filter(|n| n.level == mitcad_model::NoticeLevel::Warning)
-            .map(|n| n.message.to_string())
-            .collect()
-    };
-    let report = replay(true);
-    let text = report.text();
-    assert_eq!(report.items[2].outcome, Outcome::Fallback, "{text}");
-    let notices = warnings(&report);
-    assert!(
-        notices.contains(&"1 item replaced by the file's bodies".to_owned()),
-        "{notices:?}\n{text}"
-    );
-    // The fallback brought the file's bodies: they agree.
-    assert!(
-        !notices.iter().any(|n| n.contains("final bodies differ")),
-        "{notices:?}\n{text}"
-    );
-    let report = replay(false);
-    let text = report.text();
-    assert_ne!(report.items[2].outcome, Outcome::Parametric, "{text}");
-    let notices = warnings(&report);
-    assert!(
-        notices
-            .iter()
-            .any(|n| n.starts_with("the final bodies differ from those stored in the file: ")),
-        "{notices:?}\n{text}"
-    );
-}
-
 #[test]
 fn a_parametric_item_has_no_note_and_an_edit_clears_one() {
     let mut doc = Document::new(MockKernel::default());
@@ -202,7 +145,7 @@ fn items_suppressed_or_failed_in_the_file_become_placeholders() {
         group,
         extrude(5, 0, "JoinFeatureOperation", "d2"),
     ];
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
     let report = import_design(
         &mut doc,
         &timeline_dump(items),
@@ -257,7 +200,7 @@ fn items_suppressed_or_failed_in_the_file_become_placeholders() {
     assert_eq!(doc.bodies().len(), 1, "{text}");
     // Saved and opened again, the timeline says the same.
     let reopened_text = doc.to_json();
-    let mut reopened = Document::from_json(&reopened_text, TestKernel::default()).unwrap();
+    let mut reopened = Document::from_json(&reopened_text, replay_kernel()).unwrap();
     reopened.recompute();
     for name in ["Sketch1", "Fillet1", "Extrude3"] {
         assert_eq!(

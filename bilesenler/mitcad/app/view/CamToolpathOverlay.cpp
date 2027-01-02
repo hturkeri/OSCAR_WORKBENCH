@@ -5,8 +5,8 @@
 // own colour, the current operation thicker in the selection's colour, an
 // operation out of date dotted and muted), and Simulate's tool as a
 // cylinder of lines, a lathe's sub-spindle as lines in the edges' color
-// (mitcad#2405), its zones and its turret too (mitcad#2412). Nothing of it
-// is picked.
+// (mitcad#2405), its zones and its turret too (mitcad#2412), and the cross
+// on a place Simulate points at (mitcad#6619). Nothing of it is picked.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -33,6 +33,7 @@
 #include <gp_Vec.hxx>
 
 #include "../OcctViewer.hpp"
+#include "../cam/CamFeedColor.hpp"
 #include "../cam/CamToolpaths.hpp"
 #include "../framework/Theme.hpp"
 
@@ -85,6 +86,8 @@ LineLook lookOf(Look look) {
     return {ColorRole::Input2, Aspect_TOL_SOLID, 2.0};
   case Look::CurrentRamp:
     return {ColorRole::Input4, Aspect_TOL_SOLID, 2.0};
+  case Look::ByFeed: // in the color of its share of the feeds (Compute)
+    return {ColorRole::SimulationHigh, Aspect_TOL_SOLID, 1.5};
   }
   return {ColorRole::PreviewTarget, Aspect_TOL_SOLID, 1.5};
 }
@@ -158,7 +161,7 @@ public:
     for (std::size_t g = 0; g < groups.size(); ++g) {
       const cam::ToolpathScene::Group& a = groups[g];
       const cam::ToolpathScene::Group& b = m_scene.groups[g];
-      if (a.look != b.look || a.segments.size() != b.segments.size() ||
+      if (a.look != b.look || a.share != b.share || a.segments.size() != b.segments.size() ||
           (!a.segments.empty() &&
            std::memcmp(a.segments.data(), b.segments.data(), a.segments.size() * sizeof(float)) != 0)) {
         return false;
@@ -175,7 +178,9 @@ protected:
     }
     for (const cam::ToolpathScene::Group& group : m_scene.groups) {
       const LineLook look = lookOf(group.look);
-      addLines(presentation, group.segments, viewColor(look.role, m_dark), look.type, look.width);
+      const QColor color =
+          group.look == Look::ByFeed ? cam::feedColor(group.share, m_dark) : viewColor(look.role, m_dark);
+      addLines(presentation, group.segments, color, look.type, look.width);
     }
     if (m_scene.tool && m_scene.tool->lines) {
       addLines(presentation, toolLines(*m_scene.tool), viewColor(ColorRole::Handle, m_dark), Aspect_TOL_SOLID, 2.0);
@@ -188,6 +193,8 @@ protected:
     // sub-spindle, mitcad#2405; its zones and its turret, mitcad#2412), in
     // the edges' color.
     addLines(presentation, m_scene.machine, viewColor(ColorRole::Edge, m_dark), Aspect_TOL_SOLID, 1.0);
+    // A place Simulate points at (S6-3), over the rest.
+    addLines(presentation, m_scene.marks, viewColor(ColorRole::CamGouge, m_dark), Aspect_TOL_SOLID, 3.0);
   }
   void ComputeSelection(const occ::handle<SelectMgr_Selection>&, const int) override {}
 
@@ -216,32 +223,51 @@ private:
 
 } // namespace
 
-void OcctViewer::setCamToolpaths(const cam::ToolpathScene& scene) {
+void OcctViewer::showCamToolpathPart(occ::handle<AIS_InteractiveObject>& object, cam::ToolpathScene part) {
   // Over the bodies, as the filament change rings are: a toolpath runs on
   // the faces it cuts and would hide in them.
-  const auto show = [this](occ::handle<AIS_InteractiveObject>& object, cam::ToolpathScene part) {
-    if (!object.IsNull()) {
-      m_context->Remove(object, false);
-      object.Nullify();
+  if (!object.IsNull()) {
+    m_context->Remove(object, false);
+    object.Nullify();
+  }
+  if (!part.empty()) {
+    object = new CamToolpaths(std::move(part), m_backgroundDark);
+    // Never cut by Simulate's section (I8).
+    keepUncut(object);
+    m_context->Display(object, 0, -1, false);
+    m_context->SetZLayer(object, Graphic3d_ZLayerId_Topmost);
+  }
+}
+
+void OcctViewer::moveCamToolpathTool(const cam::ToolpathScene& scene) {
+  showCamToolpathPart(m_camToolpathTool, scene.moving());
+  // The log's line as setCamToolpaths writes it: the lines' part as last
+  // logged, the tool's as it is now.
+  const QString tool = QStringLiteral("; tool at ");
+  const qsizetype lines = m_loggedCamToolpaths.indexOf(tool);
+  if (lines > 0 && scene.tool) {
+    const cam::Point3& tip = scene.tool->tip;
+    const QString logged = m_loggedCamToolpaths.left(lines) + tool +
+                           QStringLiteral("%1, %2, %3")
+                               .arg(cam::shortNumber(tip[0]), cam::shortNumber(tip[1]), cam::shortNumber(tip[2]));
+    if (logged != m_loggedCamToolpaths) {
+      m_loggedCamToolpaths = logged;
+      qDebug().noquote() << logged;
     }
-    if (!part.empty()) {
-      object = new CamToolpaths(std::move(part), m_backgroundDark);
-      m_context->Display(object, 0, -1, false);
-      m_context->SetZLayer(object, Graphic3d_ZLayerId_Topmost);
-    }
-  };
+  }
+  sceneChanged();
+}
+
+void OcctViewer::setCamToolpaths(const cam::ToolpathScene& scene) {
   // The lines again only when they changed: a frame of Simulate's player
   // moves the tool alone (S4d).
   const occ::handle<CamToolpaths> drawn = occ::handle<CamToolpaths>::DownCast(m_camToolpaths);
   if (drawn.IsNull() || !drawn->draws(scene.groups, m_backgroundDark)) {
     cam::ToolpathScene lines;
     lines.groups = scene.groups;
-    show(m_camToolpaths, std::move(lines));
+    showCamToolpathPart(m_camToolpaths, std::move(lines));
   }
-  cam::ToolpathScene moving;
-  moving.tool = scene.tool;
-  moving.machine = scene.machine;
-  show(m_camToolpathTool, std::move(moving));
+  showCamToolpathPart(m_camToolpathTool, scene.moving());
   const QString logged = scene.log();
   if (logged != m_loggedCamToolpaths) {
     m_loggedCamToolpaths = logged;

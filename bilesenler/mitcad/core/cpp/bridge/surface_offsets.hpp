@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// C++ half of core/ffi/src/kernel/surface_offsets.rs.
+// C++ half of core/ffi-kernel/src/kernel/surface_offsets.rs.
 
 #include <array>
 #include <cstdint>
 #include <memory>
-#include <optional>
 
 #include "bridge/shape.hpp"
-#include "mitcad/geometry/law.hpp"
 #include "mitcad/geometry/shape.hpp"
 // Extend up to curves (mitcad#3666).
 #include "mitcad_bridge/kernel/sweeps.h"
@@ -20,10 +18,6 @@ namespace mitcad::bridge {
 // Shared with Rust; defined in the generated mitcad_bridge/kernel/surface_offsets.h.
 struct RuledData;
 struct OpeningData;
-struct LawData;
-
-// The law, none without positions.
-std::optional<geometry::Law> law_of(const LawData& data);
 
 // geometry::offset_surface.
 std::shared_ptr<geometry::Shape> offset_surface(rust::Str feature, const geometry::Shape& body,

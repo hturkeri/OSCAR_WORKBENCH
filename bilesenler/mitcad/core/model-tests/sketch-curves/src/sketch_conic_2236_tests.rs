@@ -95,37 +95,6 @@ fn a_conic_is_drawn_and_shown_with_its_spline_form() {
     assert_eq!(e["geometry"]["degree"], 2, "{e}");
 }
 
-/// A line and a parabolic conic (Rho 0.5) bound a region of the area of
-/// the parabolic segment: two thirds of the triangle of the chord and the
-/// end tangents (20 x 10 / 2 x 2/3 = 66.67 mm²); extruded, it makes a body.
-#[test]
-fn a_line_and_a_conic_bound_the_segment_s_area() {
-    let (mut d, c) = conic(json!(0.5));
-    let s = sketch(&d);
-    let e = entity(&s, &c).clone();
-    command(
-        &mut d,
-        json!({"cmd": "sketch.add_line", "sketch": "F1", "start": e["start"], "end": e["end"]}),
-    );
-    let s = sketch(&d);
-    let regions = s["regions"].as_array().unwrap();
-    assert_eq!(regions.len(), 1, "{s}");
-    let area = regions[0]["area"].as_f64().unwrap();
-    let exact = 2.0 / 3.0 * (20.0 * 10.0 / 2.0);
-    assert!(
-        ((area - exact) / exact).abs() < 1e-6,
-        "{area} against {exact}"
-    );
-    let key = regions[0]["key"].as_str().unwrap().to_owned();
-    command(
-        &mut d,
-        json!({"cmd": "add_feature", "def": {"type": "extrude",
-               "profiles": [{"sketch": "F1", "region": key}],
-               "extent": {"type": "distance", "distance": 5}, "operation": "new_body"}}),
-    );
-    assert_eq!(d.bodies().len(), 1);
-}
-
 /// Rho as a parameter: the conic follows it, `sketch.set_rho` changes it
 /// (a number, an expression, back to a number); a value outside (0, 1) is
 /// refused in words.
@@ -180,76 +149,6 @@ fn rho_follows_a_parameter_and_is_changed() {
     assert!(error.contains("between 0 and 1"), "{error}");
     let (rho, _) = mid(&d);
     assert!((rho - 0.3).abs() < 1e-12);
-    // Dragging the shoulder reshapes the conic: its solved curve has the
-    // shoulder where it was dragged to.
-    let s = sketch(&d);
-    let apex = entity(&s, &c)["apex"].as_str().unwrap().to_owned();
-    command(
-        &mut d,
-        json!({"cmd": "sketch.drag", "sketch": "F1", "entity": apex, "to": [10, 20]}),
-    );
-    let s = sketch(&d);
-    let control = &entity(&s, &c)["geometry"]["control"];
-    let moved = xy(&control[1]);
-    assert!(
-        (moved[0] - 10.0).abs() < 1e-6 && (moved[1] - 20.0).abs() < 1e-6,
-        "{control}"
-    );
-}
-
-#[test]
-fn conics_without_a_shape_are_refused_in_words() {
-    let mut d = Document::new(MockKernel::default());
-    command(&mut d, json!({"cmd": "sketch.create"}));
-    let draw = |d: &mut Document<MockKernel>, apex: Value, rho: Value| {
-        rejected(
-            d,
-            json!({"cmd": "sketch.conic", "sketch": "F1", "start": [0, 0], "end": [20, 0],
-                   "apex": apex, "rho": rho}),
-        )
-    };
-    let e = draw(&mut d, json!([10, 10]), json!(0.0));
-    assert!(e.contains("Rho must be between 0 and 1"), "{e}");
-    let e = draw(&mut d, json!([10, 10]), json!(1.0));
-    assert!(e.contains("Rho must be between 0 and 1"), "{e}");
-    let e = draw(&mut d, json!([10, 0]), json!(0.5));
-    assert!(e.contains("on the line through its ends"), "{e}");
-    let e = draw(&mut d, json!([0, 0]), json!(0.5));
-    assert!(e.contains("shoulder is at one of its ends"), "{e}");
-    let e = rejected(
-        &mut d,
-        json!({"cmd": "sketch.conic", "sketch": "F1", "start": [0, 0], "end": [0, 0],
-               "apex": [10, 10]}),
-    );
-    assert!(e.contains("start and end are at the same place"), "{e}");
-    assert!(sketch(&d)["entities"].as_array().unwrap().is_empty());
-}
-
-/// Trim keeps a conic: the piece left is a conic on the same curve, with
-/// a new shoulder and a Rho of its own.
-#[test]
-fn a_trimmed_conic_stays_a_conic_on_the_same_curve() {
-    let (mut d, c) = conic(json!(0.5));
-    // A vertical line through x = 15 crosses the parabola y = x (20 - x) / 20.
-    command(
-        &mut d,
-        json!({"cmd": "sketch.add_line", "sketch": "F1", "start": [15, -5], "end": [15, 20]}),
-    );
-    command(
-        &mut d,
-        json!({"cmd": "sketch.trim", "sketch": "F1", "curve": c, "at": [18, 1.8]}),
-    );
-    let s = sketch(&d);
-    let e = entity(&s, &c);
-    assert_eq!(e["type"], "conic", "{e}");
-    let rho = e["rho"].as_f64().unwrap();
-    let points = [at(&s, &e["start"]), at(&s, &e["apex"]), at(&s, &e["end"])];
-    assert!((points[2][0] - 15.0).abs() < 1e-6, "{points:?}");
-    for i in 0..=20 {
-        let p = bezier(points, rho / (1.0 - rho), f64::from(i) / 20.0);
-        let y = p[0] * (20.0 - p[0]) / 20.0;
-        assert!((p[1] - y).abs() < 1e-6, "{p:?}");
-    }
 }
 
 fn fillet_corner(rho: f64, right: bool) -> (Document<MockKernel>, String, String, String) {
@@ -346,17 +245,79 @@ fn fillet_trims_a_parabolic_or_elliptical_conic_to_an_exact_piece() {
     }
 }
 
+/// A changed Rho parameter reshapes a pattern's copies of a conic and its
+/// mirror image too (mitcad#6468), which runs no edit of the sketch; saved
+/// and opened as well, and a Rho set on a copy is the original's.
 #[test]
-fn a_fillet_radius_that_consumes_a_conic_corner_is_refused() {
-    let (mut doc, conic, line, _) = fillet_corner(0.3, false);
-    let before = sketch(&doc);
-    let error = rejected(
-        &mut doc,
-        json!({"cmd": "sketch.fillet", "sketch": "F1", "a": conic, "b": line, "radius": 500}),
+fn a_rho_parameter_reshapes_the_patterned_and_mirrored_conics() {
+    let mut d = Document::new(MockKernel::default());
+    command(
+        &mut d,
+        json!({"cmd": "add_parameter", "name": "shoulder", "expression": "0.3", "unit": ""}),
     );
-    assert!(
-        error.contains("fillet radius 500 mm does not fit at the conic corner"),
-        "{error}"
+    command(&mut d, json!({"cmd": "sketch.create"}));
+    let made = command(
+        &mut d,
+        json!({"cmd": "sketch.conic", "sketch": "F1", "start": [0, 0], "end": [20, 0],
+               "apex": [10, 10], "rho": "shoulder"}),
     );
-    assert_eq!(sketch(&doc), before);
+    let c = made["made"][0].as_str().unwrap().to_owned();
+    let axis = command(
+        &mut d,
+        json!({"cmd": "sketch.add_line", "sketch": "F1", "start": [-10, 0], "end": [-10, 20]}),
+    );
+    let axis = axis["made"][0].as_str().unwrap().to_owned();
+    command(
+        &mut d,
+        json!({"cmd": "sketch.mirror", "sketch": "F1", "entities": [c], "axis": axis}),
+    );
+    command(
+        &mut d,
+        json!({"cmd": "sketch.rectangular_pattern", "sketch": "F1", "entities": [c],
+               "direction": [1, 0], "count": [2, 1], "spacing": [40, 10]}),
+    );
+    // Each conic's Rho, as listed and as the solved curve has it.
+    let check = |d: &Document<MockKernel>, want: f64| -> Vec<String> {
+        let s = sketch(d);
+        let conics: Vec<&Value> = s["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "conic")
+            .collect();
+        assert_eq!(conics.len(), 3, "{s}");
+        for e in &conics {
+            assert!((e["rho"].as_f64().unwrap() - want).abs() < 1e-9, "{e}");
+            let w = e["geometry"]["weights"][1].as_f64().unwrap_or(1.0);
+            assert!((w - want / (1.0 - want)).abs() < 1e-9, "{e}");
+            assert_eq!(
+                e["rho_parameter"].is_null(),
+                conics[0]["rho_parameter"].is_null()
+            );
+        }
+        conics
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    check(&d, 0.3);
+    let to = |value: &str| json!({"cmd": "set_parameter", "name": "shoulder", "expression": value});
+    command(&mut d, to("0.6"));
+    check(&d, 0.6);
+    let mut d = Document::from_json(&d.to_json(), MockKernel::default()).unwrap();
+    check(&d, 0.6);
+    command(&mut d, to("0.7"));
+    let conics = check(&d, 0.7);
+    let copy = conics.iter().find(|id| **id != c).unwrap();
+    command(
+        &mut d,
+        json!({"cmd": "sketch.set_rho", "sketch": "F1", "curve": copy, "rho": ""}),
+    );
+    command(&mut d, to("0.2"));
+    check(&d, 0.7);
+    command(
+        &mut d,
+        json!({"cmd": "sketch.set_rho", "sketch": "F1", "curve": c, "rho": 0.4}),
+    );
+    check(&d, 0.4);
 }

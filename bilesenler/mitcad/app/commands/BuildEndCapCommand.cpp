@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// End Cap (mitcad#2243; app/COMMANDS.md, BUILD › MODIFY; commands.md,
+// End Cap (mitcad#2243; app/COMMANDS.md, BUILD › MODIFY; reference/build.md,
 // "BUILD: profile assemblies", *End caps*): plates that close the open
 // ends of profiles and tubes, each made of its member's section by the
 // model (`build_end_cap`): flush or set in from the edge, its corners
@@ -38,6 +38,7 @@
 #include "../framework/ModelMessages.hpp"
 #include "../framework/ModelShapes.hpp"
 #include "CommandSupport.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -254,7 +255,8 @@ CommandDef buildEndCapCommand(DocumentHost& host, const CommandContext& context)
       choiceInput(kDirection, QObject::tr("Direction"), kDirections, kOutward)
           .withTooltip(QObject::tr("Outward: the plate past the end; Inward: the component cut back, the plate "
                                    "in its place")),
-      valueInput(kThickness, QObject::tr("Thickness"), ValueKind::Length, QStringLiteral("5 mm")),
+      valueInput(kThickness, QObject::tr("Thickness"), ValueKind::Length, QStringLiteral("5 mm"))
+          .withTooltip(QObject::tr("The plate's thickness along the profile's axis")),
       valueInput(kInset, QObject::tr("Inset"), ValueKind::Length, QStringLiteral("0 mm"))
           .withTooltip(QObject::tr("The plate set in from the outside of the section; 0: flush")),
       valueInput(kChamfer, QObject::tr("Chamfer"), ValueKind::Length, QStringLiteral("0 mm"))
@@ -284,7 +286,7 @@ CommandDef buildEndCapCommand(DocumentHost& host, const CommandContext& context)
       answer = model.queryObject(query);
     } catch (const std::exception& error) {
       result.error = errorText(error);
-      result.log = QStringLiteral("not previewed: %1").arg(modelText(error));
+      result.log = QStringLiteral("not previewed: %1").arg(logname::text(modelText(error)));
       return result;
     }
     QStringList lines;
@@ -310,8 +312,8 @@ CommandDef buildEndCapCommand(DocumentHost& host, const CommandContext& context)
                                     : QObject::tr("a plate of %1 × %2 mm")
                                           .arg(cmd::number(std::round(width * 100.0) / 100.0),
                                                cmd::number(std::round(height * 100.0) / 100.0));
-      QString line = QObject::tr("%1, end %2: %3")
-                         .arg(cmd::componentName(component, model).toHtmlEscaped(), end.toUpper(), plateText);
+      QString line = QObject::tr("%1, %2: %3")
+                         .arg(cmd::componentName(component, model).toHtmlEscaped(), build::endLabel(end), plateText);
       if (!plate.value(QStringLiteral("cap")).isNull()) {
         line += QObject::tr(" (changes its end cap)");
       }
@@ -356,7 +358,7 @@ CommandDef buildEndCapCommand(DocumentHost& host, const CommandContext& context)
                      .arg(ends.size())
                      .arg(logged.join(QStringLiteral(", ")), state.choice(kDirection), state.expression(kThickness))
                      .arg(problems.size())
-                     .arg(refused.isEmpty() ? QString() : QStringLiteral(": ") + refused.join(QStringLiteral(" ")))
+                     .arg(refused.isEmpty() ? QString() : QStringLiteral(": ") + logname::text(refused.join(QStringLiteral(" "))))
                      .arg(markers.size());
     return result;
   };

@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: MIT
+# A floating panel's title row follows its design's name (mitcad#4330,
+# mitcad#4502), Docked, no panel layout captured, first.mitcad open, designs
+# as tabs:
+#   1. The Browser floated: its title row names first.
+#   2. Save As renamed.mitcad: the floating Browser's title row names
+#      renamed at once, as the tab does.
+#   3. File › New Design: its first save (Save As fresh.mitcad) renames the
+#      floating Browser's title row too.
+#   4. Each floated system window's title is its panel's name.
+# The Parameters window, titled "Parameters", shows its design in a row under
+# its title bar the same way (mitcad#5185, mitcad#6769): first with its tab's
+# color; open over Save As the row says renamed at once; it goes with
+# renamed's tab, and the new design's own window opens in its place
+# (mitcad#6691) and says Untitled in the second tab's color, then fresh, and
+# follows Tab Color (Violet, then Automatic).
+# Run by tools/ui-panel-layouts-test.sh (Linux).
+expect-ever '^Dock state: none saved, the default arrangement$' 20
+expect-ever 'View area' 30
+wait-idle
+window-resize 1000 800
+window-move 10 10
+wait-idle
+expect-dock-area browserDock left
+
+# 1. The Browser floated: its row names first.
+mark
+dock-float browserDock 1100 40 300 400
+expect-dock-float browserDock 1100 40 300 400
+wait-log "^Design cue: 'first' .*; floating: browserDock$" 10
+expect-widget-property browserDock windowTitle Browser
+expect-widget-property browserDock mitcadDesignName first
+expect-widget-property timelineDock windowTitle Timeline
+expect-dock browserDock shown
+
+# 1b. The Parameters window's row names its design, in its tab's color
+# (mitcad#5185, mitcad#6769); the window stays open.
+mark
+command solid.parameters
+wait-log '^Parameters dialog opened$' 10
+wait-log "^Parameters window design cue: 'first' teal$" 10
+focus-dialog '^Parameters$' 10
+expect-widget-property parametersDialog windowTitle Parameters
+expect-widget-property parametersDesignRow visible true
+expect-widget-property parametersDesignRow mitcadDesignName first
+focus-main
+wait-idle
+
+# 2. Save As: the title row follows the new name at once.
+mark
+command file.save_as
+focus-dialog '^Save As$' 30
+key ctrl+a
+type '${MITCAD_TEST_WORK}/renamed.mitcad'
+key Return
+focus-main
+wait-log '^Saved ${MITCAD_TEST_WORK:re}/renamed[.]mitcad$' 20
+wait-log "^Design cue: 'renamed' .*; floating: browserDock$" 10
+wait-log "^Document tab colors: .*'renamed' " 10
+expect-no-log "^Design cue: 'first' "
+expect-widget-property browserDock windowTitle Browser
+expect-widget-property browserDock mitcadDesignName renamed
+expect-widget-property browserDock mitcadPanelTitle Browser
+expect-widget-property timelineDock windowTitle Timeline
+expect-dock-area browserDock floating
+expect-dock browserDock shown
+# The open Parameters window follows the new name at once (mitcad#5185);
+# its tabs and contents stay.
+wait-log "^Parameters window design cue: 'renamed' teal$" 10
+focus-dialog '^Parameters$' 10
+expect-widget-property parametersDialog windowTitle Parameters
+expect-widget-property parametersDesignRow visible true
+expect-widget-property parametersDesignRow mitcadDesignName renamed
+# Left open: the next design's own takes its place (mitcad#6691).
+focus-main
+wait-idle
+
+# 3. A new design keeps the floating Browser (mitcad#3900); its first save
+# names it.
+mark
+command file.new_design
+wait-log '^Document window created: ' 30
+wait-log "^Design cue: 'Untitled[^']*' .*; floating: browserDock$" 10
+# Its own Parameters window opens by itself, the first design's being open
+# (mitcad#6691, mitcad#6701), and names the untitled design in its own tab's
+# color (mitcad#5185). The first design's went with its tab.
+wait-log '^Windows hidden with their design: parameters [(]renamed[)]$' 10
+wait-log '^Parameters dialog opened$' 10
+wait-log "^Parameters window design cue: 'Untitled[^']*' orange$" 10
+wait-idle
+expect-dock-area browserDock floating
+focus-dialog '^Parameters$' 10
+expect-widget-property parametersDialog windowTitle Parameters
+expect-widget-property parametersDesignRow visible true
+focus-main
+wait-idle
+mark
+command file.save_as
+focus-dialog '^Save As$' 30
+key ctrl+a
+type '${MITCAD_TEST_WORK}/fresh.mitcad'
+key Return
+focus-main
+wait-log '^Saved ${MITCAD_TEST_WORK:re}/fresh[.]mitcad$' 20
+wait-log "^Design cue: 'fresh' .*; floating: browserDock$" 10
+expect-widget-property browserDock windowTitle Browser
+expect-widget-property browserDock mitcadDesignName fresh
+expect-dock browserDock shown
+# The first save renames its Parameters window too (mitcad#5185).
+wait-log "^Parameters window design cue: 'fresh' orange$" 10
+expect-no-log "^Parameters window design cue: 'renamed' "
+expect-widget-property parametersDialog windowTitle Parameters
+expect-widget-property parametersDesignRow mitcadDesignName fresh
+# Its dot follows Tab Color while the window is open (mitcad#6769): a tag
+# chosen by its name, then the design's own again. In the Docked layout the
+# tab bar is there only with two designs open.
+mark
+document-tab-context 1
+popup 'Tab Color/Violet'
+wait-log '^Design tab color: chosen violet$' 10
+wait-log "^Parameters window design cue: 'fresh' violet$" 10
+mark
+document-tab-context 1
+popup 'Tab Color/Automatic'
+wait-log '^Design tab color: automatic orange$' 10
+wait-log "^Parameters window design cue: 'fresh' orange$" 10
+wait-idle
+mark
+focus-widget parametersOK
+button '^OK$'
+wait-log '^Parameters window closed at ' 10
+focus-main
+expect-widget-property parametersDialog visible false
+wait-idle
+
+# 4. The other floated system windows keep their panel names too.
+dock-float commandDock 735 40 310 400
+expect-dock-area commandDock floating
+expect-widget-property commandDock windowTitle Command
+expect-widget-property commandDock mitcadDesignName fresh
+dock-float timelineDock 300 550 500 135
+expect-dock-area timelineDock floating
+expect-widget-property timelineDock windowTitle Timeline
+expect-widget-property timelineDock mitcadDesignName fresh
+expect-never 'TestDriver: FAIL'

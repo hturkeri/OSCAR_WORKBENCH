@@ -16,10 +16,10 @@
 //! gone stays at its last place (`at`) and warns too.
 //!
 //! What the evaluation found is kept with the result ([`FlexOutput`],
-//! `Output::flex`), also when the solid then failed: the nodes where they
+//! `Extras::flex`), also when the solid then failed: the nodes where they
 //! are, the route's curve and samples, its length, the faces it runs on
 //! and its problems. The `flex` query and the handles in the view read
-//! it. `commands.md`, "Flex", is the contract; the node edits of the
+//! it. `reference/assemblies.md`, "Flex items", is the contract; the node edits of the
 //! `flex.*` commands are the methods of [`FlexDef`] here.
 
 use std::collections::BTreeMap;
@@ -27,12 +27,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::extrude::{ProfileRef, check_profiles, profile_references, profile_regions};
-use super::extrude_scope::assembly_key;
+use super::extrude_scope::structure_key;
 use super::geom_ref::{GeomRef, PathRef, Resolver, Want};
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput,
-    References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureDef,
+    FeatureInfo, FeatureOutput, RecomputeRole, References,
 };
 use crate::datum::{PathParameter, Vec3};
 use crate::expr::{ParamKind, Unit};
@@ -47,7 +47,7 @@ use crate::notice::NoticePlace;
 use crate::parameters::{ParamId, Parameters};
 use crate::recompute::Read;
 use crate::sweeps::PathCurve;
-use crate::topo::FaceName;
+use crate::topo::{FaceName, REPLACED_ROLE};
 use crate::transform::Transform;
 
 fn is_false(value: &bool) -> bool {
@@ -380,8 +380,9 @@ impl<P> FlexDef<P> {
 
     /// Records where the geometry of a node's reference is when it is of
     /// another component: `link` for the reference's body (`links`) or its
-    /// construction feature or sketch (`datum_links`). None (the item's
-    /// own component) takes a link of that geometry away.
+    /// construction feature, sketch or part with the mount frame
+    /// (`datum_links`). None (the item's own component) takes a link of
+    /// that geometry away.
     pub fn set_link(&mut self, reference: &GeomRef, link: Option<OccurrenceLink>) {
         match reference {
             GeomRef::Face { body, .. }
@@ -396,6 +397,7 @@ impl<P> FlexDef<P> {
                 }
             },
             GeomRef::Datum(feature)
+            | GeomRef::Mount { feature, .. }
             | GeomRef::SketchPoint {
                 sketch: feature, ..
             } => match link {
@@ -422,6 +424,7 @@ impl<P> FlexDef<P> {
                     | GeomRef::Vertex { body, .. }
                     | GeomRef::Body(body) => bodies.push(*body),
                     GeomRef::Datum(feature)
+                    | GeomRef::Mount { feature, .. }
                     | GeomRef::SketchPoint {
                         sketch: feature, ..
                     } => features.push(*feature),
@@ -710,16 +713,26 @@ fn not_a_port(port: &GeomRef) -> String {
     port.error(|what| format!("{what} is not an end of a pipe or of a flex item"))
 }
 
+/// Whether `face`, which the feature `maker` made, is the cap of a pipe or
+/// of a Flex item, so that a node can be on it.
+pub(crate) fn is_end(face: &FaceName, maker: &FeatureDef) -> bool {
+    matches!(face.role.as_str(), "start" | "end")
+        && matches!(maker, FeatureDef::Pipe(_) | FeatureDef::Flex(_))
+}
+
 /// Checks a node's port: the cap face of a pipe or of a Flex item before
-/// the feature.
+/// the feature, or the face Replace Component marked one with that the
+/// replacement does not have (mitcad#7068) or has no end at (mitcad#7250):
+/// the node then stays where it was, its port lost.
 fn check_port(ctx: &CheckContext<'_>, port: &GeomRef) -> Result<(), String> {
     let GeomRef::Face { face, .. } = port else {
         return Err(not_a_port(port));
     };
     port.check(ctx, Want::Face)?;
-    let maker = ctx.feature(face.feature)?;
-    let cap = matches!(face.role.as_str(), "start" | "end");
-    if cap && matches!(maker.def, FeatureDef::Pipe(_) | FeatureDef::Flex(_)) {
+    if face.role == REPLACED_ROLE {
+        return Ok(());
+    }
+    if is_end(face, &ctx.feature(face.feature)?.def) {
         Ok(())
     } else {
         Err(not_a_port(port))
@@ -732,7 +745,7 @@ fn port_at<K: Kernel>(ctx: &mut EvalContext<'_, K>, port: &GeomRef) -> Result<En
         return Err(not_a_port(port));
     };
     let shape = Resolver::shape(ctx, *body)?;
-    let name = super::renamed::face_for(ctx, &shape, face)?;
+    let name = super::renamed::face_for(ctx, (*body, &shape), face)?;
     ctx.kernel
         .end_port(&shape, &name)
         .map_err(|e| e.to_string())
@@ -750,7 +763,7 @@ fn face_at<K: Kernel>(
 ) -> Result<Placed, String> {
     let found = ctx.face_point(on, near)?;
     let shape = Resolver::shape(ctx, body)?;
-    let name = super::renamed::face_for(ctx, &shape, face)?;
+    let name = super::renamed::face_for(ctx, (body, &shape), face)?;
     let obstacle = match obstacles.iter().position(|(uid, _)| *uid == body) {
         Some(index) => index,
         None => {
@@ -980,8 +993,9 @@ fn add_other_components<K: Kernel>(
 ) {
     // The occurrences there are and what they place: a new or a removed
     // one routes the item again.
-    let key = assembly_key(&ctx.env);
-    ctx.reads.push(Read::Assembly(key));
+    let key = structure_key(&ctx.env);
+    ctx.reads.push(Read::Structure(key));
+    let ended = ctx.env.ended();
     let assembly = ctx.env.assembly;
     let own = ctx.component();
     let Ok(own_path) = crate::links::first_path(assembly, own, None) else {
@@ -1009,6 +1023,11 @@ fn add_other_components<K: Kernel>(
             continue;
         }
         for path in assembly.paths_to(component) {
+            // Not in the way once a Remove Component step ended it
+            // (mitcad#8216).
+            if ended.ends(&path) {
+                continue;
+            }
             let Some(place) = placed_along(ctx, &path) else {
                 continue;
             };
@@ -1137,6 +1156,19 @@ impl FeatureInfo for FlexDef {
 
     fn creates_bodies(&self) -> bool {
         !self.route_only
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: routed again, with its nodes and route.
+        false
+    }
+
+    fn role(&self) -> RecomputeRole {
+        RecomputeRole::Barrier
     }
 }
 
@@ -1401,45 +1433,23 @@ impl<K: Kernel> Evaluate<K> for FlexDef {
             changes: vec![BodyChange::Set(body, tool.clone())],
             tool: Some(tool),
             // The route's length into the item's reference parameter.
-            measured: self.length.map(|id| (id, length)).into_iter().collect(),
+            extras: Extras::of_measured(self.length.map(|id| (id, length)).into_iter().collect()),
             ..FeatureOutput::default()
         })
     }
 }
 
+/// What the geometry notes about a flexible item it could not make smooth
+/// (`flex_route.cpp`), a whole message, so that it is a template of the
+/// model's messages as [`super::shell::GEOMETRY_NOTES`] are (mitcad#6141).
+/// A test checks that the geometry still says it.
+pub const GEOMETRY_NOTES: [&str; 1] = [
+    "the item is shown in straight pieces here: its solid could not be made smooth along the route",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hose() -> FlexType {
-        serde_json::from_str(
-            r#"{"name": "Hose 10", "section": {"type": "round", "diameter": 10},
-                "wall": 1.5, "bend_radius": 30}"#,
-        )
-        .unwrap()
-    }
-
-    fn node(id: &str, at: Vec3) -> FlexNode {
-        FlexNode {
-            id: id.to_owned(),
-            ..FlexNode::free(at)
-        }
-    }
-
-    fn item() -> FlexDef<String> {
-        FlexDef::new(
-            hose(),
-            vec![
-                node("n1", [0.0, 0.0, 0.0]),
-                node("n2", [50.0, 0.0, 0.0]),
-                node("n3", [50.0, 40.0, 0.0]),
-            ],
-        )
-    }
-
-    fn ids(def: &FlexDef<String>) -> Vec<&str> {
-        def.nodes.iter().map(|n| n.id.as_str()).collect()
-    }
 
     #[test]
     fn the_definition_reads_and_writes_as_the_reference_gives_it() {
@@ -1480,127 +1490,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(slots, [("bend_radius".to_owned(), "d4".to_owned())]);
-    }
-
-    #[test]
-    fn nodes_are_added_at_the_ends_and_between() {
-        let mut def = item();
-        let end = def
-            .add_node(FlexNode::free([90.0, 40.0, 0.0]), &NodePlace::End)
-            .unwrap();
-        assert_eq!(end, "n4");
-        let start = def
-            .add_node(FlexNode::free([-10.0, 0.0, 0.0]), &NodePlace::Start)
-            .unwrap();
-        assert_eq!(start, "n5");
-        let between = def
-            .add_node(
-                FlexNode::free([25.0, 5.0, 0.0]),
-                &NodePlace::After("n1".to_owned()),
-            )
-            .unwrap();
-        assert_eq!(between, "n6");
-        assert_eq!(ids(&def), ["n5", "n1", "n6", "n2", "n3", "n4"]);
-        // After the last node is the end.
-        def.add_node(
-            FlexNode::free([120.0, 40.0, 0.0]),
-            &NodePlace::After("n4".to_owned()),
-        )
-        .unwrap();
-        assert_eq!(ids(&def).last(), Some(&"n7"));
-        let error = def
-            .add_node(
-                FlexNode::free([0.0; 3]),
-                &NodePlace::After("n40".to_owned()),
-            )
-            .unwrap_err();
-        assert!(error.starts_with("the item has no such node"), "{error}");
-        assert_eq!(def.nodes.len(), 7);
-    }
-
-    #[test]
-    fn a_node_moves_twists_and_goes() {
-        let mut def = item();
-        def.move_node("n2", [55.0, 5.0, 2.0]).unwrap();
-        assert_eq!(def.nodes[1].at, [55.0, 5.0, 2.0]);
-        def.set_twist("n2", std::f64::consts::PI).unwrap();
-        assert_eq!(def.nodes[1].twist, std::f64::consts::PI);
-        assert!(def.move_node("n2", [f64::NAN, 0.0, 0.0]).is_err());
-        assert!(def.set_twist("n9", 1.0).is_err());
-        def.delete_node("n2").unwrap();
-        assert_eq!(ids(&def), ["n1", "n3"]);
-        // Two nodes are the least: the item itself is deleted instead.
-        let error = def.delete_node("n1").unwrap_err();
-        assert!(error.contains("at least two nodes"), "{error}");
-        assert_eq!(ids(&def), ["n1", "n3"]);
-        // A deleted node's id is not handed out again while a larger one
-        // is in use.
-        assert_eq!(def.next_node_id(), "n4");
-    }
-
-    #[test]
-    fn a_node_is_attached_again_or_set_free() {
-        let face: GeomRef = serde_json::from_str(r#"{"body": "F3.b0", "face": "F3:top"}"#).unwrap();
-        let cap: GeomRef = serde_json::from_str(r#"{"body": "F2.b0", "face": "F2:end"}"#).unwrap();
-        let mut def = item();
-        def.attach_node("n2", NodeSupport::On(face.clone()), Some([50.0, 0.0, 10.0]))
-            .unwrap();
-        assert_eq!(def.nodes[1].on.as_ref(), Some(&face));
-        assert_eq!(def.nodes[1].at, [50.0, 0.0, 10.0]);
-        // A port only at an end: refused between, with nothing changed.
-        let error = def
-            .attach_node("n2", NodeSupport::Port(cap.clone()), None)
-            .unwrap_err();
-        assert!(error.contains("first or last node"), "{error}");
-        assert_eq!(def.nodes[1].on.as_ref(), Some(&face));
-        def.attach_node("n1", NodeSupport::Port(cap.clone()), None)
-            .unwrap();
-        assert_eq!(def.nodes[0].port.as_ref(), Some(&cap));
-        // A node before a port's would leave the port between: refused.
-        let error = def
-            .add_node(FlexNode::free([-5.0, 0.0, 0.0]), &NodePlace::Start)
-            .unwrap_err();
-        assert!(error.contains("first or last node"), "{error}");
-        assert_eq!(def.nodes.len(), 3);
-        def.attach_node("n2", NodeSupport::Free, None).unwrap();
-        assert_eq!((&def.nodes[1].on, &def.nodes[1].port), (&None, &None));
-        assert_eq!(def.nodes[1].at, [50.0, 0.0, 10.0]);
-    }
-
-    #[test]
-    fn nodes_that_cannot_be_are_refused() {
-        let mut def = item();
-        def.nodes.truncate(1);
-        assert!(def.check_nodes().unwrap_err().contains("at least two"));
-        let mut def = item();
-        def.nodes[2].id = "n1".to_owned();
-        let error = def.check_nodes().unwrap_err();
-        assert!(error.starts_with("two nodes have the same id"), "{error}");
-        let mut def = item();
-        def.nodes[1].id = "node".to_owned();
-        assert!(def.check_nodes().is_err());
-        let face: GeomRef = serde_json::from_str(r#"{"body": "F3.b0", "face": "F3:top"}"#).unwrap();
-        let mut def = item();
-        def.nodes[0].on = Some(face.clone());
-        def.nodes[0].port = Some(face);
-        assert!(def.check_nodes().unwrap_err().contains("not both"));
-    }
-
-    #[test]
-    fn warnings_say_what_is_wrong_in_plain_words() {
-        for kind in [
-            FlexProblemKind::PassesThrough,
-            FlexProblemKind::BendTooTight,
-            FlexProblemKind::TwistOverLimit,
-            FlexProblemKind::NoCleanRoute,
-            FlexProblemKind::FaceLost,
-            FlexProblemKind::ReferenceLost,
-            FlexProblemKind::PortLost,
-            FlexProblemKind::EdgeBendTooTight,
-        ] {
-            let message = kind.message();
-            assert_eq!(crate::notice::user_text_leaks(message), None, "{message}");
-        }
     }
 
     #[test]

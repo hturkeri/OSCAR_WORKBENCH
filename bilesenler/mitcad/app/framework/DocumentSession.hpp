@@ -9,18 +9,25 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <QElapsedTimer>
+#include <QByteArray>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QTimer>
+#include <QVector>
 
 #include "DisplayMeshes.hpp"
 #include "MacroRecorder.hpp"
 #include "ModelWorker.hpp"
+#include "KeptAnswers.hpp"
+#include "QueryAnswer.hpp"
 #include "Command.hpp"
 #include "Selection.hpp"
 #include "mitcad/geometry/shape.hpp"
@@ -36,6 +43,13 @@ class CommandSession;
 // step, not modified. Its origin is shown when newDesignWithOrigin()
 // (mitcad#1683).
 rust::Box<Document> newDesignDocument();
+
+// Gives the model Preferences › Design › Ground first component
+// (mitcad#6033, GeneralSettings::groundFirstComponent) for the whole
+// process: at start and when the preference changes (the Preferences,
+// Restore Defaults, an imported settings file). A command that places a
+// component in an empty root then grounds it in its undo step.
+void applyGroundFirstComponent();
 
 // Whether a new design opens with its origin shown (mitcad#1683), seen from
 // the default view, a few degrees off the isometric one (mitcad#1698,
@@ -72,6 +86,18 @@ public:
     QJsonValue section;
     QString filePath;
     QString documentName;
+    // The name of a new design by the preference Name of a new design
+    // (mitcad#8218), which it shows while it has neither a file nor a
+    // documentName of its own: the pattern it was read with, what that gave,
+    // and the name, the same or with _2, _3, … Empty without a pattern.
+    struct ProposedName {
+      QString pattern;
+      QString base;
+      QString name;
+    };
+    ProposedName proposed;
+    // The design's name: its file's, its own, the proposed one, or Untitled.
+    QString shownName() const;
     QString projectDir;
     std::optional<QString> recoveredDigest;
     struct VersionBase {
@@ -99,6 +125,9 @@ public:
     // sketch panel of the SKETCH tab, which the sketch's context menu
     // offers as Repeat; kept apart from lastCommand, the model's.
     QString lastSketchCommand;
+    // The drawing tool started last (mitcad#4632): a command of the DRAWING
+    // or CUT SHEET tab, which Repeat starts while a drawing is open.
+    QString lastDrawingCommand;
     // By command id: the panel's settings of its last new feature's OK,
     // which Repeat starts from (mitcad#1686).
     QHash<QString, PanelSettings> repeatSettings;
@@ -117,6 +146,9 @@ public:
     // sketch. Finish Sketch merges the sketch's steps into it, and Cancel
     // Sketch takes it back with them (mitcad#2225).
     QString sketchCreation;
+    // What was typed into the palette's name field (mitcad#6699), which
+    // Finish Sketch gives the sketch; none while it was not touched.
+    std::optional<QString> sketchNameTyped;
   };
 
   struct Snapshot {
@@ -137,6 +169,10 @@ public:
     QJsonObject answer;
     QString error;
     bool cancelled = false;
+    // queriesAsync: something may have changed the document since the job
+    // began (a job that gave way to a command is told of its end after that
+    // command, mitcad#7910): its answers are of the document before.
+    bool modelChanged = false;
     bool succeeded() const { return error.isEmpty() && !cancelled; }
   };
 
@@ -156,6 +192,23 @@ public:
   const State& state() const { return m_state; }
   Snapshot snapshot() const;
   bool busy() const { return m_job != nullptr; }
+  // The job running is queriesAsync's, which gives way to any use of the
+  // document (the selection card's reads, mitcad#4944).
+  bool readsGiveWay() const;
+  // A job holds the model that does not give way at once: busy, except
+  // while only readsGiveWay's job runs (a window's modelBusy). One that is
+  // giving way already holds it: what comes from the event loop while the
+  // first caller waits for it (a panel's preview timer) waits for the idle
+  // point, as during any job (mitcad#6716).
+  bool holdsModel() const;
+  // A read of the document would be refused now: a job runs that does not
+  // give way (yieldBackgroundJob), or one that is giving way already
+  // (mitcad#6114, a window's modelHeld).
+  bool refusesReads() const;
+  // The running job's name as the log names it ("set_marker", "preview",
+  // "display"; mitcad#5649: what a panel's preview waited for), empty when
+  // none runs.
+  QString jobLabel() const;
   bool asynchronousJob() const { return m_async != nullptr; }
   ModelWorker& worker() const { return *m_worker; }
   ModelJob* activeJob() const { return m_job; }
@@ -164,8 +217,14 @@ public:
   std::shared_ptr<geometry::Shape> bodyShape(const QString& uid) const;
   std::shared_ptr<geometry::Shape> previewBodyShape(const std::string& uid) const;
   std::shared_ptr<geometry::Shape> previewToolShape() const;
+  // What the preview removes of a body, by its place in the report's
+  // `removed_material` (mitcad#6251), or null.
+  std::shared_ptr<geometry::Shape> previewRemovedShape(std::size_t index) const;
   int undoDepth() const;
   bool modified() const;
+  // The `document` query's answer as the last change left it (notifyChanged):
+  // nothing is asked of the model, so it is there while a job runs too.
+  const QJsonObject& documentInfo() const { return m_documentInfo; }
   // One process-wide model-cache budget, divided among its live sessions.
   // Busy models receive their new share once their worker releases them.
   qint64 memoryCacheMegabytes() const;
@@ -183,8 +242,18 @@ public:
   // faces).
   void setBeforeJob(std::function<void()> hook) { m_beforeJob = std::move(hook); }
   bool runJob(const QString& label, const QString& stage, const Job& job, JobLog log = JobLog::Always);
+  // runJob for a job that only reads the document (a sketch read for sketch
+  // mode, mitcad#6364): the reads kept while the model stays as it is
+  // (keptRead) stay.
+  bool runReadJob(const QString& label, const QString& stage, const Job& job, JobLog log = JobLog::Always);
+  // Whether the job busyChanged tells of, its start or its end, is
+  // runReadJob's: it changes nothing the view shows (mitcad#6489).
+  bool jobOnlyReads() const { return m_jobOnlyReads; }
   QJsonObject command(const QJsonObject& request);
-  QJsonObject preview(const QByteArray& request, const QString& name);
+  // A preview's bodies are meshed for display in `tier`: the interactive
+  // one's stand-ins, refined later (mitcad#635), or the final one at once
+  // (an edit's first preview, mitcad#5492).
+  QJsonObject preview(const QByteArray& request, const QString& name, DisplayTier tier = DisplayTier::Interactive);
   // Returns false if a job is already running. Completion always runs on
   // the session's thread and is dropped if its context has been destroyed.
   bool commandAsync(const QJsonObject& request, QObject* context, Completion completion);
@@ -204,7 +273,8 @@ public:
   bool yieldRuntimeJob();
   // Calls wait for the idle point (whenIdle).
   bool idleCallsWaiting() const { return !m_idleCalls.empty(); }
-  bool previewAsync(const QByteArray& request, const QString& name, QObject* context, Completion completion);
+  bool previewAsync(const QByteArray& request, const QString& name, QObject* context, Completion completion,
+                    DisplayTier tier = DisplayTier::Interactive);
   bool inspectionAsync(const QString& name, QObject* context, InspectionTask task,
                        InspectionCompletion completion);
   // Model commands that change nothing (an export's plan) as one job named
@@ -226,11 +296,38 @@ public:
   using QueryRead = std::function<void(const QJsonValue& answer)>;
   bool queryAsync(const QString& label, const QJsonObject& request, QueryRead read, QObject* context,
                   Completion completion);
+  // Several reads as one such job (the selection card's measurements,
+  // mitcad#4944): `read` gets each request's answer on the worker with its
+  // index, in order, or the model's refusal of it as `error` (the job goes
+  // on with the next). The job gives way as queryAsync's does: a cancelled
+  // result then, after the reads `read` was given, also the one that was
+  // answered in full although the job was asked to stop meanwhile
+  // (mitcad#7910: dropped, it was measured again from the start). The
+  // result says whether the document may have changed since
+  // (AsyncResult::modelChanged). As queryAsync otherwise,
+  // except that it gives way to anything (readsGiveWay): a window's
+  // modelBusy does not count it, and every use of the document stops it
+  // first (idleDocument, runJob, startAsync, runtimeCommandAsync,
+  // clearPreview, markSaved), so a pick's measurements never hold up what
+  // comes after the pick.
+  using QueriesRead = std::function<void(int index, const QJsonValue& answer, const QString& error)>;
+  bool queriesAsync(const QString& label, const QVector<QJsonObject>& requests, QueriesRead read, QObject* context,
+                    Completion completion);
+  // A read of the document that is more than one query's answer (a placed
+  // component with its threads modeled, mitcad#7715): `read` runs on the
+  // worker, keeps what the caller wants of it and returns the shapes it read
+  // for the view, which the job then meshes (the final tier). The job gives
+  // way as queriesAsync's does, also while it meshes; an error is the
+  // result's.
+  using DocumentRead = std::function<DisplayShapes(const Document& document)>;
+  bool readAsync(const QString& label, DocumentRead read, QObject* context, Completion completion);
   // Such a job gives way to what the UI thread must do at once while it
   // runs (a window beside Send to Slicer's panel that changes or reads the
   // design, mitcad#1121): cancelled and waited for, its end handled now
   // ("Computing <label> cancelled after …"), its completion queued after
-  // the caller's work (cancelled; the caller plans again). Any other job
+  // the caller's work (cancelled; the caller plans again), also when that
+  // work is a job whose wait runs the event loop (mitcad#7052: a bed plan
+  // done just then showed its answer in that wait). Any other job
   // stays. True when no job runs afterwards. runJob gives way so too.
   // The wait (mitcad#3826) blocks the UI thread only for runJob's first
   // 50 ms; a worker that takes longer to stop is waited for as runJob's
@@ -238,7 +335,14 @@ public:
   // the window keeps drawing and answering. Meanwhile the job is not ended
   // by its own completion, and a second caller (a timer, a queued call)
   // meets a busy model (false) instead of waiting inside the first one.
+  // The completion gets a cancelled result also when the job's work had
+  // just ended (mitcad#7183): it runs while the caller's own job may
+  // compute, so it reads nothing of the document and asks again through
+  // whenIdle.
   bool yieldBackgroundJob();
+  // Whether the job waited for is a model command whose bodies the view
+  // draws when it ends (command(), mitcad#6088).
+  bool jobDrawsBodies() const { return m_jobDrawsBodies; }
   // Meshes `bodies` (refinableShapes of a preview's stand-ins) in the
   // view's final tier in a job of their own, which computes nothing in the
   // model and changes no revision and no undo step (DisplayMeshes.hpp,
@@ -257,6 +361,12 @@ public:
   void clearPreview();
   void markSaved();
   void cancelJob();
+  // Asks the job of an …Async call to stop when it is the one named `label`
+  // that `context` started, in whichever session (mitcad#8169: a drawing
+  // view's preview nobody places any longer); any other job, also one that
+  // took its place, stays. Not waited for: its completion gets a cancelled
+  // result. False when that job does not run.
+  static bool cancelAsync(const QString& label, const QObject* context);
   void whenIdle(QObject* context, std::function<void()> call);
   void setSelection(const Selection& selection);
   void setMode(Mode mode);
@@ -272,12 +382,92 @@ public:
   // that opens cancels it at once through this, `reason` naming it in the
   // log line ("Background evaluation cancelled by <reason> after ...").
   void cancelBackgroundEvaluation(const QString& reason);
+  // Throws ModelBusy once when the UI driver armed this step, as a read there
+  // does while a job has the model (CommandHost::testStep).
+  void testStep(const QString& step);
   bool backgroundEvaluationRunning() const { return m_background != nullptr; }
   // Tools › Macro (mitcad#2245): command() and commandAsync() note each
   // command the model accepted; while recording, macroStepRecorded tells
   // the ones kept (MacroRecorder::recordable).
   MacroRecorder& macro() { return m_macro; }
   const MacroRecorder& macro() const { return m_macro; }
+
+  // Reads of the model kept while it stays as it is (mitcad#5649): the
+  // answer to a request (its compact JSON) read once is given again until
+  // anything may have changed the document (a job of any kind starts, a
+  // background evaluation's results are adopted, the preview is cleared,
+  // the document is another). Only for reads whose answer depends on
+  // nothing but the document: profilesRead, and a dense sketch's `sketch`
+  // query (MainWindow::query, for its edit's prepareSketch; mitcad#6489).
+  std::optional<QueryAnswer> keptRead(const QByteArray& request) const;
+  void keepRead(const QByteArray& request, const QueryAnswer& answer);
+  // The state those reads are of, for what else is worked out from the
+  // model's answers and kept (CommandContext::modelState, mitcad#6628);
+  // none while a job runs.
+  std::optional<CommandContext::ModelState> modelState() const;
+  // The `profiles` read with each region's hash, which a refresh makes
+  // twice (the snapshot and the profiles shown, MainWindow::showProfiles):
+  // kept (keptRead), and read in the job of a command that rolls the
+  // timeline (set_marker, undo, redo) while it meshes the bodies, as the
+  // window refreshes everything after it (a dense design's edit: 0.3 to
+  // 0.45 s on the window's thread after its roll-back).
+  static const QJsonObject& profilesRead();
+  // What the caller does once a command has run (mitcad#6624), so that the
+  // command's job reads ahead for a refresh that comes at once, and only
+  // for that one:
+  // - Unsaid: by the command's name. The refresh is read after a roll of
+  //   the timeline (set_marker, undo, redo) and an edit (add_feature,
+  //   edit_feature, merge_undo), whose callers refresh the window next.
+  // - Refresh: the caller refreshes the window next, whatever the command
+  //   (MainWindow::runModelCommand).
+  // - Step: another command follows, so nothing is read ahead, nor are the
+  //   Flat Patterns worked out, which that one may change again.
+  // - LastStep: the last of several steps, which merge_undo may join: the
+  //   Flat Patterns only.
+  // A sketch's own commands, gravity's and a hanging item's never read
+  // ahead (meshesForDisplay).
+  enum class AfterCommand { Unsaid, Refresh, Step, LastStep };
+  // Says it for the commands run while this lives.
+  class AfterCommandScope {
+  public:
+    AfterCommandScope(DocumentSession& session, AfterCommand after)
+        : m_session(session), m_before(std::exchange(session.m_afterCommand, after)) {}
+    ~AfterCommandScope() { m_session.m_afterCommand = m_before; }
+    AfterCommandScope(const AfterCommandScope&) = delete;
+    AfterCommandScope& operator=(const AfterCommandScope&) = delete;
+
+  private:
+    DocumentSession& m_session;
+    AfterCommand m_before;
+  };
+  // Whether the job of the command `name` reads the refresh after it, and
+  // whether it works out the Flat Patterns it changed.
+  static bool readsRefreshAfter(const QString& name, AfterCommand after);
+  static bool keepsFlatPatterns(const QString& name, AfterCommand after);
+  // What else that refresh reads, read in the same job (mitcad#5714: a
+  // dense design's edit spent 0.14 s of its refresh on the window's thread
+  // on them, framework/RollReads.hpp). `reads` is asked on the session's
+  // thread before the job of a command a refresh follows
+  // (readsRefreshAfter), with the command's name; its parts run in
+  // the job after the command, each with the profiles' answer, and keep
+  // what they read themselves: `besideMeshing` on the profiles' thread
+  // while the job meshes the bodies, so it must read no body's shape (the
+  // meshing writes into them); `afterMeshing` on the job's own thread once
+  // the meshing and the edge copies ended. Neither runs when the profiles
+  // could not be read, nor the second in a cancelled job. What a part
+  // throws never fails the command: the refresh reads what is missing.
+  struct RefreshReads {
+    std::function<void(const Document& document, const QueryAnswer& profiles)> besideMeshing;
+    std::function<void(const Document& document, const QueryAnswer& profiles)> afterMeshing;
+  };
+  void setRefreshReads(std::function<RefreshReads(const QString& command)> reads) {
+    m_refreshReads = std::move(reads);
+  }
+  // Whether they read the document as it is now: they ran to their end in
+  // the last job, nothing may have changed the document since (as
+  // keptRead), and the event loop has not turned since, so that only the
+  // refresh right after the command takes them.
+  bool refreshReadsCurrent() const;
 
 signals:
   void changed();
@@ -296,6 +486,11 @@ private:
   friend class TestDriver;
   // Armed only by the in-process UI driver, consumed on the worker once.
   QString m_testFailCommand;
+  // The next testStep of this name fails (fail-model-step, mitcad#8175).
+  QString m_testFailStep;
+  // Runs before that step throws (fail-model-step panel-busy: a job takes the
+  // model).
+  std::function<void()> m_testBeforeFail;
   // The UI driver can hold an asynchronous preview before model work starts,
   // so input races depend on the worker's state rather than the host's speed.
   std::shared_ptr<std::atomic<bool>> m_testHoldPreview = std::make_shared<std::atomic<bool>>(false);
@@ -310,13 +505,18 @@ private:
   // until the driver lets it go, also through a cancel: a read that gives
   // way slowly (mitcad#3826).
   std::shared_ptr<std::atomic<bool>> m_testHoldQuery = std::make_shared<std::atomic<bool>>(false);
+  // Hold a read that is waited for with the window running (runReadJob, the
+  // body edges in the sketch plane) before the model's work until the driver
+  // lets it go or it is cancelled (mitcad#7849).
+  std::shared_ptr<std::atomic<bool>> m_testHoldRead = std::make_shared<std::atomic<bool>>(false);
   struct IdleCall {
     QPointer<QObject> context;
     std::function<void()> call;
   };
   struct AsyncJob;
   bool startAsync(const QString& label, const QString& stage, Job job,
-                  std::shared_ptr<AsyncResult> result, QObject* context, Completion completion);
+                  std::shared_ptr<AsyncResult> result, QObject* context, Completion completion,
+                  JobEffect effect = JobEffect::MayChange);
   void completeAsync();
   // completeAsync's work; with `queueCompletion` the completion runs later,
   // queued (yieldBackgroundJob).
@@ -364,6 +564,22 @@ private:
   bool m_lastJobCancelRequested = false;
   const Document* m_backgroundDoneDocument = nullptr;
   std::uint64_t m_backgroundDoneRevision = 0;
+  // What may have changed the document since the session began (keptRead,
+  // mitcad#5649): counted at the start of every job that does more than
+  // read (JobEffect, mitcad#7018), at an adoption of a background
+  // evaluation's results and at clearPreview; the kept reads go with each.
+  void noteModelChange();
+  KeptAnswers m_kept;
+  bool m_jobDrawsBodies = false; // jobDrawsBodies()
+  QString m_jobLabel; // runJob's job (jobLabel)
+  bool m_nextJobReads = false; // runReadJob's, for the runJob it calls
+  bool m_jobOnlyReads = false; // jobOnlyReads()
+  // setRefreshReads, and m_kept.changes() as the last ones ended (0: none
+  // that a refresh may take), with their document.
+  std::function<RefreshReads(const QString& command)> m_refreshReads;
+  AfterCommand m_afterCommand = AfterCommand::Unsaid; // AfterCommandScope
+  quint64 m_refreshReadsAt = 0;
+  const Document* m_refreshReadsOf = nullptr;
 };
 
 } // namespace mitcad

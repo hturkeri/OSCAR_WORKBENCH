@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Flex (mitcad#1713; commands.md, "Flex"; app/COMMANDS.md, "Flex"): a wire,
+// Flex (mitcad#1713; reference/assemblies.md, "Flex items"; app/COMMANDS.md, "Flex"): a wire,
 // a cable, a hose, a flat cable or a strip laid through the model by
 // clicks. The panel holds the item (a Flex type of the library, its main
 // values editable) and the route: each click in the view is a node, on the
@@ -20,6 +20,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QKeySequence>
 #include <QPointer>
 #include <QtLogging>
 
@@ -37,6 +38,7 @@
 #include "Commands.hpp"
 #include "FlexRoute.hpp"
 #include "SketchNormal.hpp"
+#include "mcp/LogNames.hpp"
 
 // The labels of this file's fixed choices for the catalogues: the panel
 // looks them up in the context Choice (mitcad#2737).
@@ -183,7 +185,8 @@ void readTypes(Shared& shared, const CommandContext& context, bool told) {
     }
   } catch (const std::exception& error) {
     if (told) {
-      qWarning().noquote() << QStringLiteral("Flex: no types from the library: %1").arg(modelText(error));
+      qWarning().noquote() << QStringLiteral("Flex: no types from the library: %1")
+                                  .arg(logname::text(modelText(error)));
     }
   }
 }
@@ -196,7 +199,7 @@ void readModel(Shared& shared, const CommandContext& context) {
   try {
     shared.ports = flexPorts(context.queryArray(QStringLiteral("end_ports")));
   } catch (const std::exception& error) {
-    qWarning().noquote() << QStringLiteral("Flex: no end ports: %1").arg(modelText(error));
+    qWarning().noquote() << QStringLiteral("Flex: no end ports: %1").arg(logname::text(modelText(error)));
   }
   shared.appearances.clear();
   try {
@@ -214,19 +217,12 @@ void readModel(Shared& shared, const CommandContext& context) {
     const QJsonObject components = componentsOf(context);
     shared.occurrences = components.value(QStringLiteral("occurrences")).toArray();
     shared.homeComponent = components.value(QStringLiteral("active")).toString(QStringLiteral("C0"));
+    // Where the view shows the finished item: the component's first shown
+    // occurrence, as a construction feature's home (mitcad#1029,
+    // mitcad#6471).
+    shared.homeOccurrence = seenOccurrencePath(components, shared.homeComponent);
   } catch (const std::exception&) {
     // The root then.
-  }
-  if (shared.homeComponent != QStringLiteral("C0")) {
-    // Where the view shows the finished item: the component's first
-    // occurrence, as a construction feature's home (mitcad#1029).
-    bool found = false;
-    eachOccurrence(context, [&shared, &found](const QJsonObject& node, const QString& at) {
-      if (!found && str(node, "component") == shared.homeComponent) {
-        shared.homeOccurrence = at;
-        found = true;
-      }
-    });
   }
   qInfo().noquote() << QStringLiteral("Flex: %1 type(s), %2 end port(s)").arg(shared.types.size()).arg(shared.ports.size());
 }
@@ -303,7 +299,7 @@ bool onBody(const SelectionItem& item) {
 bool ended(const QJsonArray& nodes) { return nodes.size() >= 2 && flexIsPort(nodes.last().toObject()); }
 
 // The ports of the body of `item` where it was picked, in the item's
-// component (commands.md, "End ports": the query with `occurrence` and
+// component (reference/assemblies.md, "End ports": the query with `occurrence` and
 // `component`), asked once for each body and occurrence while the pointer
 // is over it. A body of the item's own component needs none: the ports
 // are in its coordinates already.
@@ -326,7 +322,8 @@ void placedPorts(Shared& shared, const SelectionItem& item, const CommandContext
     shared.placed.insert(key, flexPorts(context.query(query).toArray()));
   } catch (const std::exception& error) {
     // The ports in the body's own coordinates then, moved by its occurrence.
-    qWarning().noquote() << QStringLiteral("Flex: no placed end ports of %1: %2").arg(item.owner, modelText(error));
+    qWarning().noquote() << QStringLiteral("Flex: no placed end ports of %1: %2")
+                                .arg(item.owner, logname::text(modelText(error)));
   }
 }
 
@@ -541,7 +538,7 @@ QJsonObject portFeature(Shared& shared, const QString& uid, const CommandContext
   try {
     answer = model.queryObject({{QStringLiteral("query"), QStringLiteral("feature")}, {QStringLiteral("uid"), uid}});
   } catch (const std::exception& error) {
-    qWarning().noquote() << QStringLiteral("Flex: no definition of %1: %2").arg(uid, modelText(error));
+    qWarning().noquote() << QStringLiteral("Flex: no definition of %1: %2").arg(uid, logname::text(modelText(error)));
   }
   shared.portFeatures.insert(uid, answer);
   return answer;
@@ -709,7 +706,7 @@ Built definitionOf(const CommandState& state, const Shared& shared, const Comman
   }
   if (nodes.size() < 2) {
     return Built::asking(QObject::tr("Click where the item goes next: a face, an edge or a point. Alt places a node "
-                                     "in space; Shift shows the route as the pointer moves."),
+                                     "in space."),
                          kNodes);
   }
   if (flexPortInside(nodes)) {
@@ -835,10 +832,8 @@ void hideRope(const Shared& shared) {
   }
 }
 
-// The keys held with the pointer (owner 14.11.2026): Shift, the route that
-// follows the pointer live; Alt, a node free in space where a click hits
-// nothing.
-bool shiftHeld(const CommandContext& model) { return model.pointerModifiers().testFlag(Qt::ShiftModifier); }
+// Alt held with the pointer (owner 14.11.2026): a node free in space where
+// a click hits nothing.
 bool altHeld(const CommandContext& model) { return model.pointerModifiers().testFlag(Qt::AltModifier); }
 
 // The panel's state of an item to edit (the `feature` query's def with its
@@ -901,6 +896,7 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
                   QStringLiteral("tube"),  QStringLiteral("cord"),    QStringLiteral("harness"),
                   QStringLiteral("strip"), QStringLiteral("ribbon"),  QStringLiteral("belt")};
   def.featureType = QStringLiteral("flex");
+  def.readsAlt = true; // altHeld: a node free in space
 
   // The panel's Twist becomes the twist of node `index`: the node it was of
   // keeps what was shown.
@@ -1095,7 +1091,9 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
                    {kPlaneYz, QStringLiteral("YZ Plane")},
                    {kPlaneZx, QStringLiteral("ZX Plane")}},
                   kPlaneAuto)
-          .withTooltip(QObject::tr("The plane, through the last node, that clicks beside the model land on (Tab)"))
+          //: %1 a key's name: "… that clicks beside the model land on (Tab)".
+          .withTooltip(QObject::tr("The plane, through the last node, that clicks beside the model land on (%1)")
+                           .arg(QKeySequence(Qt::Key_Tab).toString(QKeySequence::NativeText)))
           .withTabCycle({kPlaneAuto, kPlaneXy, kPlaneYz, kPlaneZx})
           .withOnChange([shared](CommandState& state, const CommandContext& model) {
             updatePlane(state, model, *shared);
@@ -1129,6 +1127,7 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
           }),
       choiceInput(kSection, QObject::tr("Section"),
                   {{kRound, QStringLiteral("Round")}, {kRectangular, QStringLiteral("Rectangular")}}, kRound)
+          .withTooltip(QObject::tr("The item's cross-section: round, rectangular, or the outline its type gives"))
           .withChoices([shared](const CommandState& state) {
             // In the interface language: the panel shows a list made here
             // as it is (mitcad#3938).
@@ -1156,24 +1155,30 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
           }),
       valueInput(kDiameter, QObject::tr("Diameter"), ValueKind::Length, QStringLiteral("10 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The outer diameter of the round section"))
           .withVisible([](const CommandState& state) { return roundIn(state); })
           .withOnChange(sizeTyped),
       valueInput(kWidth, QObject::tr("Width"), ValueKind::Length, QStringLiteral("10 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The rectangular section's size across its flat side"))
           .withVisible([](const CommandState& state) { return state.choice(kSection) == kRectangular; })
           .withOnChange(sizeTyped),
       valueInput(kHeight, QObject::tr("Height"), ValueKind::Length, QStringLiteral("2 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The rectangular section's thickness, square to its flat side"))
           .withVisible([](const CommandState& state) { return state.choice(kSection) == kRectangular; })
           .withOnChange(sizeTyped),
       valueInput(kCorner, QObject::tr("Corner Radius"), ValueKind::Length, QStringLiteral("0 mm"))
           .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("Rounds the rectangular section's corners; 0: sharp corners"))
           .withVisible([](const CommandState& state) { return state.choice(kSection) == kRectangular; })
           .withOnChange(sizeTyped),
       checkInput(kHollow, QObject::tr("Hollow"), false)
+          .withTooltip(QObject::tr("A tube or a hose: the section is a wall of Wall Thickness around a hole"))
           .withVisible([](const CommandState& state) { return state.choice(kSection) != kOutline; }),
       valueInput(kWall, QObject::tr("Wall Thickness"), ValueKind::Length, QStringLiteral("1 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How thick the wall of the hollow item is"))
           .withVisible([](const CommandState& state) {
             return state.checked(kHollow) && state.choice(kSection) != kOutline;
           }),
@@ -1193,9 +1198,11 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
             Choices options{{QString(), QCoreApplication::translate("Choice", "Default")}};
             options += shared->appearances;
             return options;
-          }),
+          })
+          .withTooltip(QObject::tr("How the item looks: one of the design's appearances, or the default look")),
       checkInput(kSaving, QObject::tr("Save as Type"), false).withDisclosure(),
       textInput(kTypeName, QObject::tr("Name"), QString())
+          .withTooltip(QObject::tr("The name the type is saved under in your library's Type list"))
           .withVisible([](const CommandState& state) { return state.checked(kSaving); }),
   };
   def.inputs << noteInput(
@@ -1383,31 +1390,41 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
     return true;
   };
 
-  // While the pointer moves (owner 14.11.2026): a thin dashed line from the
-  // last node to the pointer, no model call; the route alone (mitcad#1713),
-  // drawn as the item's rope, once the pointer rests on a place a click
-  // makes a node of; with Shift held, the route on every move. The
+  // While the pointer moves over what a click makes a node of, the route
+  // alone (mitcad#1713), drawn as the item's rope, follows it: worked out
+  // beside the view, one at a time, and the one drawn stays until the next
+  // takes its place (mitcad#1952: it was worked out only once the pointer
+  // rested and went away at the next move, a flicker). A thin dashed line
+  // from the last node to the pointer (owner 14.11.2026) only while there is
+  // none: before the first, off the model without Alt, where none goes. The
   // feature's preview, the solid, is of the nodes placed only.
-  def.lightPreviewLive = [](const CommandState& state, const CommandContext& model) {
-    return !editing(state) && shiftHeld(model);
+  def.lightPreviewLive = [](const CommandState& state, const CommandContext&) {
+    return !editing(state) && state.checked(kHoverTarget);
   };
-  def.lightPreviewMoved = [shared](CommandState& state, CommandHost& model) {
+  const auto pointerLine = [shared](const CommandState& state) {
     const QJsonArray nodes = nodesOf(state);
     const QJsonObject hover = state.object(kHover);
     std::optional<std::pair<gp_Pnt, gp_Pnt>> line;
-    if (!nodes.isEmpty() && !hover.isEmpty() && !ended(nodes) && !shiftHeld(model) && !editing(state)) {
+    if (!nodes.isEmpty() && !hover.isEmpty() && !ended(nodes) && !editing(state)) {
       line = std::make_pair(homeToDesign(*shared, flexPoint(nodes.last().toObject().value(QStringLiteral("at")))),
                             homeToDesign(*shared, flexPoint(hover.value(QStringLiteral("at")))));
+    }
+    return line;
+  };
+  def.lightPreviewMoved = [shared, pointerLine](CommandState& state, CommandHost& model) {
+    if (shared->rope && shared->rope->showsItem() && !state.checked(kHoverTarget)) {
+      shared->rope->show(std::nullopt, gp_Trsf(), QString());
+      qDebug().noquote() << QStringLiteral("Flex route taken away: no place for a node under the pointer");
+    }
+    std::optional<std::pair<gp_Pnt, gp_Pnt>> line;
+    if (!shared->rope || !shared->rope->showsItem()) {
+      line = pointerLine(state);
     }
     if (!shared->rope && line) {
       CommandHost* host = &model;
       shared->rope = new flex::FlexRopeOverlay(model.viewer(), [host](const gp_Pnt& point) { return host->pixelSize(point); });
     }
     if (shared->rope) {
-      // The route worked out before is of where the pointer was.
-      if (!shiftHeld(model)) {
-        shared->rope->show(std::nullopt, gp_Trsf(), QString());
-      }
       shared->rope->showLine(line);
     }
   };
@@ -1416,13 +1433,14 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
       // (An edit session: no route follows the pointer, owner 14.11.2026.)
       return Built::failure(QStringLiteral("an edit session: the handles change the nodes"));
     }
-    if (!state.checked(kHoverTarget) && !shiftHeld(model)) {
+    if (!state.checked(kHoverTarget)) {
       // (In empty space without Alt: the dashed line alone, no model call.)
       return Built::failure(QStringLiteral("no place for a node under the pointer"));
     }
     return definitionOf(state, *shared, model, true);
   };
-  def.lightPreviewShown = [shared](bool ok, const QString& error, CommandState& state, CommandHost& model) {
+  def.lightPreviewShown = [shared, pointerLine](bool ok, const QString& error, CommandState& state,
+                                                CommandHost& model) {
     std::optional<flex::FlexItem> routed;
     QString length;
     if (ok) {
@@ -1444,7 +1462,8 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
           length = lengthText(std::round(routed->length * 10.0) / 10.0, model);
         }
       } catch (const std::exception& failure) {
-        qWarning().noquote() << QStringLiteral("Flex: the route under the pointer was not read: %1").arg(modelText(failure));
+        qWarning().noquote() << QStringLiteral("Flex: the route under the pointer was not read: %1")
+                                    .arg(logname::text(modelText(failure)));
       }
     }
     if (!shared->rope && routed) {
@@ -1453,9 +1472,8 @@ CommandDef flexCommand(const CommandContext& /*context*/, DocumentHost& host) {
     }
     if (shared->rope) {
       shared->rope->show(routed, worldOf(*shared, shared->homeOccurrence), length);
-      if (routed) {
-        shared->rope->showLine(std::nullopt); // the route is where the dashed line was
-      }
+      // The route in the dashed line's place, or the line where none goes.
+      shared->rope->showLine(routed ? std::nullopt : pointerLine(state));
     }
     const QString line = routed ? QStringLiteral("Flex route under the pointer: %1 node(s), %2, %3 warning(s)")
                                       .arg(routed->nodes.size())

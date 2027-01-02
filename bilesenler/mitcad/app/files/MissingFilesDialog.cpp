@@ -22,6 +22,7 @@
 
 #include "../framework/Dialogs.hpp"
 #include "../framework/PanelTree.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -142,11 +143,19 @@ std::optional<MissingFilesChoice> askMissingFiles(QWidget* parent, const QString
     list->setItemWidget((*rows)[i].item, ActionsColumn, actions);
     QObject::connect(browse, &QPushButton::clicked, &dialog, [&dialog, rows, i, &lastFolder] {
       Row& row = (*rows)[i];
-      const QString filter = row.file.assembly ? Text::tr("Assemblies (*.iam)") : Text::tr("Parts (*.ipt)");
+      // Files of the missing one's own extension (.ipt and .iam, .sldprt
+      // and .sldasm, mitcad#2929, or .par, .psm and .asm, mitcad#6766), in
+      // both spellings.
+      const QString suffix = QFileInfo(row.file.name).suffix().toLower();
+      const QString patterns =
+          suffix.isEmpty() ? QStringLiteral("*")
+                           : QStringLiteral("*.%1 *.%2").arg(suffix, suffix.toUpper());
+      const QString filter = row.file.assembly ? Text::tr("Assemblies (%1)").arg(patterns)
+                                               : Text::tr("Parts (%1)").arg(patterns);
       const QString chosen = dialogChooseFile(&dialog, Text::tr("Find %1").arg(row.file.name), lastFolder, filter,
                                               Text::tr("&Use"), Text::tr("Cancel"));
       if (chosen.isEmpty()) {
-        qDebug().noquote() << QStringLiteral("Missing Files: Browse of %1 cancelled").arg(row.file.name);
+        qDebug().noquote() << QStringLiteral("Missing Files: Browse of %1 cancelled").arg(logname::file(row.file.name));
         return;
       }
       row.state = State::Chosen;
@@ -155,7 +164,7 @@ std::optional<MissingFilesChoice> askMissingFiles(QWidget* parent, const QString
       lastFolder = QFileInfo(row.path).absolutePath();
       showRow(row);
       qDebug().noquote() << QStringLiteral("Missing Files: chose %1 for %2")
-                                .arg(QFileInfo(row.path).fileName(), row.file.name);
+                                .arg(logname::file(QFileInfo(row.path).fileName()), logname::file(row.file.name));
     });
     QObject::connect(skip, &QPushButton::clicked, &dialog, [rows, i] {
       Row& row = (*rows)[i];
@@ -163,7 +172,7 @@ std::optional<MissingFilesChoice> askMissingFiles(QWidget* parent, const QString
       row.path.clear();
       row.folder.clear();
       showRow(row);
-      qDebug().noquote() << QStringLiteral("Missing Files: skipped %1").arg(row.file.name);
+      qDebug().noquote() << QStringLiteral("Missing Files: skipped %1").arg(logname::file(row.file.name));
     });
   }
   for (int column = 0; column < ActionsColumn; ++column) {
@@ -228,7 +237,8 @@ std::optional<MissingFilesChoice> askMissingFiles(QWidget* parent, const QString
                               .arg(searchFolder)
                               .arg(filled.size())
                               .arg(filled.isEmpty() ? QString()
-                                                    : QStringLiteral(" (%1)").arg(filled.join(QStringLiteral(", "))));
+                                                    : QStringLiteral(" (%1)")
+                                                        .arg(logname::file(filled).join(QStringLiteral(", "))));
   });
   layout->addWidget(note);
   auto* bottom = new QHBoxLayout;
@@ -247,9 +257,9 @@ std::optional<MissingFilesChoice> askMissingFiles(QWidget* parent, const QString
     names << row.file.name;
   }
   qDebug().noquote() << QStringLiteral("Missing Files dialog opened: %1, %2 missing: %3")
-                            .arg(assembly)
+                            .arg(logname::file(assembly))
                             .arg(rowCount)
-                            .arg(names.join(QStringLiteral(", ")));
+                            .arg(logname::file(names).join(QStringLiteral(", ")));
   prepareModal(&dialog);
   if (execDialog(&dialog) != QDialog::Accepted) {
     qDebug().noquote() << QStringLiteral("Missing Files cancelled");
@@ -292,7 +302,7 @@ std::optional<MissingFilesChoice> askMissingFiles(QWidget* parent, const QString
   }
   qDebug().noquote() << QStringLiteral("Missing Files: import of %1: %2 chosen, %3 found by search, %4 skipped, %5 "
                                        "missing (%6)")
-                            .arg(assembly)
+                            .arg(logname::file(assembly))
                             .arg(chosen)
                             .arg(foundBySearch)
                             .arg(skipped)

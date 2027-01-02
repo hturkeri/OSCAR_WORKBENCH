@@ -58,12 +58,14 @@ use crate::notice::NoticePlace;
 #[path = "lofted_geometry.rs"]
 mod geometry;
 use geometry::{Chain, RegionError, Strip, Unmatched, V3};
+// A Swept Flange's blank has such an outline too (mitcad#6670).
+pub(super) use geometry::chart_spline;
 
 // Holes and cuts in the sheet by ordinary features (mitcad#2560), notches
 // and Sheet Cut (mitcad#2575).
 #[path = "lofted_cut.rs"]
 mod cut;
-pub(crate) use cut::{Refused, rederived, refusal, sheet_cut};
+pub(crate) use cut::{ChartCorner, Refused, rederived, refusal, sheet_cut, trimmed_corners};
 
 // Flange and Hem on a straight edge of a flat facet (mitcad#2575).
 #[path = "lofted_flange.rs"]
@@ -407,6 +409,7 @@ pub(crate) fn lofted_flange<K: Kernel>(
             patches: &patches,
             closed: true,
             tolerance: SEWING,
+            flat_as_planes: false,
         })
         .map_err(|e| {
             placed_at(
@@ -455,6 +458,8 @@ pub(crate) fn lofted_flange<K: Kernel>(
         overlays: Vec::new(),
         gaps: Vec::new(),
         invalidated: None,
+        cut_walls: Vec::new(),
+        copiers: Vec::new(),
         blockers: Vec::new(),
         approximation: None,
     };
@@ -588,6 +593,7 @@ fn triangulated_die_formed<K: Kernel>(
             patches: &patches,
             closed: true,
             tolerance: SEWING,
+            flat_as_planes: false,
         })
         .map_err(|e| {
             placed_at(
@@ -653,6 +659,8 @@ fn triangulated_die_formed<K: Kernel>(
         overlays: Vec::new(),
         gaps: Vec::new(),
         invalidated: None,
+        cut_walls: Vec::new(),
+        copiers: Vec::new(),
         blockers: Vec::new(),
         approximation: Some(SheetApproximation {
             triangles: layout.triangles,
@@ -738,13 +746,16 @@ pub(crate) fn tangent_frame(l: &LoftedEmbedding) -> Result<(SketchFrame, Materia
 
 /// The developed sheet of a lofted flange, for its Flat Pattern: its chart
 /// (the development already) laid in the plane touching its first ruling,
-/// and its flanges and hems (mitcad#2575) each laid flat beside the facet
-/// it stands on, as unfolding them with that facet fixed lays them. The
+/// or the plane of the facet the point `picked` of the face picked as the
+/// Fixed Face lies on (mitcad#5792: that facet stays where it is), and its
+/// flanges and hems (mitcad#2575) each laid flat beside the facet it
+/// stands on, as unfolding them with that facet fixed lays them. The
 /// lofted flange's chart is the fixed one. None for another sheet.
 pub(crate) fn developed(
     state: &SheetState,
     panel: PanelId,
     thickness: f64,
+    picked: Option<V3>,
 ) -> Option<Result<SheetState, String>> {
     let lofted = lofted_panel(state)?;
     if lofted != panel {
@@ -759,7 +770,26 @@ pub(crate) fn developed(
     let SheetEmbedding::Lofted(l) = &patch.embedding else {
         return None;
     };
-    Some(with_flanges(state, l, lofted, thickness))
+    Some(with_flanges(state, l, lofted, thickness, picked))
+}
+
+/// The front's plane of the facet a point of a lofted flange's body lies
+/// on (mitcad#5792: the Fixed Face's), as the frame that maps it into the
+/// chart exactly, with the side its material lies on; None for a point off
+/// the transition.
+fn facet_frame(
+    l: &LoftedEmbedding,
+    p: V3,
+    thickness: f64,
+) -> Option<(SketchFrame, MaterialParity)> {
+    let at = located(l, p, 0.0, 2.0 * thickness + 1e-3)?;
+    let frame = at.frame;
+    let sign = if dot(at.front_to_back, cross(frame.x_axis, frame.y_axis)) > 0.0 {
+        MaterialParity::Positive
+    } else {
+        MaterialParity::Negative
+    };
+    Some((frame, sign))
 }
 
 /// The domains reached from `start` over the sheet's ports, not through
@@ -795,9 +825,13 @@ fn with_flanges(
     l: &LoftedEmbedding,
     panel: PanelId,
     thickness: f64,
+    picked: Option<V3>,
 ) -> Result<SheetState, String> {
     let domain = SheetDomainRef::Panel(panel);
-    let (front_frame, sign) = tangent_frame(l)?;
+    let (front_frame, sign) = match picked.and_then(|p| facet_frame(l, p, thickness)) {
+        Some(found) => found,
+        None => tangent_frame(l)?,
+    };
     let mut out = state.clone();
     for p in &mut out.charts {
         if p.domain == domain {
@@ -1083,6 +1117,42 @@ fn triangle_frame(m: [V3; 3], c: [[f64; 2]; 3], towards: V3) -> Option<(SketchFr
         },
         normal,
     ))
+}
+
+/// The front's plane between the rulings `k` and `k + 1` of a lofted flange
+/// as the frame that maps it into the chart (mitcad#6759, its strips): of
+/// the larger of the two triangles between them, its axes at right angles
+/// and of unit length. None between rulings with no area between them.
+pub(crate) fn strip_frame(l: &LoftedEmbedding, k: usize) -> Option<SketchFrame> {
+    let (r, s) = (l.rulings.get(k)?, l.rulings.get(k + 1)?);
+    let [r0, r1, s0, s1] = pair_at(l, r, s, 0.0);
+    let size = |m: &[V3; 3]| norm(cross(sub(m[1], m[0]), sub(m[2], m[0])));
+    let mut triangles = [
+        ([r0, r1, s0], [r.chart[0], r.chart[1], s.chart[0]]),
+        ([r1, s1, s0], [r.chart[1], s.chart[1], s.chart[0]]),
+    ];
+    if size(&triangles[1].0) > size(&triangles[0].0) {
+        triangles.swap(0, 1);
+    }
+    let (m, c) = triangles[0];
+    if size(&m) <= 1e-12 {
+        return None;
+    }
+    let (frame, _) = triangle_frame(m, c, r.front_to_back)?;
+    let x_axis = unit3(frame.x_axis)?;
+    let y = sub(frame.y_axis, scale(x_axis, dot(frame.y_axis, x_axis)));
+    let y_axis = unit3(y)?;
+    // Through the triangle's middle, where the chart has it.
+    let middle = scale(add(add(m[0], m[1]), m[2]), 1.0 / 3.0);
+    let at = [
+        (c[0][0] + c[1][0] + c[2][0]) / 3.0,
+        (c[0][1] + c[1][1] + c[2][1]) / 3.0,
+    ];
+    Some(SketchFrame {
+        origin: sub(middle, add(scale(x_axis, at[0]), scale(y_axis, at[1]))),
+        x_axis,
+        y_axis,
+    })
 }
 
 /// How far a chart point lies outside a chart triangle (0 inside): its
