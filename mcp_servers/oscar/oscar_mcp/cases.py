@@ -652,12 +652,11 @@ _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|nan|inf|-inf|NaN|Inf"
 
 
 def read_field_stats(path: Path) -> dict:
-    """ascii volScalarField/volVectorField iç alan istatistikleri (ikili biçim desteklenmez)."""
+    """volScalarField/volVectorField iç alan istatistikleri (ascii ya da ikili)."""
     import numpy as np
     raw = path.read_bytes()
     head = raw[:4000].decode("latin-1")
-    if re.search(r"format\s+binary", head):
-        return {"hata": "ikili biçim; ascii yazın (run.write_format=ascii) ya da debug kipindeki fieldMinMax'a bakın"}
+    binary = re.search(r"format\s+binary", head) is not None
     txt = raw.decode("latin-1")
     m = re.search(r"internalField\s+(uniform|nonuniform)\s+", txt)
     if not m:
@@ -673,8 +672,19 @@ def read_field_stats(path: Path) -> dict:
     kind, n = mm.group(1), int(mm.group(2))
     start = pos + mm.end()
     end = txt.find("\n)", start)
-    body = txt[start:end]
-    if kind == "scalar":
+    body = "" if binary else txt[start:end]
+    if binary:
+        nc = {"scalar": 1, "vector": 3}.get(kind)
+        if nc is None:
+            return {"hata": f"ikili List<{kind}> desteklenmiyor"}
+        order = ">" if "MSB" in head else "<"
+        dt = np.dtype(order + ("f4" if re.search(r"scalar=32", head) else "f8"))
+        if raw[start + n * nc * dt.itemsize:][:1] != b")":
+            return {"hata": "ikili liste kesik ya da bozuk"}
+        a = np.frombuffer(raw, dt, n * nc, start).astype(float)
+        if nc == 3:
+            a = np.linalg.norm(a.reshape(-1, 3), axis=1)
+    elif kind == "scalar":
         a = np.array(body.split(), dtype=float)
     else:
         a = np.array(re.sub(r"[()]", " ", body).split(), dtype=float).reshape(-1, 3)

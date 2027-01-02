@@ -18,7 +18,8 @@ from uuid import uuid4
 from .materials import FLUIDS, SOLIDS
 
 PROJECT_FILE = "foamstudio.json"
-SCHEMA_VERSION = 1
+# 2: retain_files varsayılanı 2 (önceden 0 = hepsini sakla); 3: write_format varsayılanı binary (önceden ascii)
+SCHEMA_VERSION = 3
 
 
 @dataclass
@@ -551,8 +552,8 @@ class RunSettings:
     max_courant: float = 1.0
     max_delta_t: float = 1.0
     autosave_every: int = 100
-    retain_files: int = 0
-    write_format: str = "ascii"
+    retain_files: int = 2                   # yalnız son N sonuç zamanı saklanır (0 = hepsi)
+    write_format: str = "binary"            # binary | ascii (controlDict writeFormat)
     # Parallel set-up (WP1/2). Old project files lack these keys -> dataclass defaults apply.
     decomposition_method: str = "scotch"    # scotch | metis | hierarchical | simple
     decomposition_weight_field: str = ""    # optional volScalarField name -> decomposeParDict weightField
@@ -714,6 +715,12 @@ class CaseModel:
         m.reports = [build(ReportDefinition, x) for x in d.get("reports", [])]
         m.init = build(Initialization, d.get("init", {}))
         m.run = build(RunSettings, d.get("run", {}))
+        # Eski dosyalardaki 0 seçim değil varsayılandı; şema 2'de 0 bilinçli "keep all" demektir.
+        schema = int(d.get("schema") or 1)
+        if schema < 2 and not m.run.retain_files:
+            m.run.retain_files = RunSettings.retain_files
+        if schema < 3:                  # aynı gerekçe: eski dosyalardaki ascii varsayılandı
+            m.run.write_format = RunSettings.write_format
         m.surfaces = [build(Surface, x) for x in d.get("surfaces", [])]
         m.live = build(LiveFields, d.get("live", {}))
         m.iteration_count = int(d.get("iteration_count", 0))

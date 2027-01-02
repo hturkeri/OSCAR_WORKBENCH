@@ -43,8 +43,42 @@ def _patch_areas_vec(case: Path, mesher_dir, names: set):
     return out
 
 
+def _binary(field_file: Path) -> bool:
+    try:
+        with open(field_file, "rb") as f:
+            return re.search(rb"\bformat\s+binary\s*;", f.read(2048)) is not None
+    except OSError:
+        return False
+
+
+def _binary_scalar(field_file: Path, patch: str | None):
+    """İkili (writeFormat binary) alan dosyası: yama `value` (patch) ya da internalField (None) -> bkz. çağıranlar."""
+    from .alan_aktarim import AktarimHatasi, _AlanHatasi, _oku, _Tarayici
+    try:
+        t = _Tarayici(_oku(field_file), field_file.name)
+        if patch is None:
+            g = t.bul("internalField")
+        else:
+            b = t.bul("boundaryField")
+            p = t.bul(patch, b.alt) if b is not None and b.alt is not None else None
+            g = t.bul("value", p.alt) if p is not None and p.alt is not None else None
+        if g is None:
+            return None
+        lst = t.degerdeki_liste(g)
+        if lst is not None:
+            return ("list", t.liste_coz(lst)[:, 0].tolist()) if lst.tip == "scalar" else None
+        m = re.match(r"uniform\s+(\S+)$", t.metin(g))
+        return ("uniform", float(m.group(1))) if m else None
+    except (AktarimHatasi, _AlanHatasi, OSError, ValueError):
+        return None
+
+
 def read_patch_scalar(field_file: Path, patch: str, n: int):
     """Alan dosyasından boundaryField/<patch>/value (uniform ya da nonuniform List<scalar>) -> uzunluğu n liste ya da None."""
+    if _binary(field_file):
+        v = _binary_scalar(field_file, patch)
+        vals = None if v is None else [v[1]] * n if v[0] == "uniform" else v[1]
+        return vals if vals is not None and len(vals) == n else None
     try:
         text = field_file.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -66,6 +100,8 @@ def read_patch_scalar(field_file: Path, patch: str, n: int):
 
 def read_internal_scalar(field_file: Path):
     """internalField: ('uniform', değer) ya da ('list', [değerler]); okunamazsa None."""
+    if _binary(field_file):
+        return _binary_scalar(field_file, None)
     try:
         text = field_file.read_text(encoding="utf-8", errors="replace")
     except OSError:

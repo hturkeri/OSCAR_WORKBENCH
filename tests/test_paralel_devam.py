@@ -5,6 +5,7 @@ dizinlerini yazar, reconstructPar processor0'daki zamanı köke kopyalar, çöz�
 yazıp çıkar (nazik durdurma)."""
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -96,13 +97,18 @@ sys.exit(0)
 '''
 
 
-@pytest.fixture
-def solver_dir(tmp_path):
-    d = tmp_path / "solver"
+CORRECTED = Path(__file__).resolve().parents[1] / "bilesenler" / "mihad_corrected"
+
+
+@pytest.fixture(params=["solver", "mihad_corrected"])
+def solver_dir(tmp_path, request):
+    d = tmp_path / request.param
     (d / "GUI").mkdir(parents=True)
-    os.symlink(SOLVER / "GUI" / "foamstudio", d / "GUI" / "foamstudio")
+    gui = CORRECTED if request.param == "mihad_corrected" else SOLVER
+    os.symlink(gui / "GUI" / "foamstudio", d / "GUI" / "foamstudio")
     root = d / "openfoam"
     (root / "etc").mkdir(parents=True)
+    (root / "etc" / "bashrc").write_text("export WM_PROJECT_VERSION=v2106\n")
     (root / "bin").mkdir()
     (root / "bin" / "libOpenFOAM.dll").write_text("")
     (root / "bin" / "msmpi.dll").write_text("")
@@ -177,7 +183,6 @@ def test_stop_keeps_decomposed_case_and_resume_skips_decompose(tmp_path, solver_
     assert "decomposePar" not in seq and "renumberMesh" not in seq
     assert seq.count("simpleFoam") == 1 and seq[-1] == "reconstructPar"
     cd = (case / "system" / "controlDict").read_text()
-    import re
     assert float(re.search(r"startTime\s+(\S+);", cd).group(1)) == float(t_stop)
     assert float(re.search(r"endTime\s+(\S+);", cd).group(1)) == 40      # üst sınır toplam iterasyon
     assert r.outputs["latest_time"] == "40" and r.outputs["init_source_used"] == "devam"
@@ -277,3 +282,57 @@ def test_gui_gets_core_count(tmp_path, solver_dir, setup, monkeypatch):
     cell.settings = {"run_mode": "hpc", "nprocs": 64}
     OscarSolutionEngine().edit(make_ctx(cell, tmp_path / "A5", inputs=[setup], tool_settings=tset(solver_dir)))
     assert "MIHAD_CFD_CORES" not in seen["env"]
+
+
+@pytest.mark.parametrize("solver_dir", ["mihad_corrected"], indirect=True)
+@pytest.mark.parametrize("nprocs", [1, 2])
+def test_only_last_two_results_stay_after_stops(tmp_path, solver_dir, setup, nprocs):
+    """Her durdur / devam yeni bir zaman bırakır; diskte yalnız son iki sonuç kalır, devam noktası silinmez."""
+    case = tmp_path / "A5" / "case"
+
+    def results(folder):
+        return sorted(float(d.name) for d in folder.iterdir() if d.name.replace(".", "").isdigit() and float(d.name) > 0)
+
+    where = case / "processor1" if nprocs == 2 else case
+    seen = []
+    for stop_at in (3, 12, 21):
+        solve(tmp_path, solver_dir, setup, nprocs, stop_at=stop_at)
+        seen.append(results(where)[-1])
+        assert results(where) == seen[-2:]
+    assert re.search(r"purgeWrite\s+2;", (case / "system" / "controlDict").read_text())
+    r, lines = solve(tmp_path, solver_dir, setup, nprocs)
+    assert r.ok, r.message
+    assert r.outputs["init_source_used"] == "devam" and r.outputs["latest_time"] == "40"
+    assert results(where) == [seen[-1], 40.0]
+    assert any("Eski sonuçlar silindi" in l for l in lines)
+
+
+@pytest.mark.parametrize("solver_dir", ["mihad_corrected"], indirect=True)
+def test_linked_source_uses_latest_when_recorded_time_was_deleted(tmp_path, solver_dir):
+    case = tmp_path / "prev"
+    for t in ("0", "300", "400"):
+        (case / t).mkdir(parents=True)
+        (case / t / "U").write_text("x")
+    prev = make_cell("B5", CellType.SOLUTION, outputs={"case_dir": str(case), "latest_time": "200"})
+    ctx = make_ctx(make_cell("C5", CellType.SOLUTION), tmp_path / "C5", inputs=[prev], tool_settings=tset(solver_dir))
+    assert OscarSolutionEngine()._linked_source(ctx) == (case, "400")
+
+
+@pytest.mark.parametrize("solver_dir", ["mihad_corrected"], indirect=True)
+@pytest.mark.parametrize("nprocs", [1, 2])
+def test_old_results_are_deleted_while_solver_runs(tmp_path, solver_dir, setup, nprocs, monkeypatch):
+    """Spreyli çözücüde purgeWrite çalışmaz; sahte çözücü de silmez. Eski kayıtlar koşu bitmeden silinmelidir."""
+    exe = solver_dir / "openfoam" / "bin" / "simpleFoam.exe"
+    src = exe.read_text()
+    assert "        time.sleep(0.03)\n" in src
+    exe.write_text(src.replace("        time.sleep(0.03)\n", "        time.sleep(0.03)\n        if i % 5 == 0: write(i)\n"))
+    mod = so.load_foamstudio(tset(solver_dir)).retention
+    real = mod.Watcher
+    monkeypatch.setattr(mod, "Watcher", lambda w: real(w, interval=0.02, settle=0.05))
+    r, lines = solve(tmp_path, solver_dir, setup, nprocs)
+    assert r.ok, r.message
+    during = [l for l in lines if "Koşu sırasında eski sonuçlar silindi" in l]
+    assert during and "5, 10" in during[0]
+    case = tmp_path / "A5" / "case"
+    where = case / "processor1" if nprocs == 2 else case
+    assert sorted(float(d.name) for d in where.iterdir() if d.name.isdigit() and d.name != "0") == [35.0, 40.0]

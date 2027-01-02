@@ -202,3 +202,18 @@ def test_mesh_import_job_and_docs(cfg):
         lc = await call(c, "list_cases", {"include_examples": False})
         assert any(v["case_dir"] == str(case) for v in lc["vakalar"])
     run(cfg, body)
+
+
+def test_field_stats_binary(tmp_path):
+    import struct
+    from oscar_mcp.cases import read_field_stats
+    head = (b'FoamFile\n{\n version 2.0;\n format binary;\n arch "LSB;label=32;scalar=64";\n class %s;\n object f;\n}\n'
+            b"internalField nonuniform List<%s> 2(")
+    f = tmp_path / "f"
+    f.write_bytes(head % (b"volScalarField", b"scalar") + struct.pack("<2d", 1.5, 4.5) + b");\n")
+    s = read_field_stats(f)
+    assert (s["n"], s["min"], s["max"], s["ortalama"]) == (2, 1.5, 4.5, 3.0)
+    f.write_bytes(head % (b"volVectorField", b"vector") + struct.pack("<6d", 3, 4, 0, 0, 0, 1) + b");\n")
+    assert read_field_stats(f)["max"] == 5.0
+    f.write_bytes(head % (b"volScalarField", b"scalar") + struct.pack("<1d", 1.5))
+    assert "hata" in read_field_stats(f)

@@ -50,7 +50,7 @@ Python 3.12 x64, kilitli paketler ve Inno Setup 6 gereklidir. Proje kökünde ö
 | Report Definitions | Report Definitions | `surfaceFieldValue`, `volFieldValue`, `forces` function object'leri |
 | Monitors > Residuals | Residual | `residualControl`; canlı residual grafiği |
 | Initialization (Standard / Hybrid / Patch) | Initialization | `0/` uniform alanlar / `potentialFoam -writep` / `setFields` |
-| Calculation Activities > Autosave | Calculation Activities | `writeInterval`, `purgeWrite` |
+| Calculation Activities > Autosave | Calculation Activities; Run Calculation > Result Files | `writeInterval`, `writeFormat` (varsayılan `binary`), `purgeWrite`; varsayılan yalnız son 2 sonuç, `keep all` hepsini saklar (`core/retention.py`) |
 | Run Calculation > Calculate / Interrupt | Calculate / Interrupt | Çözücü süreci; interrupt = `abort` function object (veriyi yazıp durur) |
 | Results: Contours, Vectors, Pathlines, XY Plot | Results | VTK ile doğrudan OpenFOAM sonuçları |
 | Reports: Fluxes, Forces, Surface/Volume Integrals | Reports | Konsola Fluent formatında tablo |

@@ -502,30 +502,61 @@ class InitializationPage(TaskPage):
         self.refresh()
 
 
+class ResultFilesGroup:
+    """When, how many and in which format results are written (controlDict writeInterval, purgeWrite, writeFormat).
+
+    Shown on Calculation Activities and Run Calculation; both edit the same RunSettings."""
+
+    def __init__(self, page: TaskPage, title: str):
+        self.page = page
+        self.box = group(title)
+        f = self.box.layout()
+        self.every = QSpinBox()
+        self.every.setRange(1, 10 ** 7)
+        self.every.setToolTip("writeInterval: results are written once per this many iterations / time steps.")
+        self.every_lbl = QLabel("Autosave Every (Iterations)")
+        f.addRow(self.every_lbl, self.every)
+        self.fmt = combo([("binary", "Binary"), ("ascii", "ASCII")])
+        self.fmt.setToolTip("writeFormat: Binary is smaller, faster and keeps full precision; "
+                            "ASCII can be read in a text editor.")
+        f.addRow("Data File Format", self.fmt)
+        self.keep = QSpinBox()
+        self.keep.setRange(0, 10000)
+        self.keep.setSpecialValueText("keep all")
+        self.keep.setToolTip("purgeWrite: older results are deleted. 0 = keep all results.")
+        f.addRow("Retain Only the Most Recent Files", self.keep)
+        page.lay.addWidget(self.box)
+        self.every.valueChanged.connect(page.changed)
+        self.keep.valueChanged.connect(page.changed)
+        self.fmt.currentIndexChanged.connect(page.changed)
+
+    def load(self):
+        r = self.page.m.run
+        self.every.setValue(r.autosave_every)
+        self.keep.setValue(r.retain_files)
+        set_combo(self.fmt, r.write_format)
+        self.every_lbl.setText("Autosave Every (Time Steps)" if self.page.m.transient
+                               else "Autosave Every (Iterations)")
+
+    def apply(self):
+        r = self.page.m.run
+        r.autosave_every = self.every.value()
+        r.retain_files = self.keep.value()
+        r.write_format = self.fmt.currentData()
+
+
 class ActivitiesPage(TaskPage):
     title = "Calculation Activities"
 
     def build(self):
-        g = group("Autosave")
-        self.every = QSpinBox()
-        self.every.setRange(1, 10 ** 7)
-        self.every_lbl = QLabel("Autosave Every (Iterations)")
-        g.layout().addRow(self.every_lbl, self.every)
-        self.keep = QSpinBox()
-        self.keep.setRange(0, 10000)
-        self.keep.setSpecialValueText("keep all")
-        g.layout().addRow("Retain Only the Most Recent Files", self.keep)
-        self.fmt = combo([("ascii", "ascii"), ("binary", "binary")])
-        g.layout().addRow("Data File Format", self.fmt)
-        self.lay.addWidget(g)
-        lab = QLabel("Autosave -> writeInterval, Retain -> purgeWrite in system/controlDict. "
-                     "The data at the end of every calculation is always written.")
+        self.files = ResultFilesGroup(self, "Autosave")
+        lab = QLabel("Autosave -> writeInterval, Format -> writeFormat, Retain -> purgeWrite in "
+                     "system/controlDict; also available under Run Calculation. "
+                     "The data at the end of every calculation is always written. Older results are "
+                     "deleted; choose 'keep all' before a run whose iterations will be averaged.")
         lab.setWordWrap(True)
         lab.setStyleSheet("color:#555;")
         self.lay.addWidget(lab)
-        self.every.valueChanged.connect(self.changed)
-        self.keep.valueChanged.connect(self.changed)
-        self.fmt.currentIndexChanged.connect(self.changed)
         # Debug mode (core/debugmode.py): solver diagnostics + OSCAR_debug.md report after the run
         dg = group("Debug")
         self.debug = combo([("off", "Off"), ("on", "On (min/max, FPE stack trace, report)"),
@@ -545,20 +576,14 @@ class ActivitiesPage(TaskPage):
 
     def load(self):
         r = self.m.run
-        self.every.setValue(r.autosave_every)
-        self.keep.setValue(r.retain_files)
-        set_combo(self.fmt, r.write_format)
+        self.files.load()
         set_combo(self.debug, getattr(r, "debug_level", "off"))
         self.snap.setValue(int(getattr(r, "debug_snapshot_every", 0)))
         self.snap_keep.setValue(int(getattr(r, "debug_snapshot_keep", 3)))
-        self.every_lbl.setText("Autosave Every (Time Steps)" if self.m.transient
-                               else "Autosave Every (Iterations)")
 
     def apply(self):
         r = self.m.run
-        r.autosave_every = self.every.value()
-        r.retain_files = self.keep.value()
-        r.write_format = self.fmt.currentData()
+        self.files.apply()
         r.debug_level = self.debug.currentData()
         r.debug_snapshot_every = self.snap.value()
         r.debug_snapshot_keep = self.snap_keep.value()
@@ -618,6 +643,8 @@ class RunPage(TaskPage):
         f.addRow("Reporting Interval", self.rep_t)
         self.lay.addWidget(self.trans)
 
+        self.files = ResultFilesGroup(self, "Result Files")
+
         self.info = QLabel()
         self.info.setWordWrap(True)
         self.info.setStyleSheet("color:#2f5f8f; padding:6px; background:#eef4fa; "
@@ -652,6 +679,7 @@ class RunPage(TaskPage):
         self.n_iter.setValue(r.iterations)
         self.rep_s.setValue(r.reporting_interval)
         self.rep_t.setValue(r.reporting_interval)
+        self.files.load()
         set_combo(self.method, "adaptive" if r.adaptive else "fixed")
         self.dt.setValue(r.time_step)
         self.nts.setValue(r.n_time_steps)
@@ -676,6 +704,7 @@ class RunPage(TaskPage):
         r.cores = self.cores.value()
         r.iterations = self.n_iter.value()
         r.reporting_interval = self.rep_t.value() if self.m.transient else self.rep_s.value()
+        self.files.apply()
         r.adaptive = self.method.currentData() == "adaptive"
         r.time_step = self.dt.value()
         r.n_time_steps = self.nts.value()

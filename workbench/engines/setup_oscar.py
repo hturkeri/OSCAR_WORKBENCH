@@ -430,7 +430,8 @@ class OscarSetupEngine(CellEngine):
             mine = (ctx.cell.settings or {}).get("model") or {}
             changed = any(data.get(k) != mine.get(k) for k in ("general", "models", "materials", "methods"))
         if changed:
-            ctx.cell.settings["model"] = {k: v for k, v in data.items() if k != "schema"}
+            # "schema" kalır: modelin eski varsayılanları yükseltmesi, sonradan seçilmiş değerleri ezmesin
+            ctx.cell.settings["model"] = data
             ctx.log("MiHAD CFD'de kaydedilmiş vaka modeli hücreye alındı (Workbench dışındaki değişiklikler korunuyor).")
 
     def _input_signature(self, ctx) -> str:
@@ -594,7 +595,7 @@ class OscarSetupEngine(CellEngine):
                 model = read_json_atomic(mf)
                 if isinstance(model, dict):
                     ctx.log("MiHAD CFD'de kaydedilen vaka modeli alındı (foamstudio.json).")
-                    return {"model": {k: v for k, v in model.items() if k != "schema"}, "solver": ""}
+                    return {"model": model, "solver": ""}
             return None
         fmt = str(data.get("format", ""))
         if fmt and not fmt.startswith("oscar-case-model/"):
