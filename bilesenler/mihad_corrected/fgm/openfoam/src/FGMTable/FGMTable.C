@@ -222,6 +222,22 @@ scalar FGMTable::enthalpyAtTemperature(scalar z,scalar v,scalar C,scalar T) cons
             return lookup(hi,q.z,q.g,q.c,e);
         }
     }
+    // A wall can be hotter than the table's largest heat gain (pure air ends at
+    // inlet temperature + 1000 K, e.g. the cold side of a hot liner): continue
+    // from the top node with its cp. Cell states are not changed by this; the
+    // properties there stay those of the top node (coordinates() bounds eta).
+    const scalar top=axes_[3].last(),tTop=lookup(ti,q.z,q.g,q.c,top);
+    if(T>tTop && T<=tTop+1000)
+    {
+        static bool reported=false;
+        if(!reported)
+        {
+            reported=true;
+            Pout<<"FGM_TABLE_T_EXTENDED T="<<T<<" K above the table top "<<tTop
+                <<" K at Z="<<q.z<<": h continued with cp of the top node (reported once per process)"<<endl;
+        }
+        return lookup(hi,q.z,q.g,q.c,top)+lookup(field("cp_J_kg_K"),q.z,q.g,q.c,top)*(T-tTop);
+    }
     FatalErrorInFunction<<"Temperature "<<T<<" outside table bounds"<<exit(FatalError);
     return 0;
 }

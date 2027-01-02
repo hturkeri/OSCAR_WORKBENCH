@@ -26,6 +26,15 @@ struct Group // iki bolge arasindaki ortak yuzlerin bir yama cifti
     double area = 0, dCentre = 0, dArea = 0, dNormal = 0; // denetim sonucu
     long long n = 0;
 };
+struct Across // kati agda ortak duvardan karsi yuze kadar gecilen hucreler (alan agirlikli, yazilan agdan olculur)
+{
+    int r = -1, other = -1;          // kati bolge, duvarin arkasindaki bolge
+    std::string patch;
+    double share = 0;                // karsisinda yuz bulunan duvar alaninin payi
+    double thickness = 0;            // ortanca kalinlik (m)
+    int p10 = 0, p50 = 0;            // hucre sayisi: duvarin %10'unda en cok p10, yarisinda en cok p50
+    double reached = 1;              // thicknessCells'i saglayan pay (istenmediyse 1)
+};
 
 inline std::vector<std::string> words(const std::string& l)
 {
@@ -184,6 +193,14 @@ inline DiskMesh readMesh(const fs::path& dir)
         if (q.start < 0 || q.n < 0 || q.start + q.n >= (long long)M.off.size()) throw std::runtime_error("region: damaged boundary file in " + dir.string());
     return M;
 }
+inline std::vector<long long> readLabels(const fs::path& p) // owner / neighbour
+{
+    FoamList f(p);
+    if (f.binary()) return f.labels();
+    std::vector<long long> v(static_cast<size_t>(f.integer()));
+    for (auto& x : v) x = f.integer();
+    return v;
+}
 struct FaceGeo { Vec3 c, s; }; // alan agirlikli merkez, alan vektoru
 inline FaceGeo faceGeo(const DiskMesh& M, long long f)
 {
@@ -203,6 +220,85 @@ inline FaceGeo faceGeo(const DiskMesh& M, long long f)
     }
     g.c = w > 0 ? (1.0 / w) * g.c : m;
     return g;
+}
+// Duvar yuzlerinin merkezinden iceri dogru isin: hucre hucre karsi sinira kadar.  Karsi yuz duvara yaklasik paralel degilse
+// (chtThickness ile ayni sinir: ~45 derece) o isin kalinlik sayilmaz.  Buyuk yamalarda esit aralikli en cok maxRays yuz.
+inline void measureAcross(const DiskMesh& M, const std::vector<long long>& own, const std::vector<long long>& nei, int nWanted, Across& A)
+{
+    constexpr long long maxRays = 20000;
+    constexpr int maxCells = 1000;
+    const DiskMesh::P* P = nullptr;
+    for (auto& p : M.patches) if (p.name == A.patch) P = &p;
+    if (!P || P->n == 0) return;
+    const size_t nF = own.size(), nI = nei.size();
+    if (nF + 1 != M.off.size() || nI > nF) throw std::runtime_error("region: owner / neighbour do not fit the faces");
+    long long nC = 0;
+    for (long long c : own) nC = std::max(nC, c + 1);
+    for (long long c : nei) nC = std::max(nC, c + 1);
+    std::vector<long long> start(size_t(nC) + 1, 0), face(nF + nI);
+    for (long long c : own) ++start[size_t(c) + 1];
+    for (long long c : nei) ++start[size_t(c) + 1];
+    for (size_t c = 0; c < size_t(nC); ++c) start[c + 1] += start[c];
+    {
+        auto at = start;
+        for (size_t f = 0; f < nF; ++f) face[size_t(at[size_t(own[f])]++)] = (long long)f;
+        for (size_t f = 0; f < nI; ++f) face[size_t(at[size_t(nei[f])]++)] = (long long)f;
+    }
+    struct Ray { double t, area; int n; };
+    std::vector<Ray> ray;
+    double all = 0, hit = 0, good = 0;
+    const long long step = std::max(1LL, (P->n + maxRays - 1) / maxRays);
+    for (long long f0 = P->start; f0 < P->start + P->n; f0 += step)
+    {
+        const FaceGeo g = faceGeo(M, f0);
+        const double a = std::sqrt(dot(g.s, g.s));
+        if (!(a > 0)) continue;
+        all += a;
+        const Vec3 d = (-1 / a) * g.s;
+        Vec3 x = g.c;
+        long long c = own[size_t(f0)], last = f0;
+        double t = 0;
+        for (int n = 1; n <= maxCells; ++n)
+        {
+            double best = 1e300, facing = 0;
+            long long out = -1;
+            for (long long k = start[size_t(c)]; k < start[size_t(c) + 1]; ++k)
+            {
+                const long long f = face[size_t(k)];
+                if (f == last) continue;
+                const FaceGeo q = faceGeo(M, f);
+                const Vec3 nrm = (own[size_t(f)] == c ? 1.0 : -1.0) * q.s; // hucreden disari
+                const double nd = dot(nrm, d), len = std::sqrt(dot(nrm, nrm));
+                if (!(nd > 1e-9 * len)) continue;
+                const double h = std::max(0.0, dot(nrm, q.c - x) / nd);
+                if (h < best) best = h, out = f, facing = nd / len;
+            }
+            if (out < 0) break;
+            t += best, x = x + best * d, last = out;
+            if (size_t(out) >= nI)
+            {
+                if (facing > 0.7)
+                {
+                    ray.push_back({t, a, n});
+                    hit += a;
+                    if (n >= nWanted) good += a;
+                }
+                break;
+            }
+            c = own[size_t(out)] == c ? nei[size_t(out)] : own[size_t(out)];
+        }
+    }
+    if (!(hit > 0)) return;
+    A.share = hit / all, A.reached = good / hit;
+    auto at = [&](double q) -> const Ray& {
+        double s = 0;
+        for (auto& y : ray) if ((s += y.area) >= q * hit) return y;
+        return ray.back();
+    };
+    std::sort(ray.begin(), ray.end(), [](const Ray& p, const Ray& q) { return p.t < q.t; });
+    A.thickness = at(0.5).t;
+    std::sort(ray.begin(), ray.end(), [](const Ray& p, const Ray& q) { return p.n < q.n; });
+    A.p10 = at(0.1).n, A.p50 = at(0.5).n;
 }
 // ortak duvar denetimi: iki yama bire bir, merkezler ust uste, alanlar esit, normaller ters.  Hata metni bos = gecti
 inline std::string checkPair(const DiskMesh& A, const DiskMesh& B, Group& G)
@@ -641,7 +737,7 @@ struct Runner
             for (auto& G : groups)
                 if (G.b == int(r)) floor = std::max(floor, minOf(size_t(G.a)));
             if (hThin < floor)
-                std::printf("UYARI: bolge %s: thicknessCells %d icin yuzey boyu %.3g gerekiyor, minSize %.3g buna izin vermiyor (minSize'i kucultun)\n",
+                std::printf("[CHT] bolge %s: en ince yerde thicknessCells %d icin yuzey boyu %.3g gerekir, minSize %.3g ile sinirli; ulasilan hucre sayisi agdan olculup sonda yazilir\n",
                             reg[r].name.c_str(), reg[r].nThick, hThin, floor);
             bool reads = false, writes = false;
             for (auto& G : groups) reads = reads || G.b == int(r), writes = writes || G.a == int(r);
@@ -719,6 +815,34 @@ struct Runner
                             G.dNormal);
             else std::printf("KALDI: %s\n", e.c_str()), ok = false;
         }
+        std::vector<Across> across;
+        for (size_t r = 0; r < nR; ++r)
+        {
+            if (reg[r].fluid) continue;
+            const fs::path pm = dir(r) / "vaka" / "constant" / "polyMesh";
+            const auto own = readLabels(pm / "owner"), nei = readLabels(pm / "neighbour");
+            for (auto& G : groups)
+                if (G.a == int(r) || G.b == int(r))
+                {
+                    Across A;
+                    A.r = int(r), A.other = G.a == int(r) ? G.b : G.a, A.patch = G.a == int(r) ? G.nameA : G.nameB;
+                    measureAcross(M[r], own, nei, reg[r].nThick, A);
+                    across.push_back(A);
+                }
+        }
+        if (!across.empty()) std::printf("\n[CHT] kati kalinligi boyunca hucre sayisi (yazilan agdan)\n");
+        for (auto& A : across)
+        {
+            const auto& R = reg[size_t(A.r)];
+            if (!(A.share > 0)) { std::printf("[CHT] %s.%s: karsisinda yuz yok, kalinlik olculmedi\n", R.name.c_str(), A.patch.c_str()); continue; }
+            std::printf("[CHT] %s.%s: ortanca kalinlik %.3g m, hucre ortanca %d, alanin %%10'unda en cok %d; olculen alan %%%.0f", R.name.c_str(), A.patch.c_str(), A.thickness, A.p50, A.p10,
+                        100 * A.share);
+            if (R.nThick) std::printf("; en az %d hucre: alanin %%%.1f'i", R.nThick, 100 * A.reached);
+            std::printf("\n");
+            if (R.nThick && A.reached < 0.9)
+                std::printf("UYARI: bolge %s, duvar %s: thicknessCells %d olculen alanin %%%.1f'inde saglanamadi (minSize ya da maxSize'i kucultun)\n", R.name.c_str(), A.patch.c_str(), R.nThick,
+                            100 * (1 - A.reached));
+        }
         const fs::path con = caseDir / "constant";
         fs::create_directories(con);
         std::error_code ec;
@@ -788,6 +912,16 @@ struct Runner
             o << (k ? ",\n" : "\n") << "    {\"region\": " << js(reg[size_t(G.a)].name) << ", \"patch\": " << js(G.nameA) << ", \"neighbourRegion\": " << js(reg[size_t(G.b)].name)
               << ", \"neighbourPatch\": " << js(G.nameB) << ", \"faces\": " << G.n << ", \"area\": " << num(G.area) << ", \"maxCentreDiff\": " << num(G.dCentre)
               << ", \"maxAreaDiff\": " << num(G.dArea) << ", \"maxNormalDiff\": " << num(G.dNormal) << "}";
+        }
+        o << "\n  ],\n  \"solidThickness\": [";
+        for (size_t k = 0; k < across.size(); ++k)
+        {
+            const Across& A = across[k];
+            o << (k ? ",\n" : "\n") << "    {\"region\": " << js(reg[size_t(A.r)].name) << ", \"patch\": " << js(A.patch) << ", \"neighbourRegion\": " << js(reg[size_t(A.other)].name)
+              << ", \"measuredShare\": " << num(A.share);
+            if (A.share > 0) o << ", \"thicknessMedian\": " << num(A.thickness) << ", \"cellsP10\": " << A.p10 << ", \"cellsMedian\": " << A.p50;
+            if (A.share > 0 && reg[size_t(A.r)].nThick) o << ", \"cellsWanted\": " << reg[size_t(A.r)].nThick << ", \"reachedShare\": " << num(A.reached);
+            o << "}";
         }
         o << "\n  ],\n  \"conformal\": " << (ok ? "true" : "false") << "\n}\n";
         writeText(con / "cht_ag.json", o.str());

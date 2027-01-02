@@ -41,8 +41,10 @@ def test_mesh_result(tmp_path):
     reg = [{"name": n, "type": t, "mesh": f"constant/{n}/polyMesh", "result": "gecti", "cells": c, "maxNonOrtho": o,
             "maxSkewness": 1.5, "seconds": 1, "patches": []} for n, t, c, o in (("gaz", "fluid", 100, 60.0), ("metal", "solid", 40, 65.0))]
     face = {"region": "gaz", "patch": "gaz_to_metal", "neighbourRegion": "metal", "neighbourPatch": "metal_to_gaz", "faces": 12}
+    across = {"region": "metal", "patch": "metal_to_gaz", "neighbourRegion": "gaz", "measuredShare": 1, "cellsMedian": 3}
     (con / "cht_ag.json").write_text(json.dumps({"schema": "polymesher-cht/1", "regions": reg, "interfaces": [face],
-                                                 "conformal": True}))
+                                                 "solidThickness": [across], "conformal": True}))
     r = results.mesh_result(log_path=None, foam_case=tmp_path / "vaka", fluent_msh=None)
     assert r["mesh"]["cells"] == 140 and r["quality"]["non_ortho_max"] == 65.0
     assert [x["name"] for x in r["regions"]] == ["gaz", "metal"] and r["interfaces"] == [face] and r["conformal"] is True
+    assert r["solid_thickness"] == [across]

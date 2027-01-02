@@ -519,6 +519,8 @@ def mesh_result(*, log_path: Path | None, foam_case: Path | None, fluent_msh: Pa
         res["regions"] = [{k: r.get(k) for k in ("name", "type", "mesh", "result", "cells", "maxNonOrtho", "maxSkewness")}
                           for r in cht["regions"]]
         res["interfaces"] = cht["interfaces"][:60]
+        if cht.get("solidThickness"):   # cells across the metal behind every shared wall
+            res["solid_thickness"] = cht["solidThickness"][:60]
         res["conformal"] = cht.get("conformal")
         res["files"]["cht_ag.json"] = _file_info(foam_case / "constant" / "cht_ag.json")
     if log.get("log_truncated"):

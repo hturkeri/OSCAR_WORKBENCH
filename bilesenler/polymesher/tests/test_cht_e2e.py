@@ -76,9 +76,59 @@ def test_shared_wall_is_the_same_on_both_sides(tmp_path, cfg, solids):
         assert a == b and len(a) == pa.n == pb.n
         np.testing.assert_allclose(sa, -sb, atol=1e-15)
         assert pa.ek["sampleRegion"] == solid and pb.ek["samplePatch"] == "gaz_to_" + solid
+    across = summary["solidThickness"]
+    assert {(a["region"], a["neighbourRegion"]) for a in across} >= {(solid, "gaz") for solid in solids}
+    assert {a["region"] for a in across} == set(solids) and log.count(": ortanca kalinlik ") == len(across)
     text = (case / "constant/regionProperties").read_text()
     assert "(gaz)" in text and "(%s)" % " ".join(solids) in text
     assert not (case / "constant/polyMesh").exists()
+
+
+def cells_across_pipe(case):
+    """Boru metalinde (eksen boyunca düz boru) ortak duvar yüzlerinden dışarı yarıçap yönünde geçilen hücreler, bağımsız yol:
+    ışın üstünde sık noktalar, her nokta düzlem denetimiyle hücresine atanır."""
+    mesh = polymesh.oku(case / "constant/metal/polyMesh")
+    area, centre, _ = denetim.yuz_geometrisi(mesh)
+    own, nei = np.asarray(mesh.sahip), np.asarray(mesh.komsu)
+    faces = [[] for _ in range(own.max() + 1)]
+    for f, c in enumerate(own):
+        faces[c].append((f, 1))
+    for f, c in enumerate(nei):
+        faces[c].append((f, -1))
+    wall_patch = mesh.yama("metal_to_gaz")
+    counts, weights = [], []
+    for f0 in range(wall_patch.bas, wall_patch.bas + wall_patch.n, max(1, wall_patch.n // 60)):
+        d = -area[f0] / np.linalg.norm(area[f0])
+        cell, seen = own[f0], [own[f0]]
+        for t in np.linspace(0, 20e-3, 8001)[1:]:
+            x = centre[f0] + t * d
+            out = [(np.dot(s * area[f], x - centre[f]) / np.linalg.norm(area[f]), f) for f, s in faces[cell]]
+            far, f = max(out)
+            if far > 1e-12:
+                if f >= len(nei):
+                    break
+                cell = nei[f] if own[f] == cell else own[f]
+                seen.append(cell)
+        counts.append(len(seen))
+        weights.append(np.linalg.norm(area[f0]))
+    return np.array(counts), np.array(weights)
+
+
+def test_cells_across_the_metal_are_measured(tmp_path):
+    log = run(tmp_path, PIPE.replace("thicknessCells 2", "thicknessCells 3"))
+    (a,) = json.loads((tmp_path / "vaka/constant/cht_ag.json").read_text(encoding="utf-8"))["solidThickness"]
+    assert a["region"] == "metal" and a["patch"] == "metal_to_gaz" and a["cellsWanted"] == 3
+    assert a["measuredShare"] > 0.95 and a["cellsP10"] <= a["cellsMedian"]
+    counts, weights = cells_across_pipe(tmp_path / "vaka")
+    assert abs(np.median(counts) - a["cellsMedian"]) <= 1
+    assert abs(weights[counts >= 3].sum() / weights.sum() - a["reachedShare"]) < 0.15
+    assert ("UYARI: bolge metal, duvar" in log) == (a["reachedShare"] < 0.9)
+
+
+def test_warning_when_the_metal_gets_too_few_cells(tmp_path):
+    log = run(tmp_path, PIPE.replace("thicknessCells 2", "thicknessCells 30"))
+    (a,) = json.loads((tmp_path / "vaka/constant/cht_ag.json").read_text(encoding="utf-8"))["solidThickness"]
+    assert a["reachedShare"] < 0.9 and "UYARI: bolge metal, duvar metal_to_gaz: thicknessCells 30" in log
 
 
 def test_region_check_lists_walls_without_mesh(tmp_path):

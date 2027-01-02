@@ -14,3 +14,7 @@ Ayrıntılar ve doğrulanmış caseler: [CHT_README.md](../../CHT_README.md).
 
 
 Radyasyon: `qr` ve `qrNbr` isteğe bağlıdır (varsayılan `none`). P1 gaz tarafında `qr qr; qrNbr none;`, opak katı tarafında `qr none; qrNbr qr;` kullanılır. Her iki bölge radyasyon çözüyorsa ikisi de `qr qr; qrNbr qr;` kullanır. Arayüz sıcaklığına `(qr + qrNbr)/(KDelta + KDeltaNbr)` katkısı eklenir. Radyasyonlu bağlantı aynı MPI dünyasındaki bölgeleri gerektirir. Ayrıntılar: [CHT_RADIATION.md](../../CHT_RADIATION.md).
+
+Tablodan sıcak duvar: tablonun en yüksek sıcaklığı bileşime bağlıdır (saf havada giriş sıcaklığı + `temperature_rise`, varsayılan
+1000 K). Duvar bunu en çok 1000 K aşarsa `h(Twall)` tablonun son düğümünden o düğümün cp değeriyle uzatılır ve günlüğe süreç başına
+bir kez `FGM_TABLE_T_EXTENDED` yazılır. Taşıma özellikleri son düğümünkidir. Daha sıcak duvarda çözücü hatayla durur.

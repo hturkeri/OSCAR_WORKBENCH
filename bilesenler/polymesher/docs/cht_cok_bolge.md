@@ -25,7 +25,7 @@ output openfoam vaka
 |---|---|
 | `region <ad> fluid\|solid volumes <no...>` | Bölge ve ona ait katılar (`polyMesher --list` numaraları). Her katı tam bir bölgede olmalıdır (`boiBody` katıları hariç). En az bir akışkan ve bir katı bölge gerekir. |
 | `... minSize h`, `maxSize h`, `maxCellSize h` | Yalnız bu bölge için boylar (CAD birimi). Verilmezse genel değerler. |
-| `... thicknessCells n` | Katı bölgede et kalınlığı boyunca hedeflenen hücre sayısı. |
+| `... thicknessCells n` | Katı bölgede et kalınlığı boyunca hedeflenen hücre sayısı. Ulaşılan sayı ağdan ölçülüp yazılır (bölüm 3, madde 5). |
 | `regionTolerance v` | Bu uzaklıktan (CAD birimi) yakın yüzler değiyor sayılır. Küçük CAD boşlukları içindir. |
 | `regionCheck on` | Yalnız CAD hazırlığı yapılır ve ortak duvarlar `CHTWALL` satırlarıyla listelenir; ağ üretilmez. |
 
@@ -78,6 +78,11 @@ koşulları, malzeme) **yazmaz**; ortak duvara `compressible::turbulentTemperatu
    bitmiş duvar yüzlerini `.pmif` kaydından aynen alır.
 4. **Bağımsız denetim.** Diske yazılan ağlar yeniden okunur: yüz sayısı, merkez, alan ve normal karşılaştırılır
    (`[CHT] ... yuz bire bir ... GECTI`).
+5. **Metal kalınlığındaki hücre sayısı.** Katı bölgenin her ortak duvarında, duvar yüzünün merkezinden karşı yüze kadar
+   geçilen hücreler sayılır (yama başına en çok 20 000 ışın). Ortanca kalınlık, hücre sayısının ortancası ve `thicknessCells`
+   sayısına ulaşan alan payı günlüğe ve `cht_ag.json` içindeki `solidThickness` listesine yazılır. Alanın %10'undan fazlası
+   istenen sayının altındaysa `UYARI` çıkar. Karşı yüzü duvara yaklaşık paralel olmayan (45 dereceden eğik) yerler ölçüme
+   girmez; payı `measuredShare` alanındadır.
 
 ## 4. Doğrulama
 
